@@ -1352,7 +1352,7 @@ class FakeXcode:
         if argv == ["xcode-select", "-p"]:
             return (0, self.dev + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "create"]:
-            udid = f"UDID-SIM-{len(self.devices) + 1}"
+            udid = f"UDID-SIM-{len(creates(self))}"
             self.devices[udid] = {"name": argv[3], "udid": udid, "state": "Shutdown"}
             return (0, udid + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "boot"]:
@@ -1650,6 +1650,8 @@ def sim_omitted_runtime_and_type_create_the_newest_pair():
     dev, root = fake_xcode_root("simpick")
     fake = FakeXcode(dev)
     reached, restore = _stub_sim_starts()
+    lanetest.ensure("picked", root)
+    lanetest.record("picked", os.getpid(), "keeper", root)
     lanes.lanetest.spawn_keeper = lambda *a, **k: os.getpid()
     try:
         lanes.sim_run("picked", "/x/App.app", "io.t.app", None, None, 300, root=root,

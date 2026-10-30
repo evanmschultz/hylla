@@ -136,11 +136,19 @@ def list_devices(runner=None):
         data = json.loads(out)["devices"]
     except (ValueError, KeyError, TypeError) as e:
         raise DeviceError(f"simctl list devices: unparseable JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise DeviceError("simctl list devices: devices is not an object")
     devices = []
+    seen = set()
     for runtime, entries in sorted(data.items()):
         if not isinstance(entries, list):
             raise DeviceError(f"simctl list devices: runtime {runtime!r} is not a list")
         for d in entries:
+            if not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k]
+                                                for k in ("name", "udid", "state")) \
+                    or d["udid"] in seen:
+                raise DeviceError("simctl list devices: invalid or duplicate device identity/state")
+            seen.add(d["udid"])
             devices.append({"name": d.get("name", ""), "udid": d.get("udid", ""),
                             "state": d.get("state", ""), "runtime": runtime,
                             "available": bool(d.get("isAvailable", True)),

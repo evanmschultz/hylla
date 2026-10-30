@@ -1431,7 +1431,7 @@ def _end_leftovers(job, root, report, dry_run, orphans):
         left["failed"].append((f"leftovers of {job}", f"{type(e).__name__}: {e}"))
 
 
-def _release_sims(job, report, dry_run, sim_runner):
+def _release_sims(job, report, dry_run, sim_runner, root=None):
     try:
         import devices
         devices.check_job(job)
@@ -1442,8 +1442,33 @@ def _release_sims(job, report, dry_run, sim_runner):
         report["notes"].append(f"simulators not checked: {e}")
         return
     try:
-        sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER, only_job=job)
-    except devices.DeviceError as e:
+        import lanes
+        try:
+            with lanes.queue_state(root) as state:
+                accounted = "simulators" in state
+        except (lanes.LaneError, lanes.lanetest.LaneTestError, OSError) as e:
+            report["failed"].append((f"simulators of {job}",
+                                      f"queue ownership unreadable: {e}"))
+            return
+        if accounted:
+            listed = devices.list_devices(sim_runner or SIM_RUNNER)
+            listed = [d for d in listed if lanes.sim_owned(job, d, root)]
+        else:
+            listed = [d for d in devices.list_devices(sim_runner or SIM_RUNNER)
+                      if devices.parse_sim(d["name"]) is not None
+                      and devices.parse_sim(d["name"])[0] == job
+                      and lanes.legacy_sim_owned(d, root)]
+        sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER,
+                                 only_job=job, devices=listed)
+        if accounted and not dry_run:
+            lanes.sim_reconcile(root, sim_runner or SIM_RUNNER, job=job)
+            with lanes.queue_state(root) as state:
+                pending = [s for s in state["simulators"] if s["job"] == job]
+            if pending and not sims["failed"]:
+                report["failed"].append((f"simulators of {job}",
+                                          "ownership record remains; cleanup not confirmed"))
+    except (devices.DeviceError, lanes.LaneError, LaneTestError,
+            lanes.lanetest.LaneTestError, OSError) as e:
         report["failed"].append((f"simulators of {job}", str(e)))
         return
     report["sims"] += [label for label, _ in sims["deleted"]]
@@ -1555,7 +1580,7 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     # Simulators only for a dir this module minted for this job: an absent, foreign or unreadable
     # dir says nothing about whose `cas-sim-<job>-*` devices exist, and a job name can be reused.
     if sims and minted:
-        _release_sims(job, report, dry_run, sim_runner)
+        _release_sims(job, report, dry_run, sim_runner, root)
     elif sims:
         report["notes"].append(f"simulators of {job} not touched: no test dir minted for it")
     if not minted or report["failed"] or any(p == path for p, _ in report["kept"]):
