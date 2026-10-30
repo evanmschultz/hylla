@@ -19,7 +19,7 @@ pub enum PipelineError {
     Drift(String),
 }
 
-/// Implementations must call the declared MCP tool route, not a database or search snapshot.
+/// Readers preserve MCP identities; captured-folder readers cannot establish live approval.
 pub trait BoardRead {
     fn card(&mut self, key: &str) -> Result<Card, PipelineError>;
     fn entry(&mut self, full_node_id: &str) -> Result<Entry, PipelineError>;
@@ -79,7 +79,7 @@ pub struct EntryBody {
 #[serde(deny_unknown_fields)]
 struct Header {
     schema_version: u32,
-    name: String,
+    name: Option<String>,
     description: Option<String>,
     #[serde(rename = "type")]
     kind: String,
@@ -92,6 +92,7 @@ struct Header {
 struct Content {
     card: Card,
     header: Header,
+    name: String,
     prose: String,
 }
 
@@ -100,8 +101,15 @@ fn content(card: Card, source: &SourceSetV1) -> Result<Content, PipelineError> {
         .ok_or_else(|| PipelineError::Header(card.card_id.clone()))?;
     let h: Header = toml::from_str(header)
         .map_err(|e| PipelineError::Header(format!("{}: {e}", card.card_id)))?;
+    // A leaf's transport key is stable even when its published header has no name.
+    // Loading artifact paths still require an explicit declared index name.
+    let name = match (&h.name, h.kind.as_str()) {
+        (Some(name), _) => name.clone(),
+        (None, "rule") => card.card_id.clone(),
+        _ => return Err(PipelineError::Header(card.card_id)),
+    };
     if h.schema_version != 1
-        || !super::is_slug(&h.name)
+        || !super::is_slug(&name)
         || !matches!(h.kind.as_str(), "index" | "rule")
         || prose.trim().is_empty()
         || (h.kind == "rule" && !h.requires.is_empty())
@@ -123,6 +131,7 @@ fn content(card: Card, source: &SourceSetV1) -> Result<Content, PipelineError> {
     Ok(Content {
         card,
         header: h,
+        name,
         prose,
     })
 }
@@ -183,7 +192,7 @@ fn rules(
     }
     if c.header.kind == "rule" {
         out.push(Rule {
-            id: c.header.name.clone(),
+            id: c.name.clone(),
             title: c.card.title.clone(),
             body: c.prose.clone(),
             source: format!("[{}](hylla://board/card/{})", c.card.title, c.card.card_id),
@@ -214,9 +223,14 @@ pub struct Prepared {
     approval_node_id: String,
     files: BTreeMap<String, Vec<u8>>,
     approval: Option<Entry>,
+    cost_report: super::CostReport,
 }
 
 impl Prepared {
+    pub fn cost_report(&self) -> &super::CostReport {
+        &self.cost_report
+    }
+
     /// Observed drift refusal, not a transactional board snapshot or future-edit guarantee.
     pub fn revalidate(&self, reader: &mut impl BoardRead) -> Result<(), PipelineError> {
         for expected in std::iter::once(&self.source_pin).chain(&self.pins) {
@@ -300,7 +314,7 @@ fn prepare_inner(
     let mut names = BTreeSet::new();
     for key in &source.selected_content_keys {
         let c = content(read_card(reader, key)?, &source)?;
-        if !names.insert(c.header.name.clone()) {
+        if !names.insert(c.name.clone()) {
             return Err(PipelineError::Header(key.clone()));
         }
         cards.insert(key.clone(), c);
@@ -364,7 +378,7 @@ fn prepare_inner(
         let mut leaf_rules = Vec::new();
         rules(key, &cards, &mut BTreeSet::new(), &mut leaf_rules);
         constitutions.push(Constitution {
-            id: c.header.name.clone(),
+            id: c.name.clone(),
             title: c.card.title.clone(),
             shared,
             roles,
@@ -381,7 +395,7 @@ fn prepare_inner(
         let mut leaf_rules = Vec::new();
         rules(key, &cards, &mut BTreeSet::new(), &mut leaf_rules);
         skills.push(Skill {
-            name: c.header.name.clone(),
+            name: c.name.clone(),
             title: c.card.title.clone(),
             trigger: c.header.description.clone().unwrap_or_default(),
             index: c.prose.clone(),
@@ -390,7 +404,7 @@ fn prepare_inner(
                 .requires
                 .iter()
                 .filter(|k| cards[*k].header.kind == "index")
-                .map(|k| cards[k].header.name.clone())
+                .map(|k| cards[k].name.clone())
                 .collect(),
             rules: leaf_rules,
         });
@@ -404,7 +418,7 @@ fn prepare_inner(
         .collect();
     if cards
         .values()
-        .any(|c| c.header.kind == "rule" && !rendered.contains(c.header.name.as_str()))
+        .any(|c| c.header.kind == "rule" && !rendered.contains(c.name.as_str()))
     {
         return Err(PipelineError::Membership("unrendered rule".into()));
     }
@@ -470,6 +484,7 @@ fn prepare_inner(
         approval_node_id: approval_id.unwrap_or_default().into(),
         files: super::plan(&doc),
         approval,
+        cost_report: super::cost_report(&doc),
     };
     prepared.revalidate(reader)?;
     Ok(prepared)
@@ -524,11 +539,94 @@ mod tests {
     }
 
     #[test]
+    fn published_nameless_rule_preserves_transport_identity_title_and_prose() {
+        let body = "+++\nschema_version = 1\ntype = \"rule\"\napplies_to = \"all\"\nroles = []\nrequires = []\n+++\n\nUse the latest applicable decisions-log ruling for intent; resolve by DL number and explicit supersession. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: HYLLA.md authority; preamble precedence; DL-348 item 11, DL-447/729. Required for every task.\n";
+        let mut reader = fixture();
+        let mut wire: serde_json::Value =
+            serde_json::from_str(&reader.cards["shared-leaf"]).unwrap();
+        wire["body"] = body.into();
+        wire["title"] = "shared: preserve authority and ruled scope".into();
+        reader.cards.insert("shared-leaf".into(), wire.to_string());
+        let proposal = propose(&mut reader, "selection").unwrap();
+        let rendered =
+            String::from_utf8(proposal.files()[".claude/constitution/shared.md"].clone()).unwrap();
+        assert!(rendered.contains("shared: preserve authority and ruled scope"));
+        assert!(rendered.contains("(rule shared-leaf)"));
+        assert!(rendered.contains(board_source::frontmatter(body).unwrap().1.trim()));
+        assert!(proposal.pins().any(|p| p.card_key == "shared-leaf"
+            && p.body_sha256 == board_source::body_sha256(body.as_bytes())));
+    }
+
+    #[test]
+    fn leaf_name_exception_keeps_required_fields_and_index_names_strict() {
+        let reader = fixture();
+        let source_card: Card = serde_json::from_str(&reader.cards["selection"]).unwrap();
+        let source = board_source::parse_source_set(&source_card.body).unwrap();
+        let mut card: Card = serde_json::from_str(&reader.cards["shared-leaf"]).unwrap();
+        card.body = "+++\nschema_version=1\ntype='rule'\napplies_to='all'\nroles=[]\nrequires=[]\n+++\nKeep every rule.".into();
+        assert_eq!(content(card.clone(), &source).unwrap().name, "shared-leaf");
+        for (from, to) in [
+            ("schema_version=1\n", ""),
+            ("type='rule'\n", ""),
+            ("applies_to='all'\n", ""),
+            ("roles=[]\n", ""),
+            ("requires=[]\n", ""),
+            ("schema_version=1", "schema_version=2"),
+            ("requires=[]", "requires=['shared-key']"),
+            ("roles=[]", "roles=['unknown']"),
+            ("type='rule'", "type='index'"),
+            ("type='rule'", "type='other'"),
+            ("schema_version=1", "schema_version=1\nunknown=true"),
+            ("schema_version=1", "schema_version=1\nname=''"),
+            ("schema_version=1", "schema_version=1\nname=42"),
+            ("schema_version=1", "schema_version=1\nname=[]"),
+            ("schema_version=1", "schema_version=1\nname='not a slug'"),
+        ] {
+            let mut changed = card.clone();
+            changed.body = changed.body.replace(from, to);
+            assert!(
+                matches!(content(changed, &source), Err(PipelineError::Header(_))),
+                "{from} -> {to}"
+            );
+        }
+        let mut index: Card = serde_json::from_str(&reader.cards["shared-key"]).unwrap();
+        index.body = index.body.replace("name='shared'\n", "");
+        assert!(matches!(
+            content(index, &source),
+            Err(PipelineError::Header(_))
+        ));
+        // Explicit leaf names must keep their declared identity.
+        card.body = card
+            .body
+            .replace("type='rule'", "type='rule'\nname='explicit-leaf'");
+        assert_eq!(content(card, &source).unwrap().name, "explicit-leaf");
+    }
+
+    #[test]
     fn proposal_collects_exact_pins_without_claiming_or_reading_approval() {
         let mut reader = fixture();
         reader.entry = "not an approval".into();
         let proposal = propose(&mut reader, "selection").unwrap();
         assert!(proposal.manifest().approval_node_id.is_empty());
+        let report = proposal.cost_report();
+        assert_eq!(report.roles.len(), 1);
+        let role = &report.roles[0];
+        assert_eq!(role.role, "builder");
+        assert_eq!(role.role_chars, 0);
+        let context_chars = super::super::role_context("builder", None).chars().count();
+        assert_eq!(role.context_chars, context_chars);
+        assert_eq!(role.hook_char_margin, 9000 - context_chars as i128);
+        let shared_chars = std::str::from_utf8(&proposal.files()[".claude/constitution/shared.md"])
+            .unwrap()
+            .chars()
+            .count();
+        let listing_chars = "fixture".chars().count() + "Run fixture".chars().count() + 4;
+        assert_eq!(
+            role.tokens,
+            super::super::tokens_estimate(shared_chars + context_chars + listing_chars)
+        );
+        assert_eq!(report.budget.hook_char_cap, 9000);
+        assert_eq!(report.token_cap, 30000);
         assert_eq!(proposal.pins().count(), 5);
         assert!(
             !reader
@@ -601,6 +699,209 @@ mod tests {
             entry,
             reads: Vec::new(),
         }
+    }
+
+    fn folder_fixture() -> (tempfile::TempDir, serde_json::Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut selected = Vec::new();
+        let mut source = serde_json::Value::Null;
+        for (key, wire) in fixture().cards {
+            let card: Card = serde_json::from_str(&wire).unwrap();
+            let file = format!("{key}.txt");
+            std::fs::write(dir.path().join(&file), card.body.as_bytes()).unwrap();
+            let value = serde_json::json!({
+                "card_key": key, "node_id": card.node_id, "version": card.version,
+                "title": card.title, "column": card.column, "archived": card.archived,
+                "body_file": file, "body_sha256": board_source::body_sha256(card.body.as_bytes())
+            });
+            if key == "selection" {
+                source = value;
+            } else {
+                selected.push(value);
+            }
+        }
+        let manifest =
+            serde_json::json!({"schema_version":1,"source_set":source,"selected_content":selected});
+        write_capture(&dir, &manifest);
+        (dir, manifest)
+    }
+
+    fn write_capture(dir: &tempfile::TempDir, manifest: &serde_json::Value) {
+        std::fs::write(
+            dir.path().join("manifest.json"),
+            serde_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn open_capture(
+        dir: &tempfile::TempDir,
+    ) -> Result<super::super::board_folder::FolderBoard, PipelineError> {
+        super::super::board_folder::FolderBoard::open(
+            &dir.path().canonicalize().unwrap(),
+            "selection",
+        )
+    }
+
+    #[test]
+    fn folder_capture_reaches_real_pipeline_and_preserves_bytes() {
+        let (dir, _) = folder_fixture();
+        let mut folder = open_capture(&dir).unwrap();
+        let actual = propose(&mut folder, "selection").unwrap();
+        let expected = propose(&mut fixture(), "selection").unwrap();
+        assert_eq!(actual.files(), expected.files());
+        actual.revalidate(&mut folder).unwrap();
+        assert!(matches!(
+            folder.entry("hylla.work@main/comment/fixture"),
+            Err(PipelineError::Approval(_))
+        ));
+        std::fs::write(dir.path().join("skill-leaf.txt"), b"tampered").unwrap();
+        assert!(matches!(
+            actual.revalidate(&mut folder),
+            Err(PipelineError::Drift(_))
+        ));
+    }
+
+    #[test]
+    fn folder_capture_selects_and_revalidates_refreshed_manifest() {
+        let (dir, mut manifest) = folder_fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let refreshed = root.join("manifest-refreshed.json");
+        manifest["source_set"]["version"] = "refreshed-version".into();
+        std::fs::write(&refreshed, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let mut folder = super::super::board_folder::FolderBoard::open_with_manifest(
+            &root,
+            "selection",
+            "manifest-refreshed.json",
+        )
+        .unwrap();
+        assert_eq!(
+            folder.card("selection").unwrap().version,
+            "refreshed-version"
+        );
+        assert_eq!(
+            open_capture(&dir)
+                .unwrap()
+                .card("selection")
+                .unwrap()
+                .version,
+            "opaque-version"
+        );
+        let prepared = propose(&mut folder, "selection").unwrap();
+        prepared.revalidate(&mut folder).unwrap();
+        std::fs::write(root.join("manifest.json"), b"unselected manifest changed").unwrap();
+        prepared.revalidate(&mut folder).unwrap();
+        std::fs::write(&refreshed, b"tampered manifest").unwrap();
+        assert!(matches!(
+            prepared.revalidate(&mut folder),
+            Err(PipelineError::Drift(_))
+        ));
+        std::fs::write(&refreshed, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        prepared.revalidate(&mut folder).unwrap();
+        std::fs::write(root.join("skill-leaf.txt"), b"tampered body").unwrap();
+        assert!(matches!(
+            prepared.revalidate(&mut folder),
+            Err(PipelineError::Drift(_))
+        ));
+    }
+
+    #[test]
+    fn folder_capture_refuses_unsafe_manifest_filenames() {
+        let (dir, _) = folder_fixture();
+        let root = dir.path().canonicalize().unwrap();
+        for filename in [
+            "",
+            ".",
+            "..",
+            "../manifest.json",
+            "/manifest.json",
+            "nested/manifest.json",
+            "./manifest.json",
+            "manifest.json/",
+            "nested/../manifest.json",
+        ] {
+            assert!(
+                super::super::board_folder::FolderBoard::open_with_manifest(
+                    &root,
+                    "selection",
+                    filename,
+                )
+                .is_err(),
+                "{filename:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_capture_refuses_selected_manifest_symlinks() {
+        let (dir, _) = folder_fixture();
+        let root = dir.path().canonicalize().unwrap();
+        std::os::unix::fs::symlink(
+            root.join("manifest.json"),
+            root.join("manifest-refreshed.json"),
+        )
+        .unwrap();
+        assert!(
+            super::super::board_folder::FolderBoard::open_with_manifest(
+                &root,
+                "selection",
+                "manifest-refreshed.json",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn folder_capture_rejects_hash_identity_membership_paths_and_unknown_fields() {
+        for mutation in 0..10 {
+            let (dir, mut manifest) = folder_fixture();
+            match mutation {
+                0 => manifest["selected_content"][0]["body_sha256"] = "bad".into(),
+                1 => manifest["source_set"]["version"] = " ".into(),
+                2 => manifest["source_set"]["node_id"] = "wrong".into(),
+                3 => {
+                    manifest["selected_content"].as_array_mut().unwrap().pop();
+                }
+                4 => {
+                    let duplicate = manifest["selected_content"][0].clone();
+                    manifest["selected_content"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(duplicate);
+                }
+                5 => manifest["selected_content"][0]["body_file"] = "../outside.txt".into(),
+                6 => manifest["selected_content"][0]["body_file"] = "/outside.txt".into(),
+                7 => manifest["unexpected"] = true.into(),
+                8 => manifest["selected_content"][0]["unexpected"] = true.into(),
+                9 => manifest["selected_content"][0]["body_file"] = "missing.txt".into(),
+                _ => unreachable!(),
+            }
+            write_capture(&dir, &manifest);
+            assert!(open_capture(&dir).is_err(), "mutation {mutation}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_capture_refuses_symlink_body_and_manifest_drift() {
+        let (dir, mut manifest) = folder_fixture();
+        std::os::unix::fs::symlink(
+            dir.path().join("shared-key.txt"),
+            dir.path().join("link.txt"),
+        )
+        .unwrap();
+        manifest["selected_content"][0]["body_file"] = "link.txt".into();
+        write_capture(&dir, &manifest);
+        assert!(open_capture(&dir).is_err());
+        let (dir, mut manifest) = folder_fixture();
+        let mut folder = open_capture(&dir).unwrap();
+        manifest["source_set"]["version"] = "other-opaque-version".into();
+        write_capture(&dir, &manifest);
+        assert!(matches!(
+            folder.card("selection"),
+            Err(PipelineError::Drift(_))
+        ));
     }
 
     fn prepared(f: &mut ProtocolFixture) -> Result<Prepared, PipelineError> {
@@ -712,7 +1013,6 @@ mod tests {
         let source = board_source::parse_source_set(&source.body).unwrap();
         for line in [
             "schema_version=1\n",
-            "name='skill-leaf'\n",
             "type='rule'\n",
             "applies_to='all'\n",
             "roles=[]\n",
@@ -726,8 +1026,38 @@ mod tests {
                 "accepted absent {line}"
             );
         }
+        let mut nameless = card.clone();
+        nameless.body = nameless.body.replace("name='skill-leaf'\n", "");
+        let nameless = content(nameless, &source).unwrap();
+        assert_eq!(nameless.name, card.card_id);
         let c = content(card, &source).unwrap();
+        assert_eq!(c.name, "skill-leaf");
+        assert_eq!(nameless.prose, c.prose);
         assert!(c.prose.ends_with("Task prose.\r\nKeep both lines."));
+    }
+
+    #[test]
+    fn explicit_and_fallback_rule_identities_cannot_collide() {
+        for nameless_key in [None, Some("shared-leaf"), Some("skill-leaf")] {
+            let mut f = fixture();
+            for key in ["shared-leaf", "skill-leaf"] {
+                let mut card: serde_json::Value = serde_json::from_str(&f.cards[key]).unwrap();
+                let declaration = format!("name='{key}'\n");
+                let replacement = if nameless_key == Some(key) {
+                    String::new()
+                } else {
+                    format!("name='{}'\n", nameless_key.unwrap_or("duplicate-leaf"))
+                };
+                let body = card["body"].as_str().unwrap();
+                assert!(body.contains(&declaration));
+                card["body"] = body.replace(&declaration, &replacement).into();
+                f.cards.insert(key.into(), card.to_string());
+            }
+            assert!(
+                matches!(propose(&mut f, "selection"), Err(PipelineError::Header(_))),
+                "accepted identity collision with fallback {nameless_key:?}"
+            );
+        }
     }
 
     #[test]

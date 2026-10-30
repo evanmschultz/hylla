@@ -1,6 +1,7 @@
 //! Scratch proposals never alter an installed loading surface.
 
-use super::board_pipeline::{self, McpBoard, McpTools, PipelineError};
+use super::board_folder::{FolderBoard, LIMITATION};
+use super::board_pipeline::{self, BoardRead, McpBoard, McpTools, PipelineError};
 use anyhow::{Context, Result, bail};
 use hylla_runtime::upstream::{UpstreamCommand, UpstreamSession};
 use serde::Deserialize;
@@ -34,39 +35,40 @@ impl McpTools for Tools {
     }
 }
 
-pub fn run(args: &[String]) -> Result<()> {
-    let [
-        config_flag,
-        config,
-        source_flag,
-        source,
-        scratch_flag,
-        scratch,
-        out_flag,
-        out,
-    ] = args
-    else {
-        bail!(
-            "usage: constitution board-propose --mcp <declaration.json> --source <card-key> --scratch-root <marker-root> --out <new-directory>"
-        );
-    };
-    if config_flag != "--mcp"
-        || source_flag != "--source"
-        || scratch_flag != "--scratch-root"
-        || out_flag != "--out"
+fn proposal_args(args: &[String]) -> Result<([&str; 8], Option<&str>)> {
+    let mut positional = Vec::new();
+    let mut manifest = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--manifest" {
+            if manifest.is_some() {
+                bail!("duplicate --manifest");
+            }
+            let filename = args.next().context("--manifest needs a filename")?;
+            if filename.is_empty() || filename.starts_with("--") {
+                bail!("--manifest needs a filename");
+            }
+            manifest = Some(filename.as_str());
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    let positional: [&str; 8] = positional.try_into().map_err(|_| anyhow::anyhow!(
+        "usage: constitution board-propose <--input folder [--manifest filename] | --mcp declaration.json> --source <card-key> --scratch-root <marker-root> --out <new-directory>"
+    ))?;
+    if !matches!(positional[0], "--mcp" | "--input")
+        || positional[2] != "--source"
+        || positional[4] != "--scratch-root"
+        || positional[6] != "--out"
+        || manifest.is_some() && positional[0] != "--input"
     {
         bail!("unexpected proposal arguments");
     }
-    let declaration: Declaration = serde_json::from_slice(&fs::read(config)?)?;
-    let Some((program, argv)) = declaration.argv.split_first() else {
-        bail!("the MCP declaration needs an argv");
-    };
-    if !Path::new(program).is_absolute()
-        || !declaration.cwd.is_absolute()
-        || declaration.timeout_ms == 0
-    {
-        bail!("MCP program/cwd must be absolute and timeout_ms must be positive");
-    }
+    Ok((positional, manifest))
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let ([config_flag, config, _, source, _, scratch, _, out], manifest) = proposal_args(args)?;
     let root = fs::canonicalize(scratch)?;
     if !root.join(".hylla-scratch-root").is_file() {
         bail!("scratch root has no .hylla-scratch-root marker");
@@ -83,6 +85,24 @@ pub fn run(args: &[String]) -> Result<()> {
     if fs::symlink_metadata(&target).is_ok() {
         bail!("output already exists; partial proposals are kept, never overwritten");
     }
+    if config_flag == "--input" {
+        let mut board = match manifest {
+            Some(filename) => FolderBoard::open_with_manifest(Path::new(config), source, filename),
+            None => FolderBoard::open(Path::new(config), source),
+        }
+        .map_err(|e| anyhow::anyhow!("capture refused: {e:?}"))?;
+        return publish(&mut board, source, &target, Some(LIMITATION));
+    }
+    let declaration: Declaration = serde_json::from_slice(&fs::read(config)?)?;
+    let Some((program, argv)) = declaration.argv.split_first() else {
+        bail!("the MCP declaration needs an argv");
+    };
+    if !Path::new(program).is_absolute()
+        || !declaration.cwd.is_absolute()
+        || declaration.timeout_ms == 0
+    {
+        bail!("MCP program/cwd must be absolute and timeout_ms must be positive");
+    }
     let upstream = UpstreamCommand {
         command: program.clone(),
         args: argv.to_vec(),
@@ -96,7 +116,16 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut board = McpBoard {
         tools: Tools(session),
     };
-    let prepared = board_pipeline::propose(&mut board, source)
+    publish(&mut board, source, &target, None)
+}
+
+fn publish(
+    board: &mut impl BoardRead,
+    source: &str,
+    target: &Path,
+    limitation: Option<&str>,
+) -> Result<()> {
+    let prepared = board_pipeline::propose(board, source)
         .map_err(|e| anyhow::anyhow!("proposal refused: {e:?}"))?;
     for path in prepared.files().keys() {
         if !Path::new(path)
@@ -107,9 +136,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     prepared
-        .revalidate(&mut board)
+        .revalidate(board)
         .map_err(|e| anyhow::anyhow!("proposal drift: {e:?}"))?;
-    fs::create_dir(&target)?;
+    fs::create_dir(target)?;
     // Absence of proposal.json marks an interrupted, unpublished proposal. Keep it for diagnosis.
     for (relative, bytes) in prepared.files() {
         let path = target.join(relative);
@@ -125,11 +154,13 @@ pub fn run(args: &[String]) -> Result<()> {
         .verify_artifacts(&observed)
         .map_err(|e| anyhow::anyhow!("artifact drift: {e:?}"))?;
     prepared
-        .revalidate(&mut board)
+        .revalidate(board)
         .map_err(|e| anyhow::anyhow!("publication refused: {e:?}"))?;
     let manifest = serde_json::json!({
         "mode": "proposal-only", "install_approved": false,
         "generation": prepared.manifest(),
+        "cost_report": prepared.cost_report(),
+        "input_limitation": limitation,
     });
     fs::write(
         target.join("proposal.json"),
@@ -139,6 +170,9 @@ pub fn run(args: &[String]) -> Result<()> {
         "Proposal only; installation is not approved. {}",
         prepared.warning()
     );
+    if let Some(warning) = limitation {
+        println!("{warning}");
+    }
     println!("{}", target.display());
     Ok(())
 }
@@ -146,6 +180,52 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_arguments_select_manifest_only_for_folder_input() {
+        let base = [
+            "--input",
+            "/capture",
+            "--source",
+            "selection",
+            "--scratch-root",
+            "/scratch",
+            "--out",
+            "/scratch/proposal",
+        ];
+        let args: Vec<String> = base.iter().map(|s| (*s).into()).collect();
+        assert_eq!(proposal_args(&args).unwrap().1, None);
+        let mut refreshed = args.clone();
+        refreshed.splice(
+            2..2,
+            ["--manifest".into(), "manifest-refreshed.json".into()],
+        );
+        assert_eq!(
+            proposal_args(&refreshed).unwrap().1,
+            Some("manifest-refreshed.json")
+        );
+        let mut mcp = args.clone();
+        mcp[0] = "--mcp".into();
+        assert!(proposal_args(&mcp).is_ok());
+        mcp.extend(["--manifest".into(), "manifest.json".into()]);
+        assert!(proposal_args(&mcp).is_err());
+        for extra in [
+            vec!["--manifest"],
+            vec!["--manifest", ""],
+            vec!["--manifest", "--unknown"],
+            vec!["--unknown", "manifest.json"],
+            vec![
+                "--manifest",
+                "manifest.json",
+                "--manifest",
+                "manifest-refreshed.json",
+            ],
+        ] {
+            let mut invalid = args.clone();
+            invalid.extend(extra.into_iter().map(str::to_owned));
+            assert!(proposal_args(&invalid).is_err(), "{invalid:?}");
+        }
+    }
 
     #[test]
     fn declared_transport_performs_handshake_and_surfaces_board_refusal() {

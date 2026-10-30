@@ -19,6 +19,7 @@
 //! installed one, because a missing import drops out silently.
 
 mod board_export;
+mod board_folder;
 pub mod board_pipeline;
 pub mod board_source;
 
@@ -407,12 +408,30 @@ fn tokens_estimate(chars: usize) -> u64 {
     chars.div_ceil(4) as u64
 }
 
-struct RoleCost {
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RoleCost {
     role: String,
     role_chars: usize,
     /// Everything the hook sends for the role, header included: what the hook cap applies to.
     context_chars: usize,
+    hook_char_margin: i128,
+    /// A character-based cold-start estimate, not a measured token count.
     tokens: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CostReport {
+    budget: Budget,
+    token_cap: u64,
+    roles: Vec<RoleCost>,
+}
+
+fn cost_report(doc: &Document) -> CostReport {
+    CostReport {
+        budget: doc.budget.clone(),
+        token_cap: token_cap(&doc.budget),
+        roles: costs(doc),
+    }
 }
 
 /// What each role costs at cold start: the shared file, its hook context, and the skill listing.
@@ -433,6 +452,7 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
                 role: role.clone(),
                 role_chars,
                 context_chars,
+                hook_char_margin: doc.budget.hook_char_cap as i128 - context_chars as i128,
                 tokens: tokens_estimate(shared + context_chars + listing),
             }
         })
@@ -1033,6 +1053,22 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
+    }
+
+    #[test]
+    fn cost_report_uses_renderer_costs_and_declared_caps() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 12345;
+        let report = cost_report(&d);
+        assert_eq!(report.roles, costs(&d));
+        assert_eq!(report.budget, d.budget);
+        assert_eq!(report.token_cap, token_cap(&d.budget));
+        for role in &report.roles {
+            assert_eq!(role.hook_char_margin, 12345 - role.context_chars as i128);
+        }
+        let wire = serde_json::to_value(&report).unwrap();
+        assert_eq!(wire["budget"]["hook_char_cap"], 12345);
+        assert_eq!(wire["roles"].as_array().unwrap().len(), d.roles.len());
     }
 
     /// The budget's every edge: a role exactly at a cap fits, one token or character more does not.
