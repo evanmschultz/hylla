@@ -1,7 +1,7 @@
 //! Pure source selection and named historical approval parsing.
 
 use super::Budget;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const APPROVAL_LIMITATION: &str = "Revocation is not detected.";
@@ -28,6 +28,7 @@ pub struct SourceSetV1 {
     pub selection_revision: i64,
     pub shared_root: String,
     pub skill_roots: Vec<String>,
+    pub selected_content_keys: Vec<String>,
     pub budget: Budget,
     pub role_bindings: BTreeMap<String, RoleBinding>,
 }
@@ -46,7 +47,7 @@ pub enum BindingMode {
     ExplicitIndex,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     pub card_key: String,
@@ -110,6 +111,25 @@ pub fn parse_source_set(text: &str) -> Result<SourceSetV1, SourceError> {
             }
         }
     }
+    let mut selected = BTreeSet::new();
+    for key in &source.selected_content_keys {
+        if key.trim().is_empty() || !selected.insert(key.as_str()) {
+            return Err(SourceError::InvalidSource(
+                "empty or duplicate selected key",
+            ));
+        }
+    }
+    if roots.iter().any(|root| !selected.contains(root))
+        || source
+            .role_bindings
+            .values()
+            .flat_map(|b| &b.roots)
+            .any(|root| !selected.contains(root.as_str()))
+    {
+        return Err(SourceError::InvalidSource(
+            "root missing from selected membership",
+        ));
+    }
     let b = &source.budget;
     if b.max_tokens == 0
         || b.compact_window == 0
@@ -121,6 +141,14 @@ pub fn parse_source_set(text: &str) -> Result<SourceSetV1, SourceError> {
         return Err(SourceError::InvalidSource("invalid budget"));
     }
     Ok(source)
+}
+
+pub(crate) fn frontmatter(text: &str) -> Option<(&str, &str)> {
+    let header = delimited(text, "+++", "+++", true)?;
+    let start = header.as_ptr() as usize - text.as_ptr() as usize;
+    let closing = start + header.len();
+    let line = text[closing..].split_inclusive('\n').next()?;
+    Some((header, &text[closing + line.len()..]))
 }
 
 /// Hash the supplied bytes, including their original whitespace and line endings.
@@ -234,7 +262,7 @@ mod tests {
     use super::*;
 
     fn source() -> String {
-        "+++\nschema_version = 1\nkind = 'source-set'\nname = 'synthetic'\nselection_revision = 7\nshared_root = 'shared-fixture'\nskill_roots = ['skill-fixture']\n[budget]\nmax_tokens = 123\nmax_window_share = 0.25\ncompact_window = 1000\nhook_char_cap = 40\nskill_description_cap = 50\n[role_bindings.reader]\nmode = 'shared-only'\nroots = []\n[role_bindings.writer]\nmode = 'explicit-index'\nroots = ['role-fixture']\n+++\nBody stays outside the header.\n".into()
+        "+++\nschema_version = 1\nkind = 'source-set'\nname = 'synthetic'\nselection_revision = 7\nshared_root = 'shared-fixture'\nskill_roots = ['skill-fixture']\nselected_content_keys = ['shared-fixture', 'skill-fixture', 'role-fixture']\n[budget]\nmax_tokens = 123\nmax_window_share = 0.25\ncompact_window = 1000\nhook_char_cap = 40\nskill_description_cap = 50\n[role_bindings.reader]\nmode = 'shared-only'\nroots = []\n[role_bindings.writer]\nmode = 'explicit-index'\nroots = ['role-fixture']\n+++\nBody stays outside the header.\n".into()
     }
 
     fn pin(key: &str) -> Pin {
@@ -330,6 +358,46 @@ mod tests {
             ),
             Err(SourceError::Pins)
         ));
+    }
+
+    #[test]
+    fn published_source_set_membership_is_required_and_exact() {
+        let text = source();
+        let membership =
+            "selected_content_keys = ['shared-fixture', 'skill-fixture', 'role-fixture']\n";
+        assert!(
+            parse_source_set(&text).is_ok(),
+            "published membership must parse"
+        );
+        assert!(
+            parse_source_set(&text.replace(membership, "")).is_err(),
+            "membership is mandatory"
+        );
+        for keys in [
+            "[]",
+            "['shared-fixture', 'shared-fixture']",
+            "['skill-fixture']",
+            "['shared-fixture', 'skill-fixture']",
+            "['shared-fixture', 'skill-fixture', 'role-fixture', ' ']",
+            "['shared-fixture', 'skill-fixture', 'role-fixture', 'role-fixture']",
+        ] {
+            assert!(
+                parse_source_set(
+                    &text.replace("['shared-fixture', 'skill-fixture', 'role-fixture']", keys)
+                )
+                .is_err(),
+                "accepted {keys}"
+            );
+        }
+        let with_leaf = text.replace(membership, "selected_content_keys = ['shared-fixture', 'skill-fixture', 'role-fixture', 'leaf-fixture']\n");
+        assert_eq!(
+            parse_source_set(&with_leaf)
+                .unwrap()
+                .selected_content_keys
+                .last()
+                .unwrap(),
+            "leaf-fixture"
+        );
     }
 
     #[test]

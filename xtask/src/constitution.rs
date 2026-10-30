@@ -18,6 +18,8 @@
 //! budget's `hook_char_cap`), an `@import` is not; the hook proves the imported file is the
 //! installed one, because a missing import drops out silently.
 
+mod board_export;
+pub mod board_pipeline;
 pub mod board_source;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,6 +121,9 @@ struct Stamp {
 }
 
 pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    if args.first().is_some_and(|arg| arg == "board-propose") {
+        return board_export::run(&args[1..]);
+    }
     let (verb, root) = parse(args)?;
     if verb == "hook" {
         // The hook answers in JSON whatever happens; its root is the session's project.
@@ -185,6 +190,10 @@ fn is_slug(s: &str) -> bool {
 
 /// Every defect of `doc`, each named; empty when it is valid.
 fn defects(doc: &Document) -> Result<Vec<String>> {
+    document_defects(doc, false)
+}
+
+fn document_defects(doc: &Document, shared_references: bool) -> Result<Vec<String>> {
     let mut bad = Vec::new();
     if doc.format != FORMAT {
         bad.push(format!(
@@ -232,17 +241,23 @@ fn defects(doc: &Document) -> Result<Vec<String>> {
             "exactly one constitution must be shared, found {shared}"
         ));
     }
-    let mut rule_ids = BTreeSet::new();
+    let mut rule_ids = BTreeMap::new();
     let mut rules = |owner: &str, list: &[Rule], bad: &mut Vec<String>| {
         if list.is_empty() {
             bad.push(format!("{owner} holds no rule"));
         }
+        let mut local_ids = BTreeSet::new();
         for r in list {
+            if !local_ids.insert(r.id.as_str()) {
+                bad.push(format!("rule id {:?} is used twice in {owner}", r.id));
+            }
             if !is_slug(&r.id) {
                 bad.push(format!("rule id {:?} in {owner} is not a plain slug", r.id));
             }
-            if !rule_ids.insert(r.id.clone()) {
-                bad.push(format!("rule id {:?} is used twice", r.id));
+            if let Some(previous) = rule_ids.insert(r.id.clone(), r.clone()) {
+                if !shared_references || previous != *r {
+                    bad.push(format!("rule id {:?} is used twice", r.id));
+                }
             }
             if r.title.trim().is_empty() || r.body.trim().is_empty() || r.source.trim().is_empty() {
                 bad.push(format!(
@@ -841,6 +856,48 @@ mod tests {
     #[test]
     fn a_sealed_document_has_no_defect() {
         assert_eq!(defects(&doc()).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn shared_rule_references_require_identical_bytes_and_distinct_artifacts() {
+        let mut d = doc();
+        d.skills[0].rules[0] = d.constitutions[0].rules[0].clone();
+        d.digest = content_digest(&d).unwrap();
+        assert!(
+            defects(&d)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("used twice"))
+        );
+        assert!(document_defects(&d, true).unwrap().is_empty());
+        let mut repeated = d.clone();
+        let duplicate = repeated.skills[0].rules[0].clone();
+        repeated.skills[0].rules.push(duplicate);
+        repeated.digest = content_digest(&repeated).unwrap();
+        assert!(
+            document_defects(&repeated, true)
+                .unwrap()
+                .iter()
+                .any(|m| m.contains("used twice"))
+        );
+        for field in ["title", "body", "source"] {
+            let mut changed = d.clone();
+            let rule = &mut changed.skills[0].rules[0];
+            match field {
+                "title" => rule.title.push('!'),
+                "body" => rule.body.push('!'),
+                "source" => rule.source.push('!'),
+                _ => unreachable!(),
+            }
+            changed.digest = content_digest(&changed).unwrap();
+            assert!(
+                document_defects(&changed, true)
+                    .unwrap()
+                    .iter()
+                    .any(|m| m.contains("used twice")),
+                "accepted changed {field}"
+            );
+        }
     }
 
     #[test]
