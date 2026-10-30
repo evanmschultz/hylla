@@ -327,6 +327,34 @@ def _claim_snapshot(lane, claim, selected, root, state):
             "selected_orchestrator": selected}
 
 
+def emit_claim(lane: Path, job: str, selected_pid: int, *, until: float) -> str:
+    """Emit a cooperative no-more-writes attestation, not proof of confinement."""
+    import lanes
+
+    try:
+        worktrees._check_job(job)
+        reason = lock_reason(lane)
+        owner = worktrees._PID.search(reason or "")
+        ancestry = _claim_ancestry(os.getpid())
+        if not owner or int(owner.group(1)) not in ancestry:
+            raise Refusal("claim emission requires the locked owner in caller ancestry")
+        selected = _claim_identity(selected_pid)
+        root = reaptool._root(None)
+        try:
+            with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+                state = json.load(source)
+        except FileNotFoundError:
+            state = {"settings": {}, "holders": [], "waiters": []}
+        snapshot = _claim_snapshot(
+            lane, {"job": job, "owner": {"pid": int(owner.group(1))}},
+            selected, root, state)
+        snapshot["owner_ancestry"] = ancestry
+        return laneclaim.emit(snapshot, now=time.time(), until=until)
+    except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
+            reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal(f"claim emission refused: {exc}") from exc
+
+
 def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
     """Consume a cooperative no-writes attestation, not a sandbox guarantee.
 
@@ -359,17 +387,29 @@ def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
                 if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
                     raise Refusal("handover ownership lock changed")
                 # Replace the reason atomically: no unlocked interval and no rollback unlock shortcut.
-                with tempfile.NamedTemporaryFile(mode="w", dir=lock.parent,
-                                                 prefix="handover-", delete=False) as output:
-                    temporary = Path(output.name)
-                    output.write(worktrees.lock_reason(claim["job"], selected["pid"]) + "\n")
-                    output.flush()
-                    os.fsync(output.fileno())
-                final = _claim_snapshot(lane, claim, selected, root, state)
-                laneclaim.validate(payload, final, now=time.time() if now is None else now)
-                if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
-                    raise Refusal("handover ownership lock changed before publication")
-                os.replace(temporary, lock)
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", dir=lock.parent,
+                                                     prefix="handover-", delete=False) as output:
+                        temporary = Path(output.name)
+                        output.write(worktrees.lock_reason(claim["job"], selected["pid"]) + "\n")
+                        output.flush()
+                        os.fsync(output.fileno())
+                    final = _claim_snapshot(lane, claim, selected, root, state)
+                    laneclaim.validate(payload, final, now=time.time() if now is None else now)
+                    if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
+                        raise Refusal("handover ownership lock changed before publication")
+                    os.replace(temporary, lock)
+                    temporary = None
+                finally:
+                    if temporary is not None:
+                        primary = sys.exception()
+                        try:
+                            temporary.unlink()
+                        except OSError as cleanup:
+                            if primary is None:
+                                raise
+                            raise Refusal(f"{primary}; temporary cleanup failed: {cleanup}") from primary
     except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
             reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
         raise Refusal(f"handover refused: {exc}") from exc
@@ -1507,6 +1547,12 @@ def main() -> int:
     ap.add_argument("lane")
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--emit-claim", action="store_true",
+                    help="emit cooperative claim JSON without transferring ownership or landing")
+    ap.add_argument("--no-more-writes", action="store_true",
+                    help="explicit cooperative attestation that the builder will write no more")
+    ap.add_argument("--claim-until", type=float, metavar="TIMESTAMP",
+                    help="declared claim expiry as a Unix timestamp")
     ap.add_argument("--transfer-claim", metavar="FILE",
                     help="consume the builder's cooperative no-writes claim; do not land")
     ap.add_argument("--select-orchestrator", type=int, metavar="PID",
@@ -1545,6 +1591,15 @@ def main() -> int:
     branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
     try:
+        if args.emit_claim or args.no_more_writes or args.claim_until is not None:
+            if (not args.emit_claim or not args.no_more_writes or args.claim_until is None or
+                    args.select_orchestrator is None or args.transfer_claim or args.message or
+                    args.check or args.reap or args.discard or args.repo or args.base):
+                raise Refusal("emission needs --emit-claim --no-more-writes "
+                              "--claim-until and --select-orchestrator only")
+            print(emit_claim(lane_dir, args.lane, args.select_orchestrator,
+                             until=args.claim_until))
+            return 0
         if args.transfer_claim or args.select_orchestrator is not None:
             if (not args.transfer_claim or args.select_orchestrator is None or
                     args.message or args.check or args.reap or args.discard or args.repo or args.base):
