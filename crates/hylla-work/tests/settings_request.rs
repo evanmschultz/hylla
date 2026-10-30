@@ -1491,9 +1491,107 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
     );
 }
 
-/// A decision that named no one leaves out a default its card took off
-/// (DL-694 item 1), on every read before the answer lands and in the answer
-/// written; a default the card never lost still hears it.
+#[tokio::test]
+async fn decision_ahead_reports_corrupt_recipient_removal_history() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, NodeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::settings_request::DecisionsAhead;
+
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".into(), "builder".into()],
+        })
+        .await
+        .expect("defaults");
+    let (card, question) = ask_on_the_board(&w, "corrupt-removal").await;
+    let developer = who("developer");
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let both = board
+        .set_recipients(&card, &developer, vec!["planner".into(), "builder".into()])
+        .await
+        .expect("both recipients");
+    board
+        .set_recipients(&both, &developer, vec!["planner".into()])
+        .await
+        .expect("remove builder");
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &developer,
+        SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("decision with declared recipients");
+    let accepted_head = w.work.head().await.expect("accepted head");
+    let accepted = DecisionsAhead::read(&w.work, &accepted_head, &w.settings)
+        .await
+        .expect("valid removal history");
+    assert_eq!(
+        accepted.on_question(&question.id).expect("decision").to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let rows: Vec<_> = w
+        .work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec!["work.comment".into()],
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("history rows");
+    let mut removed: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            let payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("history content"))
+                    .expect("valid history JSON");
+            payload["change"]["removed"] == serde_json::json!(["builder"])
+        })
+        .collect();
+    assert_eq!(removed.len(), 1, "one actual recipient-removal record");
+    let mut row = removed.pop().expect("removal row");
+    let corrupt_id = row.core.id.clone();
+    let pin =
+        Snapshot::committed(w.work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next pin");
+    row.core.content = Some("not a payload".into());
+    row.version = SnapshotWindow::open(pin);
+    w.work
+        .storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("malformed removal history");
+    let head = w.work.head_at(pin).await.expect("pinned raw head");
+    let result = DecisionsAhead::read(&w.work, &head, &w.settings).await;
+    assert!(
+        matches!(&result, Err(WorkError::Corrupt { id, .. }) if *id == corrupt_id),
+        "the settings-answer consumer must name the corrupt removal row: {result:?}"
+    );
+    let accepted_again = DecisionsAhead::read(&w.work, &accepted_head, &w.settings)
+        .await
+        .expect("accepted historical pin remains readable");
+    assert_eq!(
+        accepted_again
+            .on_question(&question.id)
+            .expect("decision")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+}
+
+/// A default removed from the card must not receive the decision's answer.
 #[tokio::test]
 async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
     let w = world().await;

@@ -24,6 +24,63 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
         .expect("open work graph")
 }
 
+#[tokio::test]
+async fn receipt_batches_are_atomic_idempotent_and_converge_when_overlapping() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "batch", &["orchestrator"]).await;
+    let a = comment(&work, &on, "a", "developer", &["orchestrator"]).await;
+    let b = comment(&work, &on, "b", "developer", &["orchestrator"]).await;
+    let c = comment(&work, &on, "c", "developer", &["orchestrator"]).await;
+    let recipient = who("orchestrator");
+    let before = work.cas_commit_count().expect("owned adapter");
+    let first = work
+        .record_receipts(
+            &[a.id.clone(), b.id.clone()],
+            &recipient,
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("batch");
+    assert!(first.iter().all(|receipt| receipt.written));
+    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    let repeated = work
+        .record_receipts(
+            &[a.id.clone(), b.id.clone()],
+            &recipient,
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("repeat");
+    assert!(repeated.iter().all(|receipt| !receipt.written));
+    assert_eq!(first[0].node, repeated[0].node);
+    assert_eq!(work.cas_commit_count().expect("owned adapter") - before, 1);
+    let rival = open(&dir).await;
+    let left_ids = [a.id.clone(), c.id.clone()];
+    let right_ids = [b.id.clone(), c.id.clone()];
+    let (left, right) = tokio::join!(
+        work.record_receipts(&left_ids, &recipient, ReceiptStage::Delivered),
+        rival.record_receipts(&right_ids, &recipient, ReceiptStage::Delivered),
+    );
+    assert_eq!(left.expect("left").len(), 2);
+    assert_eq!(right.expect("right").len(), 2);
+    let invalid = work.id_for(WorkNodeKind::Comment, "missing").expect("id");
+    let before = work.cas_commit_count().expect("owned adapter");
+    assert!(
+        work.record_receipts(&[c.id.clone(), invalid], &recipient, ReceiptStage::Received)
+            .await
+            .is_err()
+    );
+    assert_eq!(work.cas_commit_count().expect("owned adapter"), before);
+    assert!(
+        work.receipts_of(std::slice::from_ref(&c.id))
+            .await
+            .expect("receipts")[&c.id]
+            .iter()
+            .all(|receipt| receipt.stage != ReceiptStage::Received)
+    );
+}
+
 fn who(name: &str) -> Author {
     Author::new(name).expect("author")
 }

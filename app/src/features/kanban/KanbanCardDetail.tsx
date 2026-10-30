@@ -4244,10 +4244,8 @@ export function KanbanCardDetail({
                   {answerable && (
                     <>
                       <br />
-                      You can still send a reply.
-                      <br />
-                      An archived card saves it.
-                      <br />A deleted card refuses it, and your text stays here.
+                      An archived card can still save a reply.
+                      <br />A deleted card cannot. Your text stays here.
                     </>
                   )}
                 </AlertDescription>
