@@ -377,6 +377,70 @@ describe("a fold on a card opens from its whole bar (DL-564)", () => {
 });
 
 describe("the card's one bar draws no fold arrow (DL-607 item 1)", () => {
+  it("allows a title selection without folding, then permits an ordinary click", () => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    const press = screen.getByTestId("kanban-card-head-toggle");
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("no document selection");
+    onTestFinished(() => selection.removeAllRanges());
+    expect(fireEvent.mouseDown(press, { button: 0 })).toBe(true);
+    // jsdom has no native drag; only the real-app suite proves selection.
+    const range = document.createRange();
+    range.selectNodeContents(press);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(press);
+    fireEvent.click(press, { detail: 1 });
+    expect(selection.toString()).toBe("Fold everything");
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.mouseDown(press, { button: 0 });
+    selection.removeAllRanges();
+    fireEvent.mouseUp(press);
+    fireEvent.click(press, { detail: 1 });
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("returns an ordinary title click to the typing field, not a text drag", () => {
+    render(
+      <KanbanCardDetail card={boardCard()} client={client()} {...props} />,
+    );
+    openPinnedBox();
+    const box = within(screen.getByTestId("kanban-comment-form")).getByRole(
+      "textbox",
+    );
+    const press = screen.getByTestId("kanban-card-head-toggle");
+    box.focus();
+    expect(fireEvent.mouseDown(press, { button: 0 })).toBe(true);
+    // Supply the focus change jsdom's mouse default does not implement.
+    press.focus();
+    fireEvent.mouseUp(press);
+    fireEvent.click(press, { detail: 1 });
+    expect(document.activeElement).toBe(box);
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+
+    box.focus();
+    fireEvent.mouseDown(press, { button: 0 });
+    press.focus();
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("no document selection");
+    onTestFinished(() => selection.removeAllRanges());
+    const range = document.createRange();
+    range.selectNodeContents(press);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(press);
+    fireEvent.click(press, { detail: 1 });
+    expect(document.activeElement).toBe(press);
+    expect(selection.toString()).toBe("Fold everything");
+    expect(press.getAttribute("aria-expanded")).toBe("true");
+    // Keyboard activation must still toggle even with title text selected.
+    fireEvent.click(press, { detail: 0 });
+    expect(press.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("is back, the title that opens and folds the header, and the actions, each keeping its own press", async () => {
     const onClose = vi.fn();
     render(

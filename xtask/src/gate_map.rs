@@ -2637,6 +2637,90 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_real_app_gate_executes_the_card_text_binary_on_both_backends() {
+        let recipe = recipe();
+        let assignment = recipe
+            .lines()
+            .find(|line| line.starts_with("GATE_REALAPP_FILTER="))
+            .expect("the real-app filter is assigned");
+        let block = recipe
+            .split_once("if runs real-app; then\n")
+            .expect("the real-app tier is gated")
+            .1
+            .split_once("\nfi\n")
+            .expect("the real-app tier ends")
+            .0;
+        for backend in ["shared", "lane"] {
+            // Capture the command's arguments, not a matching word in a comment or unused filter.
+            // No app, build, shared archive or user data is reached by these shell functions.
+            let script = format!(
+                r#"
+set -eu
+runs() {{ return 0; }}
+step() {{ shift; "$@"; }}
+env() {{ printf '%s\n' COMMAND "$@" END; }}
+GATE_BACKEND="$1"
+GATE_TARGET=unused
+GATE_TAURI=unused
+GATE_BACKEND_COMMIT=unused
+{assignment}
+{block}
+"#
+            );
+            let output = Command::new("bash")
+                .args(["-c", &script, "real-app-gate-guard", backend])
+                .output()
+                .expect("bash runs the real-app recipe branch");
+            assert!(
+                output.status.success(),
+                "{backend}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).expect("command arguments are UTF-8");
+            let commands: Vec<Vec<&str>> = stdout
+                .split("COMMAND\n")
+                .skip(1)
+                .map(|command| command.split("\nEND\n").next().unwrap().lines().collect())
+                .collect();
+            let flag = if backend == "shared" {
+                "--filter"
+            } else {
+                "-E"
+            };
+            let runner: &[&str] = if backend == "shared" {
+                &[
+                    "python3",
+                    "-B",
+                    ".claude/tools/lanes.py",
+                    "gate-tier",
+                    "real-app",
+                ]
+            } else {
+                &["cargo", "nextest", "run"]
+            };
+            let runners: Vec<_> = commands
+                .iter()
+                .filter(|args| args.windows(runner.len()).any(|part| part == runner))
+                .collect();
+            assert_eq!(runners.len(), 1, "{backend}: {stdout}");
+            let filters: Vec<&str> = runners[0]
+                .windows(2)
+                .filter(|args| args[0] == flag)
+                .map(|args| args[1])
+                .collect();
+            assert_eq!(filters.len(), 1, "{backend}: {stdout}");
+            assert!(
+                filters[0].split(" | ").any(|term| matches!(
+                    term.trim(),
+                    "binary(real_app_card_text)" | "binary(=real_app_card_text)"
+                )),
+                "{backend}: the executed real-app command excludes real_app_card_text: {}",
+                filters[0]
+            );
+        }
+    }
+
     /// A file a crate compiles in is a Rust change, whatever its suffix or directory; the app's
     /// own source is front end. The prebuilt backend is the map's answer, never a path pattern.
     #[test]
