@@ -366,6 +366,7 @@ async fn a_card_edit_carries_its_links() {
             body: Some(body.to_owned()),
             links,
             to: None,
+            editors: None,
         }
     };
     let card = || async {
@@ -587,6 +588,7 @@ async fn a_card_edit_holds_what_it_links_and_the_same_edit_writes_nothing() {
         body: None,
         links: Some(links),
         to: None,
+        editors: None,
     };
     let link = LinkRequest {
         key: "c".to_owned(),
@@ -1545,6 +1547,7 @@ async fn the_person_changes_who_a_card_goes_to() {
         body: None,
         links: None,
         to: Some(to.iter().map(|s| (*s).to_owned()).collect()),
+        editors: None,
     };
     let limits = limits();
     let change = |request| {
@@ -1586,6 +1589,31 @@ async fn the_person_changes_who_a_card_goes_to() {
         "{mixed:?}"
     );
     assert_eq!(read().await.to, ["builder", "planner"], "nothing changed");
+    // Who may edit goes on its own too, and only the card's author names it.
+    let editors_with = |set: &dyn Fn(&mut crate::dto::CardEditRequest)| {
+        let mut request = crate::dto::CardEditRequest {
+            to: None,
+            editors: Some(vec!["builder".to_owned()]),
+            ..edit(&[], added.version.clone())
+        };
+        set(&mut request);
+        request
+    };
+    for (what, request) in [
+        (
+            "to",
+            editors_with(&|r| r.to = Some(vec!["planner".to_owned()])),
+        ),
+        ("title", editors_with(&|r| r.title = Some("New".to_owned()))),
+        ("body", editors_with(&|r| r.body = Some("New".to_owned()))),
+        ("links", editors_with(&|r| r.links = Some(Vec::new()))),
+    ] {
+        let both = change(request).await.expect_err("one change per line");
+        assert!(
+            matches!(both, crate::work_board::CardChangeError::EditorsWithOther),
+            "{what}: {both:?}"
+        );
+    }
 
     change(edit(&[], added.version)).await.expect("to no one");
     let none = read().await;
@@ -1639,5 +1667,28 @@ async fn the_person_changes_who_a_card_goes_to() {
             )
         ),
         "{maker:?}"
+    );
+    // The person names no editor on an agent's card: only its author does.
+    let naming = crate::dto::CardEditRequest {
+        to: None,
+        editors: Some(vec!["builder".to_owned()]),
+        ..mine(&[], theirs().await.version)
+    };
+    let naming = change(naming)
+        .await
+        .expect_err("only the author names editors");
+    assert!(
+        matches!(&naming, crate::work_board::CardChangeError::NotAllowed(_))
+            && naming
+                .to_string()
+                .contains("Only planner, who made this card, names who may edit it"),
+        "{naming:?}"
+    );
+    assert!(
+        theirs().await.comments.iter().all(|c| c
+            .change
+            .as_ref()
+            .and_then(|c| c["action"].as_str())
+            != Some("editors"))
     );
 }

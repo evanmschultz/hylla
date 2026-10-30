@@ -28,6 +28,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IngestDigestError, StorageError};
 
+/// Compact stored card facts for pinned board ordering, without discussion payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCardFacts {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+    /// Whether the card is pinned.
+    pub pinned: bool,
+    /// Current row's opening snapshot.
+    pub current_start: Snapshot,
+    /// Earliest committed version of this identity through the pin.
+    pub first_start: Snapshot,
+    /// Latest current card or thread row's opening snapshot.
+    pub thread_latest: Snapshot,
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -1593,6 +1616,39 @@ pub struct IngestFinalizeOutcome {
     pub newly_finalized: bool,
 }
 
+/// A receipt version validated by the Work decoder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceiptRoute {
+    /// Receipt node identity.
+    pub node_id: NodeId,
+    /// Exact stored version covered by validation.
+    pub version_start: Snapshot,
+    /// Validated receipt owner.
+    pub recipient: String,
+}
+
+/// An item version whose routing metadata was validated by the Work decoder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAddressedRoute {
+    /// Exact item identity.
+    pub node_id: NodeId,
+    /// Exact stored version covered by validation.
+    pub version_start: Snapshot,
+    /// Compact encoded Work payload with its valid body string removed.
+    pub validation_content: String,
+    /// Recipients and recipient-add provenance names, deduplicated.
+    pub recipients: Vec<String>,
+}
+
+/// Source generation and completeness of the derived receipt index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkReceiptProjectionState {
+    /// Advances transactionally on graph mutations.
+    pub generation: i64,
+    /// True only when all receipt versions in this generation were validated.
+    pub ready: bool,
+}
+
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
 /// write primitive, cursor-drained + paged reads, dependency drift, and the
 /// search/vector capability surface.
@@ -2674,6 +2730,178 @@ pub trait Storage: Send + Sync {
     /// Returns [`StorageError::NodeNotFound`] if no row matches — never a
     /// default-constructed node.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError>;
+
+    /// Streams request question identities with no answer at the pin, without bodies.
+    fn work_pending_request_ids(
+        &self,
+        _scope: Scope,
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
+    /// Streams addressed identities and recipient-add provenance at a pin without bodies.
+    fn work_addressed_ids(
+        &self,
+        _scope: Scope,
+        _at: Snapshot,
+        _recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
+    /// Reads recipient-removal records on one card's pinned thread, without discussion bodies.
+    ///
+    /// # Errors
+    /// Invalid stored records, storage failure or unsupported projection.
+    async fn work_recipient_removals(
+        &self,
+        _scope: &Scope,
+        _card: &NodeId,
+        _at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    ///
+    /// # Errors
+    /// Storage failure or an adapter without the compact projection.
+    async fn work_card_facts(
+        &self,
+        _scope: &Scope,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardFacts>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
+    /// Reads one identity at a temporal pin without hydrating unrelated payloads.
+    ///
+    /// # Errors
+    /// Missing identity at the pin, storage failure, or an unsupported adapter.
+    async fn get_node_at(
+        &self,
+        _scope: &Scope,
+        _id: &NodeId,
+        _at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// Streams pinned identities as a set; absent identities are omitted.
+    fn nodes_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
+    /// Validation-only work rows may omit valid body/title text, never other metadata.
+    /// These rows must not enter rendering views or decoded caches.
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.nodes_by_ids_at(scope, ids, at)
+    }
+
+    /// Streams pinned incident edges for an identity set. `incoming` selects targets.
+    fn edges_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _incoming: bool,
+        _kinds: &[String],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
+    /// Initializes derived receipt storage only for a Work store.
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads the generation guarding Work's validated receipt projection.
+    async fn work_receipt_projection_state(
+        &self,
+        _scope: &Scope,
+    ) -> Result<WorkReceiptProjectionState, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Publishes a complete validated index only if the source generation still matches.
+    /// A stale generation returns false without changing the index or readiness.
+    async fn publish_work_receipt_routes(
+        &self,
+        _scope: &Scope,
+        _generation: i64,
+        _routes: &[WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Publishes complete addressed metadata against its source generation.
+    async fn publish_work_addressed_routes(
+        &self,
+        _scope: &Scope,
+        _generation: i64,
+        _routes: &[WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a Work forward CAS and decoded addressed metadata atomically.
+    async fn apply_work_addressed_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads the addressed-metadata source generation and readiness.
+    async fn work_addressed_projection_state(
+        &self,
+        _scope: &Scope,
+    ) -> Result<WorkReceiptProjectionState, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a forward CAS and its validated receipt routes in one transaction.
+    /// Incomplete prior projections stay incomplete; this never blesses unrelated rows.
+    async fn apply_work_receipts_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkReceiptRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Recipient receipt edges retain ambiguous routing for validation at the pin.
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        _recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.edges_by_ids_at(scope, ids, true, &["receipt_of".into()], at)
+    }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
     /// internally — this is the DEFAULT read shape (SPEC §1.1.22 NO SILENT

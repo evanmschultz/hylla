@@ -97,14 +97,10 @@ export const openPdf: PdfEngine = async (data) => {
     data: new Uint8Array(data.slice(0)),
     useWasm: false,
     enableXfa: false,
-    // A font the PDF leaves out is drawn with the device's own: the only
-    // free stand-in pdf.js carries for Helvetica is GPL, which Hylla does not
-    // ship. Symbol and Dingbats have no device font, so those two come from
-    // the Foxit fonts in the bundle.
+    // Hylla ships no font files, so enable pdf.js's device-font fallback.
     useSystemFonts: true,
     cMapUrl: dataUrl("cmaps"),
     cMapPacked: true,
-    standardFontDataUrl: dataUrl("standard_fonts"),
     wasmUrl: dataUrl("wasm"),
   });
   let doc: Awaited<typeof task.promise>;

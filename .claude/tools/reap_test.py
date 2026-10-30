@@ -40,7 +40,7 @@ UID = 4242
 # `reap_lane` / `reap_unit` now take their OWN lsof snapshot, and the real one costs ~0.7s a call.
 # The default here is a valid listing that holds nothing under any test root; the tests that are
 # ABOUT the in-use refusal pass their own, so the stub can never hide the behaviour it speeds up.
-NOTHING_HELD = "p1\nn/dev/null\n"
+NOTHING_HELD = "p1\nf0\nn/dev/null\n"
 REAL_LSOF_SNAPSHOT = reap.lsof_snapshot
 reap.lsof_snapshot = lambda: NOTHING_HELD
 
@@ -190,7 +190,7 @@ def run_cases(label):
             lane = os.path.join(root, "hylla-gate-lane-ab")
             twin = lane + "-tauri"
             mk(lane, twin)
-            held_snap = (f"p1\nn{os.path.realpath(lane)}/deps/libsql.rlib\n"
+            held_snap = (f"p1\nf3\nn{os.path.realpath(lane)}/deps/libsql.rlib\n"
                          if snap is None else snap)
             rep = reap.reap_lane("ab", root=root, repo=LANE_REPO, lsof=lambda s=held_snap: s)
             gone = not os.path.exists(lane)
@@ -203,7 +203,7 @@ def run_cases(label):
         twin = lane + "-tauri"
         mk(lane, twin)
         rep = reap.reap_lane("ab", root=root, repo=LANE_REPO,
-                             lsof=lambda: f"p1\nn{os.path.realpath(twin)}/app/Hylla\n")
+                             lsof=lambda: f"p1\nftxt\nn{os.path.realpath(twin)}/app/Hylla\n")
         # THE REFUSING FUNCTION MAY NOT DEFAULT TO NOT REFUSING. A caller that supplies no in-use
         # evidence has proved nothing about the dir, so the deleter must fail to run at all rather
         # than treat silence as "free".
@@ -1246,6 +1246,35 @@ with tempfile.TemporaryDirectory() as tmp:
     check("git trash: `reap.py sweep` runs the report, report-only, and carries its failure",
           calls == [((), {})] and code == 1, f"{calls} {code}")
 
+# SWEEP EXIT: a failed leftover pass makes `reap.py sweep` exit non-zero, not only `_print_sweep`.
+# Every other arm is a stand-in that says success, so nothing outside this test is read or touched.
+ARMS = ("sweep", "print_git_trash", "print_library_orphans", "sweep_devices", "print_derived_data",
+        "print_fseventsd")
+
+
+def cli_sweep_exit(leftover_failed):
+    saved = {name: getattr(reap, name) for name in ARMS}
+    reap.sweep = lambda **kw: {"deleted": [], "kept": [], "failed": [], "notes": [],
+                               "leftover_failed": list(leftover_failed), "dry_run": False}
+    for name in ARMS[1:]:
+        setattr(reap, name, lambda *a, **kw: 0)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            code = reap.main(["sweep"])
+    finally:
+        for name, fn in saved.items():
+            setattr(reap, name, fn)
+    return code, buf.getvalue()
+
+
+code, out = cli_sweep_exit([("leftovers of gone", "LaneTestError: fixture")])
+check("sweep exit: a failed leftover pass makes `reap.py sweep` exit non-zero, saying it",
+      code == 1 and "FAILED leftover pass leftovers of gone: LaneTestError: fixture" in out,
+      f"{code} {out}")
+code, out = cli_sweep_exit([])
+check("sweep exit: control, the same sweep with every pass done exits 0", code == 0, f"{code} {out}")
+
 # UNKNOWN ENTRIES: every top-level name no arm recognises is REPORTED with size, mtime and held
 # state, and never deleted, however idle.
 UNKNOWN = ("review-U9", "dogfood-x", ".pnpm-store", "Foo.app", "nm-partial-trash", "stray.txt",
@@ -2096,6 +2125,131 @@ with declared(reap.SCRATCH_VAR, None):
     _, err = attempt(lambda: reap.write_cargo_pin(pin_checkout))
     check("cargo-pin: an undeclared root refuses rather than guessing",
           isinstance(err, reap.ReapError), repr(err))
+
+# A sweep's open-file listing under a caller's PATH that lacks the system admin dirs (a trimmed
+# shell's, a hook's): reap runs lsof by its own path, so the listing is still taken, never None,
+# which would leave the sweep keeping everything.
+trimmed = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep)
+                          if os.path.realpath(d) not in ("/usr/sbin", "/sbin"))
+check("system-path: control, lsof is not on the trimmed PATH",
+      shutil.which("lsof", path=trimmed) is None, trimmed)
+listing = subprocess.run(
+    [sys.executable, "-B", "-c",
+     "import sys; sys.path.insert(0, sys.argv[1]); import reap; "
+     "t = reap.lsof_snapshot(); print('NONE' if t is None else "
+     "'PROCS' if any(l.startswith('p') for l in t.splitlines()) else 'EMPTY')",
+     os.path.dirname(os.path.abspath(__file__))],
+    capture_output=True, text=True, env={**os.environ, "PATH": trimmed}, timeout=660)
+check("system-path: reap's lsof listing is taken under a trimmed PATH",
+      listing.returncode == 0 and listing.stdout.strip() == "PROCS",
+      f"exit {listing.returncode}: {listing.stdout.strip()} {listing.stderr.strip()[-400:]}")
+
+# A snapshot that is not lsof's whole `-Fn` listing is no snapshot (None keeps everything): read
+# as one, garbage or a cut listing hides a holder, and the sweep deletes a dir in use.
+SNAPSHOT_FAKES = {
+    "garbage": "printf 'abc\\n'\nexit 0\n",
+    "pid-plus-garbage": "printf 'p4242\\nf3\\nn/x\\njunk\\n'\nexit 0\n",
+    "pid-not-a-number": "printf 'pabc\\nf3\\nn/x\\n'\nexit 0\n",
+    "name-before-a-file": "printf 'p4242\\nn/x\\n'\nexit 0\n",
+    "exit1-listed": "printf 'p4242\\nf3\\nn/x\\n'\nexit 1\n",
+    "not-utf8": "printf 'p4242\\nf3\\nn/x\\377\\n'\nexit 0\n",
+    # Real `lsof -Fn` gives each file exactly one `n` line, right after its `f` line, and no NUL.
+    "blank-in-file": "printf 'p4242\\nf3\\n\\nn/x\\n'\nexit 0\n",
+    "nul-in-name": "printf 'p4242\\nf3\\nn/x\\000y\\n'\nexit 0\n",
+    "name-twice": "printf 'p4242\\nf3\\nn/x\\nn/y\\n'\nexit 0\n",
+    "last-file-cut": "printf 'p4242\\nf3\\nn/x\\nf4\\n'\nexit 0\n",
+    # Real lsof ends every answer with a newline, so one without it was cut short.
+    "no-final-newline": "printf 'p4242\\nf3\\nn/x'\nexit 0\n",
+    # Real lsof escapes a CR and ends lines with "\n" alone, so a raw CR is never its word.
+    "cr-in-name": "printf 'p4242\\nf3\\nn/x\\rf4\\nn/y\\n'\nexit 0\n",
+    "crlf": "printf 'p4242\\r\\nf3\\r\\nn/x\\r\\n'\nexit 0\n",
+}
+import lanetest  # noqa: E402 - reap reads its lsof path from it, as reap itself loads it
+
+real_lsof = lanetest.LSOF
+for name, body in SNAPSHOT_FAKES.items():
+    fake = os.path.join(BOX, f"fake-lsof-snapshot-{name}")
+    with open(fake, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\n" + body)
+    os.chmod(fake, 0o755)
+    lanetest.LSOF = fake
+    try:
+        got, err = attempt(REAL_LSOF_SNAPSHOT)
+    finally:
+        lanetest.LSOF = real_lsof
+    check(f"snapshot {name}: an answer that is not lsof's listing is no snapshot",
+          got is None and err is None, f"{got!r} {err!r}")
+good = os.path.join(BOX, "fake-lsof-snapshot-good")
+with open(good, "w", encoding="utf-8") as fh:
+    fh.write("#!/bin/sh\nprintf 'p4242\\nfcwd\\nn/\\nf3\\nn/x\\np17\\n'\nexit 0\n")
+os.chmod(good, 0o755)
+lanetest.LSOF = good
+try:
+    got, err = attempt(REAL_LSOF_SNAPSHOT)
+finally:
+    lanetest.LSOF = real_lsof
+check("snapshot control: a well-formed listing is the snapshot",
+      got == "p4242\nfcwd\nn/\nf3\nn/x\np17\n" and err is None, f"{got!r} {err!r}")
+
+# A name holding a character str.splitlines breaks at is one line of lsof's listing
+# (`lanetest.lsof_lines`): split there, its tail reads as garbage and the sweep keeps everything
+# while such a name is open anywhere. Real lsof prints U+2028 and U+2029 raw and escapes the rest,
+# so the real lsof proves those two and a stand-in proves each other one.
+for name, octal in {"U+0085": "\\302\\205", "x0b": "\\013", "x0c": "\\014", "x1c": "\\034",
+                    "x1d": "\\035", "x1e": "\\036", "U+2028": "\\342\\200\\250"}.items():
+    fake = os.path.join(BOX, f"fake-lsof-snapshot-break-{name}")
+    with open(fake, "w", encoding="utf-8") as fh:
+        fh.write(f"#!/bin/sh\nprintf 'p4242\\nf3\\nn/x{octal}junk\\n'\nexit 0\n")
+    os.chmod(fake, 0o755)
+    lanetest.LSOF = fake
+    try:
+        got, err = attempt(REAL_LSOF_SNAPSHOT)
+    finally:
+        lanetest.LSOF = real_lsof
+    check(f"snapshot break {name}: a name holding it is one line of the snapshot",
+          got is not None and got.startswith("p4242\nf3\nn/x") and err is None, f"{got!r} {err!r}")
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-break-") as break_root:
+    break_root = os.path.realpath(break_root)
+    held_dir = os.path.join(break_root, "hylla-held", "debug")
+    os.makedirs(held_dir)
+    # Real lsof escapes a CR, so a CR name is taken too, never refused as a raw CR.
+    for name, char in (("U+2028", chr(0x2028)), ("U+2029", chr(0x2029)), ("CR", "\r")):
+        with open(os.path.join(break_root, f"evil{char}junk"), "w"), \
+                open(os.path.join(held_dir, "w.log"), "w"):
+            snap, err = attempt(REAL_LSOF_SNAPSHOT)
+            held = reap._held_paths(snap, break_root) if snap is not None else None
+        check(f"real lsof, a {name} name: the snapshot is taken and names the held dir",
+              err is None and held is not None and held_dir in held,
+              f"snapshot {'None' if snap is None else 'taken'}, held {held!r} {err!r}")
+
+# The same rule for a listing a caller passes in (`lsof=`): text that is not lsof's `-Fn` listing
+# is no snapshot, never "nothing held there", so the sweep keeps everything.
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-held-") as held_root:
+    held_root = os.path.realpath(held_root)
+    inside = os.path.join(held_root, "hylla-held", "debug")
+    for name, text in {
+        "garbage-before-a-holder": f"p4242\nf3\njunk\nn{inside}\n",
+        "name-before-a-file": f"p4242\nn{inside}\n",
+        "name-twice": f"p4242\nf3\nn/x\nn{inside}\n",
+        "blank-in-file": f"p4242\nf3\n\nn{inside}\n",
+        "nul-in-name": f"p4242\nf3\nn{inside}\0x\n",
+        "pid-not-a-number": f"pabc\nf3\nn{inside}\n",
+        "no-final-newline": f"p4242\nf3\nn{inside}",
+        "cr-in-name": f"p4242\nf3\nn/x\rf4\nn{inside}\n",
+        "crlf": f"p4242\r\nf3\r\nn{inside}\r\n",
+    }.items():
+        got, err = attempt(lambda t=text: reap._held_paths(t, held_root))
+        check(f"held paths {name}: a caller's text that is not lsof's listing is no snapshot",
+              got is None and err is None, f"{got!r} {err!r}")
+    got, err = attempt(lambda: reap._held_paths(f"p4242\nfcwd\nn{inside}\n", held_root))
+    check("held paths control: a well-formed listing names the held dir and its ancestors",
+          got == {inside, os.path.dirname(inside)} and err is None, f"{got!r} {err!r}")
+    # One name holding U+2028 is one held path (`lanetest.lsof_lines`), never a second name.
+    victim = os.path.join(held_root, "hylla-victim", "x")
+    got, err = attempt(lambda: reap._held_paths(
+        f"p4242\nf3\nn{held_root}/a{chr(0x2028)}n{victim}\n", held_root))
+    check("held paths U+2028: a name's tail is no second held path",
+          got == set() and err is None, f"{got!r} {err!r}")
 
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))

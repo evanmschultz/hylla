@@ -132,6 +132,8 @@ async fn execute(
         scope: scope.clone(),
         snapshot,
         after: None,
+        // Every page re-runs the whole match, so a wide page keeps the drain linear.
+        page_rows: std::num::NonZeroU32::new(4096),
     };
 
     let drained = drain(storage, base).await?;

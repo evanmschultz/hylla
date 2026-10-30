@@ -33,7 +33,11 @@ export type BootShells =
 /** What a restored pane whose shell is not here says instead of starting one. */
 export type EndedNotice =
   | { kind: "ended"; why: ShellsEnded }
-  | { kind: "unread"; error: string };
+  /**
+   * `running`: the computer's list says the shell runs, and only joining it
+   * failed; without it, whether the shell runs could not be read.
+   */
+  | { kind: "unread"; error: string; running?: true };
 
 let boot: BootShells = { kind: "unasked" };
 

@@ -268,7 +268,7 @@ describe("the link row under an item", () => {
 describe("a mention in a comment", () => {
   it("is marked only where the comment holds a person link, never read out of typed text, even once the typed name joins the card (DL-681 item 2)", async () => {
     let now = board();
-    const { here } = await openHere({ hylla_kanban_board: () => now });
+    const { here, wrote } = await openHere({ hylla_kanban_board: () => now });
     const comment = here.querySelector<HTMLElement>(
       '[data-entry-id="hylla.work@main/comment/here-1"]',
     );
@@ -292,6 +292,7 @@ describe("a mention in a comment", () => {
       ],
       2,
     );
+    wrote();
     await waitFor(
       () =>
         expect(

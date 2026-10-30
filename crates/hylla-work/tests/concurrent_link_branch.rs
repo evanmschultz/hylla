@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use futures::TryStreamExt;
 use futures::stream::BoxStream;
-use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
     NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
@@ -22,8 +22,8 @@ use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
 };
 use hylla_work::{
-    Author, DeclaredColumns, NewCard, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode,
-    WorkNodeKind,
+    Author, DeclaredColumns, DraftTarget, DraftText, NewCard, WorkEdge, WorkEdgeKind, WorkError,
+    WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
 };
 use tokio::sync::Barrier;
 
@@ -347,6 +347,58 @@ impl Storage for StaleOnce {
         self.inner.get_node(scope, id).await
     }
 
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        self.inner.get_node_at(scope, id, at).await
+    }
+
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        self.inner.work_recipient_removals(scope, card, at).await
+    }
+
+    async fn work_card_facts(
+        &self,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+        self.inner.work_card_facts(scope, at).await
+    }
+
+    fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.inner.work_pending_request_ids(scope, at)
+    }
+
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
+    }
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.inner.nodes(q)
     }
@@ -518,6 +570,20 @@ async fn a_delete_aimed_below_rival_writes_closes_above_them() {
     let (stale, work, cards) = staged(&path, &["doomed"]).await;
     let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("work scope"));
     let columns = DeclaredColumns::new(["todo"]).expect("declared columns");
+    // A card with no draft yet gets an empty one written before the delete,
+    // so the guarded write armed below would be that one, not the delete's.
+    let mut limits_cascade = Cascade::new();
+    limits_cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    work.draft_save(
+        &DraftTarget::Comment {
+            card: cards[0].id.clone(),
+        },
+        DraftText::default(),
+        None,
+        &WorkLimits::resolve(&limits_cascade).expect("limits"),
+    )
+    .await
+    .expect("a draft on the card");
 
     let stale_head = Storage::high_water(&*stale, &scope)
         .await

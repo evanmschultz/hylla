@@ -275,7 +275,7 @@ VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Tra
 FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes")
 REGISTRY_NAME = "cas-reap-live.json"
 WORKTREES_LOCK = "cas-worktrees.lock"
-# Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
+# Printable ASCII minus `\` and `^`: exactly the paths lsof -Ffn prints as themselves.
 _LSOF_VERBATIM = re.compile(r"^[\x20-\x5b\x5d\x5f-\x7e]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _MUT_COPY = re.compile(r"^mut(\d+)-(.+)$")
@@ -1373,28 +1373,32 @@ def live_rm(unit, path=None):
 
 
 def lsof_snapshot():
-    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
-    try:
-        r = subprocess.run(["lsof", "-n", "-P", "-w", "-Fn"], capture_output=True, text=True,
-                           timeout=600)
-    except (OSError, subprocess.TimeoutExpired):
+    """One `lsof -Ffn` listing of every open path and cwd, or None when it cannot be taken or is
+    not lsof's whole listing (`lanetest.listing_failure`): read as one, garbage or a cut listing
+    hides a holder, and a dir in use is deleted. None keeps everything."""
+    import lanetest  # lanetest imports this module; read on use
+    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Ffn"], timeout=600)
+    if why or lanetest.listing_failure(r, "n"):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout
 
 
 def _held_paths(text, root_real):
     """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
 
-    A listing with no process record is treated as a failed snapshot: lsof always sees at least the
-    caller, so an empty one proves the listing broke, not that nothing is open.
+    Text that is not lsof's `-Ffn` listing of every open file (`lanetest.listing_text_failure`),
+    whoever passes it, is a failed snapshot: lsof always sees at least the caller, so an empty one
+    proves the listing broke, and a reader that skips lines it does not know reads garbage as
+    "nothing open there", so a dir in use is deleted.
     """
-    if not text or not any(line.startswith("p") for line in text.splitlines()):
+    import lanetest  # lanetest imports this module; read on use
+    if lanetest.listing_text_failure(text, "n"):
         return None
     prefixes = [root_real + os.sep]
     if root_real.startswith("/private/"):
         prefixes.append(root_real[len("/private"):] + os.sep)
     held = set()
-    for line in text.splitlines():
+    for line in lanetest.lsof_lines(text):
         if not line.startswith("n"):
             continue
         p = line[1:]
@@ -1503,7 +1507,10 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
           keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
           session_scratch=None, lsregister=_lsregister):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
-    "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
+    "failed": [(path, error)], "leftover_failed": [(label, error)], "notes": [...],
+    "dry_run": bool}. `leftover_failed` holds each dead lane's leftover pass that failed, a refused
+    claim included: the sweep goes on with everything else, and its exit says so
+    (`_print_sweep`). Refuses before touching anything if
     the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
     already holding it. Session dirs are swept only under a declared CASCADE_SESSION_SCRATCH_ROOT."""
     env = os.environ if env is None else env
@@ -1515,7 +1522,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [], "leftovers": [],
-              "dry_run": dry_run}
+              "leftover_failed": [], "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
     held = _held_paths(snap, root_real)
@@ -1817,7 +1824,9 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:
         # The listing, not the snapshot: the processes release stops held the dir a moment ago.
-        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+        # The leftover pass too: the sweep is the backstop for a job killed before its release.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot,
+                               leftovers=True)
     except (ReapError, lanetest.LaneTestError, OSError) as e:
         report["failed"].append((path, str(e)))
         return
@@ -1829,6 +1838,16 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
         report["deleted"].append((p, size, "no registered lane worktree owns it"))
     report["kept"] += rel["kept"]
     report["failed"] += rel["failed"]
+    # What the dead lane's ended runs left: never a reason to keep the dir. A failed pass is not
+    # a note: it fails the sweep's exit, so no caller reads a sweep that judged nothing as clean.
+    left = rel.get("leftovers", {})
+    for label in left.get("killed", []):
+        report["notes"].append(f"stopped {label}, left by dead lane {job}'s runs")
+    for label, why in left.get("kept", []):
+        report["notes"].append(f"left {label} of dead lane {job}: {why}")
+    report.setdefault("leftover_failed", []).extend(
+        (f"{label} (dead lane {job})", why) for label, why in left.get("failed", []))
+    report["notes"] += [f"dead lane {job}: {n}" for n in left.get("notes", [])]
 
 
 def _unknown_entry(path, root_real, held, du):
@@ -2063,6 +2082,8 @@ def _print_sweep(report):
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
         print(f"FAILED delete {path}: {err}")
+    for label, err in report.get("leftover_failed", []):
+        print(f"FAILED leftover pass {label}: {err}")
     for path, size, age in report.get("leftovers", []):
         days = "?" if age is None else f"{age / 86400:.1f}d"
         mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
@@ -2075,9 +2096,10 @@ def _print_sweep(report):
               "no arm recognises it; reported, never deleted")
     total = sum(s for _, s, _ in report["deleted"] if s > 0)
     print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
-          f"failed {len(report['failed'])}; unknown {len(unknown)} "
+          f"failed {len(report['failed'])}; leftover passes failed "
+          f"{len(report.get('leftover_failed', []))}; unknown {len(unknown)} "
           f"({_gib(sum(s for _, s, _, _ in unknown if s > 0))})")
-    return 1 if report["failed"] else 0
+    return 1 if report["failed"] or report.get("leftover_failed") else 0
 
 
 def _print_report(report):
@@ -2278,7 +2300,9 @@ def fseventsd_rss_bytes(run=subprocess.run):
     pids = found.stdout.split()
     if found.returncode or not pids:
         return None
-    read = run(["ps", "-o", "rss=", "-p", pids[0]], capture_output=True, text=True, timeout=10)
+    import lanetest  # lanetest imports this module; read on use
+    read = run([lanetest.PS, "-o", "rss=", "-p", pids[0]], capture_output=True, text=True,
+               timeout=10)
     raw = read.stdout.strip()
     if read.returncode or not raw.isdigit():
         raise ReapError(f"fseventsd memory unreadable: `ps -o rss= -p {pids[0]}` exited "

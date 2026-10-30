@@ -36,6 +36,13 @@ function runId(minute: number): string {
 }
 
 const RETAIN = 5;
+const KEEP_FAILED = 3;
+
+/** What a failed test leaves in its own folder inside a run. */
+function leaveEvidence(root: string, run: string, file: string): void {
+  mkdirSync(join(root, run, "a-test"), { recursive: true });
+  writeFileSync(join(root, run, "a-test", file), "");
+}
 
 describe("e2e open folder", () => {
   it.each([
@@ -152,6 +159,68 @@ describe("e2e open folder", () => {
   it("the shared parent is out of reach of the old bare-tmp sweep's pattern", () => {
     // A checkout without this module deletes `hylla-e2e-open-run-*` in tmp.
     expect(OPEN_ROOTS_DIR.startsWith("hylla-e2e-open-run-")).toBe(false);
+  });
+
+  it("a run holding a failed test's trace outlives newer runs, up to its own count", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= RETAIN + 1; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+    }
+    leaveEvidence(root, runId(0), "trace.zip");
+    expect(sweepRuns(root, RETAIN, KEEP_FAILED)).toEqual([runId(1)]);
+    expect(existsSync(join(root, runId(0), "a-test", "trace.zip"))).toBe(true);
+  });
+
+  it("a protocol capture alone marks a run as holding a failure", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= RETAIN; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+    }
+    leaveEvidence(root, runId(0), "pw-protocol.log");
+    expect(sweepRuns(root, RETAIN, KEEP_FAILED)).toEqual([]);
+  });
+
+  it("failed runs past their own count go, oldest first", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= KEEP_FAILED + RETAIN; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+      if (minute <= KEEP_FAILED)
+        leaveEvidence(root, runId(minute), "trace.zip");
+    }
+    expect(sweepRuns(root, RETAIN, KEEP_FAILED)).toEqual([runId(0)]);
+  });
+
+  it("a run whose tests left other files, or whose evidence sits loose, holds no failure", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= RETAIN + 1; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+    }
+    // A passing test's own output, and the run's own report.
+    leaveEvidence(root, runId(0), "main-window.png");
+    writeFileSync(join(root, runId(0), ".last-run.json"), "{}");
+    // Evidence names outside any test's folder.
+    writeFileSync(join(root, runId(1), "trace.zip"), "");
+    writeFileSync(join(root, runId(1), "pw-protocol.log"), "");
+    expect(sweepRuns(root, RETAIN, KEEP_FAILED)).toEqual([runId(0), runId(1)]);
+  });
+
+  it("a run entry that is no folder holds no failure and is swept", () => {
+    const root = scratch();
+    writeFileSync(join(root, runId(0)), "");
+    for (let minute = 1; minute <= RETAIN; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+    }
+    expect(sweepRuns(root, RETAIN, KEEP_FAILED)).toEqual([runId(0)]);
+    expect(existsSync(join(root, runId(0)))).toBe(false);
+  });
+
+  it("with no failed-run count a failed run is swept like any other", () => {
+    const root = scratch();
+    for (let minute = 0; minute <= RETAIN; minute += 1) {
+      mkdirSync(join(root, runId(minute)));
+    }
+    leaveEvidence(root, runId(0), "trace.zip");
+    expect(sweepRuns(root, RETAIN)).toEqual([runId(0)]);
   });
 
   it("the sweep leaves entries that are not run directories", () => {

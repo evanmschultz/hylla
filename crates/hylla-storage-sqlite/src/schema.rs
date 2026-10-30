@@ -645,6 +645,16 @@ CREATE INDEX IF NOT EXISTS idx_nodes_high_water
     ON nodes (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
 CREATE INDEX IF NOT EXISTS idx_edges_high_water
     ON edges (scope_kind, artifact_id, branch, COALESCE(version_end, version_start));
+CREATE INDEX IF NOT EXISTS idx_nodes_opened
+    ON nodes (scope_kind, artifact_id, branch, version_start);
+CREATE INDEX IF NOT EXISTS idx_edges_opened
+    ON edges (scope_kind, artifact_id, branch, version_start);
+CREATE INDEX IF NOT EXISTS idx_edges_into
+    ON edges (scope_kind, artifact_id, branch, to_id, version_start);
+CREATE INDEX IF NOT EXISTS idx_nodes_closed
+    ON nodes (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_edges_closed
+    ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
 "#;
 
 impl SqliteStorage {
@@ -722,6 +732,141 @@ impl SqliteStorage {
     pub async fn schema_version(&self) -> Result<i64, SqliteError> {
         self.conn.with_read(|conn| read_schema_version(conn)).await
     }
+}
+
+impl SqliteStorage {
+    pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
+        self.conn.with_conn(ensure_work_receipt_projection).await?;
+        self.work_projection_schema
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
+    let initialized: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient') AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_addressed_nodes_INSERT','work_addressed_nodes_UPDATE','work_addressed_nodes_DELETE')) = 3 AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_receipt_nodes_INSERT','work_receipt_nodes_UPDATE','work_receipt_nodes_DELETE','work_receipt_edges_INSERT','work_receipt_edges_UPDATE','work_receipt_edges_DELETE')) = 6",
+        [], |row| row.get(0),
+    )?;
+    if initialized {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS work_receipt_projection_state (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            generation INTEGER NOT NULL DEFAULT 0,
+            validated_generation INTEGER,
+            PRIMARY KEY (scope_kind, artifact_id, branch)
+        );
+        CREATE TABLE IF NOT EXISTS work_receipt_routes (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL,
+            artifact_id TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            node_id TEXT NOT NULL,
+            version_start INTEGER NOT NULL,
+            recipient TEXT NOT NULL,
+            PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+        );
+        CREATE INDEX IF NOT EXISTS idx_work_receipt_recipient
+            ON work_receipt_routes (scope_kind, artifact_id, branch, recipient, node_id, version_start);",
+    )?;
+    tx.execute("UPDATE work_receipt_projection_state SET generation=generation+1, validated_generation=NULL", [])?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS work_addressed_projection_state (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+            generation INTEGER NOT NULL DEFAULT 0, validated_generation INTEGER,
+            PRIMARY KEY(scope_kind,artifact_id,branch)
+        );
+        CREATE TABLE IF NOT EXISTS work_addressed_versions (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+            node_id TEXT NOT NULL, version_start INTEGER NOT NULL, validation_content TEXT NOT NULL,
+            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,version_start)
+        );
+        CREATE TABLE IF NOT EXISTS work_addressed_routes (
+            uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+            scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+            node_id TEXT NOT NULL, version_start INTEGER NOT NULL, recipient TEXT NOT NULL,
+            PRIMARY KEY(scope_kind,artifact_id,branch,node_id,version_start,recipient)
+        );
+        CREATE INDEX IF NOT EXISTS idx_work_addressed_recipient ON work_addressed_routes
+            (scope_kind,artifact_id,branch,recipient,node_id,version_start);
+        UPDATE work_addressed_projection_state SET generation=generation+1,validated_generation=NULL;"
+    )?;
+    let relevant = |reference: &str| {
+        format!("{reference}.kind IN ('work.card','work.comment','work.question','work.answer')")
+    };
+    for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+        tx.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS work_addressed_nodes_{action};
+             CREATE TRIGGER work_addressed_nodes_{action} AFTER {action} ON nodes WHEN {} BEGIN
+             INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+             VALUES({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+             END;", relevant(reference)
+        ))?;
+    }
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS work_addressed_nodes_UPDATE;
+         CREATE TRIGGER work_addressed_nodes_UPDATE AFTER UPDATE ON nodes WHEN ({}) OR ({}) BEGIN
+         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+         VALUES(OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
+         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+         INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation)
+         SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
+         WHERE OLD.scope_kind!=NEW.scope_kind OR OLD.artifact_id!=NEW.artifact_id OR OLD.branch!=NEW.branch
+         ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=generation+1,validated_generation=NULL;
+         END;", relevant("OLD"), relevant("NEW")
+    ))?;
+    // Source references also cover receipts whose stored kind has become corrupt.
+    for table in ["nodes", "edges"] {
+        let relevant = |reference: &str| {
+            if table == "nodes" {
+                format!(
+                    "({reference}.kind = 'work.receipt' OR EXISTS (SELECT 1 FROM edges WHERE scope_kind={reference}.scope_kind AND artifact_id={reference}.artifact_id AND branch={reference}.branch AND from_id={reference}.node_id AND relation_kind='receipt_of'))"
+                )
+            } else {
+                format!("{reference}.relation_kind = 'receipt_of'")
+            }
+        };
+        for (action, reference) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+            let predicate = relevant(reference);
+            tx.execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS work_receipt_{table}_{action};
+                 CREATE TRIGGER work_receipt_{table}_{action}
+                 AFTER {action} ON {table} WHEN {predicate} BEGIN
+                 INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+                 VALUES ({reference}.scope_kind,{reference}.artifact_id,{reference}.branch,1)
+                 ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+                 SET generation=generation+1, validated_generation=NULL;
+                 END;"
+            ))?;
+        }
+        let predicate = format!("({}) OR ({})", relevant("OLD"), relevant("NEW"));
+        tx.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS work_receipt_{table}_UPDATE;
+             CREATE TRIGGER work_receipt_{table}_UPDATE
+             AFTER UPDATE ON {table} WHEN {predicate} BEGIN
+             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+             VALUES (OLD.scope_kind,OLD.artifact_id,OLD.branch,1)
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+             SET generation=generation+1, validated_generation=NULL;
+             INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation)
+             SELECT NEW.scope_kind,NEW.artifact_id,NEW.branch,1
+             WHERE OLD.scope_kind != NEW.scope_kind OR OLD.artifact_id != NEW.artifact_id OR OLD.branch != NEW.branch
+             ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE
+             SET generation=generation+1, validated_generation=NULL;
+             END;"
+        ))?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Reads `PRAGMA user_version`, refusing a file stamped by a newer build.
@@ -1408,6 +1553,210 @@ mod tests {
             .expect("retained window survives upgrade");
         reopened.ensure_schema().await.expect("idempotent upgrade");
         assert_high_water_indexes(&reopened).await;
+    }
+
+    #[tokio::test]
+    async fn receipt_projection_schema_invalidates_on_graph_mutation() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage.ensure_schema().await.expect("idempotent schema");
+        storage.conn.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation,validated_generation) VALUES ('artifact','hylla.work','main',0,0)",
+                [],
+            )?;
+            conn.execute_batch(
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','work.receipt','r',1000000,'{}');"
+            )?;
+            let state: (i64, Option<i64>) = conn.query_row(
+                "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(state, (1, None));
+            conn.execute("UPDATE work_receipt_projection_state SET validated_generation=generation", [])?;
+            for index in 0..32 {
+                conn.execute("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main',?,'work.comment','comment',1000000,'{}')", [format!("ordinary-{index}")])?;
+                conn.execute("UPDATE nodes SET content='moved' WHERE node_id=?", [format!("ordinary-{index}")])?;
+            }
+            let unchanged: (i64, Option<i64>) = conn.query_row(
+                "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(unchanged, (1, Some(1)), "ordinary writes preserve readiness");
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE nodes SET content='changed' WHERE node_id='hylla.work@main/receipt/r'", [])?;
+            tx.rollback()?;
+            let state: (i64, Option<i64>) = conn.query_row(
+                "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(state, (1, Some(1)), "rollback restores projection readiness");
+            for (sql, expected) in [
+                ("UPDATE nodes SET content='changed' WHERE node_id='hylla.work@main/receipt/r'", 2),
+                ("INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start) VALUES ('artifact','hylla.work','main','hylla.work@main/receipt/r','hylla.work@main/card/c','depends_on','receipt_of','fixture',1,'extracted',1000000)", 3),
+                ("UPDATE edges SET confidence=0.5 WHERE relation_kind='receipt_of'", 4),
+                ("DELETE FROM edges WHERE relation_kind='receipt_of'", 5),
+                ("DELETE FROM nodes WHERE node_id='hylla.work@main/receipt/r'", 6),
+            ] {
+                conn.execute("UPDATE work_receipt_projection_state SET validated_generation=generation", [])?;
+                conn.execute(sql, [])?;
+                let state: (i64, Option<i64>) = conn.query_row(
+                    "SELECT generation,validated_generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'",
+                    [], |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                assert_eq!(state, (expected, None), "{sql}");
+            }
+            Ok(())
+        }).await.expect("projection invalidation");
+    }
+
+    #[tokio::test]
+    async fn addressed_projection_tracks_item_kind_scope_and_trigger_repair() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch("INSERT INTO nodes(scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES('artifact','hylla.work','main','item','work.receipt','item',1000000,'{}');")?;
+            for (sql,branches) in [
+                ("UPDATE nodes SET kind='work.comment' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET kind='work.receipt' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET kind='work.question' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET kind='work.answer' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET content='answer changed' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET kind='work.card' WHERE node_id='item'",vec!["main"]),
+                ("UPDATE nodes SET branch='other' WHERE node_id='item'",vec!["main","other"]),
+                ("DELETE FROM nodes WHERE node_id='item'",vec!["other"]),
+            ] {
+                conn.execute("DELETE FROM work_addressed_projection_state",[])?;
+                conn.execute(sql,[])?;
+                let actual=conn.prepare("SELECT branch FROM work_addressed_projection_state ORDER BY branch")?.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+                assert_eq!(actual,branches,"{sql}");
+            }
+            Ok(())
+        }).await.expect("invalidation");
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    conn.execute_batch("INSERT INTO work_addressed_projection_state(scope_kind,artifact_id,branch,generation,validated_generation) VALUES('artifact','hylla.work','main',41,41) ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET generation=41,validated_generation=41;")?;
+                    conn.execute_batch(&format!("DROP TRIGGER work_addressed_nodes_{action}"))?;
+                    Ok(())
+                })
+                .await
+                .expect("drop owned");
+            storage.ensure_work_receipt_schema().await.expect("repair");
+            storage.conn.with_read(move |conn| {
+                let present:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?)",[format!("work_addressed_nodes_{action}")],|row|row.get(0))?;
+                assert!(present);
+                let (generation, validated): (i64, Option<i64>) = conn.query_row("SELECT generation,validated_generation FROM work_addressed_projection_state WHERE scope_kind='artifact' AND artifact_id='hylla.work' AND branch='main'", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                assert!(generation > 41, "repair must invalidate cached source generations");
+                assert_eq!(validated, None, "repair must invalidate stale ready metadata");
+                Ok(())
+            }).await.expect("restored");
+        }
+    }
+
+    #[tokio::test]
+    async fn receipt_projection_relevance_tracks_old_new_sources_and_scopes() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}');
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 VALUES ('artifact','hylla.work','main','source','target','depends_on','on','fixture',1,'extracted',1000000);"
+            )?;
+            for (sql, branches) in [
+                ("UPDATE nodes SET kind='work.receipt' WHERE node_id='source'", vec!["main"]),
+                ("UPDATE nodes SET kind='work.comment' WHERE node_id='source'", vec!["main"]),
+                ("UPDATE edges SET relation_kind='receipt_of'", vec!["main"]),
+                ("UPDATE nodes SET content='changed' WHERE node_id='source'", vec!["main"]),
+                ("UPDATE nodes SET branch='other' WHERE node_id='source'", vec!["main", "other"]),
+                ("UPDATE nodes SET branch='main' WHERE node_id='source'", vec!["main", "other"]),
+                ("UPDATE edges SET branch='other'", vec!["main", "other"]),
+                ("UPDATE edges SET relation_kind='on'", vec!["other"]),
+                ("UPDATE edges SET branch='main', relation_kind='receipt_of'", vec!["main", "other"]),
+                ("DELETE FROM nodes WHERE node_id='source'", vec!["main"]),
+                ("INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES ('artifact','hylla.work','main','source','work.comment','source',1000000,'{}')", vec!["main"]),
+            ] {
+                conn.execute("DELETE FROM work_receipt_projection_state", [])?;
+                conn.execute(sql, [])?;
+                let mut statement = conn.prepare("SELECT branch,generation,validated_generation FROM work_receipt_projection_state ORDER BY branch")?;
+                let actual = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+                let expected: Vec<_> = branches.into_iter().map(|branch| (branch.to_owned(), 1, None)).collect();
+                assert_eq!(actual, expected, "{sql}");
+            }
+            Ok(())
+        }).await.expect("relevance and scope controls");
+    }
+
+    #[tokio::test]
+    async fn receipt_projection_schema_repairs_each_missing_trigger() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        for table in ["nodes", "edges"] {
+            for action in ["INSERT", "UPDATE", "DELETE"] {
+                let name = format!("work_receipt_{table}_{action}");
+                let dropped = name.clone();
+                storage
+                    .conn
+                    .with_conn(move |conn| {
+                        conn.execute_batch(&format!("DROP TRIGGER {dropped}"))?;
+                        Ok(())
+                    })
+                    .await
+                    .expect("drop owned trigger");
+                storage.conn.with_conn(|conn| {
+                    conn.execute("INSERT INTO work_receipt_projection_state (scope_kind,artifact_id,branch,generation,validated_generation) VALUES ('artifact','hylla.work','main',1,1) ON CONFLICT(scope_kind,artifact_id,branch) DO UPDATE SET validated_generation=generation", [])?;
+                    Ok(())
+                }).await.expect("seed readiness");
+                storage
+                    .ensure_work_receipt_schema()
+                    .await
+                    .expect("repair schema");
+                storage.conn.with_read(move |conn| {
+                    let present: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?)",
+                        [&name], |row| row.get(0),
+                    )?;
+                    assert!(present, "missing trigger must be restored");
+                    let ready: bool = conn.query_row("SELECT validated_generation=generation FROM work_receipt_projection_state WHERE artifact_id='hylla.work' AND branch='main'", [], |row| Ok(row.get::<_, Option<bool>>(0)?.unwrap_or(false)))?;
+                    assert!(!ready, "a gap in source tracking requires revalidation");
+                    Ok(())
+                }).await.expect("verify repair");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn corpus_schema_does_not_create_receipt_projection() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage.conn.with_read(|conn| {
+            let present: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient'))",
+                [], |row| row.get(0),
+            )?;
+            assert!(!present, "corpus schema must not acquire Work projection objects");
+            Ok(())
+        }).await.expect("corpus objects");
     }
 
     #[tokio::test]
@@ -2381,8 +2730,14 @@ mod tests {
         );
         assert_eq!(
             edge_index_names(&storage).await,
-            ["idx_edges_high_water", "idx_edges_open_by_to"],
-            "the legacy index survives and the high-water index is added after rebuild"
+            [
+                "idx_edges_closed",
+                "idx_edges_high_water",
+                "idx_edges_into",
+                "idx_edges_open_by_to",
+                "idx_edges_opened"
+            ],
+            "the legacy index survives and temporal read indexes are added after rebuild"
         );
         let edges = hydrated_edges(&storage, &edge).await;
         assert_eq!(edges.len(), 1, "legacy edge survives the rebuild");

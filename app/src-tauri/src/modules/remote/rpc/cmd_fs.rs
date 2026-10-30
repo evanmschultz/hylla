@@ -669,6 +669,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fs_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
         crate::modules::fs::protected::install(Default::default());
         let app = tauri::test::mock_app();
         app.manage(grep::ContentSearchState::default());
@@ -997,6 +998,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn each_connection_holds_its_own_watch_leases_and_a_dropped_one_releases_them() {
+        let _fresh = testing::fresh();
         const DESK_LEASE: &str = "10000000-0000-4000-8000-00000000000d";
         const LEASE_ONE: &str = "10000000-0000-4000-8000-000000000001";
         const LEASE_TWO: &str = "10000000-0000-4000-8000-000000000002";

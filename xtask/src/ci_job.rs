@@ -166,9 +166,9 @@ const CARGO_SHEAR: Tool = Tool {
 /// in ci.yml installs. Reports, not OnPath: a suite green under another interpreter proves
 /// nothing about CI's.
 pub const PYTHON: Tool = Tool {
-    what: "python3 3.14.9",
-    probe: Probe::Reports("python3", &["--version"], "Python 3.14.9"),
-    hint: "install CPython 3.14.9, the version .github/workflows/ci.yml pins (DL-533), and put \
+    what: "python3 3.14.10",
+    probe: Probe::Reports("python3", &["--version"], "Python 3.14.10"),
+    hint: "install CPython 3.14.10, the version .github/workflows/ci.yml pins (DL-533), and put \
            it first on PATH as python3",
 };
 
@@ -293,6 +293,11 @@ pub const JOBS: &[Job] = &[
                 probe: Probe::File("mobile/node_modules/.bin/vitest"),
                 hint: "cd mobile && pnpm install --frozen-lockfile",
             },
+            Tool {
+                what: "python3",
+                probe: Probe::OnPath(&["python3"]),
+                hint: "install Python 3; the lanes declare and pair suites run on it",
+            },
         ],
     },
     // `per_push: true` blocks a push while an advisory is open, which is the tier working. An open
@@ -383,8 +388,9 @@ pub const JOBS: &[Job] = &[
         per_push: true,
         tools: E2E_TOOLS,
     },
-    // By name only: weekly, on dispatch, and called by the release before it publishes. A local
-    // run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per batch (DL-683).
+    // By name only: every other night (DL-741), on dispatch, and called by the release before it
+    // publishes. A local run of the whole matrix is `GATE_HEAVY=e2e` (`pnpm test:e2e`), once per
+    // batch (DL-683).
     Job {
         name: E2E_FULL,
         workflow: E2E_FULL_WORKFLOW,
@@ -450,7 +456,8 @@ pub const UPSTREAM_ADVISORIES: &str = "upstream-advisories";
 pub const CACHE_WARM: &str = "cache-warm";
 /// The hosted browser tier on a pull request: one WebKit project (DL-716 item 3).
 pub const E2E: &str = "e2e";
-/// The whole browser matrix: weekly, on dispatch, and before a release publishes (DL-716 item 3).
+/// The whole browser matrix: every other night (DL-741), on dispatch, and before a release
+/// publishes (DL-716 item 3).
 pub const E2E_FULL: &str = "e2e-full";
 pub const E2E_FULL_WORKFLOW: &str = ".github/workflows/e2e-full.yml";
 /// The one Playwright project a pull request runs. An exact name, never a wildcard: Playwright
@@ -808,6 +815,19 @@ const TEST_BUILD: [&str; 6] = [
     "--no-run",
 ];
 
+/// The foundation ratchet's build, as the test job's `foundation_locked` run makes it
+/// ([`foundation::BUILD_ARGS`] and its `--locked`), and no run: its `-p` with `--all-features`
+/// resolves another feature set than [`TEST_BUILD`], so only this build warms its units.
+const FOUNDATION_BUILD: [&str; 7] = [
+    foundation::BUILD_ARGS[0],
+    foundation::BUILD_ARGS[1],
+    foundation::BUILD_ARGS[2],
+    foundation::BUILD_ARGS[3],
+    foundation::BUILD_ARGS[4],
+    "--locked",
+    "--no-run",
+];
+
 /// The three binaries the e2e job's Playwright config builds before any server starts, with its
 /// arguments (`PINNED_BINARIES` in app/tests/e2e-bins.ts): `-p` with features resolves features
 /// for that package alone, so the workspace test build's units do not cover them, and only a
@@ -1066,6 +1086,16 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             let app = root.join("app");
             let bin = app.join("node_modules/.bin");
             vec![
+                task(
+                    "no font sources or declared font packages",
+                    crate::no_fonts::check,
+                ),
+                in_dir(cmd(root, bin.join("vite"), &["build"]), app.clone()),
+                in_dir(
+                    cmd(root, bin.join("vite"), &["build", "--mode", "mobile"]),
+                    app.clone(),
+                ),
+                task("no shipped font assets", crate::no_fonts::built),
                 in_dir(
                     cmd(root, bin.join("tsc"), &["--noEmit", "-p", "tsconfig.json"]),
                     app.clone(),
@@ -1110,6 +1140,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     dir,
                 )
             }))
+            .chain(std::iter::once(task(
+                "lanes declare and pair suites",
+                lanes_suites_check,
+            )))
             .map(independent)
             .collect(),
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
@@ -1158,7 +1192,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             root,
             test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
         ),
-        CACHE_WARM => [&TEST_BUILD[..], &XTASK_BUILD[..]]
+        CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
             .chain(E2E_BINARY_BUILDS)
             .map(|args| cmd(root, "cargo", args))
@@ -1691,6 +1725,91 @@ fn vitest_projects_check(root: &Path) -> Result<()> {
     bail!("{} vitest project problem(s), listed above", problems.len())
 }
 
+/// The `.claude/tools` suites hosted CI runs after vitest. They drive `lanes.py declare` and
+/// `pair` against stand-in device tools; `tool-suites`, which also runs their real tier, is local
+/// only (DL-533 item 5), so without this step no hosted job would run them.
+const LANES_SUITES: [&str; 2] = [
+    ".claude/tools/lanes_declare_test.py",
+    ".claude/tools/lanes_pair_test.py",
+];
+
+/// The one SKIP these suites may print here: the real-desktop tier builds under this Mac's
+/// scratch root, which this step withholds.
+const REAL_DESKTOP_SKIP: &str = "SKIP the real-desktop tier (";
+
+/// What the suites never see here: a value that would lead them to a real root or build, or
+/// require the real tier this step withholds.
+const LANES_SUITES_UNSET: [&str; 3] = [
+    "CASCADE_SCRATCH_ROOT",
+    "CARGO_TARGET_DIR",
+    crate::tool_suites::REQUIRE_VAR,
+];
+
+/// What is wrong with one run of `suite`: it failed, it never said every case passed, or it
+/// skipped anything but the real-desktop tier. Empty when it passed.
+fn lanes_suite_problems(suite: &str, succeeded: bool, out: &str) -> Vec<String> {
+    let stem = Path::new(suite)
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim_end_matches("_test").to_owned())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    if !succeeded {
+        problems.push(format!("{suite} failed"));
+    }
+    let summary = out.lines().map(str::trim).any(|l| {
+        l.strip_prefix(&format!("{stem}: "))
+            .and_then(|rest| rest.strip_suffix(" case(s), 0 failure(s)"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    if !summary {
+        problems.push(format!(
+            "{suite} never said `{stem}: N case(s), 0 failure(s)`"
+        ));
+    }
+    for line in out.lines() {
+        if line.contains("SKIP") && !line.starts_with(REAL_DESKTOP_SKIP) {
+            problems.push(format!("{suite} skipped: {}", line.trim()));
+        }
+    }
+    problems
+}
+
+/// `python3 -B <suite>` in `root`, without [`LANES_SUITES_UNSET`].
+fn lanes_suite_command(root: &Path, suite: &str) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-B").arg(suite).current_dir(root);
+    for key in LANES_SUITES_UNSET {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn lanes_suites_check(root: &Path) -> Result<()> {
+    let mut problems = Vec::new();
+    for suite in LANES_SUITES {
+        println!("\n▶ python3 -B {suite}");
+        let started = std::time::Instant::now();
+        let run = lanes_suite_command(root, suite)
+            .output()
+            .with_context(|| format!("failed to spawn python3 for {suite}"))?;
+        let out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        print!("{out}");
+        println!("{suite}: {:.1} s", started.elapsed().as_secs_f64());
+        problems.extend(lanes_suite_problems(suite, run.status.success(), &out));
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    for p in &problems {
+        eprintln!("  {p}");
+    }
+    bail!("{} lanes suite problem(s), listed above", problems.len())
+}
+
 #[cfg(test)]
 fn read_toml(path: &Path) -> Result<toml::Table> {
     let text =
@@ -2002,14 +2121,37 @@ pub(crate) mod tests {
     #[test]
     fn the_cache_warm_job_builds_the_test_jobs_artifacts_and_runs_nothing() {
         let warm = labels(CACHE_WARM);
-        assert_eq!(warm.len(), 2 + E2E_BINARY_BUILDS.len(), "{warm:?}");
-        for (label, args) in warm[2..].iter().zip(E2E_BINARY_BUILDS) {
+        assert_eq!(warm.len(), 3 + E2E_BINARY_BUILDS.len(), "{warm:?}");
+        for (label, args) in warm[3..].iter().zip(E2E_BINARY_BUILDS) {
             assert_eq!(*label, format!("cargo {}", args.join(" ")), "{warm:?}");
         }
         assert!(warm[0].ends_with("--no-run"), "{warm:?}");
         assert!(test_labels(None).contains(&warm[0]), "{warm:?}");
+        // The foundation ratchet's build: its package and features resolve another feature set
+        // than the workspace build, so only a build with its own arguments warms its units.
+        assert_eq!(
+            warm[1], "cargo nextest run -p hylla-foundation --all-features --locked --no-run",
+            "{warm:?}"
+        );
+        let run = foundation::run_args(&["--locked".to_owned()]);
+        assert!(
+            run.starts_with(&foundation::BUILD_ARGS.map(str::to_owned)),
+            "{run:?}"
+        );
+        let built: Vec<&str> = warm[1]["cargo ".len()..].split(' ').collect();
+        assert_eq!(built.last(), Some(&"--no-run"), "{warm:?}");
+        assert!(
+            built[..built.len() - 1]
+                .iter()
+                .all(|a| run.iter().any(|r| r == a)),
+            "the warm builds an argument the ratchet's run does not pass: {built:?} vs {run:?}"
+        );
+        assert!(
+            test_labels(None).contains(&"foundation known-red ratchet".to_owned()),
+            "the ratchet the warm builds for still runs in the test job"
+        );
         // The `changes` job's build: what the `cargo xtask` alias compiles, and no run.
-        assert_eq!(warm[1], "cargo build --locked --package xtask", "{warm:?}");
+        assert_eq!(warm[2], "cargo build --locked --package xtask", "{warm:?}");
         let alias = std::fs::read_to_string(root().join(".cargo/config.toml")).unwrap();
         assert!(
             alias.contains("xtask = \"run --quiet --package xtask --\""),
@@ -2447,6 +2589,27 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn frontend_static_checks_font_sources_and_both_fresh_builds() {
+        let steps = steps(job("frontend-static").unwrap(), &root());
+        let source = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::check as fn(&Path) -> Result<()>))).expect("missing source/package font guard");
+        let built = steps.iter().position(|step| matches!(step.action, Action::Task(f) if std::ptr::fn_addr_eq(f, crate::no_fonts::built as fn(&Path) -> Result<()>))).expect("missing build asset font guard");
+        let between: Vec<_> = steps[source + 1..built]
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect();
+        assert!(
+            between.iter().any(|s| s.ends_with("vite build")),
+            "{between:?}"
+        );
+        assert!(
+            between
+                .iter()
+                .any(|s| s.ends_with("vite build --mode mobile")),
+            "{between:?}"
+        );
+    }
+
     /// A licence list no gate checks drifts from the lockfiles on the first bump.
     #[test]
     fn frontend_static_checks_the_licence_lists_are_current() {
@@ -2593,8 +2756,87 @@ pub(crate) mod tests {
     #[test]
     fn every_frontend_unit_step_runs_whatever_a_sibling_reports() {
         let s = steps(job("frontend-unit").unwrap(), &root());
-        assert_eq!(s.len(), 1 + VITEST_PROJECTS.len());
+        assert_eq!(s.len(), 2 + VITEST_PROJECTS.len());
         assert!(s.iter().all(|x| x.independent));
+    }
+
+    /// Hosted CI runs the lanes declare and pair suites once, after vitest, as their own step.
+    #[test]
+    fn frontend_unit_runs_the_lanes_suites_after_vitest() {
+        let l = labels("frontend-unit");
+        let at = |want: &str| l.iter().position(|s| s == want);
+        let suites = at("lanes declare and pair suites").expect("the lanes suites step");
+        assert_eq!(suites, l.len() - 1, "{l:?}");
+        assert!(
+            l.iter().filter(|s| s.contains("/vitest ")).count() == VITEST_PROJECTS.len(),
+            "{l:?}"
+        );
+        assert_eq!(
+            LANES_SUITES,
+            [
+                ".claude/tools/lanes_declare_test.py",
+                ".claude/tools/lanes_pair_test.py"
+            ]
+        );
+        for suite in LANES_SUITES {
+            assert!(root().join(suite).is_file(), "{suite}");
+        }
+        assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
+    }
+
+    /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real
+    /// tier, so it never reaches this Mac's real root.
+    #[test]
+    fn a_lanes_suite_never_sees_a_real_root_or_the_real_tier_demand() {
+        let command = lanes_suite_command(Path::new("/r"), PAIR);
+        let removed: BTreeSet<String> = command
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            removed,
+            BTreeSet::from([
+                "CASCADE_SCRATCH_ROOT".to_owned(),
+                "CARGO_TARGET_DIR".to_owned(),
+                "XTASK_TOOL_SUITES_REQUIRE_REAL".to_owned(),
+            ])
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["-B", PAIR]);
+        assert_eq!(command.get_current_dir(), Some(Path::new("/r")));
+    }
+
+    const PAIR: &str = ".claude/tools/lanes_pair_test.py";
+
+    #[test]
+    fn a_lanes_suite_that_passed_every_case_is_clean() {
+        let out = "ok one\nSKIP the real-desktop tier (every real case): no root\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        assert_eq!(lanes_suite_problems(PAIR, true, out), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lanes_suite_that_skipped_anything_else_is_red() {
+        let out = "SKIP the shared tier (every real shared-build case): stale\nlanes_pair: 12 case(s), 0 failure(s)\n";
+        let p = lanes_suite_problems(PAIR, true, out);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].contains("skipped: SKIP the shared tier"), "{p:?}");
+    }
+
+    #[test]
+    fn a_lanes_suite_that_failed_or_never_summed_up_is_red() {
+        let failed = lanes_suite_problems(PAIR, false, "lanes_pair: 12 case(s), 0 failure(s)\n");
+        assert_eq!(failed, [format!("{PAIR} failed")]);
+        for out in [
+            "lanes_pair: 12 case(s), 1 failure(s)\n",
+            "lanes_declare: 12 case(s), 0 failure(s)\n",
+            "lanes_pair:  case(s), 0 failure(s)\n",
+            "",
+        ] {
+            let p = lanes_suite_problems(PAIR, true, out);
+            assert_eq!(p.len(), 1, "{out:?}: {p:?}");
+            assert!(p[0].contains("never said"), "{out:?}: {p:?}");
+        }
     }
 
     #[test]

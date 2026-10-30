@@ -41,6 +41,9 @@ pub const LSP_RE_EXPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
 /// The re-export pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum ReExportError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// The declarations answers resolve onto could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
@@ -250,6 +253,13 @@ pub async fn build(
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
     for answer in answers {
         let (plan, answered) = answer.output.map_err(|e| {
+            if let Some(missing) = e.missing_executable(
+                &answer.language,
+                &answer.command,
+                answer.install_hint.as_deref(),
+            ) {
+                return ReExportError::MissingExecutable(missing);
+            }
             e.not_ready(
                 &answer.language,
                 &answer.command,

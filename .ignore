@@ -7,6 +7,9 @@
 # them costs LSP analysis and embedding tokens and puts our own working
 # history into the graph a reader searches for how Hylla works.
 docs/evidence/
+# Benchmark run outputs (.stdout, .trec) are captures too, and no language
+# server or declared rule parses them, so ingest would refuse the whole repo.
+/docs/reference/benchmarks/**/runs-*/
 
 # Generated data: each is rewritten by its generator, so its content says
 # nothing about how Hylla works and its size swamps the graph.
