@@ -195,9 +195,38 @@ test.describe("native-sized state picker (live devserver)", () => {
     page,
   }, info) => {
     const { parent } = family(info, "Phone select sizing");
+    const boardRequests: unknown[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname.startsWith("/kanban_board"))
+        boardRequests.push({ event: "request", url: request.url() });
+    });
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname.startsWith("/kanban_board"))
+        boardRequests.push({
+          event: "response",
+          url: response.url(),
+          status: response.status(),
+        });
+    });
+    page.on("requestfailed", (request) => {
+      if (new URL(request.url()).pathname.startsWith("/kanban_board"))
+        boardRequests.push({
+          event: "failed",
+          url: request.url(),
+          failure: request.failure(),
+        });
+    });
     await page.goto(KANBAN_URL);
     const tile = page.locator(`[data-board-tile="${parent.id}"]`);
-    await expect(tile).toBeVisible();
+    try {
+      await expect(tile).toBeVisible();
+    } catch (error) {
+      await info.attach("state-picker-board-requests", {
+        body: JSON.stringify(boardRequests, null, 2),
+        contentType: "application/json",
+      });
+      throw error;
+    }
     await tile.scrollIntoViewIfNeeded();
     const picker = tile.getByRole("combobox").first();
     for (const label of ["Backlog", "Waiting on you"]) {

@@ -309,10 +309,11 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
           }
           try {
             await shot(page, info, `side-${step}-out-of-sight`);
-          } finally {
-            // The original assertion remains the failure even if capture fails.
-            throw e;
+          } catch (diagnosticError) {
+            // A failed capture must not replace the visibility failure.
+            console.warn("Sidebar screenshot failed", diagnosticError);
           }
+          throw e;
         });
       // At least two lines of the thread stay in sight (card 652ef8a9 items
       // 4 and 5).

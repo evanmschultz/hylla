@@ -9,10 +9,10 @@ import { Switch } from "@/components/ui/switch";
 import {
   type DeviceNotices,
   type Notices,
-  noticesGet,
-  noticesSet,
   noticeReadSyncGet,
   noticeReadSyncSet,
+  noticesGet,
+  noticesSet,
 } from "@/modules/notices/api";
 import { formatDuration } from "@/modules/notices/text";
 import { useEffect, useState } from "react";
