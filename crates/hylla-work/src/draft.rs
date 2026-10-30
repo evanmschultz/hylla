@@ -463,6 +463,13 @@ impl WorkGraph {
             {
                 Err(DraftError::Gone)
             }
+            // The question it answers closed since the check: the thread it
+            // was written for is gone, as for a deleted card.
+            Err(WorkError::Storage(StorageError::NodeNotFound { id, .. }))
+                if target.question() == Some(&id) =>
+            {
+                Err(DraftError::Gone)
+            }
             Err(other) => Err(other.into()),
         }
     }
@@ -909,6 +916,71 @@ mod tests {
             ever(&work, WorkNodeKind::Draft).await.is_empty(),
             "no draft row, open or closed"
         );
+    }
+
+    /// A first answer draft whose question closed after the save's checks,
+    /// while its card stays open, is refused by its own write as gone, the
+    /// same as on a deleted card; nothing is written.
+    #[tokio::test]
+    async fn a_first_answer_draft_on_a_closed_question_is_refused() {
+        let (work, card, targets, _) = card_with_question().await;
+        let question = targets[1].question().expect("an answer").clone();
+        let row = work
+            .storage
+            .get_node(&work.scope, &question)
+            .await
+            .expect("question row");
+        let edges = work
+            .open_edges(Some(&question), None)
+            .await
+            .expect("question edges");
+        let (_, closed) = work
+            .land_forward(|at| {
+                Ok((
+                    hylla_model::ChangeSet {
+                        scope: work.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![Node {
+                            version: row.version.close(at)?,
+                            ..row.clone()
+                        }],
+                        edges: edges
+                            .iter()
+                            .map(|edge| {
+                                Ok(hylla_model::Edge {
+                                    version: edge.version.close(at)?,
+                                    ..edge.clone()
+                                })
+                            })
+                            .collect::<Result<_, WorkError>>()?,
+                    },
+                    hylla_storage::CasExpectation {
+                        node_id: question.clone(),
+                        expected_version_start: row.version.version_start,
+                        intent: hylla_storage::CasIntent::Retire {
+                            anchors: std::collections::BTreeMap::from([(
+                                question.clone(),
+                                hylla_storage::RetireAnchor {
+                                    expected_version_start: row.version.version_start,
+                                    expected_content_hash: row.core.content_fingerprint(),
+                                },
+                            )]),
+                            absent: std::collections::BTreeSet::new(),
+                            creates: std::collections::BTreeSet::new(),
+                        },
+                    },
+                ))
+            })
+            .await
+            .expect("close the question");
+        closed.expect("the question closes");
+        assert!(work.node(&card).await.is_ok(), "the card stays open");
+
+        let before = work.head().await.expect("head").at();
+        let late = first_save(&work, &targets[1], "an answer too late").await;
+        assert!(matches!(&late, Err(DraftError::Gone)), "{late:?}");
+        assert_eq!(work.head().await.expect("head").at(), before);
+        assert!(ever(&work, WorkNodeKind::Draft).await.is_empty());
     }
 
     /// A create that must stay under open nodes takes no rider: a group
