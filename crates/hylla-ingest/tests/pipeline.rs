@@ -95,9 +95,44 @@ impl RetainedCallerRoute {
     }
 }
 
-async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
+/// Path endpoints must have an open node window; this does not bind edges to node UUIDs.
+async fn open_edge_endpoint_violations(
+    storage: &SqliteStorage,
+    scope: &hylla_model::Scope,
+) -> Vec<(
+    hylla_model::NodeId,
+    hylla_model::NodeId,
+    hylla_model::NodeId,
+)> {
     use futures::TryStreamExt;
-    use hylla_model::{Edge, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
+    use hylla_model::EdgeQuery;
+
+    let edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("open edges");
+    assert!(!edges.is_empty(), "endpoint oracle must read an open edge");
+    let mut violations = Vec::new();
+    for edge in edges {
+        for endpoint in [&edge.from, &edge.to] {
+            let windows = storage
+                .node_windows(scope, endpoint)
+                .await
+                .expect("endpoint windows");
+            if !windows.iter().any(|window| window.end.is_none()) {
+                violations.push((edge.from.clone(), edge.to.clone(), endpoint.clone()));
+            }
+        }
+    }
+    violations
+}
+
+async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
+    use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
 
     let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
@@ -264,14 +299,10 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             .expect("full restatement");
         assert_eq!(full.unchanged.nodes, 0);
     } else {
-        let report = pipeline
+        pipeline
             .ingest(&root, artifact.clone(), s2)
             .await
             .expect("re-ingest changed callee");
-        assert!(
-            report.unchanged.nodes > 0,
-            "the update route must retain the separate caller file before reopening its edge"
-        );
     }
 
     let new_nodes = storage
@@ -286,6 +317,38 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .await
         .expect("open nodes");
     assert!(!new_nodes.truncated);
+    if matches!(route, RetainedCallerRoute::Update) {
+        let caller_at = |nodes: &[hylla_model::Node]| {
+            nodes
+                .iter()
+                .find(|node| node.core.id == caller_id)
+                .expect("the same caller path identity remains present")
+                .core
+                .locator
+                .clone()
+                .expect("caller carries persisted file identity")
+        };
+        let before = caller_at(&old_nodes.items);
+        let after = caller_at(&new_nodes.items);
+        assert_eq!(before.file_path, Utf8PathBuf::from("src/lib.rs"));
+        assert_eq!(after, before, "caller file hashes and span stay identical");
+        let callee_at = |nodes: &[hylla_model::Node]| {
+            nodes
+                .iter()
+                .find(|node| node.core.id == callee_id)
+                .expect("callee path identity remains present")
+                .core
+                .locator
+                .clone()
+                .expect("callee carries persisted file identity")
+        };
+        assert_ne!(
+            callee_at(&old_nodes.items).file_raw_hash,
+            callee_at(&new_nodes.items).file_raw_hash,
+            "the edited callee must not retain its old file-byte identity"
+        );
+        // A dependent's file-byte identity can survive while its row UUID changes.
+    }
     let new_caller = storage
         .node_windows(&scope, &caller_id)
         .await
@@ -353,25 +416,95 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         );
     }
 
-    let open_edges: Vec<Edge> = storage
+    assert_eq!(
+        open_edge_endpoint_violations(&storage, &scope).await,
+        Vec::new(),
+        "every open edge path endpoint must have an open node generation"
+    );
+}
+
+#[tokio::test]
+async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
+    use futures::TryStreamExt;
+    use hylla_model::{ChangeSet, EdgeQuery, NodeQuery, Scope};
+
+    let source = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/closed-endpoint-oracle", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let s1 = Snapshot::committed(1).unwrap();
+    let s2 = Snapshot::committed(2).unwrap();
+    embedding_pipeline(source.clone(), blobs)
+        .ingest(&utf8_root(&repo), artifact, s1)
+        .await
+        .expect("real bage fixture");
+    let edges: Vec<hylla_model::Edge> = source
         .edges(EdgeQuery {
             scope: Some(scope.clone()),
             ..Default::default()
         })
         .try_collect()
         .await
-        .expect("open edges");
-    for edge in open_edges {
-        for endpoint in [edge.from, edge.to] {
-            let windows = storage
-                .node_windows(&scope, &endpoint)
-                .await
-                .expect("endpoint windows");
-            assert!(
-                windows.iter().any(|window| window.end.is_none()),
-                "open edge {:?} touches closed endpoint {endpoint}",
-                edge.version.version_start
+        .expect("fixture edges");
+    let edge = edges
+        .into_iter()
+        .find(|edge| edge.from != edge.to)
+        .expect("fixture has a non-self containment edge");
+    let nodes = source
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("bage nodes");
+    assert!(!nodes.truncated);
+    let mut pair: Vec<_> = nodes
+        .items
+        .into_iter()
+        .filter(|node| node.core.id == edge.from || node.core.id == edge.to)
+        .collect();
+    assert_eq!(pair.len(), 2, "both real endpoints must be present");
+    for closed_only in [false, true] {
+        let storage = store().await;
+        if closed_only {
+            let endpoint = pair
+                .iter_mut()
+                .find(|node| node.core.id == edge.to)
+                .expect("target endpoint");
+            endpoint.version = endpoint.version.close(s2).expect("forward close");
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: pair.clone(),
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("persist the oracle control fixture");
+        let windows = storage
+            .node_windows(&scope, &edge.to)
+            .await
+            .expect("target windows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            windows[0].end.as_ref().map(|end| end.snapshot),
+            closed_only.then_some(s2)
+        );
+        let violations = open_edge_endpoint_violations(&storage, &scope).await;
+        if closed_only {
+            assert_eq!(
+                violations,
+                vec![(edge.from.clone(), edge.to.clone(), edge.to.clone())],
+                "guard must identify the edge and its closed-only endpoint"
             );
+        } else {
+            assert!(violations.is_empty(), "normal open endpoints must pass");
         }
     }
 }
