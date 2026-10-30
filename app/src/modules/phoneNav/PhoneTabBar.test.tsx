@@ -109,6 +109,39 @@ describe("the phone's tab bar", () => {
     expect(onTap).toHaveBeenCalledExactlyOnceWith(item);
   });
 
+  it.each([
+    false,
+    true,
+  ])("keeps Terminals' exact name and drawer controls with news=%s", (news) => {
+    const item = byId("terminals");
+    const onTap = vi.fn();
+    render(
+      <PhoneTabBar
+        items={[
+          {
+            item,
+            state: barStateOf(item, { id: 1, kind: "terminal" }, "terminals"),
+            news,
+          },
+        ]}
+        onTap={onTap}
+      />,
+    );
+    const terminals = screen.getByRole("button", {
+      name: "Terminals",
+      description: news ? "New updates" : "",
+    });
+    expect(terminals.getAttribute("aria-current")).toBe("page");
+    expect(terminals.getAttribute("aria-expanded")).toBe("true");
+    expect(terminals.tabIndex).toBe(0);
+    terminals.focus();
+    expect(document.activeElement).toBe(terminals);
+    expect(terminals.className).toContain("focus-visible:ring-2");
+    expect(terminals.querySelector("[data-new-dot]") !== null).toBe(news);
+    fireEvent.click(terminals);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
   // What is drawn along the bottom edge stands above the bar by this
   // (`phoneInputs.css`), so nothing covers the way around.
   it("says how tall it is to the page, and that it takes nothing once gone", () => {
