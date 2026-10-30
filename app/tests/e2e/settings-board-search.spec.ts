@@ -117,7 +117,7 @@ async function declared(page: Page): Promise<unknown> {
 }
 
 /** The one project that asks the shared row to change; the others only read. */
-const WRITER = "desktop-1280x800";
+const WRITER = "webkit-1280x800";
 
 async function open(page: Page) {
   await installTauriMock(page);

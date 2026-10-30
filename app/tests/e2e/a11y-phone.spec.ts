@@ -201,7 +201,7 @@ for (const scheme of ["light", "dark"] as const) {
         browserErrors,
       }, testInfo) => {
         test.skip(
-          testInfo.project.name !== "mobile-375x667",
+          !testInfo.project.name.endsWith("375x667"),
           "phone screens are judged at phone widths inside this one project",
         );
         if (screen.logs) browserErrors.expect(screen.logs);
@@ -387,7 +387,7 @@ for (const scheme of ["light", "dark"] as const) {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "phone screens are judged at phone widths inside this one project",
     );
     test.setTimeout(600_000);
@@ -450,7 +450,7 @@ for (const scheme of ["light", "dark"] as const) {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "phone screens are judged at phone widths inside this one project",
     );
     await page.emulateMedia({ colorScheme: scheme });
@@ -528,7 +528,7 @@ test("phone settings sheet: Close stands clear of every inset, 44 points or more
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== "mobile-375x667",
+    !testInfo.project.name.endsWith("375x667"),
     "phone screens are judged at phone widths inside this one project",
   );
   await page.setViewportSize(INSET_SCREENS[0]);
@@ -829,7 +829,7 @@ for (const scheme of ["light", "dark"] as const) {
       page,
     }, testInfo) => {
       test.skip(
-        testInfo.project.name !== "mobile-375x667",
+        !testInfo.project.name.endsWith("375x667"),
         "phone screens are judged at phone widths inside this one project",
       );
       await page.emulateMedia({ colorScheme: scheme });
@@ -909,7 +909,7 @@ test("phone text holds its design size where iOS Text Size does not exist", asyn
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== "mobile-375x667",
+    !testInfo.project.name.endsWith("375x667"),
     "phone screens are judged inside this one project",
   );
   const locked = SCREENS.find((s) => s.name === "locked");
@@ -939,7 +939,7 @@ test("phone pair: every Tab stop shows a focus indicator", async ({
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== "mobile-375x667",
+    !testInfo.project.name.endsWith("375x667"),
     "phone screens are judged inside this one project",
   );
   const pair = SCREENS.find((s) => s.name === "pair");

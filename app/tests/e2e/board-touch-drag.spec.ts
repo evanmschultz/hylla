@@ -34,12 +34,11 @@ async function centre(
 test.describe("moving a card by touch", () => {
   test("a long press lifts a card and a drag puts it where the finger lets go", async ({
     page,
+    browserName,
   }, testInfo) => {
-    test.skip(
-      testInfo.project.use.browserName !== undefined &&
-        testInfo.project.use.browserName !== "chromium",
-      "real touch input is Chromium's CDP",
-    );
+    // The fixture, not the project's `use`: a device sets the engine through
+    // `defaultBrowserType`, which leaves `use.browserName` unset.
+    test.skip(browserName !== "chromium", "real touch input is Chromium's CDP");
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
     const stamp = ownStamp(testInfo);

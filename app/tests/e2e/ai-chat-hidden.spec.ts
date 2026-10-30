@@ -116,7 +116,7 @@ test.describe("the in-app AI chat has no way in", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name === "mobile-375x667",
+      testInfo.project.name.endsWith("375x667"),
       "the phone-width bar shows the private state as an icon, not the pill",
     );
     const consoleErrors = collectConsoleErrors(page);

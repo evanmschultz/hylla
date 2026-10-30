@@ -228,7 +228,7 @@ test.describe("two sidebars", () => {
     // Below 1024 the second sidebar starts folded to its edge, so its rail is
     // deliberately absent and this claim is about the wide layout.
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "both rails need a window at least 1024 wide (BOTH_SIDEBARS_QUERY)",
     );
     await openShell(page);
@@ -257,7 +257,7 @@ test.describe("two sidebars", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name === "mobile-375x667",
+      testInfo.project.name.endsWith("375x667"),
       "the Hylla rail is folded below 1024, so 'not in it' proves nothing there",
     );
     await declare(page, {
@@ -327,7 +327,7 @@ test.describe("two sidebars", () => {
       page,
     }, testInfo) => {
       test.skip(
-        testInfo.project.name !== "desktop-1280x800",
+        !testInfo.project.name.endsWith("1280x800"),
         "one wide window drags the sidebar through its whole range",
       );
       if (declaration) await declare(page, declaration);
@@ -460,7 +460,7 @@ test.describe("two sidebars", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "the docked Workspace rail is the subject; one wide window shows it",
     );
     await openShell(page);

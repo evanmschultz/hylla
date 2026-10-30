@@ -11,7 +11,7 @@ import {
  * SETTINGS SEARCH: one box at the top of Settings finds any setting by its
  * title, its description or other words for it, opens its tab, marks the row
  * and puts the keyboard on its control — in the settings window and in the
- * phone's settings sheet, in Chromium and WebKit, at a phone's width too.
+ * phone's settings sheet, in WebKit, at a phone's width too.
  */
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
@@ -22,13 +22,8 @@ type Host = "window" | "sheet";
 
 function covered(info: TestInfo): void {
   test.skip(
-    ![
-      "desktop-1280x800",
-      "mobile-375x667",
-      "webkit-375x667",
-      "webkit-1280x800",
-    ].includes(info.project.name),
-    "one wide and one phone-wide project per engine",
+    !["webkit-375x667", "webkit-1280x800"].includes(info.project.name),
+    "one wide and one phone-wide project",
   );
 }
 

@@ -162,7 +162,7 @@ test.describe("artifact pane (live devserver)", () => {
       `${GRAPH_URL}?artifact_id=${SCOPE_ARTIFACT.artifact_id}&branch=${SCOPE_ARTIFACT.branch}`,
     );
 
-    if (testInfo.project.name === "mobile-375x667") {
+    if (testInfo.project.name.endsWith("375x667")) {
       const toggle = page.getByTestId("artifact-pane-mobile-toggle");
       await expect(toggle).toBeVisible();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -224,7 +224,7 @@ test.describe("artifact pane (live devserver)", () => {
       .first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
     await inactiveRow.locator("button").click();
-    if (testInfo.project.name === "mobile-375x667") {
+    if (testInfo.project.name.endsWith("375x667")) {
       await expect(page.getByTestId("artifact-pane")).toBeHidden();
       await expect(
         page.getByTestId("artifact-pane-mobile-toggle"),
@@ -261,7 +261,7 @@ test.describe("artifact pane (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "error-surface check is viewport-agnostic — runs once",
     );
     await allowCors(page);

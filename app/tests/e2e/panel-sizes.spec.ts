@@ -67,7 +67,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "both sidebars and room to squeeze them need the wide window",
     );
     await openShell(page);
@@ -140,7 +140,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "both sidebars open need the wide window",
     );
     await openShell(page);
@@ -184,7 +184,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "both sidebars open need the wide window",
     );
     await openShell(page);
@@ -219,7 +219,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
       page,
     }, testInfo) => {
       test.skip(
-        testInfo.project.name !== "desktop-1280x800",
+        !testInfo.project.name.endsWith("1280x800"),
         "both sidebars open need the wide window",
       );
       await openShell(page);
@@ -264,7 +264,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "sets its own window size: one project runs it",
     );
     await page.setViewportSize({ width: 800, height: 600 });
@@ -302,7 +302,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "sets its own window size: one project runs it",
     );
     await page.setViewportSize({ width: 800, height: 600 });
@@ -334,7 +334,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "a view beside the tabs needs the wide window",
     );
     test.setTimeout(120_000);
@@ -391,7 +391,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "a view beside the tabs needs the wide window",
     );
     test.setTimeout(120_000);
@@ -518,7 +518,7 @@ test.describe("panel sizes are the person's (DL-606)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "sets its own window size: one project runs it",
     );
     // The app's own first window; the person opens the second sidebar.

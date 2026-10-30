@@ -74,7 +74,7 @@ test.describe("ingest needs no trust (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "tablet-768x1024",
+      !testInfo.project.name.endsWith("768x1024"),
       "mutation test — runs once",
     );
     await allowCors(page);

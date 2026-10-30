@@ -48,7 +48,7 @@ test.describe("HTTP transport deadline (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "timeout wiring is viewport-agnostic — runs once",
     );
     await allowCors(page);

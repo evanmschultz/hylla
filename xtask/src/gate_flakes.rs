@@ -3168,16 +3168,90 @@ exit "$CODE"
         assert!(fake.step(Suite::E2e, &[]).is_err());
     }
 
-    /// The e2e step takes no arguments, and its type-check must pass before any config runs.
+    /// The e2e step takes only spec files, and its type-check must pass before any config runs.
     #[test]
     fn the_e2e_step_refuses_arguments_and_a_failed_type_check() {
         let fake = Fake::new(E2E_ONE);
-        assert!(fake.step(Suite::E2e, &["--grep", "x"]).is_err());
+        for bad in [
+            &["--grep", "x"][..],
+            &["tests/e2e/a.ts"][..],
+            &["tests/real-app/a.spec.ts"][..],
+            &["tests/e2e/../a.spec.ts"][..],
+            &["/abs/tests/e2e/a.spec.ts"][..],
+        ] {
+            assert!(fake.step(Suite::E2e, bad).is_err(), "{bad:?}");
+        }
         assert!(fake.calls().is_empty());
         std::fs::write(fake.root().join("plan/tsc-1"), "CODE=2\n").unwrap();
         let e = fake.step(Suite::E2e, &[]).unwrap_err();
         assert!(format!("{e:#}").contains("type-check failed"), "{e:#}");
         assert_eq!(fake.calls(), vec!["tsc -p x".to_owned()]);
+    }
+
+    /// DL-732 item 3: named specs narrow the main config alone, by an anchored, escaped file
+    /// pattern; every other config runs whole. A named spec no config ran is a failure, never a
+    /// pass over nothing.
+    #[test]
+    fn named_specs_narrow_the_main_config_and_each_must_run() {
+        let script = "tsc -p x && { playwright test; a=$?; playwright test -c q.config.ts; b=$?; \
+                      test $a -eq 0 && test $b -eq 0; }";
+        let fake = Fake::new(script);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "nested-serial-rerun-desktop"),
+            None,
+            0,
+        );
+        fake.plan(
+            "playwright",
+            2,
+            &probe(PW_PROBES, "nested-serial-rerun-desktop"),
+            None,
+            0,
+        );
+        fake.step(Suite::E2e, &["tests/e2e/nested-serial.spec.ts"])
+            .unwrap();
+        let calls = fake.calls();
+        assert_eq!(
+            calls[1],
+            "playwright test -c playwright.config.ts --pass-with-no-tests \
+             /(^|\\/)tests\\/e2e\\/nested-serial\\.spec\\.ts$/ --reporter=list,json"
+        );
+        assert_eq!(
+            calls[2],
+            "playwright test -c q.config.ts --reporter=list,json"
+        );
+        // A spec no report holds fails the step.
+        let fake = Fake::new(script);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "nested-serial-rerun-desktop"),
+            None,
+            0,
+        );
+        fake.plan(
+            "playwright",
+            2,
+            &probe(PW_PROBES, "nested-serial-rerun-desktop"),
+            None,
+            0,
+        );
+        let e = fake
+            .step(
+                Suite::E2e,
+                &["tests/e2e/nested-serial.spec.ts", "tests/e2e/gone.spec.ts"],
+            )
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("tests/e2e/gone.spec.ts")
+                && format!("{e:#}").contains("no test"),
+            "{e:#}"
+        );
+        // The pattern matches its file and nothing that only contains it.
+        let re = spec_pattern("tests/e2e/a.spec.ts").unwrap();
+        assert_eq!(re, "/(^|\\/)tests\\/e2e\\/a\\.spec\\.ts$/");
     }
 
     /// The command line: a step, `note`, and `load`, and every argument it refuses.

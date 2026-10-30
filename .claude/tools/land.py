@@ -785,10 +785,12 @@ def step(name: str, cmd: list[str], cwd: Path, env: dict | None = None,
 
 
 def gate_pass_refusal(sha: str) -> str | None:
-    """Refuse unless the exact commit has a gate PASS that includes full local e2e evidence.
+    """Refuse unless the exact commit has a gate PASS that left no e2e to the pull request.
 
-    A matching tree alone cannot prove that the commit being sent passed the local matrix.
-    Legacy records lack the scope needed to trust their tier names.
+    A batch owes the browser specs the gate map links to its change, run here (DL-732 item 3):
+    a pass whose `left_to_ci` names e2e ran a light gate only. A pass recorded before the field
+    cannot say what it left, so it proves nothing. Legacy records lack the scope needed to trust
+    their tier names.
     """
     tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], REPO)
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], REPO)
@@ -812,11 +814,15 @@ def gate_pass_refusal(sha: str) -> str | None:
     if sha not in heads:
         seen = ", ".join(sorted({str(h)[:12] for h in heads})) or "none"
         return (f"the gate passed this tree on {seen}, never on {sha[:12]} itself; {how}")
-    if not any(isinstance(p, dict) and p.get("head") == sha
-               and isinstance(p.get("tiers"), list) and "e2e-full" in p["tiers"]
-               for p in passes):
-        return (f"no e2e-full PASS is recorded on {sha[:12]}; run the full local gate with "
-                f"GATE_HEAVY=e2e until GATE_RESULT: PASS before opening a pull request")
+    on_head = [p for p in passes if isinstance(p, dict) and p.get("head") == sha]
+    left = [p.get("left_to_ci") for p in on_head]
+    if not any(isinstance(x, list) and all(isinstance(t, str) for t in x) for x in left):
+        return (f"no PASS on {sha[:12]} records what it left to the pull request's CI "
+                f"(left_to_ci); {how}")
+    if not any(isinstance(x, list) and "e2e" not in x for x in left):
+        return (f"the gate on {sha[:12]} left the e2e its change reaches to the pull request's "
+                f"CI; run the §2.1 gate with GATE_HEAVY=e2e until GATE_RESULT: PASS before "
+                f"opening a pull request (DL-732)")
     return None
 
 

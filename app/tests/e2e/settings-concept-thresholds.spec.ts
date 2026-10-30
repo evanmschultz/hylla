@@ -167,7 +167,7 @@ async function openPanel(page: Page) {
 }
 
 /** The one project that changes the shared row; the others only read it. */
-const WRITER = "desktop-1280x800";
+const WRITER = "webkit-1280x800";
 
 test.describe("Settings > Concept link thresholds (live devserver, 3 viewports)", () => {
   for (const scheme of ["light", "dark"] as const) {

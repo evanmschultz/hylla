@@ -55,7 +55,7 @@ const SETTINGS_URL = "/settings.html?tab=models";
 const ALGO_ID = "embed_content";
 
 /** The one project allowed to mutate the shared `embed_content` row. */
-const WRITER_PROJECT = "desktop-1280x800";
+const WRITER_PROJECT = "webkit-1280x800";
 
 /**
  * Two key-shaped entries, refused by DIFFERENT halves of the screen, so one

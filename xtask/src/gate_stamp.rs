@@ -365,7 +365,13 @@ mod tests {
             land.contains(&format!("ROLLUP_CHECK = \"{}\"", ci_job::ROLLUP_JOB)),
             "land.py waits for another roll-up check"
         );
-        for field in ["\"tree\"", "\"passes\"", "\"head\"", "\"flakes\""] {
+        for field in [
+            "\"tree\"",
+            "\"passes\"",
+            "\"head\"",
+            "\"flakes\"",
+            "\"left_to_ci\"",
+        ] {
             assert!(land.contains(field), "land.py no longer reads {field}");
         }
     }
@@ -401,6 +407,48 @@ mod tests {
                 .is_empty()
         );
         doc["passes"][0]["flakes"] = serde_json::json!([1]);
+        std::fs::write(&s.path, doc.to_string()).unwrap();
+        assert!(load(root, &tree).is_err());
+    }
+
+    /// What a pass left to the pull request's CI is recorded with it, for `land.py pr`; a pass
+    /// that names nothing says so with an empty list, and one recorded before the field reads as
+    /// unknown, never as "nothing left".
+    #[test]
+    fn a_pass_records_what_it_left_to_the_pull_request() {
+        let d = repo();
+        let root = d.path();
+        let tree = clean_tree(root).unwrap().unwrap();
+        let scope = serde_json::json!({"merge_base": "m"});
+        record_scoped(
+            root,
+            &tree,
+            "g",
+            &tiers(&["lint"]),
+            &scope,
+            &[],
+            &tiers(&["e2e,tauri-test"]),
+        )
+        .unwrap();
+        record_scoped(root, &tree, "g", &tiers(&["lint,e2e"]), &scope, &[], &[]).unwrap();
+        let s = load(root, &tree).unwrap().unwrap();
+        assert_eq!(
+            s.passes[0].left_to_ci,
+            Some(BTreeSet::from(["e2e".to_owned(), "tauri-test".to_owned()]))
+        );
+        assert_eq!(s.passes[1].left_to_ci, Some(BTreeSet::new()));
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&s.path).unwrap()).unwrap();
+        doc["passes"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("left_to_ci");
+        std::fs::write(&s.path, doc.to_string()).unwrap();
+        assert_eq!(
+            load(root, &tree).unwrap().unwrap().passes[1].left_to_ci,
+            None
+        );
+        doc["passes"][0]["left_to_ci"] = serde_json::json!("e2e");
         std::fs::write(&s.path, doc.to_string()).unwrap();
         assert!(load(root, &tree).is_err());
     }

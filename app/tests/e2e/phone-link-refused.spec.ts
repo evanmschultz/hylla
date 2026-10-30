@@ -172,7 +172,7 @@ const PHONE_ONLY =
 test("a refused dial is redialled by itself, and named only once the declared redials are spent", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+  test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
   const { dot, dials } = await openPhone(page, "every");
 
   // Redialling: the dot says so, and nothing says refused or asks for a tap.
@@ -205,7 +205,7 @@ test("a refused dial is redialled by itself, and named only once the declared re
 test("a run of drops whose last redial is refused stops as out of reach, never as refused", async ({
   page,
 }, testInfo) => {
-  test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+  test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
   const { dials } = await openPhone(page, "last");
 
   const band = page.locator('[role="alert"]').filter({
@@ -283,7 +283,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`"Trying again…" keeps AA contrast while its try runs, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     const { dials } = await openPhone(page, "last");
     const band = page.locator('[role="alert"]').filter({
@@ -316,7 +316,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a computer that unpaired this phone is said plainly, with Pair again and no redial, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     const { dials } = await openPhone(page, "removed");
 
@@ -349,7 +349,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a phone a computer removed says so at once after a relaunch, and dials nothing, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     const { dials } = await openPhone(page, "removed", {
       ...SCHEDULE,
@@ -398,7 +398,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a removed device's graph says only that it is off, with no ingest form, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({
@@ -417,7 +417,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a removed device names each terminal row as its last screen, never New, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
     await answerCommands(page, {
       remote_sessions: {
@@ -454,7 +454,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a removed device says a card's thread was not saved, never loading for ever, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({
@@ -474,7 +474,7 @@ for (const scheme of ["light", "dark"] as const) {
   test(`a computer that paused the link is waited on with nothing to tap, ${scheme}`, async ({
     page,
   }, testInfo) => {
-    test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    test.skip(!testInfo.project.name.endsWith("375x667"), PHONE_ONLY);
     await page.emulateMedia({ colorScheme: scheme });
     const { dot, dials } = await openPhone(page, "paused");
 

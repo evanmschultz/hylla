@@ -164,7 +164,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "nav is viewport-agnostic — runs once",
     );
     const consoleErrors = collectConsoleErrors(page);
@@ -352,7 +352,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("zoom + pan operate (camera responds)", async ({ page }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "camera check runs once",
     );
     const consoleErrors = collectConsoleErrors(page);
@@ -441,7 +441,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "fold check runs once",
     );
     const consoleErrors = collectConsoleErrors(page);
@@ -585,7 +585,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
     const canvasAction = page.getByTestId("graph-fold-selected");
     const panelAction = page.getByTestId("node-detail-fold-selected");
-    const mobile = testInfo.project.name === "mobile-375x667";
+    const mobile = testInfo.project.name.endsWith("375x667");
     const visibleAction = mobile ? panelAction : canvasAction;
     const hiddenAction = mobile ? canvasAction : panelAction;
     await expect(visibleAction).toBeVisible();
@@ -650,7 +650,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "select+fold nav runs once (md+ dock path)",
     );
     // Console MUST stay clean across load + select + fold re-renders — the FC1
@@ -719,7 +719,7 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "md+ overlay scroll path only",
     );
     const consoleErrors = collectConsoleErrors(page);

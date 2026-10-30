@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { seedProject } from "./seed-project";
 import { expectInsideScroller } from "./steady";
 
 /**
@@ -16,9 +17,9 @@ import { expectInsideScroller } from "./steady";
  * real-app tier's (`tests/real-app/board.test.ts`).
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * project keyed `e2e-attach-<project>`, linking a PNG, a Markdown file and a
- * twelve-page PDF, and one keyed `e2e-trust-<project>`, linking one PDF that
- * only that project uses.
+ * size keyed `e2e-attach-<seeded name>` (`seed-project.ts`), linking a PNG, a
+ * Markdown file and a twelve-page PDF, and one keyed `e2e-trust-<seeded
+ * name>`, linking one PDF that only that project uses.
  *
  * TRUST — the backend holds a file back until the person has said they trust
  * that file, and keeps the answer per file. The three shared files are
@@ -182,7 +183,7 @@ test.describe("board card linked files (live devserver)", () => {
   test("shows the card's files from their own bytes, and opens a trusted one with no viewer of the card's own", async ({
     page,
   }, testInfo) => {
-    const project = testInfo.project.name;
+    const project = seedProject(testInfo);
     const errors = collectBrowserErrors(page);
     const card = await attachCard(page, project);
     expect(card.attachments.map((a) => a.file_name).sort()).toEqual(
@@ -271,7 +272,7 @@ test.describe("board card linked files (live devserver)", () => {
   test("asks before it opens a file, keeps the answer, and reads nothing of the file until trusted", async ({
     page,
   }, testInfo) => {
-    const project = testInfo.project.name;
+    const project = seedProject(testInfo);
     const file = `ask-first-${project}.pdf`;
     // With its source, so the refusals this test causes can be told from
     // anything else the browser reports.

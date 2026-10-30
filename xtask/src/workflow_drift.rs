@@ -2345,12 +2345,12 @@ mod tests {
         );
     }
 
-    /// DL-716 item 3: the whole matrix runs weekly, on dispatch, and when the release calls it,
-    /// never on a pull request or a push. Its concurrency group is its own: a called workflow
-    /// sees the caller's name in `github.workflow`, so a group built from it would join the
-    /// release's group. Each mutation is red, and red through the lint's scan.
+    /// DL-732 item 4: the whole matrix runs every night, on dispatch, and when the release calls
+    /// it (DL-716 item 3), never on a pull request or a push. Its concurrency group is its own: a
+    /// called workflow sees the caller's name in `github.workflow`, so a group built from it would
+    /// join the release's group. Each mutation is red, and red through the lint's scan.
     #[test]
-    fn the_full_matrix_runs_weekly_on_dispatch_and_when_called() {
+    fn the_full_matrix_runs_nightly_on_dispatch_and_when_called() {
         let src = real(ci_job::E2E_FULL_WORKFLOW);
         assert_eq!(e2e_full_problems(Some(&src)), Vec::<String>::new());
         assert!(!e2e_full_problems(None).is_empty(), "a missing file is red");
@@ -2367,10 +2367,12 @@ mod tests {
             ),
             ("    workflow_call:\n", "", "workflow_call"),
             ("    workflow_dispatch:\n", "", "workflow_dispatch"),
-            ("\"0 6 * * 1\"", "\"0 6 * * *\"", "weekly"),
+            ("\"0 6 * * *\"", "\"0 6 * * 1\"", "nightly"),
+            ("\"0 6 * * *\"", "\"0 */6 * * *\"", "nightly"),
+            ("\"0 6 * * *\"", "\"0 6 */2 * *\"", "nightly"),
             (
-                "        - cron: \"0 6 * * 1\"\n",
-                "        - cron: \"0 6 * * 1\"\n        - cron: \"0 7 * * 4\"\n",
+                "        - cron: \"0 6 * * *\"\n",
+                "        - cron: \"0 6 * * *\"\n        - cron: \"0 18 * * *\"\n",
                 "one",
             ),
             (

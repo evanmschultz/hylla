@@ -23,7 +23,7 @@ const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 
 function desktopOnly(info: TestInfo): void {
   test.skip(
-    info.project.name !== "desktop-1280x800",
+    !info.project.name.endsWith("1280x800"),
     "the rule is one per build, not per viewport; the desktop project runs it",
   );
 }

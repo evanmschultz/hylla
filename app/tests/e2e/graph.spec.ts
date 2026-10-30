@@ -154,7 +154,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "nav runs once (viewport-agnostic)",
     );
     const consoleErrors = collectBrowserErrors(page);
@@ -292,7 +292,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "tablet-768x1024",
+      !testInfo.project.name.endsWith("768x1024"),
       "fold runs once (viewport-agnostic)",
     );
     const consoleErrors = collectBrowserErrors(page);
@@ -340,7 +340,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "live-growth runs once (viewport-agnostic)",
     );
 
@@ -428,7 +428,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "error surface runs once (viewport-agnostic)",
     );
 

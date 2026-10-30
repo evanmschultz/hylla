@@ -26,25 +26,40 @@ class GatePreflight(unittest.TestCase):
             with patch.object(land, "run", side_effect=git):
                 return land.gate_pass_refusal(head)
 
-    def test_light_pass_is_not_full_e2e(self):
-        self.assertIn("e2e-full", self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["lint", "tests"]}]))
+    # DL-732 item 3: a batch owes the e2e its change reaches, run here, never the whole set.
+    def test_a_pass_that_left_e2e_to_the_pull_request_is_refused(self):
+        why = self.refusal([
+            {"head": "b" * 40, "gate": "g", "tiers": ["lint", "tests"], "left_to_ci": ["e2e"]}])
+        self.assertIn("GATE_HEAVY=e2e", why)
+        self.assertNotIn("e2e-full", why)
 
-    def test_ordinary_e2e_is_not_full_e2e(self):
-        self.assertIn("e2e-full", self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["e2e"]}]))
-
-    def test_full_e2e_requires_exact_head(self):
-        self.assertIsNotNone(self.refusal([
-            {"head": "c" * 40, "gate": "g", "tiers": ["e2e-full"]}]))
-
-    def test_full_e2e_positive_control(self):
+    def test_a_pass_that_ran_its_mapped_e2e_lands(self):
         self.assertIsNone(self.refusal([
+            {"head": "b" * 40, "gate": "g", "tiers": ["lint", "e2e"], "left_to_ci": []}]))
+
+    def test_a_change_that_reaches_no_e2e_lands_on_a_light_pass(self):
+        self.assertIsNone(self.refusal([
+            {"head": "b" * 40, "gate": "g", "tiers": ["lint"], "left_to_ci": ["tauri-test"]}]))
+
+    def test_a_pass_that_names_nothing_it_left_is_refused(self):
+        # Recorded before the field: whether it left e2e to the pull request is unknown.
+        self.assertIn("left_to_ci", self.refusal([
             {"head": "b" * 40, "gate": "g", "tiers": ["e2e-full"]}]))
+        self.assertIsNotNone(self.refusal([
+            {"head": "b" * 40, "gate": "g", "tiers": ["e2e"], "left_to_ci": "e2e"}]))
+
+    def test_one_good_pass_on_the_head_is_enough(self):
+        self.assertIsNone(self.refusal([
+            {"head": "b" * 40, "gate": "g", "tiers": ["lint"], "left_to_ci": ["e2e"]},
+            {"head": "b" * 40, "gate": "g", "tiers": ["e2e"], "left_to_ci": []}]))
+
+    def test_pass_requires_exact_head(self):
+        self.assertIsNotNone(self.refusal([
+            {"head": "c" * 40, "gate": "g", "tiers": ["e2e"], "left_to_ci": []}]))
 
     def test_legacy_stamp_is_refused(self):
         self.assertIsNotNone(self.refusal([
-            {"head": "b" * 40, "gate": "g", "tiers": ["e2e-full"]}], schema=1))
+            {"head": "b" * 40, "gate": "g", "tiers": ["e2e"], "left_to_ci": []}], schema=1))
 
     def flakes(self, passes):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +141,8 @@ class RecipeEvidence(unittest.TestCase):
         for reuse in ["", "0", "true", "01"]:
             with self.subTest(reuse=reuse):
                 script = (f'HYLLA_E2E_REUSE_SERVER="{reuse}"; HYLLA_E2E_PREBUILT_DIR=; '
-                          'GATE_HEAVY=e2e; GATE_BACKEND=lane; GATE_RAN=; GATE_FAILURES=; '
+                          'GATE_HEAVY=e2e; GATE_E2E_SPECS=(); GATE_BACKEND=lane; GATE_RAN=; '
+                          'GATE_FAILURES=; '
                           'runs() { true; }; step() { printf "TIER:%s\\n" "$1"; }; '
                           'if runs e2e; then' + block + '\nprintf "RAN:%s\\n" "$GATE_RAN"')
                 done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
@@ -141,16 +157,18 @@ class RecipeEvidence(unittest.TestCase):
         self.assertNotIn('${GATE_BASE:-origin/main}', block)
         self.assertEqual(block.count('--base "$GATE_BACKEND_COMMIT"'), 3)
 
-    def test_only_successful_requested_full_execution_mints_evidence(self):
+    def test_only_a_successful_unnarrowed_run_mints_full_evidence(self):
+        # `e2e-full` names a run of every spec: the plan named no spec, and the step passed.
         root = Path(__file__).resolve().parents[2]
         recipe = (root / "docs/constitution/gate.md").read_text()
         block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
-        for requested, selected, failed, full in [
-            ("e2e", True, False, True), ("all", True, False, True),
-            ("e2e", False, False, False), ("e2e", True, True, False),
-            ("", True, False, False),
+        for specs, selected, failed, full in [
+            ("()", True, False, True),
+            ("('tests/e2e/a.spec.ts')", True, False, False),
+            ("()", False, False, False),
+            ("()", True, True, False),
         ]:
-            script = (f'GATE_HEAVY={requested}; GATE_BACKEND=lane; GATE_RAN=e2e; '
+            script = (f'GATE_E2E_SPECS={specs}; GATE_BACKEND=lane; GATE_RAN=e2e; '
                       'GATE_FAILURES=""; '
                       f'runs() {{ {"true" if selected else "false"}; }}; '
                       f'step() {{ {"GATE_FAILURES=failed" if failed else ":"}; }}; '
@@ -158,7 +176,19 @@ class RecipeEvidence(unittest.TestCase):
             done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual("e2e-full" in done.stdout, full,
-                             (requested, selected, failed, done.stdout))
+                             (specs, selected, failed, done.stdout))
+
+    def test_the_e2e_step_passes_the_plans_specs(self):
+        root = Path(__file__).resolve().parents[2]
+        recipe = (root / "docs/constitution/gate.md").read_text()
+        block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
+        script = ("GATE_E2E_SPECS=('tests/e2e/a b.spec.ts'); GATE_BACKEND=lane; GATE_RAN=e2e; "
+                  'GATE_FAILURES=""; HYLLA_E2E_PREBUILT_DIR=; HYLLA_E2E_REUSE_SERVER=; '
+                  'runs() { true; }; step() { shift; printf "<%s>" "$@"; echo; }; '
+                  'if runs e2e; then' + block)
+        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("<--><tests/e2e/a b.spec.ts>\n", done.stdout)
 
 
 if __name__ == "__main__":

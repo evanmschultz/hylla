@@ -156,7 +156,7 @@ test.describe("graph data wiring (live devserver)", () => {
     // Pure arithmetic over two numbers on screen and one off the wire — nothing
     // about it is viewport-dependent, so it runs once.
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "count arithmetic is viewport-agnostic — runs once",
     );
     // PROVISION ITS OWN, and PIN to it. The default pick is the largest
@@ -251,7 +251,7 @@ test.describe("graph data wiring (live devserver)", () => {
     // artifact, so it is repeatable and leaves the seeded fixture's counts
     // untouched; the shared artifact LIST still grows by that artifact's row.
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "live-growth is viewport-agnostic — runs once",
     );
     /**
@@ -309,7 +309,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "tablet-768x1024",
+      !testInfo.project.name.endsWith("768x1024"),
       "poll-overlap check is viewport-agnostic — runs once",
     );
     const stages: { stage: string; ms: number }[] = [];
@@ -418,7 +418,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "error-surface check is viewport-agnostic — runs once",
     );
     // Abort the bootstrap `list_artifacts` fetch → proves OUR handler surfaces a
@@ -441,7 +441,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "deep-link validation is viewport-agnostic — runs once",
     );
     // Regression lock (QA falsif): a nonexistent artifact override must NOT
@@ -462,7 +462,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "deep-link validation is viewport-agnostic — runs once",
     );
     // A partial pair (artifact_id without branch) is a malformed deep-link:
@@ -478,7 +478,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "recovery is viewport-agnostic — runs once",
     );
     // MUST-FIX regression lock: a load-time backend blip must NOT be a permanent

@@ -230,7 +230,7 @@ test("typing to result, main's search box against this branch's", async ({
     "opt-in: set HYLLA_TIMING_OLD_URL and HYLLA_TIMING_OUT",
   );
   test.skip(
-    testInfo.project.name !== "desktop-1280x800",
+    !testInfo.project.name.endsWith("1280x800"),
     "measured on the desktop layout",
   );
   test.setTimeout(600_000);

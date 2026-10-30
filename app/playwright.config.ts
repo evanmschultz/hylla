@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig, devices, type Project } from "@playwright/test";
 import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -343,7 +343,11 @@ process.env.HYLLA_SETTINGS_DB = settingsDbPath;
 const workDbPath = path.join(dataDirPath, "work.db");
 process.env.HYLLA_WORK_DB = workDbPath;
 
-/** The Chromium viewports every spec runs at unless it narrows itself. */
+/**
+ * The Chromium viewports. They run only `CHROMIUM_ONLY_SPECS`: Hylla ships on
+ * WebKit (the desktop app and the phone), so WebKit runs every spec and
+ * Chromium runs only what needs a tool WebKit lacks (DL-732 item 1).
+ */
 export const CHROMIUM_VIEWPORTS = [
   { name: "mobile-375x667", width: 375, height: 667 },
   { name: "tablet-768x1024", width: 768, height: 1024 },
@@ -358,6 +362,31 @@ export const CHROMIUM_VIEWPORTS = [
  * only they write.
  */
 export const QUIET_BOARD_SPECS = /board-poll\.spec\.ts$/;
+
+/**
+ * The specs that need a tool only Chromium has, each with that tool. A spec
+ * here runs on WebKit too: its tests that need no such tool run there, and
+ * the ones that do skip there by `browserName`.
+ */
+export const CHROMIUM_ONLY_SPECS: Readonly<Record<string, string>> = {
+  // A long press and a drag by a real finger: CDP `Input.dispatchTouchEvent`.
+  // A CDP session is Chromium's alone; WebKit's `touchscreen` only taps.
+  "board-touch-drag.spec.ts": "CDP touch input (long press, drag)",
+  // Swipes, pinches and the edge back swipe as real touches, through CDP.
+  "phone-card-files.spec.ts": "CDP touch input (swipe, pinch)",
+  "phone-card-files-entropy.spec.ts": "CDP touch input (swipe, pinch)",
+  // The FE3b capture is defined on headed Chromium at 1280x800: the runner
+  // check and `pnpm test:e2e:graph-scale` name `desktop-1280x800`, and its
+  // recorded baseline is Chromium's (DL-107, DL-108).
+  "graph-scale.spec.ts": "the FE3b canonical capture runs on Chromium",
+};
+
+/** `CHROMIUM_ONLY_SPECS` as a file match. */
+const chromiumOnlyMatch = new RegExp(
+  `(?:^|/)(?:${Object.keys(CHROMIUM_ONLY_SPECS)
+    .map((spec) => spec.replace(/[.]/g, "\\."))
+    .join("|")})$`,
+);
 
 // This case needs a stale list, not a board updated by the next poll.
 export const STALE_BOARD_CASE = /the session list survives careless use:/;
@@ -393,7 +422,7 @@ function declaredWorkers(
  * Reuse is off unless declared, so a stray listener aborts the run by name
  * instead of being adopted.
  */
-export default defineConfig({
+const config = defineConfig({
   testDir: "./tests/e2e",
   outputDir: isFe3bCanonicalRun ? "../.hylla/fe3b-evidence" : runDir,
   // Seeds the kanban runs ONCE before all projects fork — kanban_demo mints
@@ -493,23 +522,22 @@ export default defineConfig({
   projects: [
     ...CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
       name,
+      testMatch: chromiumOnlyMatch,
       testIgnore: QUIET_BOARD_SPECS,
       use: {
         ...devices["Desktop Chrome"],
         viewport: { width, height },
       },
     })),
-    // WebKit, the engine the desktop app and the phone render with, for the
-    // specs whose subject is scrolling and layout, where the engines differ,
-    // and for the console-collector controls that range WebKit's own reports.
+    // WebKit, the engine the desktop app and the phone render with, runs
+    // every spec.
     ...[
       [375, 667],
       [768, 1024],
       [1280, 800],
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
-      testMatch:
-        /(board-answer-header|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|settings-search|status-bar-path|zoom)\.spec\.ts$/,
+      testIgnore: QUIET_BOARD_SPECS,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },
@@ -517,3 +545,20 @@ export default defineConfig({
     })),
   ],
 });
+
+export default config;
+
+/**
+ * The main run's WebKit projects, names and devices, without its spec
+ * filters: for a run that picks its own specs and must follow the main
+ * run's engine and sizes.
+ */
+export function webkitProjects(): Pick<Project, "name" | "use">[] {
+  const found = (config.projects ?? []).flatMap(({ name, use }) =>
+    use?.defaultBrowserType === "webkit" ? [{ name, use }] : [],
+  );
+  if (found.length === 0) {
+    throw new Error("playwright.config.ts declares no WebKit project");
+  }
+  return found;
+}

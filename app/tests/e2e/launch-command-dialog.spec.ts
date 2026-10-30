@@ -12,7 +12,7 @@ test("a refused launch command shows its focus ring, unlike its resting look", a
   page,
 }, testInfo) => {
   test.skip(
-    testInfo.project.name !== "desktop-1280x800",
+    !testInfo.project.name.endsWith("1280x800"),
     "the tab bar's menu is the desktop's; one viewport draws it",
   );
   await installTauriShellBridge(page, BACKEND, {});

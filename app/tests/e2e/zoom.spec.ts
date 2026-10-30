@@ -37,7 +37,7 @@ const CASES: [number, number][] = [
 /** Each case sets its own viewport, so one project covers them all. */
 function desktopOnly(info: TestInfo): void {
   test.skip(
-    info.project.name !== "desktop-1280x800",
+    !info.project.name.endsWith("1280x800"),
     "each case sets its own viewport; the desktop project covers them",
   );
 }

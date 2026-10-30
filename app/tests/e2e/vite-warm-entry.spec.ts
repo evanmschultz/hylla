@@ -9,7 +9,7 @@ import { freePort } from "./phone-vite";
 // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; this probe needs no fixtures.
 test("two live Vite servers bind distinct positive requested addresses without hopping", async ({}, info) => {
   test.skip(
-    info.project.name !== "desktop-1280x800",
+    !info.project.name.endsWith("1280x800"),
     "one allocation regression, no browser",
   );
   const app = path.resolve(import.meta.dirname, "../..");
@@ -78,7 +78,7 @@ test("two live Vite servers bind distinct positive requested addresses without h
 // biome-ignore lint/correctness/noEmptyPattern: Playwright requires destructuring; this probe needs no fixtures.
 test("setup holds workers behind the real Vite entry response", async ({}, info) => {
   test.skip(
-    info.project.name !== "desktop-1280x800",
+    !info.project.name.endsWith("1280x800"),
     "one setup probe, desktop width",
   );
   const app = path.resolve(import.meta.dirname, "../..");

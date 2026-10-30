@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { seedProject } from "./seed-project";
 
 /**
  * The open board polls its mark and reads the board's changes only when the
@@ -8,8 +9,8 @@ import { collectBrowserErrors } from "./console-collectors";
  * poll, and a write from elsewhere reaches the screen on the next poll.
  *
  * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * project keyed `e2e-poll-<project>`, with no thread, so each project deletes
- * ITS OWN card and no other spec reads it.
+ * size keyed `e2e-poll-<seeded name>` (`seed-project.ts`), with no thread, so
+ * each project deletes ITS OWN card and no other spec reads it.
  *
  * QUIET BOARD — an idle board can only be watched while nobody writes it, and
  * the rest of the suite writes the one shared board several times a second.
@@ -107,7 +108,7 @@ test.describe("board polling (live devserver)", () => {
   test("an idle board polls its mark, and a write elsewhere shows on the next poll", async ({
     page,
   }, testInfo) => {
-    const project = testInfo.project.name;
+    const project = seedProject(testInfo);
     const errors = collectBrowserErrors(page);
     const card = await pollCard(page, project);
     if (card === undefined)

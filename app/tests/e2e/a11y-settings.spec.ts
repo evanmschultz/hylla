@@ -629,7 +629,7 @@ test.describe("settings and pairing accessibility floor", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "instrument control, not a rendering property — runs once",
     );
     await openSettings(page, "general", "General");
@@ -672,7 +672,7 @@ test.describe("settings and pairing accessibility floor", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "instrument control, not a rendering property — runs once",
     );
     await openSettings(page, "general", "General");
@@ -722,7 +722,7 @@ test.describe("settings and pairing accessibility floor", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "instrument control, not a rendering property — runs once",
     );
     await openSettings(page, "general", "General");

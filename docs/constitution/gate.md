@@ -121,12 +121,16 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
 - The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
   with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
   (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
-  warm-entry setup controls, on Linux; the whole browser matrix runs weekly in `e2e-full`,
-  DL-716 item 3). Coverage runs weekly.
+  warm-entry setup controls, on Linux; the whole browser matrix runs every night in `e2e-full`,
+  DL-716 item 3, DL-732 item 4). Coverage runs weekly.
 - `real-app` is heavy too, but it drives the macOS desktop app, which no hosted Linux job can run.
   It stays in the local gate and says so, because a check no gate runs is not one.
 - To run a heavy tier locally on demand: `GATE_HEAVY=tauri-test,foundation` (or `all`) before the
   recipe. `GATE_RESULT: PASS` stays the only pass.
+- **`GATE_HEAVY=e2e` follows the map (DL-732 item 3).** It runs e2e here only when the map links e2e
+  to the change, and only the specs the map names: a change to spec files alone runs those specs;
+  any other change that reaches e2e (app source, a spec helper, setup, config, the backend) runs
+  every spec. **To run every spec on purpose, whatever changed: `GATE_E2E_FULL=1`.**
 - **A tree a passing gate already tested is not tested again (DL-676 item 4).** A passing run
   records the tiers it ran against HEAD's tree, in `<git common dir>/hylla-gate-stamps/<tree>.json`
   (`xtask/src/gate_stamp.rs`), so every worktree reads the same records. A later run on the SAME
@@ -222,10 +226,12 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
   timeout to hide it.
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
-  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: weekly,
-  on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
-  once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
-  Hosted CI then confirms rather than discovers.
+  sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
+  night, on dispatch, and before a release publishes (DL-732 item 4). A red night reaches the
+  maintainer through `scheduled-failure.yml`. **Before a batch's pull request opens, the specs
+  the map links to its change run locally once on that exact commit and must pass (DL-683 as
+  amended by DL-732 item 3):** `GATE_HEAVY=e2e` on the batch's gate run. A change to shared code
+  still runs every spec.
   There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
@@ -273,12 +279,16 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     `hylla-evidence-flake-*` dir under the scratch root; the orchestrator writes the card.
   - The verdict reads `GATE_RESULT: PASS (N flakes re-run: <ids>)`, and the stamp records the ids
     with their load (`flakes`), which `land.py pr` puts in the pull request's body. `e2e-full` is
-    recorded only when every e2e test ran and passed, first time or alone twice.
+    recorded only when the plan named no spec and every e2e test ran and passed, first time or
+    alone twice.
   - `gate-flakes e2e` runs every config `test:e2e` runs, the warm-entry controls and expiry
     configs included, and reads and judges each config's report.
-- Whether the recipe narrows a lane's e2e to its mapped specs (DL-602 item 1) is state: read
-  `xtask/src/gate_map.rs` and the recipe below. Until it does, whoever runs the gate narrows by hand
-  and names it in the result. The real-app tier's nextest runs have no re-run yet.
+  - Given spec files (`tests/e2e/…spec.ts`, from the plan's `GATE_E2E_SPECS`), it narrows the
+    main config alone, by an anchored file pattern with `--pass-with-no-tests`; the quiet-board,
+    stale-list and setup configs run whole. A named spec that no config's report holds fails the
+    step, so a narrowed run never passes over nothing.
+- The recipe narrows e2e to the mapped specs (DL-602 item 1, DL-732 item 3) only for a change to
+  spec files alone; see the map below. The real-app tier's nextest runs have no re-run yet.
 - Every mapped e2e gate runs the warm-entry controls and expiry configs, locally and in hosted
   CI. They run whole, with no browser-project, spec-path or shard filter. The expiry check waits
   for the real **30-second** setup deadline; this cost is required, not an optional slow check.
@@ -311,7 +321,10 @@ and runs only what it selects.
 - **Narrowing:** `clippy` and `discovery` build `--workspace --all-features`, and so do the `tests`
   partitions, which then run only the reached packages through a nextest filterset
   (`-E 'package(=a) | package(=b)'`). `doctests` take `-p` for the reached libraries.
-  The app's vitest takes `vitest related` when only app code and tests changed.
+  The app's vitest takes `vitest related` when only app code and tests changed. e2e takes the
+  changed spec files (`GATE_E2E_SPECS`) when every path that selects it is a spec under
+  `app/tests/e2e/`; any other path that selects e2e, or a named spec the checkout no longer holds,
+  runs every spec. The specs are part of the stamp's scope.
 - **Coverage never runs on a push (DL-591 item 2):** it reruns every Rust test instrumented, so the
   push gate would run them twice. The plan always names it SKIP, "nightly on GitHub and before a
   release". It runs in `.github/workflows/coverage.yml` nightly, and in `cargo xtask ci`, the
@@ -356,8 +369,11 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
-commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
-`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+commit that left no e2e to the pull request's CI: the pass's `left_to_ci` (the heavy tiers the map
+selected that the run neither ran nor found stamped) must not name `e2e` (DL-732 item 3). So a
+batch whose change reaches e2e runs the gate with `GATE_HEAVY=e2e`, which runs the mapped specs; a
+batch that reaches no e2e lands on a light PASS. It never asks for the whole set (`e2e-full`); a pass
+recorded before `left_to_ci` existed is refused. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
@@ -374,7 +390,8 @@ serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
   tests, and typecheck.
 - On the pull request: the same, plus the macOS Tauri suites, the e2e project `webkit-1280x800`,
-  foundation and security. The whole e2e matrix runs weekly and before a release (`e2e-full`).
+  foundation and security. The whole e2e matrix runs every night and before a release
+  (`e2e-full`, DL-732 item 4).
 - Tests a lane's check already ran on its tree are not re-run.
 - A lock change selects only the crates whose resolved dependencies changed.
 - Until it is built, today's gate stands.
@@ -463,10 +480,11 @@ step() { echo "=== $1 ==="; local s=$1; shift; "$GATE_XTASK" gate-flakes load "$
 # changed path, what it selects, and every tier as RUN or SKIP with the reason. A plan that fails
 # or stops short fails the gate before anything runs.
 # The heavy tiers a hosted job runs are left to the pull request's CI and named as skipped;
-# GATE_HEAVY=<tier,...|all> runs them here as well (DL-676 items 2-3). A tier a passing gate already
-# ran on this exact clean tree is skipped and names its stamp (DL-676 item 4); GATE_NO_STAMPS=1 runs
-# it anyway.
-GATE_PLAN="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --shell ${GATE_BASE:+--base "$GATE_BASE"} ${GATE_HEAVY:+--heavy "$GATE_HEAVY"} ${GATE_NO_STAMPS:+--no-stamps})" || { echo "GATE_RESULT: FAIL (no plan)"; exit 1; }
+# GATE_HEAVY=<tier,...|all> runs them here as well (DL-676 items 2-3). e2e then runs only where the
+# map links it to the change, on the specs it names (GATE_E2E_SPECS, empty for every spec, DL-732
+# item 3); GATE_E2E_FULL=1 runs every spec on purpose. A tier a passing gate already ran on this
+# exact clean tree is skipped and names its stamp (DL-676 item 4); GATE_NO_STAMPS=1 runs it anyway.
+GATE_PLAN="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --shell ${GATE_BASE:+--base "$GATE_BASE"} ${GATE_HEAVY:+--heavy "$GATE_HEAVY"} ${GATE_E2E_FULL:+--e2e-full} ${GATE_NO_STAMPS:+--no-stamps})" || { echo "GATE_RESULT: FAIL (no plan)"; exit 1; }
 eval "$GATE_PLAN"
 [ "${GATE_PLAN_DONE:-}" = 1 ] || { echo "GATE_RESULT: FAIL (plan incomplete)"; exit 1; }
 # A tier the plan does not decide RUNS: only the map skips a tier, and each skip is named. Every tier
@@ -631,23 +649,20 @@ if runs e2e; then
   fi
   E2E_FAILURES_BEFORE="$GATE_FAILURES"
   # `gate-flakes e2e` runs what `pnpm test:e2e` runs, each config with Playwright's JSON report,
-  # then re-runs only a timeout. On a shared backend it runs inside `gate-tier`, which holds the
-  # prebuilt binaries, as the xtask the plan built in "$GATE_TARGET".
+  # then re-runs only a timeout. The plan's specs narrow the main config alone; the others run
+  # whole. On a shared backend it runs inside `gate-tier`, which holds the prebuilt binaries, as
+  # the xtask the plan built in "$GATE_TARGET".
   if [ "$GATE_BACKEND" = shared ]; then
     step e2e env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier e2e --checkout . --base "$GATE_BACKEND_COMMIT" \
-      -- "$GATE_TARGET/debug/xtask" gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+      -- "$GATE_TARGET/debug/xtask" gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_E2E_SPECS[@]}"
   else
-    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+    step e2e env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes e2e --run "$GATE_FLAKES" --keep-in "$GATE_ROOT" -- "${GATE_E2E_SPECS[@]}"
   fi
-  # Only this completed, unfiltered full command can prove the local matrix ran. A test in it that
+  # Only a completed run the plan narrowed to no spec proves every spec ran. A test in it that
   # timed out counts only after it passed alone twice; the stamp names it.
-  case ",${GATE_HEAVY:-}," in
-    *,e2e,*|*,all,*)
-      if [ "$GATE_FAILURES" = "$E2E_FAILURES_BEFORE" ]; then
-        GATE_RAN="${GATE_RAN:+$GATE_RAN,}e2e-full"
-      fi
-      ;;
-  esac
+  if [ "${#GATE_E2E_SPECS[@]}" -eq 0 ] && [ "$GATE_FAILURES" = "$E2E_FAILURES_BEFORE" ]; then
+    GATE_RAN="${GATE_RAN:+$GATE_RAN,}e2e-full"
+  fi
 fi
 
 # LAST, after every suite: a .profraw or a nested .hylla/ dir in the tree is a run that wrote
@@ -658,10 +673,12 @@ runs tree-leaks && step tree-leaks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xta
 # A PASS records the tiers it ran against the clean tree it started on (DL-676 item 4), and that
 # record is what `land.py pr` asks for before it opens a pull request. A tree that moved during the
 # run fails the gate: its tests read bytes no tree id names. A run that started with changes records
-# nothing and says so. The record and the verdict both name every load flake re-run (DL-600).
+# nothing and says so. The record and the verdict both name every load flake re-run (DL-600), and
+# the record names the heavy tiers this run left to the pull request's CI (GATE_LEFT_TO_CI), which
+# `land.py pr` reads.
 GATE_FLAKE_NOTE="$(env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-flakes note --run "$GATE_FLAKES")" \
   || GATE_FAILURES="$GATE_FAILURES\n  FAILED: the load-flake ledger in $GATE_FLAKES"
-[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD" --flakes "$GATE_FLAKES"
+[ -z "$GATE_FAILURES" ] && step stamp env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask gate-plan --record --tree "$GATE_TREE" --gate "$GATE_NAME" --tiers "$GATE_RAN" --scope "$GATE_STAMP_SCOPE" --head "$GATE_HEAD" --flakes "$GATE_FLAKES" --left-to-ci "$GATE_LEFT_TO_CI"
 GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
@@ -737,7 +754,7 @@ selector that fails runs them all. The `test` job runs only the map's packages
 (`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the
 Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
 it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
-(`XTASK_CI_E2E_SHARD`): weekly, on dispatch, and called by `release.yml`, whose every other job
+(`XTASK_CI_E2E_SHARD`): every night, on dispatch, and called by `release.yml`, whose every other job
 needs it, so nothing publishes past a red matrix.
 `ci-result` needs every job and fails on any failure or cancellation, a failed `changes` included:
 it is the one required check a skipped job cannot block (DL-676 item 6). `cache-warm.yml` is all a
@@ -810,8 +827,8 @@ What the code cannot say for itself:
   armed. `ci-result` needs `e2e`. `ci-job lint` holds each matrix and each shard's total to its
   constant.
 - Without the variable, `ci-job e2e` runs the pull request's one project and `ci-job e2e-full`
-  the whole matrix, unsharded; `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs, the whole matrix,
-  through `gate-flakes e2e`.
+  the whole matrix, unsharded. The local gate's `GATE_HEAVY=e2e` runs what `pnpm test:e2e` runs,
+  through `gate-flakes e2e`, on the specs the map names; `GATE_E2E_FULL=1` runs every spec.
 - `dependency-guard` (`dependency-guard.yml`, pull requests only): the one job that does NOT call
   its entry point, because it must never run code from the branch it judges. Its inline script is
   held to `xtask/src/dependency_guard.rs` by `ci-job lint` and by tests that run the script.

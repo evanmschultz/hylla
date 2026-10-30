@@ -314,7 +314,7 @@ test.describe("kanban board (live devserver)", () => {
     });
     // Only enforced at the narrowest viewport, where a 78% column width means
     // any two declared columns overflow.
-    if (testInfo.project.name === "mobile-375x667") {
+    if (testInfo.project.name.endsWith("375x667")) {
       expect(
         stripScrollable,
         "column strip must scroll horizontally at 375",
@@ -351,7 +351,7 @@ test.describe("kanban board (live devserver)", () => {
     // this is the only mid-test re-seed, so it runs in ONE project. The behaviour
     // is viewport-independent.
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "live-update re-seed runs once (desktop project) to avoid concurrent seeders on one db",
     );
     const settingsDb = process.env.HYLLA_SETTINGS_DB;

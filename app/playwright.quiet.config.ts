@@ -1,8 +1,5 @@
-import { defineConfig, devices } from "@playwright/test";
-import base, {
-  CHROMIUM_VIEWPORTS,
-  QUIET_BOARD_SPECS,
-} from "./playwright.config";
+import { defineConfig } from "@playwright/test";
+import base, { QUIET_BOARD_SPECS, webkitProjects } from "./playwright.config";
 
 /**
  * The quiet-board run: the specs that watch a board nobody is writing, in a
@@ -14,17 +11,11 @@ import base, {
  * data dir and board, which only these specs write. Importing the main config
  * mints this run's own id, ports and pinned binaries, as any run does.
  *
- * Same project names as the main run's Chromium projects, so a spec keyed by
- * project reads the same seed.
+ * The main run's WebKit projects, by name too, so a spec keyed by project
+ * reads the same seed.
  */
 export default defineConfig({
   ...base,
   testMatch: QUIET_BOARD_SPECS,
-  projects: CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
-    name,
-    use: {
-      ...devices["Desktop Chrome"],
-      viewport: { width, height },
-    },
-  })),
+  projects: webkitProjects(),
 });

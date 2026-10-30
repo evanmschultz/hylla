@@ -1,8 +1,5 @@
-import { defineConfig, devices } from "@playwright/test";
-import base, {
-  CHROMIUM_VIEWPORTS,
-  STALE_BOARD_CASE,
-} from "./playwright.config";
+import { defineConfig } from "@playwright/test";
+import base, { STALE_BOARD_CASE, webkitProjects } from "./playwright.config";
 
 // A separate backend keeps the stale-list cadence out of every other spec.
 export default defineConfig({
@@ -11,11 +8,5 @@ export default defineConfig({
   grep: STALE_BOARD_CASE,
   grepInvert: [],
   testMatch: /board-send\.spec\.ts$/,
-  projects: CHROMIUM_VIEWPORTS.map(({ name, width, height }) => ({
-    name,
-    use: {
-      ...devices["Desktop Chrome"],
-      viewport: { width, height },
-    },
-  })),
+  projects: webkitProjects(),
 });

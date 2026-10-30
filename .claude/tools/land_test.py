@@ -1295,8 +1295,8 @@ def record_gate_pass(repo: Path, sha: str, flakes: list[str] | None = None) -> N
     path.parent.mkdir(parents=True, exist_ok=True)
     tree = path.stem
     path.write_text(json.dumps({"schema": 2, "tree": tree, "passes": [
-        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e-full"],
-         "scope": {"merge_base": sha}, "flakes": flakes or []}]}))
+        {"head": sha, "gate": "hylla-gate", "tiers": ["lint", "tests", "e2e"],
+         "scope": {"merge_base": sha}, "flakes": flakes or [], "left_to_ci": []}]}))
 
 
 @contextlib.contextmanager

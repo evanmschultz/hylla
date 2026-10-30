@@ -64,7 +64,7 @@ test.describe.configure({ mode: "serial" });
 
 // Every nav test here targets the NON-desktop breakpoints; desktop is owned by
 // graph-canvas.spec.ts, so it skips-with-reason (acceptance e).
-const DESKTOP = "desktop-1280x800";
+const DESKTOP = "webkit-1280x800";
 
 test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
   test("click-selects a node through the DOM/HUD", async ({

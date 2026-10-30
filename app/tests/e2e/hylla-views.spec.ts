@@ -752,7 +752,7 @@ test.describe("the layout row in settings.db", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "one project owns the backend layout row",
     );
     const row = `http://${BACKEND}/ui_layout`;
@@ -814,7 +814,7 @@ test.describe("the layout row in settings.db", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "one shared row per backend: one project owns it",
     );
     test.setTimeout(120_000);
@@ -853,7 +853,7 @@ test.describe("the layout row in settings.db", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "one shared row per backend: one project owns it",
     );
     test.setTimeout(120_000);
@@ -918,7 +918,7 @@ test.describe("the layout row in settings.db", () => {
     request,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "one shared row per backend: one project owns it",
     );
     test.setTimeout(120_000);
@@ -988,7 +988,7 @@ test.describe("the layout row in settings.db", () => {
       request,
     }, testInfo) => {
       test.skip(
-        testInfo.project.name !== "desktop-1280x800",
+        !testInfo.project.name.endsWith("1280x800"),
         "one shared row per backend: one project owns it",
       );
       test.setTimeout(120_000);

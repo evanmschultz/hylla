@@ -936,10 +936,11 @@ async function scrollToLongFiles(page: Page): Promise<void> {
 
 test("an editor not opened from a card draws its code at exactly the size set, and follows a new one", async ({
   page,
+  browserName,
 }, info) => {
   test.skip(
-    info.project.name !== "desktop-1280x800",
-    "the desktop's editor, judged at the desktop's size",
+    browserName !== "webkit" || !info.project.name.endsWith("1280x800"),
+    "the desktop's editor, judged at the desktop's size in its own engine",
   );
   // The desktop's own editor stack and styles, with none of the phone's.
   await installTauriStub(page);
@@ -1139,8 +1140,13 @@ for (const [w, h, notch] of [
 
 test("the files are reached and left by keyboard, and nothing moves for reduced motion", async ({
   page,
+  browserName,
 }, info) => {
-  chromiumPhoneOnly(info);
+  // No finger here, so no CDP: the engine the phone ships judges it.
+  test.skip(
+    browserName !== "webkit" || !info.project.name.endsWith("375x667"),
+    "keyboard alone, judged once, at the phone's size in its own engine",
+  );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await mount(page, false);
   await page

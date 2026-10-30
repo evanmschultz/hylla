@@ -166,7 +166,7 @@ test.describe("console + pageerror collector control", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "collector wiring is viewport-agnostic; one project",
     );
     const consoleErrors = collectConsoleErrors(page);
@@ -201,7 +201,7 @@ test.describe("console + pageerror collector control", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "collector wiring is viewport-agnostic; one project",
     );
     // `collectBrowserErrors` has its own sink and its own registration order, so
@@ -232,7 +232,7 @@ test.describe("console + pageerror collector control", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "collector wiring is viewport-agnostic; one project",
     );
     const sourced = collectConsoleErrors(page, { withSource: true });
@@ -265,7 +265,7 @@ test.describe("console + pageerror collector control", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "collector wiring is viewport-agnostic; one project",
     );
     const sourced = collectConsoleErrors(page, { withSource: true });
@@ -298,7 +298,7 @@ test.describe("console + pageerror collector control", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "collector wiring is viewport-agnostic; one project",
     );
     // The fallback arm's SECOND origin, so its sibling above cannot claim to be
@@ -468,7 +468,7 @@ test.describe("console + pageerror collector control", () => {
 strict.describe("strict page control", () => {
   strict.beforeEach(({ browserErrors: _ }, testInfo) => {
     strict.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "fixture wiring is viewport-agnostic; one project",
     );
   });

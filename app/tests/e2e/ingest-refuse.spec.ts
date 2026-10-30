@@ -204,7 +204,7 @@ test.describe("ingest refuses what it cannot parse", () => {
         (e) => !e.includes("responded with a status of 400"),
       );
     // Only the tablet project mutates the shared corpus.
-    if (testInfo.project.name !== "tablet-768x1024") {
+    if (!testInfo.project.name.endsWith("768x1024")) {
       expect(unexpected(), unexpected().join("\n")).toHaveLength(0);
       return;
     }

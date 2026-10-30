@@ -100,7 +100,7 @@ async function declared(page: Page): Promise<unknown> {
 }
 
 /** The one project that changes the shared value; the others only read it. */
-const WRITER = "desktop-1280x800";
+const WRITER = "webkit-1280x800";
 
 test.describe("Settings > Largest attachment (live devserver, 3 viewports)", () => {
   test("shows the declared limit, readable and reachable", async ({

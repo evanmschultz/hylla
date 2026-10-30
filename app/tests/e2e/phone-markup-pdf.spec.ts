@@ -44,7 +44,7 @@ test("a PDF copy shows its first page, drawn by the real pdf.js", async ({
   page,
 }, info) => {
   test.skip(
-    info.project.name !== "mobile-375x667",
+    !info.project.name.endsWith("375x667"),
     "the sheet is the phone's; judged once, at the phone's size",
   );
   await page.setViewportSize({ width: 375, height: 667 });

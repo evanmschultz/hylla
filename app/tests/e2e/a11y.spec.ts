@@ -107,9 +107,9 @@ const HOME_PANE = '[data-testid="home-pane"]';
  * is someone converting a regression into a baseline.
  */
 const KNOWN_CONTRAST_DEBT: Readonly<Record<string, readonly string[]>> = {
-  "mobile-375x667": [],
-  "tablet-768x1024": [],
-  "desktop-1280x800": [],
+  "webkit-375x667": [],
+  "webkit-768x1024": [],
+  "webkit-1280x800": [],
 };
 
 /**
@@ -480,7 +480,7 @@ test.describe("accessibility floor", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "instrument control, not a rendering property — runs once",
     );
 
@@ -552,7 +552,7 @@ test.describe("accessibility floor", () => {
     page,
   }, testInfo) => {
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "instrument control, not a rendering property — runs once",
     );
     const TEXT = "#faded";

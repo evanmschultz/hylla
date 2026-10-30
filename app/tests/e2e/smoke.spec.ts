@@ -21,7 +21,7 @@ test.describe("backend liveness", () => {
     // coverage. Run once (project order is stable within a config) so CI
     // output isn't 3x noise for a check that doesn't vary by viewport.
     test.skip(
-      testInfo.project.name !== "mobile-375x667",
+      !testInfo.project.name.endsWith("375x667"),
       "backend liveness is viewport-agnostic — runs once, not per-viewport",
     );
 

@@ -100,7 +100,7 @@ test.describe("FE2 search pane vs live corpus", () => {
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await bootGraph(page);
-    if (testInfo.project.name === "mobile-375x667") {
+    if (testInfo.project.name.endsWith("375x667")) {
       await expect(
         page.getByTestId("artifact-pane-mobile-toggle"),
       ).toBeVisible();

@@ -242,7 +242,7 @@ function shot(info: TestInfo, name: string): string {
 
 test("the phone draws its text at the sizes it had", async ({ page }, info) => {
   test.skip(
-    info.project.name !== "mobile-375x667",
+    !info.project.name.endsWith("375x667"),
     "the phone build, read once at a phone's width",
   );
   const read: Record<string, Text[]> = {};

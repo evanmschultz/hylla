@@ -54,7 +54,7 @@ test.describe("concept groups in the seeded corpus", () => {
   }, testInfo) => {
     // A JSON contract is viewport-agnostic, so it runs once.
     test.skip(
-      testInfo.project.name !== "desktop-1280x800",
+      !testInfo.project.name.endsWith("1280x800"),
       "wire contract runs once (viewport-agnostic)",
     );
 

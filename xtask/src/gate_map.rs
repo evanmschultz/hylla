@@ -3272,9 +3272,17 @@ mod tests {
         );
         let asked = local_decisions(&p, &parse_heavy("tauri-test").unwrap(), None);
         assert!(of_tier(&asked, Tier::TauriTest).is_ok());
+        // Every heavy tier but e2e runs on request; e2e follows the map (DL-732 item 3), and this
+        // change does not reach it.
         let all = local_decisions(&p, &parse_heavy("all").unwrap(), None);
         for t in HEAVY {
-            assert!(of_tier(&all, *t).is_ok(), "{}", t.name());
+            assert_eq!(
+                of_tier(&all, *t).is_ok(),
+                *t != Tier::E2e,
+                "{}: {:?}",
+                t.name(),
+                of_tier(&all, *t)
+            );
         }
         assert!(
             parse_heavy("clippy").is_err(),
@@ -3302,7 +3310,9 @@ mod tests {
             e2e.as_ref()
                 .is_err_and(|w| w.contains(ci_job::E2E_PR_PROJECT)
                     && w.contains(ci_job::E2E_FULL)
-                    && w.contains("DL-683")),
+                    && w.contains("nightly")
+                    && w.contains("DL-732")
+                    && !w.contains("DL-683")),
             "{e2e:?}"
         );
         let real = of_tier(&fe, Tier::RealApp);
@@ -3809,10 +3819,11 @@ mod tests {
             ("GATE_TARGET", "/nowhere"),
             ("GATE_SKIPS", ""),
             ("GATE_FLAKES", "/nowhere/gate-flakes/1-2"),
+            ("GATE_LEFT_TO_CI", "e2e"),
         ];
         let note = "xtask gate-flakes note --run /nowhere/gate-flakes/1-2";
         let record = "xtask gate-plan --record --tree t --gate hylla-gate-lane-x --tiers tests \
-             --scope {} --head h --flakes /nowhere/gate-flakes/1-2";
+             --scope {} --head h --flakes /nowhere/gate-flakes/1-2 --left-to-ci e2e";
         let script = format!("GATE_FAILURES=\"$SEED_FAILURES\"\n{tail}");
         let mut failing = base.to_vec();
         failing.push(("SEED_FAILURES", "\\n  FAILED: cargo nextest run"));
@@ -3929,7 +3940,9 @@ mod tests {
             steps[0]
         );
         assert!(
-            steps[1].ends_with(&format!("cargo xtask gate-flakes e2e {keep}")),
+            steps[1].ends_with(&format!(
+                "cargo xtask gate-flakes e2e {keep} -- \"${{GATE_E2E_SPECS[@]}}\""
+            )),
             "{}",
             steps[1]
         );
@@ -4110,6 +4123,142 @@ mod tests {
         assert!(
             line.contains("${GATE_HEAVY:+--heavy \"$GATE_HEAVY\"}"),
             "{line}"
+        );
+    }
+
+    /// DL-732 item 3: a batch's `GATE_HEAVY=e2e` runs e2e only where the map selects it, and
+    /// `--e2e-full` (`GATE_E2E_FULL=1`) runs the whole set on purpose, whatever changed.
+    #[test]
+    fn a_batch_runs_only_the_e2e_its_change_reaches() {
+        let pkgs = real();
+        let e2e = |d: &Decisions| d.iter().find(|(t, _)| *t == Tier::E2e).unwrap().1.clone();
+        let asked = parse_heavy("e2e").unwrap();
+        let prose = of(&pkgs, &["docs/constitution/process.md"]);
+        let r = e2e(&local_decisions(&prose, &asked, None));
+        assert!(
+            r.as_ref().is_err_and(|w| w.contains("GATE_E2E_FULL=1")),
+            "a change the map does not link to e2e still ran it: {r:?}"
+        );
+        let fe = of(&pkgs, &["app/src/App.tsx"]);
+        assert!(e2e(&local_decisions(&fe, &asked, None)).is_ok());
+        // The whole set on purpose: e2e runs, every spec, on a change that reaches none.
+        let mut full = of(&pkgs, &["docs/constitution/process.md"]);
+        let mut heavy = BTreeSet::new();
+        ask_e2e_full(&mut full, &mut heavy);
+        let r = e2e(&local_decisions(&full, &heavy, None));
+        assert!(r.as_ref().is_ok_and(|w| w.contains("--e2e-full")), "{r:?}");
+        assert_eq!(full.e2e_only, None);
+        let lines = shell(
+            &root(),
+            &pkgs,
+            &full,
+            &local_decisions(&full, &heavy, None),
+            &Err(String::new()),
+        );
+        assert!(lines.iter().any(|l| l == "GATE_E2E_SPECS=()"), "{lines:?}");
+        // Only the local gate's plan takes it.
+        let e = run(&root(), &["--e2e-full".to_owned()]).expect_err("--e2e-full without --shell");
+        assert!(e.to_string().contains("--e2e-full shapes"), "{e}");
+    }
+
+    /// DL-732 item 3: a change that touches only spec files runs only those specs; any other
+    /// change that reaches e2e (the app, a helper, the backend) runs every spec.
+    #[test]
+    fn a_spec_only_change_runs_only_its_specs() {
+        let pkgs = real();
+        let specs = |files: &[&str]| -> String {
+            let p = of(&pkgs, files);
+            shell(&root(), &pkgs, &p, &p.decisions, &Err(String::new()))
+                .into_iter()
+                .find(|l| l.starts_with("GATE_E2E_SPECS="))
+                .expect("the plan names its e2e specs")
+        };
+        let one = "app/tests/e2e/graph.spec.ts";
+        let two = "app/tests/e2e/kanban.spec.ts";
+        assert_eq!(specs(&[one]), "GATE_E2E_SPECS=('tests/e2e/graph.spec.ts')");
+        assert_eq!(
+            specs(&[two, one]),
+            "GATE_E2E_SPECS=('tests/e2e/graph.spec.ts' 'tests/e2e/kanban.spec.ts')"
+        );
+        for shared in [
+            "app/src/App.tsx",
+            "app/tests/e2e/corpus-scope.ts",
+            "app/tests/global-setup.ts",
+            "crates/hylla-fe-api/src/lib.rs",
+            "app/package.json",
+        ] {
+            assert_eq!(specs(&[one, shared]), "GATE_E2E_SPECS=()", "{shared}");
+        }
+        assert_eq!(
+            specs(&["docs/constitution/process.md"]),
+            "GATE_E2E_SPECS=()"
+        );
+        // The pull request's job is selected as before.
+        let p = of(&pkgs, &[one]);
+        assert!(
+            p.decisions
+                .iter()
+                .any(|(t, r)| *t == Tier::E2e && r.is_ok())
+        );
+        // Narrower specs are a narrower scope: a stamp for one never stands for another.
+        let base = "a".repeat(40);
+        assert_ne!(
+            stamp_scope(&pkgs, &of(&pkgs, &[one]), &base),
+            stamp_scope(&pkgs, &of(&pkgs, &[two]), &base)
+        );
+        // A spec the checkout no longer holds cannot be named to Playwright: every spec runs.
+        let mut gone = of(&pkgs, &["app/tests/e2e/no-such-file.spec.ts"]);
+        assert!(gone.e2e_only.is_some());
+        widen_missing_specs(&root(), &mut gone);
+        assert_eq!(gone.e2e_only, None);
+    }
+
+    /// The tiers a run leaves to the pull request's CI are what `land.py pr` reads: a heavy tier
+    /// the map selects and nobody asked for here, and never one a stamp already covers.
+    #[test]
+    fn a_pass_names_the_tiers_it_left_to_the_pull_request() {
+        let pkgs = real();
+        let fe = of(&pkgs, &["app/src/App.tsx"]);
+        assert_eq!(left_to_ci(&fe, &BTreeSet::new(), None), vec!["e2e"]);
+        assert!(left_to_ci(&fe, &parse_heavy("e2e").unwrap(), None).is_empty());
+        let s = stamp_of(&["e2e"]);
+        assert!(left_to_ci(&fe, &BTreeSet::new(), Some(&s)).is_empty());
+        let prose = of(&pkgs, &["docs/constitution/process.md"]);
+        assert!(left_to_ci(&prose, &BTreeSet::new(), None).is_empty());
+        let tauri = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
+        assert_eq!(
+            left_to_ci(&tauri, &BTreeSet::new(), None),
+            vec!["tauri-test"]
+        );
+    }
+
+    /// The recipe asks for the whole set only through `GATE_E2E_FULL`, runs e2e on the plan's
+    /// specs, and records what it left to the pull request.
+    #[test]
+    fn the_recipe_runs_the_mapped_specs_and_records_what_it_left() {
+        let r = recipe();
+        let plan = r
+            .lines()
+            .find(|l| l.contains("cargo xtask gate-plan --shell"))
+            .unwrap();
+        assert!(plan.contains("${GATE_E2E_FULL:+--e2e-full}"), "{plan}");
+        let joined = r.replace("\\\n", " ");
+        let steps: Vec<&str> = joined
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("step e2e "))
+            .collect();
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        for s in steps {
+            assert!(s.ends_with("-- \"${GATE_E2E_SPECS[@]}\""), "{s}");
+        }
+        let record = r
+            .lines()
+            .find(|l| l.contains("gate-plan --record"))
+            .unwrap();
+        assert!(
+            record.contains("--left-to-ci \"$GATE_LEFT_TO_CI\""),
+            "{record}"
         );
     }
 
