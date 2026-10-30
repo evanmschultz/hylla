@@ -2242,6 +2242,70 @@ mod tests {
         );
     }
 
+    // Cargo's lane cleanup owns this fixture; evidence is saved separately.
+    const BOARD_TIMING_FIXTURE: &str =
+        "/Volumes/HyllaBuild/hylla-gate-lane-ingestmcptiming/board-timing-fixture";
+
+    #[tokio::test]
+    #[ignore = "explicit bounded fixture preparation"]
+    async fn prepare_board_read_measurement_chunk() {
+        let start: usize = std::env::var("HYLLA_MEASURE_CHUNK_START")
+            .expect("chunk start")
+            .parse()
+            .expect("chunk start number");
+        let end = (start + 300).min(2700);
+        assert!(start < 2700 && start % 300 == 0, "declared 300-card chunk");
+        let root = std::path::Path::new(BOARD_TIMING_FIXTURE);
+        std::fs::create_dir_all(root).expect("owned fixture directory");
+        let progress = root.join("completed-cards");
+        let completed: usize = match std::fs::read_to_string(&progress) {
+            Ok(value) => value.parse().expect("fixture progress number"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("fixture progress: {error}"),
+        };
+        assert_eq!(
+            completed, start,
+            "chunks must finish in order; partial writes fail loudly"
+        );
+        let path = Utf8PathBuf::from_path_buf(root.join("work.db")).expect("utf8");
+        let writer = WorkGraph::open_at(&path, &cascade())
+            .await
+            .expect("fixture work");
+        let settings_path = Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8");
+        let settings = hylla_settings::SettingsDb::open(&settings_path)
+            .await
+            .expect("fixture settings");
+        hylla_work::board_columns(&settings)
+            .await
+            .expect("seed columns");
+        settings
+            .vocab_column_declare("todo", 99)
+            .await
+            .expect("fixture column");
+        let control = hylla_work::Board::new(&writer, &settings);
+        let started = std::time::Instant::now();
+        for n in start..end {
+            let on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
+            for entry in 0..10 + n % 31 {
+                comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+            }
+            if n % 2 == 0 {
+                control
+                    .archive(&on, &author("developer"), true)
+                    .await
+                    .expect("archive");
+            }
+        }
+        eprintln!(
+            "BOARD_FIXTURE_CHUNK start={start} end={end} elapsed_us={}",
+            started.elapsed().as_micros()
+        );
+        drop(control);
+        drop(settings);
+        drop(writer);
+        std::fs::write(progress, end.to_string()).expect("completed fixture chunk");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "explicit throwaway board measurement"]
     async fn measure_board_read_amplification() {
@@ -2258,23 +2322,64 @@ mod tests {
         for size in sizes {
             assert!(size > 0, "fixture needs a target card");
             let dir = tempfile::tempdir().expect("tempdir");
+            let prepared = std::env::var_os("HYLLA_MEASURE_PREPARED").is_some();
+            if prepared {
+                assert_eq!(size, 2700);
+                let root = std::path::Path::new(BOARD_TIMING_FIXTURE);
+                assert_eq!(
+                    std::fs::read_to_string(root.join("completed-cards"))
+                        .expect("prepared progress"),
+                    "2700"
+                );
+                for name in ["work.db", "settings.db"] {
+                    let wal = root.join(format!("{name}-wal"));
+                    match std::fs::metadata(&wal) {
+                        Ok(metadata) => {
+                            assert_eq!(metadata.len(), 0, "fixture has uncheckpointed WAL")
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => panic!("fixture WAL metadata: {error}"),
+                    }
+                    std::fs::copy(root.join(name), dir.path().join(name))
+                        .expect("isolated fixture copy");
+                }
+            }
             let writer = work(&dir).await;
             let settings = polling_settings(&dir).await;
             let control = hylla_work::Board::new(&writer, &settings);
             let mut target = None;
-            for n in 0..size {
-                let mut on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
-                let entries = if mixed { 10 + n % 31 } else { history };
-                for entry in 0..entries {
-                    comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+            if !prepared {
+                let setup_started = std::time::Instant::now();
+                for n in 0..size {
+                    let mut on = card(&writer, &format!("card-{n}"), "developer", &[]).await;
+                    let entries = if mixed { 10 + n % 31 } else { history };
+                    for entry in 0..entries {
+                        comment(&writer, &on, &format!("old-{n}-{entry}"), "developer", &[]).await;
+                    }
+                    if mixed && n % 2 == 0 {
+                        on = control
+                            .archive(&on, &author("developer"), true)
+                            .await
+                            .expect("archive");
+                    }
+                    target = Some(on);
+                    if (n + 1) % 300 == 0 || n + 1 == size {
+                        eprintln!(
+                            "BOARD_PAIRED_SETUP cards={} elapsed_us={}",
+                            n + 1,
+                            setup_started.elapsed().as_micros()
+                        );
+                    }
                 }
-                if mixed && n % 2 == 0 {
-                    on = control
-                        .archive(&on, &author("developer"), true)
-                        .await
-                        .expect("archive");
-                }
-                target = Some(on);
+            } else {
+                let head = writer.head().await.expect("prepared head");
+                let key = format!("card-{}", size - 1);
+                let id = head
+                    .ids_of(WorkNodeKind::Card)
+                    .into_iter()
+                    .find(|id| head.key(id).expect("card key") == key)
+                    .expect("target id");
+                target = Some(head.node(&id).expect("prepared target"));
             }
             let target = target.expect("target");
             for readers in [1, 8, 20] {
@@ -2289,6 +2394,47 @@ mod tests {
                     crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
                         .with_notify(hylla_config::NotifyConfig::Disabled)
                         .with_work(Arc::into_inner(work(&dir).await).expect("sole work handle"));
+                let mut card_samples = Vec::new();
+                for sample in 0..7 {
+                    let mut answers = Vec::new();
+                    for broad in if sample % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    } {
+                        let work = server.work.as_ref().expect("work reader");
+                        let before = work.reader_payload_row_count().expect("observer");
+                        let started = std::time::Instant::now();
+                        let answer = if broad {
+                            server
+                                .card_get_broad_measurement(&format!("card-{}", size - 1))
+                                .await
+                                .expect("broad card")
+                        } else {
+                            server
+                                .run_card_get(crate::tools::card::CardGetParams {
+                                    card_id: format!("card-{}", size - 1),
+                                    include_threads: None,
+                                })
+                                .await
+                                .expect("narrow card")
+                        };
+                        let elapsed = started.elapsed().as_micros();
+                        let mapped = work.reader_payload_row_count().expect("observer") - before;
+                        answers.push(serde_json::to_value(answer).expect("card DTO"));
+                        if sample > 0 {
+                            card_samples.push(serde_json::json!({"sample": sample, "broad": broad,
+                                "elapsed_us": elapsed, "payload_rows": mapped}));
+                        }
+                    }
+                    assert_eq!(answers[0], answers[1], "same fixture card response");
+                }
+                eprintln!(
+                    "BOARD_PAIRED_CARD {}",
+                    serde_json::json!({
+                    "cards": size, "readers": readers, "samples": card_samples,
+                    "warmup_pairs": 1, "transport": "actual handler, no stdio"})
+                );
                 let start = std::time::Instant::now();
                 let card_read = server
                     .run_card_get(crate::tools::card::CardGetParams {
@@ -2299,6 +2445,66 @@ mod tests {
                     .expect("single card");
                 let card_us = start.elapsed().as_micros();
                 std::hint::black_box(card_read);
+                let reader = work(&dir).await;
+                let mut retained = reader.head().await.expect("channel warmup");
+                let mut channel_samples = Vec::new();
+                for sample in 0..7 {
+                    comment(
+                        &writer,
+                        &target,
+                        &format!("paired-channel-{readers}-{sample}"),
+                        "developer",
+                        &["orchestrator"],
+                    )
+                    .await;
+                    let pin = writer.high_water().await.expect("channel pin");
+                    let mut expected = None;
+                    for broad in if sample % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    } {
+                        let before = reader.reader_payload_row_count().expect("observer");
+                        let started = std::time::Instant::now();
+                        let head = if broad {
+                            reader.head_at(pin).await.expect("broad channel head")
+                        } else {
+                            let mut next = retained.clone();
+                            next.refresh(&reader, pin).await.expect("channel refresh");
+                            next
+                        };
+                        let events = due_events(
+                            &head,
+                            &channel(None),
+                            &["orchestrator".into()],
+                            &HashSet::new(),
+                            &BTreeSet::new(),
+                        )
+                        .expect("channel events");
+                        let elapsed = started.elapsed().as_micros();
+                        let mapped = reader.reader_payload_row_count().expect("observer") - before;
+                        if let Some(expected) = &expected {
+                            assert_eq!(&events, expected, "same fixture channel response");
+                        } else {
+                            expected = Some(events);
+                        }
+                        if sample > 0 {
+                            channel_samples
+                                .push(serde_json::json!({"sample": sample, "broad": broad,
+                                "elapsed_us": elapsed, "payload_rows": mapped}));
+                        }
+                    }
+                    retained
+                        .refresh(&reader, pin)
+                        .await
+                        .expect("advance warm state");
+                }
+                eprintln!(
+                    "BOARD_PAIRED_CHANNEL {}",
+                    serde_json::json!({
+                    "cards": size, "readers": readers, "samples": channel_samples,
+                    "warmup_pairs": 1, "transport": "head read plus real due_events, no stdio"})
+                );
                 let start = std::time::Instant::now();
                 let head = writer.head().await.expect("head");
                 let head_us = start.elapsed().as_micros();
