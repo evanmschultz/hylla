@@ -1112,10 +1112,9 @@ fn has_board_index(data_dir: &Path) -> bool {
         > 0
 }
 
-/// Turning meaning search on asks first and makes nothing: no index in
-/// `work.db`, no call to the model. The person's yes applies the setting and
-/// returns; the index is made after, by the catch-up the yes asks for. A yes
-/// to a declaration whose model has gone since applies nothing and says why.
+/// Asking while meaning search is off makes no index and calls no model.
+/// Approval prepares the index and embeds the settled board items. A model
+/// failure keeps that approval; a missing model refuses a later approval.
 #[tokio::test(flavor = "multi_thread")]
 async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
     let (sink, _pushes) =
@@ -1132,6 +1131,11 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
     };
 
     let request = waiting(&serve.call("hylla_settings_board_search_set", turn_on(0.3)));
+    assert_eq!(
+        embed_hits.lock().expect("embedding log").len(),
+        0,
+        "asking while embeddings are off must not call the model"
+    );
     assert!(!has_board_index(fixture.path()), "asking made no index");
     assert!(
         settings
@@ -1197,10 +1201,46 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
             .is_none(),
         "the request stays open for a denial"
     );
-    assert_eq!(
-        embed_hits.lock().expect("embedding log").len(),
-        0,
-        "no model was called to ask or to make ready"
+    let requests = embed_hits.lock().expect("embedding log").clone();
+    assert!(
+        !requests.is_empty(),
+        "enabled settlement must attempt embedding"
+    );
+    let inputs: Vec<String> = requests
+        .iter()
+        .flat_map(|request| {
+            let body: serde_json::Value =
+                serde_json::from_slice(&request.body).expect("embedding JSON");
+            body["input"]
+                .as_array()
+                .expect("embedding inputs")
+                .iter()
+                .map(|text| text.as_str().expect("input text").to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let work = work_graph(fixture.path()).await;
+    let settled = hylla_fe_api::work_board::kanban_card(&work, &request.card)
+        .await
+        .expect("settled card")
+        .free_card
+        .expect("board card");
+    let expected = format!("{}\n\n{}", settled.title, settled.body);
+    assert!(
+        inputs.contains(&expected),
+        "settled card was not embedded: {inputs:?}"
+    );
+    let answer = settled
+        .questions
+        .iter()
+        .find(|q| q.id == request.question)
+        .expect("approved question")
+        .answers
+        .first()
+        .expect("saved answer");
+    assert!(
+        inputs.contains(&answer.body),
+        "saved answer was not embedded: {inputs:?}"
     );
     serve.finish();
 }

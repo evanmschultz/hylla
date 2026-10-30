@@ -397,7 +397,8 @@ impl CardAnswerRunner {
     ) -> Result<Self, WorkError> {
         let work = WorkGraph::open(&dirs, &cascade)
             .await?
-            .with_author_ids(settings.clone());
+            .with_author_ids(settings.clone())
+            .with_board_write_embeddings(settings.clone(), cascade.clone())?;
         // Not a refusal to open: a host that is never answered needs neither declaration.
         let undeclared = hylla_config::resolve_workflow_run_bounds(&cascade)
             .err()
@@ -711,6 +712,7 @@ impl CardAnswerRunner {
             });
         }
         Ok(CardAnswerOutcome {
+            embedding: None,
             answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
@@ -884,6 +886,7 @@ impl CardAnswerRunner {
             }
             self.attach_all(&answer, files).await?;
             return Ok(CardAnswerOutcome {
+                embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
                 answer_id: answer.id.as_str().to_owned(),
                 run_id: None,
                 step_key: None,
@@ -933,6 +936,7 @@ impl CardAnswerRunner {
         .await
         .map_err(|e| CardAnswerError::Resume(Box::new(e)))?;
         Ok(CardAnswerOutcome {
+            embedding: crate::card_write::write_embedding_status(&self.work, &answer).await,
             answer_id: answer.id.as_str().to_owned(),
             run_id: Some(run_id),
             step_key: Some(step_key),

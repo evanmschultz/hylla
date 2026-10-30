@@ -4076,6 +4076,34 @@ export function KanbanCardDetail({
             // and Send then all need the room.
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
+            {(card.embedding_warnings?.length ?? 0) > 0 && (
+              <section
+                role="alert"
+                data-tone="error"
+                className="rounded-md border border-destructive/40 p-3 text-body"
+              >
+                <p>
+                  Saved. Meaning search is not ready for some items on this
+                  card.
+                </p>
+                <details className="mt-2">
+                  <summary>Show meaning-search problems</summary>
+                  <ul className="mt-2 space-y-2 break-words">
+                    {card.embedding_warnings?.map((report) => (
+                      <li key={report.node_id}>
+                        {report.failure?.kind === "timeout"
+                          ? `Preparation timed out after ${report.failure.timeout_ms} ms.`
+                          : report.failure?.kind === "over_cap"
+                            ? "An item is too long for the declared model."
+                            : report.failure && "reason" in report.failure
+                              ? report.failure.reason
+                              : "No embedding outcome is recorded."}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </section>
+            )}
             {isBoardCard(card) && card.body.trim() !== "" && (
               <More
                 key={`${card.id}\ndetails`}

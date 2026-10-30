@@ -19,6 +19,8 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+mod write_embed;
+pub use write_embed::{BoardWriteEmbedFailure, BoardWriteEmbedding};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -1292,6 +1294,9 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// A committed item's embedding outcome could not be read.
+    #[error("board embedding status could not be read: {0}")]
+    BoardEmbeddingStatus(#[source] Box<hylla_settings::SettingsError>),
     /// An author name was blank.
     #[error("work node author must not be empty")]
     EmptyAuthor,
@@ -2358,6 +2363,7 @@ pub async fn open_sqlite_at(
 }
 
 /// The work graph over one storage handle.
+#[derive(Clone)]
 pub struct WorkGraph {
     storage: Arc<dyn Storage>,
     artifact: ArtifactRef,
@@ -2379,9 +2385,83 @@ pub struct WorkGraph {
     /// The adapter `storage` is, when this graph opened `work.db` itself, for
     /// what only a file can answer: whether it holds a vector index yet.
     file: Option<Arc<SqliteStorage>>,
+    write_embeddings: Option<Arc<write_embed::WriteEmbeddings>>,
 }
 
 impl WorkGraph {
+    /// Attaches the host's declarations so every committed board item is prepared for meaning search.
+    ///
+    /// # Errors
+    /// Missing or invalid write-embedding resource bounds.
+    pub fn with_board_write_embeddings(
+        mut self,
+        settings: hylla_settings::SettingsDb,
+        cascade: Cascade,
+    ) -> Result<Self, ConfigError> {
+        self.write_embeddings = Some(Arc::new(write_embed::WriteEmbeddings::new(
+            settings, cascade,
+        )?));
+        Ok(self)
+    }
+
+    /// Whether this host has wired the committed-write embedding path.
+    #[must_use]
+    pub fn board_write_embeddings_attached(&self) -> bool {
+        self.write_embeddings.is_some()
+    }
+
+    /// Reads the embedding outcome for exactly this committed version.
+    ///
+    /// # Errors
+    /// A status read or decode failure; never a refusal of the already committed item.
+    pub async fn board_write_embedding(
+        &self,
+        node: &WorkNode,
+    ) -> Result<Option<BoardWriteEmbedding>, WorkError> {
+        let Some(runtime) = &self.write_embeddings else {
+            return Ok(None);
+        };
+        let key = format!("board.write_embedding.{}", node.uuid);
+        let entry = runtime
+            .settings
+            .setting_get(&key)
+            .await
+            .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?;
+        if let Some(entry) = entry {
+            return serde_json::from_value(entry.value)
+                .map(Some)
+                .map_err(|error| WorkError::Corrupt {
+                    id: node.id.clone(),
+                    reason: format!("unreadable embedding outcome: {error}"),
+                });
+        }
+        let eligible = match node.kind {
+            WorkNodeKind::Card => node.column.is_some(),
+            WorkNodeKind::Comment
+            | WorkNodeKind::Question
+            | WorkNodeKind::Answer
+            | WorkNodeKind::Outcome => true,
+            _ => false,
+        };
+        if eligible
+            && runtime
+                .settings
+                .board_search()
+                .await
+                .map_err(|source| WorkError::BoardEmbeddingStatus(Box::new(source)))?
+                .is_some_and(|setting| setting.embeddings)
+        {
+            return Ok(Some(BoardWriteEmbedding {
+                node_id: node.id.clone(),
+                version: None,
+                failure: Some(BoardWriteEmbedFailure::Status {
+                    reason: "no embedding outcome is recorded for this saved version".to_owned(),
+                }),
+            }));
+        }
+        Ok(None)
+    }
+
     /// Reader high-water aggregate dispatches, not all work SQL. Includes `head`.
     /// `None` means supplied storage has no observer here. Token probes are excluded.
     #[must_use]
@@ -2570,6 +2650,7 @@ impl WorkGraph {
             author_ids: self.author_ids.clone(),
             lock: storage.write_contention(),
             file: Some(storage),
+            write_embeddings: None,
         })
     }
 
@@ -2630,6 +2711,7 @@ impl WorkGraph {
             author_ids: None,
             lock: None,
             file: None,
+            write_embeddings: None,
         })
     }
 
@@ -4528,7 +4610,25 @@ impl WorkGraph {
                 at = Snapshot::committed(read_at.value() / Snapshot::SCALE + 1)?;
                 (changes, expect) = build(at)?;
             }
+            let embedding_rows = if self.write_embeddings.is_some() {
+                changes.nodes.clone()
+            } else {
+                Vec::new()
+            };
             let landed = self.storage.apply_cas_forward(changes, expect).await;
+            if landed.is_ok()
+                && let Some(runtime) = &self.write_embeddings
+            {
+                let reports = runtime.after_commit(self, embedding_rows).await;
+                for report in reports {
+                    if let Some(failure) = report.failure {
+                        eprintln!(
+                            "board embedding {} at {:?}: {failure}",
+                            report.node_id, report.version
+                        );
+                    }
+                }
+            }
             match landed {
                 Err(StorageError::CasDrift {
                     cause: CasDriftCause::StaleSnapshot,

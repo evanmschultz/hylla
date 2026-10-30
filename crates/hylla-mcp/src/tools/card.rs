@@ -1453,6 +1453,9 @@ pub struct CardDeleteOutput {
 /// A card's board state after a move, archive, unarchive, pin, edit or style.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CardStateOutput {
+    /// Meaning-search status of this saved version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbeddingOutput>,
     /// Card key.
     pub card_id: String,
     /// Card node id.
@@ -1986,9 +1989,64 @@ pub struct ReplyOutput {
     pub notify: Option<NotifyOutcome>,
 }
 
+/// Meaning-search preparation for one saved board item.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardWriteEmbeddingOutput {
+    /// The saved node.
+    pub node_id: String,
+    /// The version the attempt read.
+    pub version: Option<i64>,
+    /// A failure does not undo the saved item.
+    pub failure: Option<BoardWriteEmbedFailureOutput>,
+}
+
+/// Why a saved item's meaning-search vector is not ready.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardWriteEmbedFailureOutput {
+    /// Model declaration failure.
+    Declaration { reason: String },
+    /// The declared deadline expired.
+    Timeout { timeout_ms: u64 },
+    /// Provider or vector persistence failure.
+    Failed { reason: String },
+    /// The model refused the input size.
+    OverCap,
+    /// The outcome could not be recorded.
+    Status { reason: String },
+}
+
+async fn embedding_output(work: &WorkGraph, node: &WorkNode) -> Option<BoardWriteEmbeddingOutput> {
+    use BoardWriteEmbedFailureOutput as Wire;
+    use hylla_work::BoardWriteEmbedFailure as Core;
+    match work.board_write_embedding(node).await {
+        Ok(report) => report.map(|report| BoardWriteEmbeddingOutput {
+            node_id: report.node_id.to_string(),
+            version: report.version,
+            failure: report.failure.map(|failure| match failure {
+                Core::Declaration { reason } => Wire::Declaration { reason },
+                Core::Timeout { timeout_ms } => Wire::Timeout { timeout_ms },
+                Core::Failed { reason } => Wire::Failed { reason },
+                Core::OverCap => Wire::OverCap,
+                Core::Status { reason } => Wire::Status { reason },
+            }),
+        }),
+        Err(error) => Some(BoardWriteEmbeddingOutput {
+            node_id: node.id.to_string(),
+            version: None,
+            failure: Some(Wire::Status {
+                reason: error.to_string(),
+            }),
+        }),
+    }
+}
+
 /// A node written by a card tool.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CardWriteOutput {
+    /// Meaning-search status is separate from write success.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<BoardWriteEmbeddingOutput>,
     /// Deterministic node id.
     pub node_id: String,
     /// Key the id was derived from.
@@ -4644,6 +4702,7 @@ impl HyllaServer {
             None => None,
         };
         Ok(CardWriteOutput {
+            embedding: embedding_output(work, &card).await,
             node_id: card.id.to_string(),
             key: key.clone(),
             kind: WorkNodeKind::Card.as_str().to_owned(),
@@ -4701,7 +4760,7 @@ impl HyllaServer {
         Ok(CardMoveOutput {
             actor: moved.actor.as_str().to_owned(),
             changed: moved.changed,
-            state: card_state(step.card_key, moved.card, needs_you),
+            state: card_state(work, step.card_key, moved.card, needs_you).await,
         })
     }
 
@@ -4716,7 +4775,7 @@ impl HyllaServer {
             .archive(&card, &step.author, step.archived)
             .await
             .map_err(|source| CardToolError::board(step.tool, source))?;
-        Ok(card_state(step.card_key, written, None))
+        Ok(card_state(work, step.card_key, written, None).await)
     }
 
     async fn apply_ask(
@@ -4770,6 +4829,7 @@ impl HyllaServer {
             None => ELSEWHERE,
         };
         Ok(CardWriteOutput {
+            embedding: embedding_output(work, &asked).await,
             node_id: asked.id.to_string(),
             key,
             kind: WorkNodeKind::Question.as_str().to_owned(),
@@ -4907,7 +4967,7 @@ impl HyllaServer {
             .pin(&card, &author, params.pinned)
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
-        Ok(card_state(key, pinned, None))
+        Ok(card_state(self.work_for(TOOL)?, key, pinned, None).await)
     }
 
     pub(crate) async fn run_card_edit(
@@ -4951,7 +5011,7 @@ impl HyllaServer {
                 .set_recipients(&card, &author, to)
                 .await
                 .map_err(|source| CardToolError::board(TOOL, source))?;
-            return Ok(card_state(key, changed, None));
+            return Ok(card_state(self.work_for(TOOL)?, key, changed, None).await);
         }
         let links = match params.links {
             Some(wire) => Some(
@@ -4978,7 +5038,7 @@ impl HyllaServer {
                 remove_link_copies(&copies);
                 CardToolError::board(TOOL, source)
             })?;
-        Ok(card_state(key, edited, None))
+        Ok(card_state(self.work_for(TOOL)?, key, edited, None).await)
     }
 
     pub(crate) async fn run_card_style(
@@ -4995,7 +5055,7 @@ impl HyllaServer {
             .style(&card, &author, cleared(params.kind), cleared(params.colour))
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
-        Ok(card_state(key, styled, None))
+        Ok(card_state(self.work_for(TOOL)?, key, styled, None).await)
     }
 
     /// Puts a card under another card, or takes it out from under its parent.
@@ -5031,7 +5091,7 @@ impl HyllaServer {
             .reparent(&card, &author, parent.as_ref())
             .await
             .map_err(|source| CardToolError::board(TOOL, source))?;
-        Ok(card_state(key, moved, None))
+        Ok(card_state(self.work_for(TOOL)?, key, moved, None).await)
     }
 
     pub(crate) async fn run_card_history(
@@ -5466,6 +5526,7 @@ impl HyllaServer {
             None => None,
         };
         Ok(CardWriteOutput {
+            embedding: embedding_output(work, &node).await,
             node_id: node.id.to_string(),
             key,
             kind: note.kind.as_str().to_owned(),
@@ -5841,12 +5902,14 @@ impl HyllaServer {
 
 /// Only a board card reaches here: the work graph refuses a run's card, the
 /// one kind with no column of its own.
-fn card_state(
+async fn card_state(
+    work: &WorkGraph,
     card_id: String,
     card: WorkNode,
     needs_you: Option<NeedsYouOutput>,
 ) -> CardStateOutput {
     CardStateOutput {
+        embedding: embedding_output(work, &card).await,
         card_id,
         node_id: card.id.to_string(),
         column: card.column.unwrap_or_default(),
@@ -8855,6 +8918,61 @@ mod tests {
             .with_settings(settings)
             .with_work_limits(limits)
             .with_notify(notify)
+    }
+
+    #[tokio::test]
+    async fn saved_card_reply_carries_its_embedding_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut orch = board_server(&dir).await;
+        let settings = orch.settings.as_ref().expect("settings").clone();
+        settings
+            .board_search_set(&hylla_settings::BoardSearchSettings {
+                embeddings: true,
+                embedding_model: Some("missing_board_model".to_owned()),
+                similarity_threshold: Some(0.3),
+                keyword_weight: 1.0,
+                vector_weight: 1.0,
+            })
+            .await
+            .expect("enable declared slot");
+        let mut cascade = Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).expect("defaults");
+        let work = orch
+            .work_for("test")
+            .expect("work")
+            .clone()
+            .with_board_write_embeddings(settings, cascade)
+            .expect("write bounds");
+        orch = orch.with_work(work);
+        let output = orch
+            .run_card_create(CardCreateParams {
+                card_id: Some("embedding-failure".into()),
+                author: "orchestrator".into(),
+                column: "backlog".into(),
+                title: "Saved with warning".into(),
+                body: "Keep this item".into(),
+                refs: Vec::new(),
+                work_refs: Vec::new(),
+                parent_card_id: None,
+                attachments: Vec::new(),
+                to: Vec::new(),
+                links: Vec::new(),
+            })
+            .await
+            .expect("embedding failure keeps the saved write");
+        let report = output.embedding.expect("failure in reply");
+        assert_eq!(report.node_id, output.node_id);
+        assert!(report.failure.is_some(), "missing model cannot be ready");
+        let work = orch.work_for("test").expect("work");
+        let saved = work
+            .node(
+                &work
+                    .id_for(WorkNodeKind::Card, "embedding-failure")
+                    .expect("id"),
+            )
+            .await
+            .expect("saved item");
+        assert_eq!(saved.body, "Keep this item");
     }
 
     const PHONE_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";

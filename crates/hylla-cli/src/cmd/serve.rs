@@ -477,7 +477,8 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     // Every item an agent writes through this serve stores its writer's id.
     let work = open_work_graph(&dirs, &cascade)
         .await?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     // A request the person decided whose answer is not on the board yet (a
     // process stopped between the two writes, or work.db was held) is
     // finished before any agent reads the board, so the agent that asked is

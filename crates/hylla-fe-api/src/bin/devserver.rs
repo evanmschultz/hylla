@@ -199,14 +199,8 @@ async fn project_unprojected_runs(
         .collect();
     let author = Author::new(PROJECTION_AUTHOR)?;
     for run in &fresh {
-        let mut projection = WorkProjection::new(
-            WorkGraph::from_storage(work.storage().clone())
-                .await?
-                .with_lock_policy(work.lock_policy()),
-            settings.clone(),
-            author.clone(),
-            run.clone(),
-        );
+        let mut projection =
+            WorkProjection::new(work.clone(), settings.clone(), author.clone(), run.clone());
         // `apply` ignores every other run's events.
         for event in &logged.items {
             projection.apply(event).await?;
@@ -228,7 +222,9 @@ async fn project_logged_runs(cascade: &Cascade) -> Result<(), BoxError> {
         .into());
     }
     let settings = open_settings(dirs.as_ref(), cascade).await?;
-    let work = open_work(dirs.as_ref(), cascade).await?;
+    let work = open_work(dirs.as_ref(), cascade)
+        .await?
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     let capacity = hylla_config::resolve_workflow_run_bounds(cascade)?
         .emitter_capacity
         .value;
@@ -788,7 +784,8 @@ async fn main() -> Result<(), BoxError> {
     // Every item written through this host stores its writer's id.
     let work = open_work(dirs.as_ref(), &cascade)
         .await?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     if let Some(path) = board_seed::seed_board_arg()? {
         board_seed::seed_board(&work, &settings, &path).await?;
     }

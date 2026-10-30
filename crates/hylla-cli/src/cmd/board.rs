@@ -281,7 +281,8 @@ async fn stores(env: &common::HostEnv) -> anyhow::Result<Stores> {
     let work = WorkGraph::open(&dirs, &cascade)
         .await
         .with_context(|| format!("open work db at {path}"))?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     let limits = WorkLimits::resolve(&cascade).context("resolve the work.limits declaration")?;
     Ok(Stores {
         work,

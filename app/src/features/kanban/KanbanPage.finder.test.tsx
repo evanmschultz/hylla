@@ -528,6 +528,30 @@ describe("the search box asks the one board search (DL-531)", () => {
     );
   }
 
+  it("shows catch-up embeddings and unreachable items without hiding search matches", async () => {
+    meaningWhile(() => true);
+    const ordinary = answer;
+    answer = async (request) => ({
+      ...(await ordinary(request)),
+      filtered: {
+        embedded_now: request.query === undefined ? 0 : 3,
+        not_embedded:
+          request.query === undefined
+            ? []
+            : ["hylla.work@main/comment/too-long"],
+      },
+    });
+    page();
+    await chooseMeaning();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search cards" }), {
+      target: { value: "bird watching" },
+    });
+    await screen.findByText("1 item not searchable by meaning.");
+    const dialog = await details();
+    expect(dialog.textContent).toContain("3 items prepared during this search");
+    expect(dialog.textContent).toContain("hylla.work@main/comment/too-long");
+  });
+
   const OFF_NOW =
     "Search by meaning is off now, so the board searches by words. Turn it on in Settings › General › Board.";
 

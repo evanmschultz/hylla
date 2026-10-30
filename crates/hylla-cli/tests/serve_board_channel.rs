@@ -78,6 +78,10 @@ impl Fixture {
     fn cascade(&self) -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade.push(
+            Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+                .expect("board write bounds"),
+        );
         cascade.push(Layer::from_pairs(std::iter::once((
             "HYLLA_DATA_DIR".to_owned(),
             self.data_dir.to_str().expect("utf8").to_owned(),

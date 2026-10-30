@@ -144,6 +144,7 @@ export class BoardReader {
   private copy: BoardCopy | null = null;
   /** The mark read before the copy held now, so a write after it shows. */
   private mark: string | null = null;
+  private embeddingRevision: string | null = null;
   private running: Promise<Outcome> | null = null;
   /** A read was asked for while one ran, which may predate the change. */
   private forceAgain = false;
@@ -293,7 +294,11 @@ export class BoardReader {
       const card = read.free_card ?? read.card;
       if (!this.held.has(id)) return;
       if (card === null) this.whole.delete(id);
-      else this.whole.set(id, card);
+      else
+        this.whole.set(id, {
+          ...card,
+          embedding_warnings: read.embedding_warnings ?? [],
+        });
       if (this.copy !== null) {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
@@ -385,7 +390,7 @@ export class BoardReader {
     try {
       // The mark first: a write landing between it and the read is in the
       // read, and the next poll's mark differs, so it is read again.
-      const { mark } = await this.client.kanbanBoardMark();
+      const { mark, embedding_revision } = await this.client.kanbanBoardMark();
       const matched = this.copy !== null && !this.state.stale;
       if (!force && matched && mark === this.mark) {
         if (this.state.error !== this.declError)
@@ -393,9 +398,12 @@ export class BoardReader {
         return { ok: true };
       }
       const before = this.copy;
+      const embeddingChanged =
+        this.embeddingRevision !== (embedding_revision ?? null);
       const next = await this.caughtUp(this.copy);
       this.copy = next;
       this.mark = mark;
+      this.embeddingRevision = embedding_revision ?? null;
       // A held card that changed is read whole again; until it arrives the
       // thread shown is the one read before.
       for (const id of this.held.keys()) {
@@ -405,6 +413,7 @@ export class BoardReader {
         else if (
           was === undefined ||
           readsDifferently(was, now) ||
+          embeddingChanged ||
           !this.whole.has(id)
         )
           void this.readWhole(id);

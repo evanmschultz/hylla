@@ -1003,7 +1003,9 @@ pub mod run {
         )
         .await?;
         // Opened before anything is driven: a run the board cannot follow is refused up front.
-        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade).await?;
+        let work = hylla_work::WorkGraph::open(&host.dirs, &host.cascade)
+            .await?
+            .with_board_write_embeddings(host.settings.clone(), host.cascade.clone())?;
         let projection = WorkProjection::new(
             work,
             host.settings.clone(),

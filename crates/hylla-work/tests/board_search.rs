@@ -724,6 +724,492 @@ fn mixed_weights(keyword: f64, vector: f64) -> MixedWeights {
 }
 
 #[tokio::test]
+async fn enabled_board_write_persists_its_vector_before_any_search() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let f = fixture();
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+         [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+         timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            f.base_url
+        ))
+        .expect("model declaration"),
+    );
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("enable embeddings");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+    declared.push(
+        Layer::defaults("[board.write_embeddings]\nconcurrency = 2\ntimeout_ms = 5000\n")
+            .expect("write bounds"),
+    );
+    let work = WorkGraph::open_at(&path, &declared)
+        .await
+        .expect("work")
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), declared.clone())
+        .expect("write runtime");
+    let indexed = work
+        .with_vectors(&declared, NonZeroU32::new(DIM).expect("width"))
+        .await
+        .expect("index");
+    let projection_handle = work.clone();
+    assert!(projection_handle.board_write_embeddings_attached());
+    let made = card(
+        &projection_handle,
+        "write-first",
+        "backlog",
+        "release",
+        "ship the build",
+    )
+    .await;
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("read persisted vector rows without board search");
+    assert!(
+        hits.iter().any(|hit| hit.id == made.id),
+        "successful board write must persist its own vector before any search: {hits:?}"
+    );
+    let status = work
+        .board_write_embedding(&made)
+        .await
+        .expect("status")
+        .expect("attempt recorded");
+    assert!(status.failure.is_none(), "{status:?}");
+    let comment = note(
+        &work,
+        WorkNodeKind::Comment,
+        "write-comment",
+        &made,
+        "release comment",
+    )
+    .await;
+    let outcome = note(
+        &work,
+        WorkNodeKind::Outcome,
+        "write-outcome",
+        &made,
+        "release outcome",
+    )
+    .await;
+    let question = ask(
+        &work,
+        "write-question",
+        &made,
+        "release question",
+        "choose release",
+    )
+    .await;
+    let answer = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Answer,
+                key: "write-answer".to_owned(),
+                author: orch(),
+                body: "release answer".to_owned(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::Answers, question.id.clone())],
+        )
+        .await
+        .expect("answer");
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted rows");
+    for node in [&made, &comment, &outcome, &question, &answer] {
+        assert!(
+            hits.iter().any(|hit| hit.id == node.id),
+            "missing {}: {hits:?}",
+            node.id
+        );
+        assert!(
+            work.board_write_embedding(node)
+                .await
+                .expect("status")
+                .expect("recorded")
+                .failure
+                .is_none()
+        );
+    }
+    let revised = work
+        .revise(&comment, orch(), "garden tomatoes vegetable beds")
+        .await
+        .expect("edit retains the item identity");
+    assert_eq!(revised.id, comment.id);
+    assert_ne!(revised.uuid, comment.uuid);
+    let query = hylla_test_support::fixture_server::bag_of_words_vector(
+        "garden tomatoes vegetable beds",
+        DIM as usize,
+    );
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&query, NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted edited vector before search");
+    let edited_hit = hits
+        .iter()
+        .find(|hit| hit.id == revised.id)
+        .expect("edited vector");
+    assert!(
+        (edited_hit.score - 1.0).abs() < 0.0001,
+        "edit must replace the prior text vector: {edited_hit:?}"
+    );
+    assert_eq!(hits.iter().filter(|hit| hit.id == revised.id).count(), 1);
+    assert!(
+        work.board_write_embedding(&revised)
+            .await
+            .expect("edited status")
+            .expect("edited attempt recorded")
+            .failure
+            .is_none()
+    );
+    work.change_card(
+        &made,
+        hylla_work::CardChange {
+            column: Some("running".to_owned()),
+            ..Default::default()
+        },
+        Vec::new(),
+        hylla_work::ChangeLine {
+            author: orch(),
+            body: "Moved to running.".to_owned(),
+            to: Vec::new(),
+            change: hylla_work::BoardChange::Moved {
+                from: "backlog".to_owned(),
+                to: "running".to_owned(),
+                position: None,
+                revealed: false,
+                concealed: false,
+            },
+        },
+        &columns(),
+    )
+    .await
+    .expect("move with rider");
+    let head = work.head().await.expect("moved board");
+    let comments = head.ids_of(WorkNodeKind::Comment);
+    assert!(comments.len() > 1, "move must create a change-line rider");
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(20).expect("k"), None)
+        .await
+        .expect("vectors including generated riders");
+    for id in comments {
+        assert!(
+            hits.iter().any(|hit| hit.id == id),
+            "generated comment missing vector: {id}"
+        );
+    }
+    let failed = card(
+        &work,
+        "provider-fails",
+        "backlog",
+        "failed embedding",
+        PROVIDER_REFUSES,
+    )
+    .await;
+    assert_eq!(
+        work.node(&failed.id).await.expect("committed item").body,
+        PROVIDER_REFUSES
+    );
+    let status = work
+        .board_write_embedding(&failed)
+        .await
+        .expect("status")
+        .expect("failure recorded");
+    assert!(
+        matches!(
+            status.failure,
+            Some(hylla_work::BoardWriteEmbedFailure::OverCap)
+        ),
+        "{status:?}"
+    );
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted rows after failure");
+    assert!(
+        !hits.iter().any(|hit| hit.id == failed.id),
+        "a failed provider cannot leave a vector"
+    );
+    settings
+        .setting_delete(&format!("board.write_embedding.{}", revised.uuid))
+        .await
+        .expect("remove status to model interrupted status recording");
+    let missing = work
+        .board_write_embedding(&revised)
+        .await
+        .expect("missing status")
+        .expect("an enabled committed item must not silently lose its outcome");
+    assert!(
+        matches!(
+            missing.failure,
+            Some(hylla_work::BoardWriteEmbedFailure::Status { .. })
+        ),
+        "{missing:?}"
+    );
+    let before = f.calls.load(Ordering::SeqCst);
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: false,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("turn embeddings off");
+    let off = card(&work, "off", "backlog", "not embedded", "saved while off").await;
+    assert_eq!(
+        f.calls.load(Ordering::SeqCst),
+        before,
+        "off must not call the model"
+    );
+    assert!(
+        work.board_write_embedding(&off)
+            .await
+            .expect("off status")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(1), PROVIDER_REFUSES);
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+         [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+         timeout_ms = 5000\nconnect_timeout_ms = 5000\n\
+         [board.write_embeddings]\nconcurrency = 2\ntimeout_ms = 5000\n",
+            down.base_url
+        ))
+        .expect("model declaration"),
+    );
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("enable embeddings");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+    let work = WorkGraph::open_at(&path, &declared)
+        .await
+        .expect("work")
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), declared)
+        .expect("write runtime");
+    let made = card(
+        &work,
+        "saved-without-vector",
+        "backlog",
+        "release",
+        "ship the build",
+    )
+    .await;
+    assert_eq!(
+        work.node(&made.id).await.expect("saved item").body,
+        "ship the build"
+    );
+    let failed = work
+        .board_write_embedding(&made)
+        .await
+        .expect("status")
+        .expect("recorded failure");
+    assert!(
+        matches!(
+            failed.failure,
+            Some(hylla_work::BoardWriteEmbedFailure::Failed { .. })
+        ),
+        "{failed:?}"
+    );
+
+    let before_revision = settings
+        .setting_get("board.write_embedding_revision")
+        .await
+        .expect("revision read")
+        .expect("write outcome must publish its revision")
+        .value;
+    let working = vectors(&work, fixture(), 8192).await;
+    let page = work
+        .search_board(&search(vector("release")), Some(&working))
+        .await
+        .expect("catch-up");
+    let after_revision = settings
+        .setting_get("board.write_embedding_revision")
+        .await
+        .expect("revision read")
+        .expect("repair revision")
+        .value;
+    assert_ne!(
+        before_revision, after_revision,
+        "repair must invalidate the saved warning"
+    );
+    assert_eq!(page.report.embedded_now, 1);
+    let indexed = work
+        .with_vectors(&cascade(), NonZeroU32::new(DIM).expect("width"))
+        .await
+        .expect("index");
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted repaired vector");
+    assert!(hits.iter().any(|hit| hit.id == made.id), "{hits:?}");
+    let repaired = work
+        .board_write_embedding(&made)
+        .await
+        .expect("repaired status")
+        .expect("recorded outcome");
+    assert!(
+        repaired.failure.is_none(),
+        "search repaired the vector but left a stale failure: {repaired:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
+    use hylla_test_support::fixture_server::{
+        EmbedHold, spawn_bag_of_words_embeddings_server_holding,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let hold = EmbedHold::on("heldwrite");
+    let provider =
+        spawn_bag_of_words_embeddings_server_holding(DIM as usize, PROVIDER_REFUSES, hold.clone());
+    let mut declared = cascade();
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+         [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+         timeout_ms = 5000\nconnect_timeout_ms = 5000\n\
+         [board.write_embeddings]\nconcurrency = 1\ntimeout_ms = 500\n",
+            provider.base_url
+        ))
+        .expect("model declaration"),
+    );
+    let settings = hylla_settings::SettingsDb::open_in_memory()
+        .await
+        .expect("settings");
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(0.3),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+        })
+        .await
+        .expect("enable embeddings");
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+    let work = WorkGraph::open_at(&path, &declared)
+        .await
+        .expect("work")
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings, declared.clone())
+        .expect("write runtime");
+    let timed = card(&work, "timed", "backlog", "deadline", "heldwrite").await;
+    let reached_provider = hold.wait_held(Duration::from_millis(1));
+    hold.release();
+    assert!(
+        reached_provider,
+        "deadline must fire while the real HTTP request is held"
+    );
+    assert_eq!(
+        work.node(&timed.id)
+            .await
+            .expect("saved after timeout")
+            .body,
+        "heldwrite"
+    );
+    let status = work
+        .board_write_embedding(&timed)
+        .await
+        .expect("status")
+        .expect("recorded");
+    assert!(
+        matches!(
+            status.failure,
+            Some(hylla_work::BoardWriteEmbedFailure::Timeout { timeout_ms: 500 })
+        ),
+        "{status:?}"
+    );
+    let next = card(
+        &work,
+        "after-timeout",
+        "backlog",
+        "release",
+        "permit is free",
+    )
+    .await;
+    let status = work
+        .board_write_embedding(&next)
+        .await
+        .expect("status")
+        .expect("recorded");
+    assert!(
+        status.failure.is_none(),
+        "a timed-out write must release its sole permit: {status:?}"
+    );
+    let indexed = work
+        .with_vectors(&declared, NonZeroU32::new(DIM).expect("width"))
+        .await
+        .expect("index");
+    let hits = indexed
+        .storage()
+        .vector()
+        .expect("index")
+        .top_k(&[1.0; DIM as usize], NonZeroU32::new(10).expect("k"), None)
+        .await
+        .expect("persisted rows");
+    assert!(hits.iter().any(|hit| hit.id == next.id));
+    assert!(
+        !hits.iter().any(|hit| hit.id == timed.id),
+        "cancelled model work must not persist later"
+    );
+}
+
+#[tokio::test]
 async fn vector_and_mixed_search_without_embeddings_are_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;

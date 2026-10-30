@@ -37,7 +37,7 @@ pub async fn kanban_card_pin(
         .pin(&card, &by, request.pinned)
         .await
         .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-    Ok(changed(&pinned))
+    Ok(changed(work, &pinned).await)
 }
 
 /// Changes the title or text of the card the request names. The earlier text
@@ -81,14 +81,14 @@ pub async fn kanban_card_edit(
             .set_recipients(&card, &by, to)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        return Ok(crate::work_board::changed(&changed));
+        return Ok(crate::work_board::changed(work, &changed).await);
     }
     let Some(links) = request.links else {
         let edited = Board::new(work, settings)
             .edit(&card, &by, request.title, request.body, limits)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        return Ok(changed(&edited));
+        return Ok(changed(work, &edited).await);
     };
     let before: Vec<hylla_model::NodeId> = work
         .attachments_of(&card.id)
@@ -125,7 +125,7 @@ pub async fn kanban_card_edit(
             .await
             .map_err(|e| CardChangeError::Board(e.into()))?;
     }
-    Ok(changed(&edited))
+    Ok(changed(work, &edited).await)
 }
 
 /// Sets the kind or colour of the card the request names; an empty value
@@ -146,7 +146,7 @@ pub async fn kanban_card_style(
         .style(&card, &by, cleared(request.kind), cleared(request.colour))
         .await
         .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-    Ok(changed(&styled))
+    Ok(changed(work, &styled).await)
 }
 
 /// Puts the card the request names under the card `parent_id`, or takes it
@@ -178,7 +178,7 @@ pub async fn kanban_card_reparent(
         .reparent(&card, &by, parent.as_ref())
         .await
         .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-    Ok(changed(&moved))
+    Ok(changed(work, &moved).await)
 }
 
 /// Every stored version of the card `card_id`, oldest first.

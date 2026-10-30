@@ -392,6 +392,37 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it("rereads an open warning when only meaning-search status changes", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const warning = {
+      node_id: ID("k"),
+      version: 1,
+      failure: { kind: "failed", reason: "Provider unavailable" },
+    };
+    b.nextAnswer("hylla_kanban_card", () => ({
+      card: null,
+      free_card: { ...light("k", "First", 1), thread_held: true },
+      embedding_warnings: [warning],
+    }));
+    const letGo = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(w.last().board?.free_cards[0].embedding_warnings).toEqual([warning]);
+    b.world.mark = "1:embedding-repaired";
+    b.nextAnswer("hylla_kanban_board_mark", () => ({
+      mark: b.world.mark,
+      embedding_revision: "repaired",
+    }));
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    expect(w.last().board?.free_cards[0].embedding_warnings).toEqual([]);
+    expect(w.last().board?.free_cards[0].version).toBe("v1");
+    letGo();
+    w.stop();
+  });
+
   // The desktop shows a decision its settings hold before the card's own row
   // has it: the card comes back decided at the same seq. The card held open
   // is read whole again, or its thread would still show the ask.

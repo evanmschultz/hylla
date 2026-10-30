@@ -302,7 +302,8 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     }
     let work = WorkGraph::open(&dirs, &cascade)
         .await
-        .with_context(|| format!("open work db at {work_path}"))?;
+        .with_context(|| format!("open work db at {work_path}"))?
+        .with_board_write_embeddings(db.clone(), cascade.clone())?;
     let projection = WorkProjection::new(
         work,
         db.clone(),

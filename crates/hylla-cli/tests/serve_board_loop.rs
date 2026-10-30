@@ -70,6 +70,10 @@ impl Fixture {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         cascade.push(
+            Layer::defaults(hylla_config::shipped::BOARD_WRITE_EMBEDDINGS_DEFAULTS_TOML)
+                .expect("board write bounds"),
+        );
+        cascade.push(
             Layer::defaults(&format!("data_dir = {:?}\n", self.data_dir.as_str()))
                 .expect("data dir layer"),
         );

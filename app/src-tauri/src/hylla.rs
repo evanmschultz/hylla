@@ -674,7 +674,8 @@ async fn build_state_from(
     let work = WorkGraph::open(&dirs, cascade)
         .await
         .map_err(|e| StoreOpenError::at(&work_path, e))?
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())?;
     // A marked copy whose send never landed and has waited past its keep goes
     // at launch. The app opens whatever this finds; the next send sweeps again.
     if let Err(e) = hylla_fe_api::unsent_upload::sweep(&work, &settings).await {
@@ -1130,7 +1131,9 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     let work = WorkGraph::open(&dirs, &cascade)
         .await
         .expect("work.db")
-        .with_author_ids(settings.clone());
+        .with_author_ids(settings.clone())
+        .with_board_write_embeddings(settings.clone(), cascade.clone())
+        .expect("write-embedding bounds");
     let board_sessions = dirs.board_sessions().path.into_std_path_buf();
     let audit = AuditDb::open_in_memory().await.expect("audit");
     let gate = own_gate().expect("the test binary is the gate");

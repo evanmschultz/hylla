@@ -978,8 +978,26 @@ impl WorkGraph {
                     },
                 });
             }
+            let settled: Vec<_> = writes
+                .iter()
+                .map(|write| {
+                    (
+                        write.node_id.clone(),
+                        matches!(write.outcome, EmbeddingOutcome::RejectedOverCap),
+                    )
+                })
+                .collect();
             let saved = vectors.save(&self.scope, writes).await?;
             if saved.saved {
+                if let Some(runtime) = &self.write_embeddings {
+                    for (id, rejected) in settled {
+                        if !saved.changed.contains(&id) {
+                            runtime
+                                .reconcile_search(head.row_of(&id)?, rejected)
+                                .await?;
+                        }
+                    }
+                }
                 // A node that changed under the search is scored by the text
                 // the search read, as the board it returns shows it, never by
                 // whatever vector its new text has.

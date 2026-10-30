@@ -10,10 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use hylla_audit::AuditDb;
-use hylla_config::{
-    Cascade, DataDirs, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML,
-    resolve_data_dirs,
-};
+use hylla_config::{Cascade, DataDirs, Layer, resolve_data_dirs};
 use hylla_fe_api::card_answer::CardAnswerRunner;
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_runtime::run::{DeclaredRunHost, run_declared};
@@ -122,8 +119,7 @@ fn definition(gate_timeout_ms: u64) -> WorkflowDefinition {
 /// Every declaration a run resolves, with the data dir under `root`.
 pub fn cascade(root: &Path) -> Cascade {
     let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
-    cascade.push(Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML).expect("shipped definition"));
+    hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         data_dir(root).to_str().expect("utf8 tempdir").to_owned(),
