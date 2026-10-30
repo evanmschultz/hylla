@@ -315,6 +315,22 @@ class RetirementEvidence(unittest.TestCase):
         self.assertFalse(self.lane.exists())
         self.assertFalse(self.destination.exists())
 
+    def test_passed_metadata_with_trace_requires_verified_transfer(self):
+        run = self.lane / "app/test-results/run-passed-with-trace"
+        run.mkdir(parents=True)
+        (run / ".last-run.json").write_text('{"status":"passed","failedTests":[]}')
+        (run / "case").mkdir()
+        (run / "case/trace.zip").write_bytes(b"trace\x00evidence\xff\n")
+        self.assert_transferred(run)
+
+    def test_passed_metadata_with_protocol_requires_verified_transfer(self):
+        run = self.lane / "app/test-results/run-passed-with-protocol"
+        run.mkdir(parents=True)
+        (run / ".last-run.json").write_text('{"status":"passed","failedTests":[]}')
+        (run / "case").mkdir()
+        (run / "case/pw-protocol.log").write_bytes(b"protocol\x00evidence\xff\n")
+        self.assert_transferred(run)
+
     def test_green_control_does_not_archive_all_run_data(self):
         run = self.lane / "app/test-results/run-green"
         run.mkdir(parents=True)

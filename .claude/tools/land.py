@@ -560,9 +560,9 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
             worktrees._git(str(REPO), "worktree", "lock", "--reason",
                            reason or "browser evidence removal failed", str(lane))
 
-    run(["git", "worktree", "unlock", str(lane)], REPO)
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
     try:
+        run(["git", "worktree", "unlock", str(lane)], REPO)
         done = run(cmd, REPO)
     except BaseException:
         relock()

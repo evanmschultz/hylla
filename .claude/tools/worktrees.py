@@ -200,7 +200,7 @@ def _evidence_stat(path):
 
 
 def _evidence_inventory(checkout):
-    inventory, retained = {}, {}
+    inventory, retained, empty_runs = {}, {}, []
 
     def inspect(path):
         identity = _evidence_stat(path)
@@ -239,10 +239,17 @@ def _evidence_inventory(checkout):
                 state = json.loads(text)
             except ValueError:
                 state = None
+            # Match the browser sweeper: metadata alone cannot discard failure markers.
+            holds_failure = any(
+                child.is_dir() and any(os.path.lexists(child / marker)
+                                       for marker in ("trace.zip", "pw-protocol.log"))
+                for child in path.iterdir())
             green = (isinstance(state, dict) and state.get("status") == "passed"
-                     and state.get("failedTests") == [])
+                     and state.get("failedTests") == [] and not holds_failure)
         if not green:
             retained.update(files)
+            if not files:
+                empty_runs.append(str(path.relative_to(checkout)))
 
     if plain_directory(checkout / "app"):
         root = checkout / "app/test-results"
@@ -256,7 +263,7 @@ def _evidence_inventory(checkout):
         canonical = checkout / ".hylla/fe3b-evidence"
         if plain_directory(canonical):
             run(canonical)
-    return inventory, retained
+    return inventory, retained, sorted(empty_runs)
 
 
 def preserve_browser_evidence(repo, path, job, tmp_root=None):
@@ -274,9 +281,9 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
         # Ancestor symlinks would make the recorded source identity ambiguous.
         for parent in checkout.parents:
             _evidence_stat(parent)
-        inventory, files = _evidence_inventory(checkout)
-        if not files:
-            if (_evidence_inventory(checkout) != (inventory, files)
+        inventory, files, empty_runs = _evidence_inventory(checkout)
+        if not files and not empty_runs:
+            if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
                     or _evidence_stat(checkout) != identity):
                 raise WorktreeError(f"browser evidence changed before retirement: {checkout}")
             return
@@ -304,7 +311,10 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
                 raise WorktreeError(f"browser evidence copy verification failed: {target}")
             with target.open("rb") as stream:
                 os.fsync(stream.fileno())
-        manifest = {"source": source, "files": [files[k] for k in sorted(files)]}
+        for relative in empty_runs:
+            (destination / relative).mkdir(parents=True, exist_ok=True)
+        manifest = {"source": source, "files": [files[k] for k in sorted(files)],
+                    "empty_runs": empty_runs}
         manifest_path = destination / "manifest.json"
         with manifest_path.open("x", encoding="utf-8") as stream:
             json.dump(manifest, stream, indent=2)
@@ -321,7 +331,16 @@ def preserve_browser_evidence(repo, path, job, tmp_root=None):
             if (target.stat().st_size != row["bytes"]
                     or hashlib.sha256(target.read_bytes()).hexdigest() != row["sha256"]):
                 raise WorktreeError(f"browser evidence changed after copying: {target}")
-        if (_evidence_inventory(checkout) != (inventory, files)
+        # File syncs alone do not persist the directory entries naming the verified copy.
+        directories = [destination, *(p for p in destination.rglob("*") if p.is_dir())]
+        for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True) + [root]:
+            _evidence_stat(directory)
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
                 or _evidence_stat(checkout) != identity
                 or _git(str(checkout), "rev-parse", "--verify", "HEAD^{commit}").strip() != head
                 or lane_config(repo).get(job, {}).get("card") != card):
@@ -334,8 +353,8 @@ def _remove_locked_lane(repo, path, job, tmp_root=None):
     preserve_browser_evidence(repo, path, job, tmp_root)
     reason = next((lane.get("locked", "") for lane in list_lanes(repo)
                    if lane["worktree"] == str(path)), "")
-    _git(repo, "worktree", "unlock", str(path), check=False)
     try:
+        _git(repo, "worktree", "unlock", str(path), check=False)
         _git(repo, "worktree", "remove", "--force", str(path))
     except BaseException:
         # Git can deregister before a partial deletion; the verified copy remains protected.
