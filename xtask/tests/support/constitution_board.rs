@@ -26,6 +26,10 @@ fn body(name: &str, kind: &str, requires: &[&str], role: bool, prose: &str) -> S
 }
 
 fn board_wire() -> Value {
+    board_wire_with_shared(SHARED_BODY)
+}
+
+fn board_wire_with_shared(shared_body: &str) -> Value {
     let source = "+++\nschema_version=1\nkind='source-set'\nname='installer-fixture'\nselection_revision=2\nshared_root='shared-key'\nskill_roots=['skill-key']\nselected_content_keys=['shared-key','shared-leaf','role-key','orch-git','skill-key','skill-leaf']\n[budget]\nmax_tokens=70000\nmax_window_share=0.15\ncompact_window=200000\nhook_char_cap=10000\nskill_description_cap=1536\n[role_bindings.builder]\nmode='shared-only'\nroots=[]\n[role_bindings.orch]\nmode='explicit-index'\nroots=['role-key']\n+++\nSelection metadata is not a loaded rule.\n";
     let bodies = [
         ("selection", source.to_owned()),
@@ -41,7 +45,7 @@ fn board_wire() -> Value {
         ),
         (
             "shared-leaf",
-            body("shared-leaf", "rule", &[], false, SHARED_BODY),
+            body("shared-leaf", "rule", &[], false, shared_body),
         ),
         (
             "role-key",
@@ -102,6 +106,99 @@ fn declaration(root: &Path, wire: &Value) -> PathBuf {
         "cwd":server,"timeout_ms":5000
     }).to_string()).unwrap();
     path
+}
+
+const HARNESS_FIXTURE: &str = "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture";
+const HARNESS_RULE: &str = "Harness fixture rule: Report the exact phrase copper heron checks the full rule on cold start and resume.";
+
+fn harness_destination(value: Option<std::ffi::OsString>) -> Result<PathBuf, &'static str> {
+    let value =
+        value.ok_or("HYLLA_RULES_HARNESS_FIXTURE must name the explicit fixture destination")?;
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || path.as_os_str() != std::ffi::OsStr::new(HARNESS_FIXTURE) {
+        return Err("only /Volumes/HyllaBuild/hylla-rules-harness-1-fixture is permitted");
+    }
+    Ok(path)
+}
+
+/// Persistence lets the real harness read the same synthetic source on startup and resume.
+#[test]
+#[ignore = "explicit persistent fixture preparation; orch invokes this helper only"]
+fn prepare_harness_fixture() {
+    let root = harness_destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    // Check each ancestor itself so a symlink cannot redirect fixture writes into live state.
+    for ancestor in root.parent().unwrap().ancestors() {
+        let metadata = fs::symlink_metadata(ancestor)
+            .unwrap_or_else(|error| panic!("inspect {}: {error}", ancestor.display()));
+        assert!(
+            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            "fixture ancestor must be a real directory: {}",
+            ancestor.display()
+        );
+    }
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("inspect {}: {error}", root.display()),
+        Ok(_) => panic!("fixture destination already exists: {}", root.display()),
+    }
+    let wire = board_wire_with_shared(&format!("{SHARED_BODY}\n{HARNESS_RULE}"));
+    assert!(wire.get("postwrite_control").is_none());
+    // create_dir also refuses a destination created after the check, including an empty one.
+    fs::create_dir(&root).expect("create new persistent fixture directory");
+    let path = declaration(&root, &wire);
+    println!("declaration: {}", path.display());
+    println!(
+        "wire: {}",
+        root.join("synthetic-board/board-wire.json").display()
+    );
+    println!("source: selection");
+    println!("approval: {APPROVAL}");
+    println!("rule: {HARNESS_RULE}");
+}
+
+#[test]
+fn harness_fixture_requires_the_exact_explicit_destination() {
+    assert!(harness_destination(None).is_err());
+    for path in [
+        "",
+        "hylla-rules-harness-1-fixture",
+        "/Volumes/HyllaBuild",
+        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture-other",
+        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/../live",
+        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/",
+    ] {
+        assert!(harness_destination(Some(path.into())).is_err(), "{path}");
+    }
+    assert_eq!(
+        harness_destination(Some(HARNESS_FIXTURE.into())).unwrap(),
+        PathBuf::from(HARNESS_FIXTURE)
+    );
+    let wire = board_wire_with_shared(&format!("{SHARED_BODY}\n{HARNESS_RULE}"));
+    assert!(wire.get("postwrite_control").is_none());
+    let body = wire["cards"]["shared-leaf"]["body"].as_str().unwrap();
+    assert_eq!(body.lines().filter(|line| *line == HARNESS_RULE).count(), 1);
+    let approval = wire["approval"]["entry"]["body"].as_str().unwrap();
+    let payload: Value = serde_json::from_str(
+        approval
+            .strip_prefix("```hylla-source-approval-v1\n")
+            .unwrap()
+            .strip_suffix("\n```\n")
+            .unwrap(),
+    )
+    .unwrap();
+    let pin = payload["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pin| pin["card_key"] == "shared-leaf")
+        .unwrap();
+    let hash: String = Sha256::digest(body.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(pin["body_sha256"], hash);
+    assert_eq!(wire["cards"]["selection"]["version"], "opaque-selection-v1");
 }
 
 /// Runs in a separate executable so no installer or board-reader code is substituted.
