@@ -24,9 +24,15 @@ function loadGeom(): Geom | null {
     const p = JSON.parse(raw) as Partial<Geom>;
     if (
       typeof p.x === "number" &&
+      Number.isFinite(p.x) &&
       typeof p.y === "number" &&
+      Number.isFinite(p.y) &&
       typeof p.w === "number" &&
-      typeof p.h === "number"
+      Number.isFinite(p.w) &&
+      p.w > 0 &&
+      typeof p.h === "number" &&
+      Number.isFinite(p.h) &&
+      p.h > 0
     ) {
       return { x: p.x, y: p.y, w: p.w, h: p.h };
     }
@@ -54,6 +60,7 @@ export function useMiniWindowGeometry() {
   const geom = useRef<Geom>({ x: 0, y: 0, w: 0, h: 0 });
   const frame = useRef(0);
   const pending = useRef<Geom | null>(null);
+  const defaultPlacement = useRef(true);
 
   const flush = useCallback(() => {
     frame.current = 0;
@@ -76,7 +83,25 @@ export function useMiniWindowGeometry() {
   );
 
   useLayoutEffect(() => {
-    const g = clampGeom(loadGeom() ?? defaultGeom(viewport()), viewport());
+    const region = document.querySelector<HTMLElement>("[data-ai-mini-region]");
+    const placeDefault = () => {
+      if (!region) return defaultGeom(viewport());
+      const rect = region.getBoundingClientRect();
+      const gap = Number.parseFloat(getComputedStyle(region).paddingRight);
+      return defaultGeom(
+        viewport(),
+        {
+          x: rect.x,
+          y: rect.y,
+          w: rect.width,
+          h: rect.height,
+        },
+        gap,
+      );
+    };
+    const saved = loadGeom();
+    defaultPlacement.current = saved === null;
+    const g = saved ? clampGeom(saved, viewport()) : placeDefault();
     geom.current = g;
     const el = ref.current;
     if (el) {
@@ -87,9 +112,17 @@ export function useMiniWindowGeometry() {
     }
     // Reclamp into the new viewport; persistence is left to the next gesture
     // since loadGeom re-clamps on startup anyway.
-    const onResize = () => write(clampGeom(geom.current, viewport()));
+    const onResize = () =>
+      write(
+        defaultPlacement.current
+          ? placeDefault()
+          : clampGeom(geom.current, viewport()),
+      );
+    const observer = region ? new ResizeObserver(onResize) : null;
+    if (region) observer?.observe(region);
     window.addEventListener("resize", onResize);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", onResize);
       if (frame.current) cancelAnimationFrame(frame.current);
     };
@@ -121,6 +154,7 @@ export function useMiniWindowGeometry() {
           el.setPointerCapture?.(pointerId);
           document.body.style.userSelect = "none";
         }
+        defaultPlacement.current = false;
         write(compute(start, dx, dy, viewport()));
       };
       const onUp = () => {

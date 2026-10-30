@@ -2043,7 +2043,12 @@ export default function App() {
             />
           )}
 
-          <main className="flex min-h-0 flex-1 flex-col">
+          <main className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              data-ai-mini-region
+              aria-hidden
+              className="pointer-events-none absolute top-[var(--safe-top)] right-[var(--safe-right)] bottom-[var(--safe-bottom)] left-[var(--safe-left)] p-4"
+            />
             <WorkspaceLayout
               compact={compact}
               drawerOpen={drawerOpen}
