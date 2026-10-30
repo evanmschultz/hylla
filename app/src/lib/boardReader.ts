@@ -301,21 +301,32 @@ export class BoardReader {
 
   /**
    * The board from the copy, with the threads of cards held open laid in. A
-   * whole read must match its card revision: a card keeps its content version
-   * when a new comment or answer changes the thread.
+   * whole read must match its card revision to replace its fields: a new
+   * comment or answer can leave the content version unchanged. Until the
+   * matching read lands, only the earlier thread stays shown so an answer
+   * just given does not fold away under the person who gave it.
    */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      return w === undefined ||
-        stamp(w) !== stamp(c) ||
-        (w.touched_seq !== undefined &&
+      if (w === undefined) return c;
+      if (
+        stamp(w) === stamp(c) &&
+        !(
+          w.touched_seq !== undefined &&
           c.touched_seq !== undefined &&
-          w.touched_seq !== c.touched_seq)
-        ? c
-        : { ...w, position: c.position };
+          w.touched_seq !== c.touched_seq
+        )
+      )
+        return { ...w, position: c.position };
+      return {
+        ...c,
+        questions: w.questions,
+        comments: w.comments,
+        thread_held: w.thread_held,
+      };
     };
     return {
       ...board,
