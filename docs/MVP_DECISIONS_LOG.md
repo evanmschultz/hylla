@@ -21334,3 +21334,17 @@ with no ruling.
 
 Broken if: the limit is lowered with load fixes still unlanded; a load fix lands with no before and
 after measurement.
+
+## DL-748 · HYLLA IS DOGFOODED ON ITSELF NOW, STRUCTURE AND EMBEDDINGS ONLY, WITHOUT WAITING FOR FIXTURES IN STABLE OR GRAPHIFY PARITY (dev-ruled 2026-10-30 on card q-dogfood-vs-dl494-2026-10-30: "Override!", amending DL-494 item 1)
+
+1. **Dogfooding this repo starts now**: a structural + embeddings ingest of Hylla in a fresh data
+   folder counts as dogfooding once its independent check passes (card dogfood-02-2026-10-29). It no
+   longer waits for the fixture graphs to ship in stable or for graphify parity on the fixtures.
+2. **No summaries** until structure and embeddings are proven and the developer has explored the
+   graph (his 10-29 spend order stands).
+3. **DL-494 items 2-4 stand**: structural ingest of a Hylla-sized repo targets about 2 s and never
+   exceeds 10 s; lock-file nodes are read-only; the API-call watcher is built into Hylla. Fixture
+   proof, the stable ship and graphify parity remain owed work, no longer gates.
+
+Broken if: a summary run starts on the dogfood corpus before the developer's go-ahead; the dogfood
+ingest is accepted without its independent check; structural time goes unreported.
