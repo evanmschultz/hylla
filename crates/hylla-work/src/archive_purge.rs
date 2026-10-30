@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use futures::TryStreamExt;
-use hylla_model::{ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, SnapshotPredicate};
+use hylla_model::{
+    ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, SnapshotPredicate, SnapshotWindow,
+};
 use hylla_storage::{CasExpectation, CasIntent, RetireAnchor};
 use serde::{Deserialize, Serialize};
 
-use crate::{Author, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use crate::{Author, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 
 #[cfg(test)]
 #[path = "archive_purge_tests.rs"]
@@ -192,6 +194,13 @@ pub struct ArchivePurgePlan {
     edges: Vec<Edge>,
     #[serde(skip)]
     cards_closed: usize,
+    /// Kept drafts on the selected cards, closed with them.
+    #[serde(skip)]
+    draft_rows: Vec<Node>,
+    /// Draft targets on the selected cards with no row at the pin, claimed
+    /// in the purge's own write.
+    #[serde(skip)]
+    draft_claims: Vec<crate::DraftTarget>,
 }
 
 /// The committed result of one archive purge.
@@ -199,7 +208,8 @@ pub struct ArchivePurgePlan {
 pub struct ArchivePurgeResult {
     /// Number of board cards closed in the transaction.
     pub cards_closed: usize,
-    /// Post-commit journal confirmation failure; rows are already closed.
+    /// A journal failure after the rows closed. The journal lands in the
+    /// purge's own write, so a landed purge reports none.
     pub journal_error: Option<String>,
 }
 
@@ -576,6 +586,8 @@ impl WorkGraph {
                                     expected_content_hash: row.core.content_fingerprint(),
                                 },
                             )]),
+                            claims: BTreeSet::new(),
+                            creates: BTreeSet::new(),
                         },
                     },
                 ))
@@ -665,6 +677,9 @@ impl WorkGraph {
                 journal_error: None,
             });
         };
+        let rows: Vec<Node> = plan.rows.iter().chain(&plan.draft_rows).cloned().collect();
+        let claims = self.draft_claims(&plan.draft_claims).await?;
+        let claimed: BTreeSet<NodeId> = claims.iter().map(|c| c.id().clone()).collect();
         let files = plan
             .rows
             .iter()
@@ -673,8 +688,12 @@ impl WorkGraph {
             .into_iter()
             .filter_map(|node| node.attachment)
             .collect::<Vec<_>>();
-        let mut journal = None;
-        if !files.is_empty() {
+        // The cleanup journal lands in the purge's own write, marked retired
+        // there, so a refused purge leaves no journal and a landed one never
+        // waits on a second write to confirm it.
+        let journal = if files.is_empty() {
+            None
+        } else {
             let key = uuid::Uuid::new_v4().to_string();
             let id = self.id_for(WorkNodeKind::AttachmentCleanup, &key)?;
             let record = AttachmentCleanup {
@@ -683,8 +702,8 @@ impl WorkGraph {
                 moves: BTreeMap::new(),
                 loaded_version: None,
                 retired_at: None,
-                awaiting_retire: true,
-                targets_closed: false,
+                awaiting_retire: false,
+                targets_closed: true,
                 nodes: plan.rows.iter().map(|row| row.core.id.clone()).collect(),
                 versions: plan
                     .rows
@@ -692,28 +711,19 @@ impl WorkGraph {
                     .map(|row| crate::decode(row).map(|node| (node.id, node.uuid)))
                     .collect::<Result<_, _>>()?,
             };
-            let body = serde_json::to_string(&record).map_err(|error| WorkError::Corrupt {
-                id: id.clone(),
-                reason: format!("encode attachment cleanup: {error}"),
-            })?;
-            let created = self
-                .create(
-                    crate::NewWorkNode {
-                        kind: WorkNodeKind::AttachmentCleanup,
-                        key,
-                        author: Author::new("archive-cleanup")?,
-                        body,
-                        to: Vec::new(),
-                    },
-                    &[],
-                )
-                .await?;
-            let mut record = record;
-            record.loaded_version = Some(created.uuid);
-            journal = Some(record);
-        }
-        let anchors: BTreeMap<NodeId, RetireAnchor> = plan
-            .rows
+            let node = WorkNode::fresh(
+                id,
+                WorkNodeKind::AttachmentCleanup,
+                self.identified(Author::new("archive-cleanup")?).await?,
+                String::new(),
+            );
+            Some((record, node, key))
+        };
+        let created: BTreeSet<NodeId> = journal
+            .iter()
+            .map(|(record, _, _)| record.id.clone())
+            .collect();
+        let anchors: BTreeMap<NodeId, RetireAnchor> = rows
             .iter()
             .map(|row| {
                 (
@@ -727,8 +737,7 @@ impl WorkGraph {
             .collect();
         let landing = self
             .land_forward(|at| {
-                let nodes = plan
-                    .rows
+                let mut nodes = rows
                     .iter()
                     .map(|row| {
                         Ok(Node {
@@ -737,6 +746,25 @@ impl WorkGraph {
                         })
                     })
                     .collect::<Result<Vec<_>, WorkError>>()?;
+                for claim in &claims {
+                    nodes.push(claim.row(self, at)?);
+                }
+                if let Some((record, node, key)) = &journal {
+                    let record = AttachmentCleanup {
+                        retired_at: Some(at.value()),
+                        ..record.clone()
+                    };
+                    let node = WorkNode {
+                        body: serde_json::to_string(&record).map_err(|error| {
+                            WorkError::Corrupt {
+                                id: record.id.clone(),
+                                reason: format!("encode attachment cleanup: {error}"),
+                            }
+                        })?,
+                        ..node.clone()
+                    };
+                    nodes.push(self.row(&node, key, SnapshotWindow::open(at))?);
+                }
                 let edges = plan
                     .edges
                     .iter()
@@ -759,45 +787,18 @@ impl WorkGraph {
                         expected_version_start: first.version.version_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
+                            claims: claimed.clone(),
+                            creates: created.clone(),
                         },
                     },
                 ))
             })
             .await;
-        let mut committed_at = None;
-        let failure = match landing {
-            Ok((at, Ok(_))) => {
-                committed_at = Some(at.value());
-                None
-            }
-            Ok((_, Err(error))) => Some(WorkError::from(error)),
-            Err(error) => Some(error),
-        };
-        if let Some(error) = failure {
-            if let Some(record) = &journal
-                && let Err(cleanup) = self.close_attachment_cleanup(record).await
-            {
-                return Err(WorkError::PurgeAndJournal {
-                    landing: Box::new(error),
-                    cleanup: Box::new(cleanup),
-                });
-            }
-            return Err(error);
-        }
-        let mut journal_error = None;
-        if let Some(record) = &mut journal {
-            record.retired_at = committed_at;
-            record.awaiting_retire = false;
-            if let Err(error) = self.save_attachment_cleanup(record).await {
-                journal_error = Some(format!(
-                    "rows closed; cleanup journal {} not confirmed: {error}; bytes retained",
-                    record.id
-                ));
-            }
-        }
+        let (_, landed) = landing?;
+        landed?;
         Ok(ArchivePurgeResult {
             cards_closed: plan.cards_closed,
-            journal_error,
+            journal_error: None,
         })
     }
 
@@ -872,6 +873,8 @@ impl WorkGraph {
             rows: Vec::new(),
             edges: Vec::new(),
             cards_closed: 0,
+            draft_rows: Vec::new(),
+            draft_claims: Vec::new(),
         };
         let mut owners = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
         let mut members = BTreeMap::<NodeId, BTreeSet<NodeId>>::new();
@@ -1088,8 +1091,25 @@ impl WorkGraph {
         for (id, key) in cards {
             if !kept.contains_key(&id) {
                 plan.delete_keys.push(key);
+                let mut questions = Vec::new();
                 if let Some(thread) = members.get(&id) {
+                    for member in thread {
+                        if head.node(member)?.kind == WorkNodeKind::Question {
+                            questions.push(member.clone());
+                        }
+                    }
                     doomed.extend(thread.iter().cloned());
+                }
+                // Read at the pin like the rest, so a draft written since
+                // refuses the purge instead of being taken unseen.
+                for target in crate::draft::drafts_on(&id, questions) {
+                    match head.row_of(&self.draft_id(&target)?) {
+                        Ok(row) => plan.draft_rows.push(row.clone()),
+                        Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound {
+                            ..
+                        })) => plan.draft_claims.push(target),
+                        Err(other) => return Err(other),
+                    }
                 }
             }
         }

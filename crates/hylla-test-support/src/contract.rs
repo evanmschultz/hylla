@@ -175,6 +175,8 @@ where
     retire_refuses_to_leave_an_open_edge_naming_a_closed_node_through_the_port(&mk_fresh_store)
         .await;
     retire_refuses_drift_and_malformed_batches_through_the_port(&mk_fresh_store).await;
+    retire_claims_and_creates_land_with_the_closes_through_the_port(&mk_fresh_store).await;
+    retire_claims_refuse_any_existing_row_through_the_port(&mk_fresh_store).await;
     high_water_counts_closed_history_through_the_port(&mk_fresh_store).await;
     closed_after_selects_windows_closed_since_through_the_port(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
@@ -896,6 +898,15 @@ fn retire_anchor(node: &Node) -> hylla_storage::RetireAnchor {
 }
 
 fn retire_expectation(gated: &Node, nodes: &[&Node]) -> CasExpectation {
+    retire_claiming(gated, nodes, &[], &[])
+}
+
+fn retire_claiming(
+    gated: &Node,
+    nodes: &[&Node],
+    claims: &[&NodeId],
+    creates: &[&NodeId],
+) -> CasExpectation {
     CasExpectation {
         node_id: gated.core.id.clone(),
         expected_version_start: gated.version.version_start,
@@ -904,7 +915,304 @@ fn retire_expectation(gated: &Node, nodes: &[&Node]) -> CasExpectation {
                 .iter()
                 .map(|n| (n.core.id.clone(), retire_anchor(n)))
                 .collect(),
+            claims: claims.iter().map(|id| (*id).clone()).collect(),
+            creates: creates.iter().map(|id| (*id).clone()).collect(),
         },
+    }
+}
+
+/// A closed tombstone of `segment` for a Retire claim: `[start, end)`.
+fn tombstone(artifact: &ArtifactRef, segment: &str, start: Snapshot, end: Snapshot) -> Node {
+    let mut row = make_node(artifact, segment, start.value());
+    row.version = row.version.close(end).expect("closable");
+    row
+}
+
+/// Every row of `id` in `scope`, closed history included.
+async fn rows_ever<S: Storage>(store: &S, scope: &Scope, id: &NodeId) -> usize {
+    store
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(
+                Snapshot::committed(0).expect("c0"),
+            )),
+            ..Default::default()
+        })
+        .filter(|row| std::future::ready(row.as_ref().is_ok_and(|n| n.core.id == *id)))
+        .collect::<Vec<_>>()
+        .await
+        .len()
+}
+
+/// A Retire claim lands as a closed tombstone and a create as an open row,
+/// in the same write as the closes; a later create of the claimed identity
+/// meets its closed history and is refused.
+async fn retire_claims_and_creates_land_with_the_closes_through_the_port<S, F, Fut>(
+    mk_fresh_store: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+    let store = mk_fresh_store().await;
+    let (scope, a, b, edge) = seed_retire_pair(&store).await;
+    let artifact = test_artifact();
+    let claim = tombstone(&artifact, "retire-claim", c1, c2);
+    let mut made = make_node(&artifact, "retire-made", c2.value());
+    made.core.content = Some("record".into());
+    store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    closed_at(&a, c2),
+                    closed_at(&b, c2),
+                    claim.clone(),
+                    made.clone(),
+                ],
+                edges: vec![edge_closed_at(&edge, c2)],
+            },
+            retire_claiming(&a, &[&a, &b], &[&claim.core.id], &[&made.core.id]),
+        )
+        .await
+        .expect("retire with a claim and a create");
+    assert_eq!(
+        open_node_ids(&store, &scope).await,
+        vec![made.core.id.clone()]
+    );
+    assert_eq!(
+        rows_ever(&store, &scope, &claim.core.id).await,
+        1,
+        "tombstone kept"
+    );
+    let mut reopen = make_node(&artifact, "retire-claim", c3.value());
+    reopen.core.content = Some("a late first write".into());
+    let err = store
+        .apply_cas(
+            initialize_changeset(reopen, Vec::new()),
+            CasExpectation {
+                node_id: claim.core.id.clone(),
+                expected_version_start: c3,
+                intent: CasIntent::InitializeContent {
+                    expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                },
+            },
+        )
+        .await
+        .expect_err("a claimed identity never opens");
+    assert!(
+        matches!(
+            &err,
+            StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        open_node_ids(&store, &scope).await,
+        vec![made.core.id.clone()]
+    );
+}
+
+/// A claim or create whose identity has any row, open or closed, when the
+/// write runs refuses the whole Retire with zero writes, as does a stale
+/// anchor beside a claim; a claim or create of the wrong shape is malformed.
+async fn retire_claims_refuse_any_existing_row_through_the_port<S, F, Fut>(mk_fresh_store: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+    let artifact = test_artifact();
+
+    // An open row of the claim landed after the caller read it absent; an
+    // identity with only closed history is refused as a create.
+    for (label, rival) in [
+        (
+            "open row of the claim",
+            make_node(&artifact, "retire-claim", c1.value()),
+        ),
+        (
+            "closed history of the create",
+            tombstone(&artifact, "retire-made", c1, c2),
+        ),
+    ] {
+        let store = mk_fresh_store().await;
+        let (scope, a, b, edge) = seed_retire_pair(&store).await;
+        store
+            .apply(make_changeset(scope.clone(), vec![rival.clone()]))
+            .await
+            .expect(label);
+        let claim = tombstone(&artifact, "retire-claim", c2, c3);
+        let made = make_node(&artifact, "retire-made", c3.value());
+        let open_before = open_node_ids(&store, &scope).await;
+        let err = store
+            .apply_cas(
+                ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![
+                        closed_at(&a, c3),
+                        closed_at(&b, c3),
+                        claim.clone(),
+                        made.clone(),
+                    ],
+                    edges: vec![edge_closed_at(&edge, c3)],
+                },
+                retire_claiming(&a, &[&a, &b], &[&claim.core.id], &[&made.core.id]),
+            )
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(
+                &err,
+                StorageError::CasDrift { id, cause: CasDriftCause::AnchorDrift, .. }
+                    if *id == rival.core.id
+            ),
+            "{label}: got {err:?}"
+        );
+        assert_eq!(open_node_ids(&store, &scope).await, open_before, "{label}");
+        assert_eq!(open_edge_total(&store, &scope).await, 1, "{label}");
+        assert_eq!(
+            rows_ever(&store, &scope, &rival.core.id).await,
+            1,
+            "{label}"
+        );
+        for other in [&claim.core.id, &made.core.id] {
+            if *other != rival.core.id {
+                assert_eq!(rows_ever(&store, &scope, other).await, 0, "{label}");
+            }
+        }
+    }
+
+    // A stale anchor rolls back every claim and create with the closes.
+    let store = mk_fresh_store().await;
+    let (scope, a, b, edge) = seed_retire_pair(&store).await;
+    let mut revised = a.clone();
+    revised.version = SnapshotWindow::open(c2);
+    revised.core.content = Some("revised".to_string());
+    store
+        .apply(make_changeset(scope.clone(), vec![revised]))
+        .await
+        .expect("a moves on");
+    let claim = tombstone(&artifact, "retire-claim", c2, c3);
+    let made = make_node(&artifact, "retire-made", c3.value());
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    closed_at(&a, c3),
+                    closed_at(&b, c3),
+                    claim.clone(),
+                    made.clone(),
+                ],
+                edges: vec![edge_closed_at(&edge, c3)],
+            },
+            retire_claiming(&a, &[&a, &b], &[&claim.core.id], &[&made.core.id]),
+        )
+        .await
+        .expect_err("a changed since it was read");
+    assert!(
+        matches!(&err, StorageError::CasDrift { id, cause: CasDriftCause::AnchorDrift, .. } if *id == a.core.id),
+        "got {err:?}"
+    );
+    assert_eq!(rows_ever(&store, &scope, &claim.core.id).await, 0);
+    assert_eq!(rows_ever(&store, &scope, &made.core.id).await, 0);
+
+    // Shapes the intent forbids.
+    let store = mk_fresh_store().await;
+    let (scope, a, b, edge) = seed_retire_pair(&store).await;
+    let closes = || vec![closed_at(&a, c2), closed_at(&b, c2)];
+    let claim_id = tombstone(&artifact, "retire-claim", c1, c2).core.id;
+    let with = |extra: Node| {
+        let mut nodes = closes();
+        nodes.push(extra);
+        ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges: vec![edge_closed_at(&edge, c2)],
+        }
+    };
+    let cases: Vec<(&str, ChangeSet, CasExpectation)> = vec![
+        (
+            "open claim row",
+            with(make_node(&artifact, "retire-claim", c2.value())),
+            retire_claiming(&a, &[&a, &b], &[&claim_id], &[]),
+        ),
+        (
+            "claim closing elsewhere",
+            with(tombstone(&artifact, "retire-claim", c1, c3)),
+            retire_claiming(&a, &[&a, &b], &[&claim_id], &[]),
+        ),
+        (
+            "closed create row",
+            with(tombstone(&artifact, "retire-claim", c1, c2)),
+            retire_claiming(&a, &[&a, &b], &[], &[&claim_id]),
+        ),
+        (
+            "create opening elsewhere",
+            with(make_node(&artifact, "retire-claim", c3.value())),
+            retire_claiming(&a, &[&a, &b], &[], &[&claim_id]),
+        ),
+        (
+            "claim without its row",
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: closes(),
+                edges: vec![edge_closed_at(&edge, c2)],
+            },
+            retire_claiming(&a, &[&a, &b], &[&claim_id], &[]),
+        ),
+        (
+            "anchor also claimed",
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: closes(),
+                edges: vec![edge_closed_at(&edge, c2)],
+            },
+            retire_claiming(&a, &[&a, &b], &[&b.core.id], &[]),
+        ),
+        (
+            "edge onto a claim",
+            {
+                let mut cs = with(tombstone(&artifact, "retire-claim", c1, c2));
+                cs.edges.push(edge_closed_at(
+                    &contract_contains(scope.clone(), a.core.id.clone(), claim_id.clone(), c1),
+                    c2,
+                ));
+                cs
+            },
+            retire_claiming(&a, &[&a, &b], &[&claim_id], &[]),
+        ),
+    ];
+    for (label, cs, expect) in cases {
+        let err = store.apply_cas(cs, expect).await.expect_err(label);
+        assert!(
+            matches!(
+                &err,
+                StorageError::CasDrift {
+                    cause: CasDriftCause::MalformedIntent,
+                    ..
+                }
+            ),
+            "{label}: malformed, got {err:?}"
+        );
+        assert_eq!(open_node_ids(&store, &scope).await.len(), 2, "{label}");
+        assert_eq!(rows_ever(&store, &scope, &claim_id).await, 0, "{label}");
     }
 }
 

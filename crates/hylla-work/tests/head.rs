@@ -1990,10 +1990,10 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         .expect("delete card and question");
     let deleted = work.high_water().await.expect("delete mark");
     // The delete closes the card, its question and the question's edge, and
-    // it mints an empty draft for the card's comment and for the question's
-    // answer and closes both: those rows are what refuses the delete when a
-    // first draft lands while it runs. Each draft is read once opened and
-    // once closed.
+    // in the same write claims the card's comment draft and the question's
+    // answer draft as closed, empty tombstones: a first draft that lands
+    // while it runs refuses it, and one after it meets the closed identity.
+    // Nothing opens, so each claim is read once, closed.
     let mut opened = Vec::new();
     let mut closed = Vec::new();
     for (predicate, rows) in [
@@ -2046,7 +2046,7 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
         drafts.sort();
         drafts
     };
-    let mut minted = vec![
+    let mut claimed = vec![
         (a.id.as_str().to_owned(), None, true),
         (
             a.id.as_str().to_owned(),
@@ -2054,14 +2054,13 @@ async fn refresh_preserves_its_pin_updates_versions_and_removes_both_edge_direct
             true,
         ),
     ];
-    minted.sort();
+    claimed.sort();
+    assert!(opened.is_empty(), "the delete opens nothing: {opened:?}");
     assert_eq!(
-        drafts_for(&opened),
-        minted,
-        "the delete mints two empty drafts"
+        drafts_for(&closed),
+        claimed,
+        "the delete claims both drafts, closed"
     );
-    assert_eq!(opened.len(), 2, "and opens nothing else: {opened:?}");
-    assert_eq!(drafts_for(&closed), minted, "and closes both");
     let mut closed_ids: Vec<&str> = closed
         .iter()
         .filter(|row| WorkNodeKind::of_id(&row.core.id) != Some(WorkNodeKind::Draft))

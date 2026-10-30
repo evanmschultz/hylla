@@ -13,7 +13,7 @@
 //! caller keeps its own text and shows both: no text is lost to a conflict.
 
 use futures::TryStreamExt;
-use hylla_model::{Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{Node, NodeId, NodeQuery, Snapshot, SnapshotPredicate, SnapshotWindow};
 use hylla_storage::StorageError;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -264,8 +264,56 @@ pub enum DraftError {
     Work(#[from] WorkError),
 }
 
+/// Every draft a retire of `card` takes: its comment draft and an answer
+/// draft per question on it. They are written for that card alone, so they
+/// go with it. A kept one, a cleared one included, is anchored and closed;
+/// one with no row is claimed, so a first draft saved after the retire's
+/// read refuses the retire, and one saved after it meets the closed identity
+/// and is refused.
+pub(crate) fn drafts_on(
+    card: &NodeId,
+    questions: impl IntoIterator<Item = NodeId>,
+) -> Vec<DraftTarget> {
+    let mut targets = vec![DraftTarget::Comment { card: card.clone() }];
+    targets.extend(questions.into_iter().map(|question| DraftTarget::Answer {
+        card: card.clone(),
+        question,
+    }));
+    targets
+}
+
+/// A draft identity a retire closes without opening: the empty, cleared
+/// draft written as a closed tombstone in the retire's own write.
+#[derive(Debug, Clone)]
+pub(crate) struct DraftClaim {
+    node: WorkNode,
+    key: String,
+}
+
+impl DraftClaim {
+    /// The claimed identity.
+    pub(crate) fn id(&self) -> &NodeId {
+        &self.node.id
+    }
+
+    /// The tombstone row for a retire landing at `at`: it closes there and
+    /// starts at the committed snapshot before, the shortest window a
+    /// committed row can have. A read pinned at that earlier snapshot meets
+    /// an empty, cleared draft, which every draft read treats as none.
+    ///
+    /// # Errors
+    /// A first snapshot with none before it, or a row that cannot encode.
+    pub(crate) fn row(&self, work: &WorkGraph, at: Snapshot) -> Result<Node, WorkError> {
+        let window = SnapshotWindow {
+            version_start: Snapshot::committed(at.band() - 1)?,
+            version_end: Some(at),
+        };
+        work.row(&self.node, &self.key, window)
+    }
+}
+
 impl WorkGraph {
-    fn draft_id(&self, target: &DraftTarget) -> Result<NodeId, WorkError> {
+    pub(crate) fn draft_id(&self, target: &DraftTarget) -> Result<NodeId, WorkError> {
         self.id_for(WorkNodeKind::Draft, &target.key())
     }
 
@@ -289,60 +337,39 @@ impl WorkGraph {
         }
     }
 
-    /// The draft nodes written for `card` or one of its `questions`, a
-    /// cleared one included: they are for that card alone, so a delete of
-    /// the card takes them with it.
-    ///
-    /// A target with no draft yet gets an empty, cleared one first. The
-    /// delete anchors every one of them, so a first draft saved after this
-    /// read writes over an anchored row and refuses the delete, and one
-    /// saved after the delete meets a closed row and is refused. With no row
-    /// to anchor, such a draft would stay open on the closed card.
+    /// The tombstones that claim `targets`: empty, cleared drafts by the
+    /// person, each written closed in the retire that claims it.
     ///
     /// # Errors
-    /// A malformed row or storage failure.
-    pub(crate) async fn drafts_on(
+    /// A malformed id, the clock, or the writer's id lookup.
+    pub(crate) async fn draft_claims(
         &self,
-        card: &NodeId,
-        questions: impl IntoIterator<Item = &NodeId>,
-    ) -> Result<Vec<NodeId>, WorkError> {
-        let mut targets = vec![DraftTarget::Comment { card: card.clone() }];
-        targets.extend(questions.into_iter().map(|question| DraftTarget::Answer {
-            card: card.clone(),
-            question: question.clone(),
-        }));
-        let mut ids = Vec::new();
-        for target in &targets {
-            if let Some((_, node)) = self.draft_row(target).await? {
-                ids.push(node.id);
-                continue;
-            }
-            let mut held = WorkNode::fresh(
-                self.draft_id(target)?,
-                WorkNodeKind::Draft,
-                Author::new(DEVELOPER)?,
-                String::new(),
-            );
-            held.draft = Some(DraftRecord {
-                card: target.card().clone(),
-                question: target.question().cloned(),
-                links: Vec::new(),
-                at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
-                cleared: true,
-            });
-            match self.insert(held, &target.key(), &[]).await {
-                Ok(node) => ids.push(node.id),
-                // A first save landed since the read above: its row is the one
-                // to anchor.
-                Err(WorkError::AlreadyExists { .. }) => {
-                    if let Some((_, node)) = self.draft_row(target).await? {
-                        ids.push(node.id);
-                    }
-                }
-                Err(other) => return Err(other),
-            }
-        }
-        Ok(ids)
+        targets: &[DraftTarget],
+    ) -> Result<Vec<DraftClaim>, WorkError> {
+        let author = self.identified(Author::new(DEVELOPER)?).await?;
+        let at = now_rfc3339().map_err(|reason| WorkError::Clock { reason })?;
+        targets
+            .iter()
+            .map(|target| {
+                let mut node = WorkNode::fresh(
+                    self.draft_id(target)?,
+                    WorkNodeKind::Draft,
+                    author.clone(),
+                    String::new(),
+                );
+                node.draft = Some(DraftRecord {
+                    card: target.card().clone(),
+                    question: target.question().cloned(),
+                    links: Vec::new(),
+                    at: at.clone(),
+                    cleared: true,
+                });
+                Ok(DraftClaim {
+                    node,
+                    key: target.key(),
+                })
+            })
+            .collect()
     }
 
     /// The person's draft for `target`, or `None` when there is none.
@@ -782,5 +809,341 @@ mod tests {
             draft_version("no-such-version"),
             Err(WorkError::BadDraft { .. })
         ));
+    }
+
+    /// A card with one question on it, and its comment and answer targets.
+    async fn card_with_question() -> (WorkGraph, NodeId, [DraftTarget; 2], WorkLimits) {
+        let (work, card, limits) = graph_with_card().await;
+        let question = work
+            .ask(
+                &card,
+                crate::NewQuestion {
+                    key: "why".to_owned(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "why".to_owned(),
+                    body: "why?".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &limits,
+                &[],
+            )
+            .await
+            .expect("ask");
+        let targets = [
+            DraftTarget::Comment { card: card.clone() },
+            DraftTarget::Answer {
+                card: card.clone(),
+                question: question.id,
+            },
+        ];
+        (work, card, targets, limits)
+    }
+
+    async fn archive(work: &WorkGraph, card: &NodeId) {
+        let read = work.node(card).await.expect("read card");
+        work.archive_card(&read, Author::new("orchestrator").expect("author"))
+            .await
+            .expect("archive");
+    }
+
+    async fn plan(work: &WorkGraph) -> crate::ArchivePurgePlan {
+        let policy = crate::ArchivePurgePolicy::new(vec!["developer".into()], Vec::new())
+            .expect("policy")
+            .with_declaration(hylla_settings::shipped_archive_purge().expect("declaration"));
+        work.plan_archive_purge(&policy).await.expect("plan")
+    }
+
+    /// The first save of a draft whose card check passed before the card was
+    /// archived: it writes over no row, as `draft_save` does.
+    async fn first_save(
+        work: &WorkGraph,
+        target: &DraftTarget,
+        text: &str,
+    ) -> Result<WorkNode, WorkError> {
+        let mut fresh = WorkNode::fresh(
+            work.draft_id(target)?,
+            WorkNodeKind::Draft,
+            Author::new(DEVELOPER)?,
+            text.to_owned(),
+        );
+        fresh.draft = Some(DraftRecord {
+            card: target.card().clone(),
+            question: target.question().cloned(),
+            links: Vec::new(),
+            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+            cleared: false,
+        });
+        work.insert(fresh, &target.key(), &[]).await
+    }
+
+    /// Every row of `kind` ever written, closed history included.
+    async fn ever(work: &WorkGraph, kind: WorkNodeKind) -> Vec<Node> {
+        work.storage
+            .nodes(NodeQuery {
+                scope: Some(work.scope.clone()),
+                kinds: vec![kind.as_str().into()],
+                snapshot: Some(SnapshotPredicate::AtOrAfter(
+                    Snapshot::committed(0).expect("zero"),
+                )),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await
+            .expect("history")
+    }
+
+    fn refused(outcome: &Result<crate::ArchivePurgeResult, WorkError>) -> bool {
+        matches!(
+            outcome,
+            Err(WorkError::Storage(StorageError::CasDrift { .. }))
+        )
+    }
+
+    /// A first draft that lands after the purge was planned refuses the whole
+    /// purge, which writes nothing: the card stays, and so does the draft.
+    #[tokio::test]
+    async fn a_first_draft_saved_after_planning_refuses_the_purge_and_writes_nothing() {
+        for which in 0..2 {
+            let (work, card, targets, _) = card_with_question().await;
+            archive(&work, &card).await;
+            let plan = plan(&work).await;
+            first_save(&work, &targets[which], "typed late")
+                .await
+                .expect("the save lands");
+            let before = work.head().await.expect("head").at();
+            let outcome = work.execute_archive_purge(&plan).await;
+            assert!(refused(&outcome), "{which}: {outcome:?}");
+            assert_eq!(work.head().await.expect("head").at(), before, "{which}");
+            assert!(work.node(&card).await.is_ok(), "{which}: the card stays");
+            assert_eq!(
+                work.draft(&targets[which])
+                    .await
+                    .expect("read")
+                    .map(|d| d.content.text),
+                Some("typed late".to_owned()),
+                "{which}"
+            );
+            assert_eq!(
+                ever(&work, WorkNodeKind::Draft).await.len(),
+                1,
+                "{which}: no claim of the other target was kept"
+            );
+        }
+    }
+
+    /// A first draft that reaches storage after the purge landed meets the
+    /// identity the purge closed, and is refused.
+    #[tokio::test]
+    async fn a_first_draft_saved_after_the_purge_meets_the_closed_identity() {
+        let (work, card, targets, limits) = card_with_question().await;
+        archive(&work, &card).await;
+        let plan = plan(&work).await;
+        work.execute_archive_purge(&plan).await.expect("purge");
+        for target in &targets {
+            let late = first_save(&work, target, "too late").await;
+            assert!(
+                matches!(late, Err(WorkError::AlreadyExists { .. })),
+                "{target:?}: {late:?}"
+            );
+            assert!(matches!(
+                work.draft_save(target, words("too late"), None, &limits)
+                    .await,
+                Err(DraftError::Gone)
+            ));
+            assert_eq!(work.draft(target).await.expect("read"), None);
+        }
+        let claims = ever(&work, WorkNodeKind::Draft).await;
+        assert_eq!(claims.len(), 2, "{claims:?}");
+        for claim in claims {
+            let end = claim.version.version_end.expect("closed");
+            assert!(claim.version.validate().is_ok(), "{claim:?}");
+            assert!(claim.version.version_start.is_committed(), "{claim:?}");
+            assert!(claim.version.version_start < end, "{claim:?}");
+        }
+    }
+
+    /// A kept draft written over after the purge was planned refuses the
+    /// whole purge, which writes nothing.
+    #[tokio::test]
+    async fn a_draft_updated_after_planning_refuses_the_purge_and_writes_nothing() {
+        let (work, card, targets, limits) = card_with_question().await;
+        work.draft_save(&targets[0], words("first"), None, &limits)
+            .await
+            .expect("saved while live");
+        archive(&work, &card).await;
+        let plan = plan(&work).await;
+        let (_, read) = work
+            .draft_row(&targets[0])
+            .await
+            .expect("row")
+            .expect("kept");
+        let mut next = read.clone();
+        next.body = "second".to_owned();
+        next.uuid = Uuid::new_v4();
+        work.land_revisions(vec![(read, next)], Vec::new(), None, None)
+            .await
+            .expect("another device writes over it");
+        let before = work.head().await.expect("head").at();
+        let outcome = work.execute_archive_purge(&plan).await;
+        assert!(refused(&outcome), "{outcome:?}");
+        assert_eq!(work.head().await.expect("head").at(), before);
+        assert!(work.node(&card).await.is_ok());
+        assert_eq!(
+            work.draft(&targets[0])
+                .await
+                .expect("read")
+                .map(|d| d.content.text),
+            Some("second".to_owned())
+        );
+        let answer = work.draft_id(&targets[1]).expect("id");
+        assert!(
+            ever(&work, WorkNodeKind::Draft)
+                .await
+                .iter()
+                .all(|row| row.core.id != answer),
+            "the answer draft's claim rolled back"
+        );
+    }
+
+    /// Any anchor that moved since planning — the card, a thread entry, an
+    /// edge onto the card, a user read of it — refuses the purge, and every
+    /// draft claim rolls back with it.
+    #[tokio::test]
+    async fn a_stale_anchor_rolls_back_every_draft_claim() {
+        let author = || Author::new("orchestrator").expect("author");
+        for case in ["card", "entry", "edge", "user read"] {
+            let (work, card, _, _) = card_with_question().await;
+            archive(&work, &card).await;
+            let plan = plan(&work).await;
+            match case {
+                "card" => {
+                    let read = work.node(&card).await.expect("read");
+                    work.unarchive_card(&read, author())
+                        .await
+                        .expect("unarchive");
+                }
+                "entry" => {
+                    work.create(
+                        crate::NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: "late".into(),
+                            author: author(),
+                            body: "arrived after planning".into(),
+                            to: Vec::new(),
+                        },
+                        &[(crate::WorkEdgeKind::On, card.clone())],
+                    )
+                    .await
+                    .expect("late comment");
+                }
+                "edge" => {
+                    let live = work
+                        .create_card(
+                            crate::NewCard {
+                                key: "live".to_owned(),
+                                author: author(),
+                                title: "live".to_owned(),
+                                column: "todo".to_owned(),
+                                body: "body".to_owned(),
+                                to: Vec::new(),
+                            },
+                            &crate::DeclaredColumns::new(["todo"]).expect("columns"),
+                        )
+                        .await
+                        .expect("live card");
+                    work.create(
+                        crate::NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: "reference".into(),
+                            author: author(),
+                            body: "points at the archived card".into(),
+                            to: Vec::new(),
+                        },
+                        &[
+                            (crate::WorkEdgeKind::On, live.id),
+                            (crate::WorkEdgeKind::RefersTo, card.clone()),
+                        ],
+                    )
+                    .await
+                    .expect("late reference");
+                }
+                _ => {
+                    work.record_user_read(
+                        &card,
+                        &crate::ReadDevice::new("0123456789abcdef0123456789abcdef")
+                            .expect("device"),
+                        crate::UserReadAction::Read,
+                        &Author::new(DEVELOPER).expect("developer"),
+                    )
+                    .await
+                    .expect("late read");
+                }
+            }
+            let before = work.head().await.expect("head").at();
+            let outcome = work.execute_archive_purge(&plan).await;
+            assert!(refused(&outcome), "{case}: {outcome:?}");
+            assert_eq!(work.head().await.expect("head").at(), before, "{case}");
+            assert!(work.node(&card).await.is_ok(), "{case}");
+            assert!(
+                ever(&work, WorkNodeKind::Draft).await.is_empty(),
+                "{case}: a claim outlived its refused purge"
+            );
+        }
+    }
+
+    /// A refused purge writes no attachment cleanup journal; one that lands
+    /// writes it in the same write, already marked retired.
+    #[tokio::test]
+    async fn a_refused_purge_writes_no_cleanup_journal() {
+        let (work, card, _, _) = card_with_question().await;
+        let files = tempfile::tempdir().expect("files");
+        let path = files.path().join("kept.txt");
+        std::fs::write(&path, b"attached bytes").expect("bytes");
+        let file = crate::AttachmentFile::probe(
+            &path,
+            None,
+            &crate::AttachPolicy::new(std::num::NonZeroU64::new(1024).expect("limit")),
+        )
+        .expect("probe");
+        work.attach(&card, Author::new("orchestrator").expect("author"), file)
+            .await
+            .expect("attach");
+        archive(&work, &card).await;
+        let stale = plan(&work).await;
+        work.record_user_read(
+            &card,
+            &crate::ReadDevice::new("0123456789abcdef0123456789abcdef").expect("device"),
+            crate::UserReadAction::Read,
+            &Author::new(DEVELOPER).expect("developer"),
+        )
+        .await
+        .expect("late read");
+        let before = work.head().await.expect("head").at();
+        let outcome = work.execute_archive_purge(&stale).await;
+        assert!(refused(&outcome), "{outcome:?}");
+        assert_eq!(work.head().await.expect("head").at(), before);
+        assert!(
+            ever(&work, WorkNodeKind::AttachmentCleanup)
+                .await
+                .is_empty(),
+            "no journal row, open or closed"
+        );
+        assert!(
+            work.pending_attachment_cleanup()
+                .await
+                .expect("pending")
+                .is_empty()
+        );
+
+        let fresh = plan(&work).await;
+        let landed = work.execute_archive_purge(&fresh).await.expect("purge");
+        assert!(landed.journal_error.is_none(), "{landed:?}");
+        let pending = work.pending_attachment_cleanup().await.expect("pending");
+        assert_eq!(pending.len(), 1);
+        let record = serde_json::to_value(&pending[0]).expect("journal");
+        assert!(record["retired_at"].is_i64(), "{record}");
+        assert!(path.exists(), "the graph write alone moves no bytes");
     }
 }

@@ -384,6 +384,8 @@ impl WorkGraph {
                             expected_version_start: anchors[&first].expected_version_start,
                             intent: CasIntent::Retire {
                                 anchors: anchors.clone(),
+                                claims: BTreeSet::new(),
+                                creates: BTreeSet::new(),
                             },
                         },
                     ))

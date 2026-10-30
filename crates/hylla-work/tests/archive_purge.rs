@@ -20,6 +20,157 @@ fn declared_policy(
 }
 
 #[tokio::test]
+async fn archive_purge_closes_saved_comment_and_answer_drafts_with_their_card() {
+    let (_dir, work) = fixture().await;
+    let columns = DeclaredColumns::new(["ready"]).expect("columns");
+    let target = work
+        .create_card(card("drafts-and-purge"), &columns)
+        .await
+        .expect("card");
+    let question = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "draft-question".into(),
+                author: author("orch"),
+                body: "What should change?".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, target.id.clone())],
+        )
+        .await
+        .expect("question");
+    let mut config = Cascade::new();
+    config.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+    let limits = hylla_work::WorkLimits::resolve(&config).expect("limits");
+    let targets = [
+        hylla_work::DraftTarget::Comment {
+            card: target.id.clone(),
+        },
+        hylla_work::DraftTarget::Answer {
+            card: target.id.clone(),
+            question: question.id.clone(),
+        },
+    ];
+    let mut saved = Vec::new();
+    for draft_target in &targets {
+        let draft = work
+            .draft_save(
+                draft_target,
+                hylla_work::DraftText {
+                    text: "Unsent words".into(),
+                    ..Default::default()
+                },
+                None,
+                &limits,
+            )
+            .await
+            .expect("save draft before archive");
+        saved.push(draft);
+    }
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let before = work.head().await.expect("before plan").at();
+    let plan = work
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
+        .await
+        .expect("plan");
+    assert_eq!(plan.delete_keys, ["drafts-and-purge"]);
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    assert!(
+        !serde_json::to_string(&plan)
+            .expect("public plan")
+            .contains("Unsent words"),
+        "a purge report must not expose draft text"
+    );
+    assert_eq!(work.head().await.expect("after plan").at(), before);
+    for (draft_target, draft) in targets.iter().zip(&saved) {
+        assert_eq!(
+            work.draft(draft_target).await.expect("planned draft"),
+            Some(draft.clone())
+        );
+    }
+    let result = work.execute_archive_purge(&plan).await.expect("purge");
+    assert_eq!(result.cards_closed, 1);
+    assert!(result.journal_error.is_none());
+    for id in [&target.id, &question.id] {
+        assert!(matches!(
+            work.node(id).await,
+            Err(hylla_work::WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            ))
+        ));
+    }
+    for draft_target in &targets {
+        assert_eq!(
+            work.draft(draft_target).await.expect("purged draft"),
+            None,
+            "an unsent draft must not outlive its card: {draft_target:?}"
+        );
+        assert!(matches!(
+            work.draft_save(
+                draft_target,
+                hylla_work::DraftText {
+                    text: "A late save".into(),
+                    ..Default::default()
+                },
+                None,
+                &limits,
+            )
+            .await,
+            Err(hylla_work::DraftError::Gone)
+        ));
+    }
+    assert!(
+        work.nodes_of(WorkNodeKind::Draft)
+            .await
+            .expect("open draft rows")
+            .is_empty(),
+        "purge must close draft rows, not only hide their text"
+    );
+}
+
+#[tokio::test]
+async fn archive_purge_planning_without_drafts_does_not_create_cleared_anchors() {
+    let (_dir, work) = fixture().await;
+    let target = work
+        .create_card(
+            card("no-drafts"),
+            &DeclaredColumns::new(["ready"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    work.archive_card(&target, author("orch"))
+        .await
+        .expect("archive");
+    let before = work.head().await.expect("before plan").at();
+    let plan = work
+        .plan_archive_purge(&declared_policy(vec!["developer".into()], Vec::new()).expect("policy"))
+        .await
+        .expect("read-only plan");
+    assert_eq!(plan.delete_keys, ["no-drafts"]);
+    assert_eq!(work.head().await.expect("after plan").at(), before);
+    assert!(
+        work.nodes_of(WorkNodeKind::Draft)
+            .await
+            .expect("draft rows")
+            .is_empty()
+    );
+    let result = work
+        .execute_archive_purge(&plan)
+        .await
+        .expect("purge without saved drafts");
+    assert_eq!(result.cards_closed, 1);
+    assert!(
+        work.nodes_of(WorkNodeKind::Draft)
+            .await
+            .expect("closed anchors")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn user_reads_close_with_a_purged_card_without_preserving_its_reader() {
     let (_dir, work) = fixture().await;
     let columns = DeclaredColumns::new(["ready"]).expect("columns");

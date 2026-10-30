@@ -505,6 +505,7 @@ struct RetirePlan {
     rows: Vec<Node>,
     anchors: BTreeMap<NodeId, RetireAnchor>,
     edges: Vec<Edge>,
+    claims: Vec<draft::DraftClaim>,
 }
 
 /// The refusal of a write anchored on `card`'s thread as it was read, which
@@ -1393,14 +1394,6 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
-    /// Both the attempted Retire and disposal of its unused journal failed.
-    #[error("{landing}; cleanup journal disposal also failed: {cleanup}")]
-    PurgeAndJournal {
-        /// The graph failure, reported first.
-        landing: Box<WorkError>,
-        /// The secondary journal failure.
-        cleanup: Box<WorkError>,
-    },
     /// Recipient selection must be rebuilt at the requested pin.
     #[error(
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
@@ -4732,8 +4725,18 @@ impl WorkGraph {
         // The person's unsent comment and answers are written for this card
         // alone and no edge ties them to it, so they are found by what they
         // are for. Anchored like the rest, a save over one of them that lands
-        // meanwhile refuses the delete rather than being lost unseen.
-        doomed.extend(self.drafts_on(&expected.id, &questions).await?);
+        // meanwhile refuses the delete rather than being lost unseen; one
+        // with no row is claimed in the delete's own write.
+        let mut unwritten = Vec::new();
+        for target in draft::drafts_on(&expected.id, questions) {
+            let id = self.draft_id(&target)?;
+            match self.storage.get_node(&self.scope, &id).await {
+                Ok(_) => doomed.push(id),
+                Err(StorageError::NodeNotFound { .. }) => unwritten.push(target),
+                Err(other) => return Err(other.into()),
+            }
+        }
+        let claims = self.draft_claims(&unwritten).await?;
         let in_thread: std::collections::BTreeSet<&NodeId> = doomed.iter().collect();
 
         let mut edges = Vec::new();
@@ -4797,6 +4800,7 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            claims,
         })
     }
 
@@ -4811,15 +4815,17 @@ impl WorkGraph {
             rows,
             anchors,
             edges,
+            claims,
         } = plan;
         let edges_closed = edges.len();
+        let claimed: BTreeSet<NodeId> = claims.iter().map(|c| c.id().clone()).collect();
 
         // The thread was read outside the write, so the write re-checks it:
         // every node still as read, and no open edge left on any of them — a
         // comment or answer that landed since refuses the whole delete.
         let (closed_at, retired) = self
             .land_forward(|at| {
-                let nodes = rows
+                let mut nodes = rows
                     .iter()
                     .map(|row| {
                         Ok(Node {
@@ -4828,6 +4834,9 @@ impl WorkGraph {
                         })
                     })
                     .collect::<Result<Vec<_>, WorkError>>()?;
+                for claim in &claims {
+                    nodes.push(claim.row(self, at)?);
+                }
                 let edges = edges
                     .iter()
                     .map(|e| {
@@ -4849,6 +4858,8 @@ impl WorkGraph {
                         expected_version_start: anchors[&expected.id].expected_version_start,
                         intent: CasIntent::Retire {
                             anchors: anchors.clone(),
+                            claims: claimed.clone(),
+                            creates: BTreeSet::new(),
                         },
                     },
                 ))
