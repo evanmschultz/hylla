@@ -1,4 +1,5 @@
-import { devices } from "@playwright/test";
+import { devices, type Locator } from "@playwright/test";
+import { compactLayout } from "../real-app/compact-layout";
 import { AxeBuilder } from "./a11y-scan";
 import { backendRoute } from "./backend";
 import { ownCard } from "./board-own-card";
@@ -13,7 +14,6 @@ import {
   test,
 } from "./protocol-capture";
 import { workWrite } from "./work-writes";
-import { compactLayout, type Rect } from "../real-app/compact-layout";
 
 /**
  * Sub-cards on the board against the LIVE devserver (DL-665 items 1-3):
@@ -79,18 +79,107 @@ function family(info: TestInfo, title = "Release plan") {
   return {
     parent,
     kids: kids.map((k) => k.id),
+    kidKeys: kids.map((k) => k.key),
     grandchild: grandchild.node_id,
   };
 }
 
 async function noSideScroll(page: Page): Promise<void> {
-  expect(
-    await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth <=
-        document.documentElement.clientWidth,
-    ),
-  ).toBe(true);
+  const seen = await page.evaluate(() => {
+    const root = document.documentElement;
+    // What reaches past the page's right edge, so a failure names it. The
+    // column strip scrolls on its own, so what it clips is left out; a
+    // positioned box placed from outside the strip escapes that clip.
+    const strip = document.querySelector("[data-column-strip]");
+    const clipped = (e: HTMLElement) => {
+      if (strip === null || !strip.contains(e)) return false;
+      const position = getComputedStyle(e).position;
+      if (position === "fixed") return false;
+      if (position !== "absolute") return true;
+      return e.offsetParent !== null && strip.contains(e.offsetParent);
+    };
+    const past = [...document.body.querySelectorAll<HTMLElement>("*")]
+      .filter((e) => !clipped(e))
+      .filter((e) => e.getBoundingClientRect().right > root.clientWidth + 0.5)
+      .slice(0, 5)
+      .map((e) => ({
+        right: e.getBoundingClientRect().right,
+        html: e.outerHTML.slice(0, 160),
+      }));
+    return {
+      scrollWidth: root.scrollWidth,
+      clientWidth: root.clientWidth,
+      past,
+    };
+  });
+  expect(seen.scrollWidth, JSON.stringify(seen)).toBeLessThanOrEqual(
+    seen.clientWidth,
+  );
+}
+
+/**
+ * A compact sub-card row as drawn: at most two lines of controls, none on
+ * another, all inside the row, the row no taller than two touch targets.
+ */
+async function expectCompact(row: Locator, where: string) {
+  const geometry = await row.evaluate((element) => {
+    const box = (e: Element) => {
+      const r = e.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    };
+    const header = element.querySelector("[data-card-header] > div");
+    const title = header?.querySelector(":scope > div");
+    const chip = header?.querySelector("select")?.parentElement?.parentElement;
+    const column = element.closest("[data-column]");
+    if (!header || !title || !chip || !column)
+      throw new Error("no header, title box, state chip or column");
+    const styles = getComputedStyle(element);
+    const probe = document.createElement("span");
+    probe.style.cssText =
+      "position:absolute;height:var(--touch-target);width:0";
+    element.append(probe);
+    const rowHeight =
+      probe.getBoundingClientRect().height +
+      2 * parseFloat(getComputedStyle(chip).borderTopWidth);
+    probe.remove();
+    const open = element.querySelector("[data-sub-card-id]");
+    if (!open) throw new Error("no open button");
+    return {
+      openWidth: open.getBoundingClientRect().width,
+      screen: window.innerWidth,
+      column: box(column),
+      title: box(title),
+      bounds: box(element),
+      controls: Array.from(
+        header.querySelectorAll(
+          "button, select, [data-card-kind-colour], [data-sub-card-attention]",
+        ),
+      ).map(box),
+      rowHeight,
+      gap: parseFloat(getComputedStyle(header).rowGap),
+      padding:
+        parseFloat(styles.paddingTop) +
+        parseFloat(styles.paddingBottom) +
+        parseFloat(styles.borderTopWidth) +
+        parseFloat(styles.borderBottomWidth),
+    };
+  });
+  const result = compactLayout(
+    geometry.bounds,
+    geometry.controls,
+    geometry.rowHeight,
+    geometry.gap,
+    geometry.padding,
+  );
+  const detail = JSON.stringify({ where, geometry, result });
+  expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(3);
+  expect(result.rows, detail).toBeLessThanOrEqual(2);
+  expect(result.overlap, detail).toBe(false);
+  expect(result.contained, detail).toBe(true);
+  expect(result.bounded, detail).toBe(true);
+  // About fourteen characters of title, as the mockup's cut rows show.
+  expect(geometry.openWidth, detail).toBeGreaterThanOrEqual(112);
+  return { ...geometry, rows: result.rows, detail };
 }
 
 test.describe("native-sized state picker (live devserver)", () => {
@@ -158,64 +247,86 @@ test.describe("sub-cards (live devserver)", () => {
       for (const id of [kids[0], kids[2]]) {
         const row = tile.locator(`[data-sub-card-row="${id}"]`);
         await expect(row).toBeVisible();
-        const geometry = await row.evaluate((element) => {
-          const box = (e: Element) => {
-            const r = e.getBoundingClientRect();
-            return {
-              left: r.left,
-              right: r.right,
-              top: r.top,
-              bottom: r.bottom,
-            };
-          };
-          const header = element.querySelector("[data-card-header] > div")!;
-          const styles = getComputedStyle(element);
-          const probe = document.createElement("span");
-          probe.style.cssText =
-            "position:absolute;height:var(--touch-target);width:0";
-          element.append(probe);
-          const rowHeight =
-            probe.getBoundingClientRect().height +
-            2 *
-              parseFloat(
-                getComputedStyle(
-                  header.querySelector("select")!.parentElement!.parentElement!,
-                ).borderTopWidth,
-              );
-          probe.remove();
-          return {
-            bounds: box(element),
-            controls: Array.from(
-              header.querySelectorAll(
-                "button, select, [data-card-kind-colour], [data-sub-card-attention]",
-              ),
-            ).map(box),
-            rowHeight,
-            gap: parseFloat(getComputedStyle(header).rowGap),
-            padding:
-              parseFloat(styles.paddingTop) +
-              parseFloat(styles.paddingBottom) +
-              parseFloat(styles.borderTopWidth) +
-              parseFloat(styles.borderBottomWidth),
-          };
-        });
-        const result = compactLayout(
-          geometry.bounds as Rect,
-          geometry.controls,
-          geometry.rowHeight,
-          geometry.gap,
-          geometry.padding,
-        );
-        const detail = JSON.stringify({ width, id, geometry, result });
-        expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(3);
-        expect(result.rows, detail).toBeLessThanOrEqual(2);
-        expect(result.overlap, detail).toBe(false);
-        expect(result.contained, detail).toBe(true);
-        expect(result.bounded, detail).toBe(true);
+        const seen = await expectCompact(row, JSON.stringify({ width, id }));
+        // As the mockup draws it: a row with only a title and its state is
+        // one line wherever the column has its full width; the title is
+        // cut, never the state.
+        if (id === kids[2] && width >= 768)
+          expect(seen.rows, seen.detail).toBe(1);
       }
       await noSideScroll(page);
       await shot(page, info, `compact-width-${width}`);
     }
+  });
+  test("the narrowest rows stay on screen: long title, longest kind, question and draft at 320 and 375", async ({
+    page,
+  }, info) => {
+    const errors = collectBrowserErrors(page);
+    const { parent, kids, kidKeys } = family(info);
+    // kids[0] asks a question; give it the longest shipped kind and a draft.
+    workWrite("hylla_card_style", {
+      card_key: kidKeys[0],
+      author: "orchestrator",
+      kind: "attention",
+    });
+    await page.addInitScript((id) => {
+      localStorage.setItem(
+        `hylla:field-draft:board-comment:${encodeURIComponent(id)}`,
+        "A comment not sent yet",
+      );
+    }, kids[0]);
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.goto(KANBAN_URL);
+      const tile = page.locator(`[data-board-tile="${parent.id}"]`);
+      await expect(tile).toBeVisible({ timeout: 30_000 });
+      await tile.scrollIntoViewIfNeeded();
+      await expect(
+        tile.locator(
+          `[data-sub-card-row="${kids[0]}"] [data-card-kind-colour]`,
+        ),
+      ).toHaveText("Attention");
+      await expect(
+        tile.locator(
+          `[data-sub-card-row="${kids[0]}"] [data-sub-card-attention] .sr-only`,
+        ),
+      ).toHaveText("1 open question · Unsent draft");
+      for (const id of [kids[0], kids[2]]) {
+        const row = tile.locator(`[data-sub-card-row="${id}"]`);
+        const seen = await expectCompact(row, JSON.stringify({ width, id }));
+        const detail = JSON.stringify({ width, id, seen });
+        // The whole column, so its state chips, fits the screen: nothing to
+        // scroll sideways to read one card.
+        expect(seen.column.left, detail).toBeGreaterThanOrEqual(-0.5);
+        expect(seen.column.right, detail).toBeLessThanOrEqual(
+          seen.screen + 0.5,
+        );
+        // The title's room never pushes past its own row.
+        expect(seen.title.right, detail).toBeLessThanOrEqual(
+          seen.bounds.right + 0.5,
+        );
+      }
+      // The short marks are read whole, never cut to "D…".
+      const cut = await tile
+        .locator(`[data-sub-card-row="${kids[0]}"]`)
+        .evaluate((row) =>
+          [
+            ...row.querySelectorAll<HTMLElement>(
+              "[data-sub-card-attention], [data-card-kind-colour]",
+            ),
+          ].map((e) => ({
+            text: e.textContent,
+            cut: e.scrollWidth > e.clientWidth,
+          })),
+        );
+      expect(cut.length, JSON.stringify(cut)).toBe(2);
+      expect(
+        cut.filter((c) => c.cut),
+        JSON.stringify({ width, cut }),
+      ).toEqual([]);
+      await shot(page, info, `narrowest-${width}`);
+    }
+    expect(errors, errors.join("\n")).toHaveLength(0);
   });
   test("sit inside their parent, counted by column, and open from there", async ({
     page,

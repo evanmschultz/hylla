@@ -11,6 +11,7 @@ export function CardBreadcrumb({
   onOpen: (id: string) => void;
 }) {
   const current = useRef<HTMLSpanElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a newly opened card must scroll its crumb into view, though the ref object stays the same.
   useLayoutEffect(() => {
     current.current?.scrollIntoView?.({ block: "nearest", inline: "end" });
   }, [card.id]);

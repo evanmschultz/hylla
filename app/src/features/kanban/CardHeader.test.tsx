@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { CardHeader } from "./CardHeader";
+import { CardHeader, colourStyle } from "./CardHeader";
 
 afterEach(() => {
   cleanup();
@@ -125,6 +125,128 @@ it("resolves non-first declarations and refreshes warnings when the card changes
   expect(screen.getByText("Missing")).toBeTruthy();
   expect(screen.getByText("No state colour declared.")).toBeTruthy();
   expect(screen.queryByText("Note")).toBeNull();
+});
+it("paints a declared colour by its token and an undeclared one muted", () => {
+  expect(colourStyle("blue")).toEqual({
+    borderLeftColor: "var(--board-colour-blue, var(--muted-foreground))",
+  });
+  expect(colourStyle(null)).toEqual({
+    borderLeftColor: "var(--muted-foreground)",
+  });
+  expect(colourStyle(undefined)).toEqual({
+    borderLeftColor: "var(--muted-foreground)",
+  });
+});
+it("shows no kind for a card without one, and a kind's name where it has no label", () => {
+  const plain = { ...card, kind: undefined } as KanbanFreeCard;
+  const view = render(
+    <CardHeader card={plain} columns={columns} title="A card" />,
+  );
+  // Only the warning about the state's colour stands under the line.
+  const under = [
+    ...view.container.querySelectorAll("[data-card-header] > span"),
+  ].filter((s) => !s.hasAttribute("data-board-colour-warning"));
+  expect(under).toEqual([]);
+  view.unmount();
+  render(
+    <CardHeader
+      card={card}
+      columns={columns}
+      kinds={[{ name: "note", label: null, colour: "grey" }]}
+      title="A card"
+    />,
+  );
+  const badge = screen.getByText("note");
+  expect(badge.getAttribute("title")).toBe("note");
+});
+it("puts kind and attention on the title's line only when compact", () => {
+  const props = {
+    card,
+    columns,
+    kinds: [{ name: "note", label: "Note", colour: "grey" }],
+    title: "A card",
+    attention: <span data-testid="mark">1 open</span>,
+  };
+  const line = (root: HTMLElement) =>
+    root.querySelector("[data-card-header] > div") as HTMLElement;
+  const open = render(<CardHeader {...props} />);
+  expect(line(open.container).contains(screen.getByText("Note"))).toBe(false);
+  expect(line(open.container).contains(screen.getByTestId("mark"))).toBe(false);
+  open.unmount();
+  const folded = render(<CardHeader {...props} compact />);
+  expect(line(folded.container).contains(screen.getByText("Note"))).toBe(true);
+  expect(line(folded.container).contains(screen.getByTestId("mark"))).toBe(
+    true,
+  );
+});
+it("draws the state dot in the column's colour, muted without one", () => {
+  const dot = (root: HTMLElement) =>
+    root.querySelector("[data-card-header] span[aria-hidden]") as HTMLElement;
+  const view = render(
+    <CardHeader card={card} columns={columns} title="A card" />,
+  );
+  expect(dot(view.container).style.backgroundColor).toBe(
+    "var(--board-colour-blue, var(--muted-foreground))",
+  );
+  view.unmount();
+  const bare = render(
+    <CardHeader
+      card={card}
+      columns={[{ name: "ready", label: "Ready", position: 0 }]}
+      title="A card"
+    />,
+  );
+  expect(dot(bare.container).style.backgroundColor).toBe(
+    "var(--muted-foreground)",
+  );
+});
+it("draws no title box where the title lives elsewhere", () => {
+  const view = render(<CardHeader card={card} columns={columns} />);
+  const line = view.container.querySelector(
+    "[data-card-header] > div",
+  ) as HTMLElement;
+  // The state chip is the line's first child: nothing waits for a title.
+  expect(line.firstElementChild?.textContent).toBe("Ready");
+});
+it("clears an earlier move failure when the next move starts", async () => {
+  const onMove = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  render(
+    <CardHeader card={card} columns={columns} title="A card" onMove={onMove} />,
+  );
+  const select = screen.getByRole("combobox");
+  fireEvent.change(select, { target: { value: "done" } });
+  await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+  fireEvent.change(select, { target: { value: "done" } });
+  await waitFor(() => expect(onMove).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("counts a blank token as missing", () => {
+  document.documentElement.style.setProperty("--board-colour-blue", "  ");
+  render(<CardHeader card={card} columns={columns} title="A card" />);
+  expect(screen.getByText("Theme has no board colour “blue”.")).toBeTruthy();
+});
+it("rechecks the theme when the card's column changes, and stops watching once gone", () => {
+  document.documentElement.style.setProperty("--board-colour-blue", "#123456");
+  const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+  const view = render(
+    <CardHeader card={card} columns={columns} title="A card" />,
+  );
+  expect(screen.queryByText(/Theme has no board colour/)).toBeNull();
+  view.rerender(
+    <CardHeader
+      card={{ ...card, column: "done" }}
+      columns={columns}
+      title="A card"
+    />,
+  );
+  expect(screen.getByText("Theme has no board colour “green”.")).toBeTruthy();
+  const before = disconnect.mock.calls.length;
+  view.unmount();
+  expect(disconnect.mock.calls.length).toBeGreaterThan(before);
+  disconnect.mockRestore();
 });
 it("names state and kind with their declared theme token", () => {
   render(

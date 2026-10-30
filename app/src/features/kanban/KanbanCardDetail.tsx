@@ -4021,7 +4021,8 @@ export function KanbanCardDetail({
             data-slot="card-header"
             className="@container/cardbar flex shrink-0 flex-col border-b border-l-4 px-4"
             style={colourStyle(
-              columns.find((c) => c.name === card.column)?.colour,
+              columns.find((c) => c.name === (shownCard ?? card).column)
+                ?.colour,
             )}
           >
             {isBoardCard(card) && (
@@ -4043,32 +4044,7 @@ export function KanbanCardDetail({
                 onBack={onClose}
                 className="ml-0"
               />
-              {isBoardCard(card) ? (
-                <div className="min-w-0 flex-1">
-                  <CardHeader
-                    card={card}
-                    columns={columns}
-                    kinds={kinds}
-                    title={cardTitle}
-                    onMove={
-                      writesOff === null
-                        ? async (column) => {
-                            afterMove(
-                              await client.kanbanCardMove(
-                                card.id,
-                                card.version,
-                                column,
-                              ),
-                            );
-                            return true;
-                          }
-                        : undefined
-                    }
-                  />
-                </div>
-              ) : (
-                cardTitle
-              )}
+              {cardTitle}
               {/* The bar's end, at its right on the title's row or, where the
                 title needs the row, on the line under it, still at the
                 right: the view's own controls, then the card's, in reading
@@ -4112,6 +4088,34 @@ export function KanbanCardDetail({
                 )}
               </div>
             </div>
+            {/* The board's header under the one bar, shown folded or open:
+              the state in words, changed in place, and the kind. The bar keeps
+              back, the title and the ⋯ on one row on the narrowest pane. The
+              card as the last move left it, so the chip and a second move are
+              right before the board reads the move. */}
+            {shownCard !== null && isBoardCard(shownCard) && (
+              <div data-card-state-row="" className="pb-2">
+                <CardHeader
+                  card={shownCard}
+                  columns={columns}
+                  kinds={kinds}
+                  onMove={
+                    writesOff === null
+                      ? async (column) => {
+                          afterMove(
+                            await client.kanbanCardMove(
+                              shownCard.id,
+                              shownCard.version,
+                              column,
+                            ),
+                          );
+                          return true;
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
             <div
               id={detailsId}
               data-card-head-extra=""

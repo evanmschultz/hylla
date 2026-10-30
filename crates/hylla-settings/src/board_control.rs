@@ -895,6 +895,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_coloured_column_is_left_alone_even_when_its_shipped_colour_is_gone() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.board_column_set_colour("running", Some("teal"))
+            .await
+            .expect("the person's own colour");
+        db.board_colour_remove("orange")
+            .await
+            .expect("remove the shipped colour");
+        let report = db.seed_default_board_column_colours().await.expect("seed");
+        assert!(report.skipped.is_empty(), "{report:?}");
+        let columns = db.vocab_column_list(None).await.expect("columns").items;
+        assert_eq!(
+            columns
+                .iter()
+                .find(|c| c.name == "running")
+                .unwrap()
+                .colour
+                .as_deref(),
+            Some("teal")
+        );
+    }
+
+    #[tokio::test]
     async fn shipped_state_colours_are_editable_declarations() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_board_column_colours().await.expect("seed");

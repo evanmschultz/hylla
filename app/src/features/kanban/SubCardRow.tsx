@@ -42,10 +42,28 @@ export function SubCardRow({
     readFieldDraft(fieldDraftKey("board-comment", card.id)).trim() !== "" ||
     answers?.some((d) => d.text.trim() !== "");
   const open = card.questions.filter((q) => q.answers.length === 0).length;
+  const unavailable = answers === null;
+  // One wording for tooltip and screen reader, so neither names a mark that is not there.
+  const said = [
+    open > 0 && `${open} open question${open === 1 ? "" : "s"}`,
+    draft && "Unsent draft",
+    unavailable && "Draft status unavailable",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const shown = [
+    open > 0 && `${open} open`,
+    draft && "Draft",
+    unavailable && "Draft ?",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div
       data-sub-card-row={card.id}
-      className="min-w-0 rounded-md border border-l-4 bg-background p-1"
+      // `relative` keeps its screen-reader-only words inside the column strip,
+      // which clips them; placed from the page, they widen the page sideways.
+      className="relative min-w-0 rounded-md border border-l-4 bg-background p-1"
       style={colourStyle(columns.find((c) => c.name === card.column)?.colour)}
     >
       <CardHeader
@@ -55,40 +73,22 @@ export function SubCardRow({
         onMove={onMove}
         compact={!expanded}
         attention={
-          (open > 0 || draft || answers === null) && (
+          said !== "" && (
             <span
               data-sub-card-attention=""
               className={
                 expanded
                   ? "text-small"
-                  : "max-w-16 shrink-0 truncate text-small"
+                  : "shrink-0 whitespace-nowrap text-small"
               }
-              aria-label={`${open > 0 ? `${open} open question${open === 1 ? "" : "s"}` : ""}${draft ? " · Unsent draft" : ""}${answers === null ? " · Draft status unavailable" : ""}`}
-              title={`${open} open question${open === 1 ? "" : "s"}${draft ? " · Unsent draft" : ""}${answers === null ? " · Draft status unavailable" : ""}`}
+              title={said}
             >
               {expanded ? (
-                <>
-                  {open > 0 && `${open} open question${open === 1 ? "" : "s"}`}
-                  {open > 0 && draft && " · "}
-                  {draft && "Unsent draft"}
-                  {answers === null &&
-                    `${open > 0 || draft ? " · " : ""}Draft status unavailable`}
-                </>
+                said
               ) : (
                 <>
-                  <span className="sr-only">
-                    {open > 0 &&
-                      `${open} open question${open === 1 ? "" : "s"}`}
-                    {open > 0 && draft && " · "}
-                    {draft && "Unsent draft"}
-                    {answers === null &&
-                      `${open > 0 || draft ? " · " : ""}Draft status unavailable`}
-                  </span>
-                  <span aria-hidden>
-                    {open > 0 && `${open} open`}
-                    {draft && `${open > 0 ? " · " : ""}Draft`}
-                    {answers === null && "Draft ?"}
-                  </span>
+                  <span className="sr-only">{said}</span>
+                  <span aria-hidden>{shown}</span>
                 </>
               )}
             </span>

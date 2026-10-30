@@ -64,12 +64,9 @@ describe("declared board colours", () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error);
-    expect(
-      Object.prototype.hasOwnProperty.call(
-        result.theme.variants.dark,
-        "boardColours",
-      ),
-    ).toBe(false);
+    const dark = result.theme.variants.dark;
+    expect(dark).toBeDefined();
+    expect(Object.keys(dark ?? {})).not.toContain("boardColours");
   });
   it("preserves user palette names through validation", () => {
     const result = validateTheme(
@@ -121,5 +118,14 @@ describe("declared board colours", () => {
     expect(
       document.documentElement.style.getPropertyValue("--board-colour-grey"),
     ).toBe("");
+  });
+
+  it("clears the board palette when a theme has no variant to apply", () => {
+    applyTheme(theme({ blue: "#124578" }), "dark");
+    applyTheme({ ...theme({}), variants: {} }, "dark");
+    expect(
+      document.documentElement.style.getPropertyValue("--board-colour-blue"),
+    ).toBe("");
+    expect(document.documentElement.style.colorScheme).toBe("dark");
   });
 });
