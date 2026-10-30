@@ -9,7 +9,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -30,7 +30,7 @@ fn write_config(dir: &Path) -> String {
 }
 
 fn run_cli(config: &str, cwd: &Path, args: &[&str]) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .args(args)
         .current_dir(cwd)
@@ -68,7 +68,7 @@ fn record_artifact_root(settings: &Path, repo: &Path) {
 /// One `hylla serve` session started in `cwd`: handshake, one create_file leg, stdin EOF, then
 /// the id=2 response.
 fn graph_edit_create(config: &str, cwd: &Path, path: &str, content: &str) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .arg("serve")
         .current_dir(cwd)

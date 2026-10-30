@@ -1,0 +1,40 @@
+# nextest config for this workspace (app/ is excluded from the root one, so
+# the root's .config/nextest.toml never reaches it).
+
+# Runs with no other test beside it. macOS checks each new app file, one
+# file at a time, before the app runs a line; meanwhile the process waits
+# with no architecture mapped (`lsappinfo`: `Arch=!!none`, no window-server
+# connection). This test starts nine fresh copies of the 338 MB app at once,
+# by design, so it fills that one line for about 30 s, and any app another
+# test launches meanwhile waits behind all nine.
+[[profile.default.overrides]]
+filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+threads-required = "num-test-threads"
+
+[[profile.ci.overrides]]
+filter = 'binary(background_exit) & test(=launches_that_start_together_outlive_siblings_that_end_early)'
+threads-required = "num-test-threads"
+
+# One painting real-app test at a time. Test apps share one parked place on
+# screen, out of the person's way, so two at once can stack: a window under
+# another is occluded, WebKit stops painting it, and its screenshot guard
+# refuses. Every binary here takes a screenshot or runs
+# vitest specs on the window; a real-app binary that never paints stays out.
+[test-groups]
+real-app-window = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+test-group = "real-app-window"
+
+[[profile.ci.overrides]]
+filter = 'binary(=real_app_board_specs) | binary(/^real_app_(board|board_control|card_drop|card_drop_entropy|card_text|every_quit_asks|exit_failure_visual|files|ipc|parked_frames|settings_request|terminal_drop|terminal_paste|terminals|type_look|update_keeps_shells)$/)'
+test-group = "real-app-window"
+
+# The gate's real-app step (`cargo xtask gate-flakes real-app`) reads which
+# tests failed, and how, from this report: console text is no contract. The
+# profile inherits `default`, its overrides included. nextest writes it in its
+# store under this crate, `target/nextest/gate-flakes/junit.xml`, whatever the
+# cargo target dir.
+[profile.gate-flakes.junit]
+path = "junit.xml"

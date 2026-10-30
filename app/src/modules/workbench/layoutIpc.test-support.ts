@@ -28,6 +28,8 @@ export interface LayoutRowIpc {
   failGet: string | null;
   /** When set, a write rejects with this message and saves nothing. */
   failSet: string | null;
+  /** A write waits here before the boundary accepts or rejects it. */
+  waitSet: Promise<void> | null;
 }
 
 export function layoutRowIpc(
@@ -40,14 +42,16 @@ export function layoutRowIpc(
     sets: [],
     failGet: null,
     failSet: null,
+    waitSet: null,
   };
-  mockIPC((cmd, args) => {
+  mockIPC(async (cmd, args) => {
     switch (cmd) {
       case "hylla_ui_layout_get":
         ipc.gets += 1;
         if (ipc.failGet !== null) throw ipc.failGet;
         return ipc.row === null ? null : structuredClone(ipc.row);
       case "hylla_ui_layout_set": {
+        if (ipc.waitSet !== null) await ipc.waitSet;
         if (ipc.failSet !== null) throw ipc.failSet;
         const { layout } = args as { layout: WorkbenchLayout };
         ipc.sets.push(structuredClone(layout));
@@ -59,6 +63,17 @@ export function layoutRowIpc(
     }
   });
   return ipc;
+}
+
+export function deferredLayoutWrite(): {
+  promise: Promise<void>;
+  resolve: () => void;
+} {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 /** Removes the IPC stand-in; call after each test. */

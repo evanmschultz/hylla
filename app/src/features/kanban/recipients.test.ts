@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   type BoardNames,
   boardNamesOf,
+  cardRecipients,
   currentName,
   DELIVERY_LINE,
   DELIVERY_WORDS,
   defaultRecipients,
   deliveryGroups,
   deliveryOf,
+  keptOnCard,
+  lastRecipientsChange,
   nextAfterSend,
   receiptAt,
   recipientChoices,
@@ -34,6 +37,52 @@ const BOARD: BoardNames = {
   aliases: { orchestrator: "orch", "hylla-main": "orch" },
 };
 
+describe("who a reply on a card starts addressed to (card 98ade94c item 4)", () => {
+  const card = (to: string[] | undefined) =>
+    ({
+      id: "card",
+      author: "planner",
+      body: "",
+      ...(to === undefined ? {} : { to }),
+      comments: [],
+    }) as unknown as Parameters<typeof cardRecipients>[0];
+
+  it("is the card's own recipients, by their current names, never the board defaults or the reader", () => {
+    expect(
+      cardRecipients(
+        card(["valv", ME, "orchestrator", "orch"]),
+        ME,
+        BOARD.aliases,
+      ),
+    ).toEqual(["valv", "orch"]);
+  });
+
+  it("is the card's author where the card names no one but the reader", () => {
+    expect(cardRecipients(card([ME]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card([]), ME, BOARD.aliases)).toEqual(["planner"]);
+    expect(cardRecipients(card(undefined), ME, BOARD.aliases)).toEqual([
+      "planner",
+    ]);
+    // A card whose `to` the wire left empty names no one either.
+    const unset = { ...card(undefined), to: undefined } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(unset, ME, BOARD.aliases)).toEqual(["planner"]);
+    // By the name the author goes by now.
+    const older = { ...card([]), author: "orchestrator" } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(older, ME, BOARD.aliases)).toEqual(["orch"]);
+  });
+
+  it("is no one on the reader's own card that names no one, so the reader picks", () => {
+    const mine = { ...card([]), author: ME } as Parameters<
+      typeof cardRecipients
+    >[0];
+    expect(cardRecipients(mine, ME, BOARD.aliases)).toEqual([]);
+  });
+});
+
 describe("who a write goes to (DL-554, DL-555 item 3)", () => {
   it("a new card or comment goes to the default recipients, never to the person", () => {
     expect(defaultRecipients(only(["lead", ME, "lead", "ops"]), ME)).toEqual([
@@ -41,6 +90,134 @@ describe("who a write goes to (DL-554, DL-555 item 3)", () => {
       "ops",
     ]);
     expect(defaultRecipients(only([]), ME)).toEqual([]);
+  });
+
+  it("a default taken off a card is left off its later items, and only that card's (DL-694)", () => {
+    const took = (to: string[], ...changes: Record<string, unknown>[]) =>
+      ({
+        id: "card",
+        author: "lead",
+        body: "",
+        to,
+        comments: changes.map((change, i) => ({
+          id: `c${i}`,
+          author: ME,
+          body: "changed",
+          change: { action: "recipients", ...change },
+        })),
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof defaultRecipients>[2];
+    const names = { ...BOARD, defaults: ["orchestrator", "planner"] };
+    // Taken off by an older name: it is the same session.
+    const off = took(["planner"], { removed: ["hylla-main"] });
+    expect(defaultRecipients(names, ME, off)).toEqual(["planner"]);
+    expect(replyRecipients("valv", names, ME, off)).toEqual([
+      "valv",
+      "planner",
+    ]);
+    // A reply to the one taken off still goes to them: they asked.
+    expect(replyRecipients("orch", names, ME, off)).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // Added back: on the card's list again, so it starts there again.
+    const back = took(
+      ["planner", "orch"],
+      { removed: ["orch"] },
+      { added: ["orch"] },
+    );
+    expect(defaultRecipients(names, ME, back)).toEqual(["orch", "planner"]);
+    // Never on the card's own list, never taken off: still a default.
+    expect(defaultRecipients(names, ME, took(["valv"]))).toEqual([
+      "orch",
+      "planner",
+    ]);
+    // Any other card, or a new one, has every default.
+    expect(defaultRecipients(names, ME)).toEqual(["orch", "planner"]);
+  });
+
+  it("a pick kept on a card loses a name only a change after it took off the card (DL-694)", () => {
+    const card = (
+      to: string[],
+      ...changes: [string, Record<string, unknown>][]
+    ) =>
+      ({
+        id: "card",
+        author: "lead",
+        body: "",
+        to,
+        comments: [
+          { id: "said", author: "lead", body: "words" },
+          ...changes.map(([id, change]) => ({
+            id,
+            author: ME,
+            body: "changed",
+            change: { action: "recipients", ...change },
+          })),
+        ],
+        questions: [],
+        outcomes: [],
+      }) as unknown as Parameters<typeof keptOnCard>[2];
+    const names = { aliases: BOARD.aliases };
+    const one = card(["planner"], ["c1", { removed: ["hylla-main"] }]);
+    expect(lastRecipientsChange(one)).toBe("c1");
+    expect(lastRecipientsChange(card(["planner"]))).toBeNull();
+    expect(lastRecipientsChange(null)).toBeNull();
+    expect(lastRecipientsChange(undefined)).toBeNull();
+    // A card read from a desktop that sends no list of its own goes to no
+    // one of its own: what a change removed is off.
+    const { to: _none, ...noList } = one as unknown as Record<string, unknown>;
+    expect(
+      keptOnCard(
+        { names: ["orch", "planner"], seen: null },
+        names,
+        noList as unknown as Parameters<typeof keptOnCard>[2],
+      ),
+    ).toEqual(["planner"]);
+    // Kept before any change: the removal takes it off, by its older name.
+    expect(
+      keptOnCard(
+        { names: ["orchestrator", "planner"], seen: null },
+        names,
+        one,
+      ),
+    ).toEqual(["planner"]);
+    // Kept after the removal: the person ticked it back, so it stays.
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: "c1" }, names, one),
+    ).toEqual(["orch", "planner"]);
+    // A later removal than the one seen takes it off again.
+    const two = card(
+      ["planner"],
+      ["c1", { removed: ["orch"] }],
+      ["c2", { added: ["orch"] }],
+      ["c3", { removed: ["orch"] }],
+    );
+    expect(lastRecipientsChange(two)).toBe("c3");
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: "c2" }, names, two),
+    ).toEqual(["planner"]);
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: "c3" }, names, two),
+    ).toEqual(["orch", "planner"]);
+    // A seen change the card no longer holds: every change counts.
+    expect(
+      keptOnCard({ names: ["orch", "planner"], seen: "gone" }, names, two),
+    ).toEqual(["planner"]);
+    // Removed, then on the card's list again: never taken off.
+    const back = card(["planner", "orch"], ["c1", { removed: ["orch"] }]);
+    expect(keptOnCard({ names: ["orch"], seen: null }, names, back)).toEqual([
+      "orch",
+    ]);
+    // No card: the kept names, current and once each.
+    expect(
+      keptOnCard(
+        { names: ["hylla-main", "orch", ""], seen: null },
+        names,
+        null,
+      ),
+    ).toEqual(["orch"]);
   });
 
   it("a reply goes to whoever asked, then the default recipients, each once", () => {

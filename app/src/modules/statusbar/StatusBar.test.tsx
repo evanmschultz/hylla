@@ -127,6 +127,19 @@ describe("compact status bar", () => {
     expect(path.textContent).toContain("hv-note.txt");
   });
 
+  // A tab with no folder, like Welcome, said "no directory": a line about a
+  // folder the tab never had.
+  it("draws no folder line for a tab that has no folder", () => {
+    desktop();
+    render(
+      <StatusBar {...base} cwd={null} filePath={null} showsFolder={false} />,
+    );
+    expect({
+      path: screen.queryByRole("navigation", { name: "breadcrumb" }),
+      none: screen.queryByText("no directory"),
+    }).toEqual({ path: null, none: null });
+  });
+
   // The status bar is shared chrome, like the tab strip: it keeps the
   // window's base whichever view is open, on the desktop and the phone.
   it("is shared chrome: nothing in it takes a terminal's or an editor's own size", () => {

@@ -3,7 +3,7 @@
 //! per-server config on it, so a wrong name mislabels every Hylla connection.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ fn initialize_advertises_hylla_name_and_version() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

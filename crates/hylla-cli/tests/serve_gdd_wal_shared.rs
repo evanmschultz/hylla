@@ -10,7 +10,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -34,7 +34,7 @@ fn write_config(dir: &Path) -> String {
 }
 
 fn run_cli(config: &str, cwd: &Path, args: &[&str]) {
-    let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let out = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .args(args)
         .current_dir(cwd)
@@ -77,7 +77,7 @@ fn initialize() -> Value {
 fn many_edits(config: &str, cwd: &Path) -> (Vec<Value>, String) {
     use std::io::BufRead;
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .arg("serve")
         .current_dir(cwd)
@@ -186,7 +186,7 @@ fn one_serve_alone_lands_every_edit() {
 /// A serve that only starts (and so replays the shared log) and stops on EOF. Returns the stderr
 /// of a start that failed.
 fn start_and_stop(config: &str, cwd: &Path) -> Option<String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", config)
         .arg("serve")
         .current_dir(cwd)
@@ -227,7 +227,7 @@ fn a_killed_serves_log_is_taken_by_the_next_start_and_a_live_ones_is_not() {
 
     let (tmp, config, _repo, cwd) = setup();
     let spawn = || {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
             .env("HYLLA_DATA_DIR", &config)
             .arg("serve")
             .current_dir(cwd.path())

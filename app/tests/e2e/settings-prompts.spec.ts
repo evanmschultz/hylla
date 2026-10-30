@@ -1,7 +1,8 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 
 /**
  * FE4c — prompt-templates settings e2e. Locks the PromptTemplatesSection CRUD +
@@ -781,7 +782,11 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   // client-side guard would prove nothing about the backend's error path.
   test("a name only the backend refuses surfaces its typed error", async ({
     page,
+    browserErrors,
   }, testInfo) => {
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+    );
     const consoleErrors = collectBrowserErrors(page);
     const nodeType = freshNodeType(testInfo);
 

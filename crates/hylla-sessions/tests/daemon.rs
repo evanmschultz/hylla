@@ -108,6 +108,9 @@ fn read_until(client: &mut Client, needle: &str) -> String {
             Ok(Event::Exit(exit)) => {
                 panic!("shell exited ({exit:?}) before {needle:?}; saw {text:?}")
             }
+            Ok(dropped @ Event::InputDropped { .. }) => {
+                panic!("waiting for {needle:?}: {dropped:?}")
+            }
             Err(ClientError::NoReply { .. }) => {}
             Err(e) => panic!("waiting for {needle:?}: {e}"),
         }
@@ -171,6 +174,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
         match second.next_event() {
             Ok(Event::Exit(exit)) => break exit,
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for exit: {dropped:?}"),
             Err(e) => panic!("waiting for exit: {e}"),
         }
     };
@@ -322,6 +326,57 @@ fn a_cut_replay_opens_in_the_modes_the_session_is_in() {
         (true, true, header.to_vec(), true),
         "replay opens {:?}",
         String::from_utf8_lossy(&replay[..64.min(replay.len())])
+    );
+}
+
+/// zsh draws a line it wraps for the width it has: at the margin it writes a
+/// space to wrap, then `\r\x1b[K`. Read at a wider width the space does not
+/// wrap, and the erase wipes the line's first row, so a client must parse
+/// each part of the replay at the size it was drawn at.
+#[test]
+fn a_replay_says_the_size_each_part_was_drawn_at() {
+    let dir = socket_dir();
+    let daemon = Daemon::start(&dir.path().join("s.sock"));
+    let timeout = Duration::from_millis(500);
+    let open = Open {
+        argv: vec!["/bin/zsh".into(), "-f".into()],
+        env: vec![
+            ("PS1".into(), "P> ".into()),
+            ("TERM".into(), "xterm-256color".into()),
+        ],
+        cols: 30,
+        ..shell("narrow-then-wide")
+    };
+    let typed = "i=0; while [ $i -lt 2 ]; do i=$((i+1)); echo tick-$i; done";
+
+    let mut first = Client::open(&daemon.socket, &open, timeout).expect("open");
+    read_until(&mut first, "P> ");
+    first.send(format!("{typed}\r").as_bytes()).expect("send");
+    read_until(&mut first, "tick-2");
+    first.resize(120, 24).expect("resize");
+    first.send(b"echo wide-$((20+1))\r").expect("send");
+    read_until(&mut first, "wide-21");
+    drop(first);
+
+    let second = Client::attach(&daemon.socket, "narrow-then-wide", timeout).expect("attach");
+    let sizes = second.attached().sizes.clone();
+    let replay = second.replay();
+    let at = |cols: u16| sizes.iter().find(|s| s.cols == cols).map(|s| s.at as usize);
+    let (narrow, wide) = (at(30), at(120));
+    let text = |from: Option<usize>, to: Option<usize>| {
+        let (from, to) = (from.unwrap_or(0), to.unwrap_or(replay.len()));
+        String::from_utf8_lossy(&replay[from.min(to)..to]).into_owned()
+    };
+    assert_eq!(
+        (
+            sizes.iter().map(|s| (s.cols, s.rows)).collect::<Vec<_>>(),
+            narrow,
+            text(narrow, wide).contains("tick-2"),
+            text(wide, None).contains("wide-21"),
+            text(wide, None).contains("tick-2"),
+        ),
+        (vec![(30, 24), (120, 24)], Some(0), true, true, false),
+        "sizes {sizes:?}"
     );
 }
 

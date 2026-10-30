@@ -41,10 +41,21 @@ use hylla_storage_sqlite::SqliteStorage;
 /// # Errors
 /// The running executable cannot be located or its path is not UTF-8.
 pub fn own_gate() -> anyhow::Result<hylla_harness::GateProgram> {
+    Ok(hylla_harness::GateProgram::new(own_binary()?)?)
+}
+
+/// The real path of the running binary. A link onto `PATH` resolves to the binary it points
+/// at, so what a minted entry launches is the build that minted it, and stays that build when
+/// the link is moved to another.
+///
+/// # Errors
+/// The running executable cannot be located or resolved, or its path is not UTF-8.
+pub fn own_binary() -> anyhow::Result<camino::Utf8PathBuf> {
     let exe = std::env::current_exe().context("locate the running hylla binary")?;
-    let exe = camino::Utf8PathBuf::from_path_buf(exe)
-        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))?;
-    Ok(hylla_harness::GateProgram::new(exe)?)
+    let exe = std::fs::canonicalize(&exe)
+        .with_context(|| format!("resolve the running hylla binary {}", exe.display()))?;
+    camino::Utf8PathBuf::from_path_buf(exe)
+        .map_err(|p| anyhow::anyhow!("hylla binary path is not UTF-8: {}", p.display()))
 }
 
 /// The process environment as this invocation read it, once.
@@ -349,7 +360,7 @@ pub fn resolve_commit_identity(cascade: &Cascade) -> anyhow::Result<Option<Commi
 ///
 /// Single-sourced so `hylla serve` can open the db ONCE and wire BOTH the
 /// trust store ([`open_trust_gate`] → [`TrustGate`]) and the orch-only
-/// settings-admin family ([`HyllaServer::with_settings`]) off the same handle —
+/// settings-admin family ([`HyllaServer::with_settings`](hylla_mcp::HyllaServer::with_settings)) off the same handle —
 /// two handles onto two independently-opened connections to the same file would
 /// drift under WAL and waste an fd. Every caller routes through this so the
 /// parent-create + resolved-location logic can never fork.
@@ -1914,7 +1925,8 @@ mod tests {
             }
         }
 
-        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src_root =
+            std::path::Path::new(hylla_config::source_root::test_package_dir_str()).join("src");
         let mut sources = Vec::new();
         walk(&src_root, &mut sources);
         assert!(sources.len() > 1, "the source walk found real files");

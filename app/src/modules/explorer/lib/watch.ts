@@ -710,13 +710,22 @@ export class ExplorerWatchCoordinator {
   }
 }
 
-export function listenFsChanged(
+export async function listenFsChanged(
   handler: (paths: string[]) => void,
 ): Promise<() => void> {
-  return getCurrentWebviewWindow().listen<FsChangedPayload>(
-    FS_CHANGED_EVENT,
-    (e) => handler(e.payload.paths),
-  );
+  try {
+    return await getCurrentWebviewWindow().listen<FsChangedPayload>(
+      FS_CHANGED_EVENT,
+      (e) => handler(e.payload.paths),
+    );
+  } catch (cause) {
+    throw Object.assign(
+      new Error(
+        "File changes could not be watched. Try opening the folder again.",
+      ),
+      { cause },
+    );
+  }
 }
 
 export function parentDir(path: string): string {

@@ -45,9 +45,14 @@ export function SettingsSheet(): JSX.Element {
         side="bottom"
         aria-describedby={undefined}
         showCloseButton={false}
+        data-whole-screen=""
         // The whole screen, not a sheet rising part way: square to the
-        // screen's own corners, and its page pads itself.
-        className="h-dvh gap-0 data-[side=bottom]:h-dvh data-[side=bottom]:rounded-none data-[side=bottom]:border-t-0 data-[side=bottom]:p-0 data-[side=bottom]:pt-[var(--safe-top)]"
+        // screen's own corners, and its page pads itself. Every inset is
+        // said again after the zero: it reaches the status bar, and sideways
+        // the notch stands at a side, where Close would sit under it. Those
+        // insets take the page's colour, so they read as its edge and never
+        // as a band laid over its last row.
+        className="h-dvh gap-0 bg-background data-[side=bottom]:h-dvh data-[side=bottom]:rounded-none data-[side=bottom]:border-t-0 data-[side=bottom]:p-0 data-[side=bottom]:pt-[var(--safe-top)] data-[side=bottom]:pr-[var(--safe-right)] data-[side=bottom]:pb-[var(--safe-bottom)] data-[side=bottom]:pl-[var(--safe-left)]"
       >
         <SheetTitle className="sr-only">Settings</SheetTitle>
         <Suspense

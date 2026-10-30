@@ -114,7 +114,7 @@ fn listen<R: Runtime>(
     // after a relaunch or a dropped link, is told where each agent stands.
     // After the listener exists, so no signal falls between the two.
     if event == crate::modules::pty::AGENT_EVENT {
-        crate::modules::pty::tell_agents(out.phone, |now| match serde_json::to_value(&now) {
+        crate::modules::pty::tell_agents(|now| match serde_json::to_value(&now) {
             Ok(payload) => push_event(&out, handler, &event, id, payload),
             Err(e) => log::warn!(
                 "remote rpc: terminal {}'s agent cannot be told: {e}",
@@ -181,19 +181,13 @@ fn unlisten<R: Runtime>(
 }
 
 fn deliver(out: &Outbound, handler: u32, event: &str, emitted: &Event) {
-    let mut payload = match serde_json::from_str(emitted.payload()) {
+    let payload = match serde_json::from_str(emitted.payload()) {
         Ok(payload) => payload,
         Err(e) => {
             log::warn!("remote rpc: event {event:?} has a payload that is not JSON: {e}");
             return;
         }
     };
-    // Another phone's terminal is a stranger's, its agent included.
-    if event == crate::modules::pty::AGENT_EVENT
-        && !crate::modules::pty::agent_heard_by(&mut payload, out.phone)
-    {
-        return;
-    }
     push_event(out, handler, event, emitted.id(), payload);
 }
 

@@ -4,7 +4,7 @@
 //! would pass with the field dropped on the way out.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -36,7 +36,7 @@ fn probe(path: &std::path::Path, bytes: &[u8]) -> AttachmentFile {
 
 /// Serves `initialize` then one `tools/call`; returns its structured result.
 fn serve_one_call(data_dir: &std::path::Path, name: &str, args: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

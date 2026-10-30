@@ -13,9 +13,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_ingest::{CallIgnore, SourceTree, Walk, skiplist::SkipList, walk_source_declared};
 use tempfile::TempDir;
 
-/// What the declaration leaves out, as path prefixes. Each is checked to exist
-/// in the repository first, so an assertion never passes on a path that is
-/// simply gone.
+/// Tracked generated paths and a committed evidence control keep exclusion assertions non-vacuous.
 const EXCLUDED: &[&str] = &[
     "docs/evidence/",
     "app/src/settings/licences.json",
@@ -29,7 +27,7 @@ const EXCLUDED: &[&str] = &[
 const INCLUDED_RUST: &[&str] = &["app/src-tauri/", "mobile/src-tauri/"];
 
 fn repo_root() -> Utf8PathBuf {
-    Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+    Utf8Path::new(hylla_config::source_root::test_package_dir_str())
         .join("../..")
         .canonicalize_utf8()
         .expect("repository root")
@@ -79,6 +77,10 @@ fn commit_copy(root: &Utf8Path, paths: &[Utf8PathBuf]) -> (TempDir, Utf8PathBuf)
             std::fs::copy(&from, &to).expect("copy");
         }
     }
+    // Local evidence is untracked in the repository, but the committed-tree walk must exclude it too.
+    let evidence = copy.join("docs/evidence/self-ingest-control.md");
+    std::fs::create_dir_all(evidence.parent().expect("parent")).expect("evidence directory");
+    std::fs::write(&evidence, "# Evidence exclusion control\n").expect("evidence control");
     git(&copy, &["init", "-q", "-b", "main"]);
     git(&copy, &["add", "-f", "-A"]);
     git(
@@ -124,7 +126,11 @@ fn every_named(walk: &Walk) -> BTreeSet<Utf8PathBuf> {
 fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
     let root = repo_root();
     let paths = tracked(&root);
-    for prefix in EXCLUDED.iter().chain(INCLUDED_RUST) {
+    for prefix in EXCLUDED
+        .iter()
+        .filter(|prefix| **prefix != "docs/evidence/")
+        .chain(INCLUDED_RUST)
+    {
         assert!(
             paths.iter().any(|p| under(p, prefix)),
             "precondition: the repository tracks `{prefix}`"
@@ -132,6 +138,13 @@ fn a_branch_self_ingest_takes_in_what_the_repository_declares() {
     }
 
     let (_dir, copy) = commit_copy(&root, &paths);
+    let committed = tracked(&copy);
+    for prefix in EXCLUDED {
+        assert!(
+            committed.iter().any(|path| under(path, prefix)),
+            "committed control missing for `{prefix}`"
+        );
+    }
     let source = SourceTree::open(&copy, "main").expect("open the branch");
     assert!(source.is_committed_tree(), "a git source, as a self-ingest");
     let walk =

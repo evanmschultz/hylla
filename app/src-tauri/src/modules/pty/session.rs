@@ -14,7 +14,6 @@ use super::agent_detect::{AgentDetector, AgentNow, AgentNowSignal, AgentSignal};
 use super::da_filter::DaFilter;
 use super::fanout::{Fanout, FanoutLimits, ReplayRing};
 use super::shell_init;
-use super::Owner;
 use crate::modules::workspace::WorkspaceEnv;
 
 #[cfg(unix)]
@@ -26,6 +25,10 @@ use super::AGENT_EVENT;
 const FLUSH_COALESCE: Duration = Duration::from_millis(4);
 const FLUSH_MAX_IDLE: Duration = Duration::from_millis(50);
 const READ_BUF: usize = 16 * 1024;
+/// The shell marks a command starting just before it runs the program, so
+/// the lists are told a moment later, when the program is the one in the
+/// foreground; the desktop's own tab names wait the same.
+const PROGRAM_SETTLE: Duration = Duration::from_millis(300);
 /// A ring of `cap` bytes replays everything written while that fits, and
 /// otherwise its newest bytes up to the last one written, less at most 1 KiB
 /// at the front skipped to open on a line start. At this floor that is at
@@ -67,7 +70,6 @@ pub struct Session {
     pub(super) answered: Arc<AtomicBool>,
     /// `None` when no fanout bound is declared.
     pub fanout: Option<Arc<Fanout>>,
-    pub(super) owner: Owner,
     /// The page this session's output goes to. Every delivery holds the lock
     /// across publish and send, so a reattach's replay and its first live
     /// chunk can neither overlap nor leave a gap.
@@ -148,16 +150,60 @@ pub(crate) enum Gone {
 /// dropped this one client, so the daemon is asked whether it still runs
 /// the shell.
 #[cfg(unix)]
-fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> String {
-    if link.running(name) {
-        format!(
-            "This terminal lost its connection to its shell ({}). The shell is still running, \
-             and comes back as its own tab when Hylla next starts.",
-            e.to_string().replace(|c: char| c.is_control(), " ")
-        )
-    } else {
-        "The terminal service stopped, so this shell has ended.".to_owned()
+fn lost_words(e: &hylla_sessions::ClientError, link: &daemon::Link, name: &str) -> Lost {
+    let plain = |s: String| s.replace(|c: char| c.is_control(), " ");
+    match link.running(name) {
+        Ok(true) => Lost {
+            words: format!(
+                "This terminal lost its connection to its shell ({}). The shell is still \
+                 running, and comes back as its own tab when Hylla next starts.",
+                plain(e.to_string())
+            ),
+            stopped: false,
+            unchecked: false,
+        },
+        Ok(false) => Lost {
+            words: STOPPED_WORDS.to_owned(),
+            stopped: true,
+            unchecked: false,
+        },
+        // A paused service still holds the shell: never said to be ended.
+        Err(why) => Lost {
+            words: format!(
+                "This terminal lost its connection to its shell, and the terminal service \
+                 did not answer whether the shell still runs ({}).",
+                plain(why)
+            ),
+            stopped: false,
+            unchecked: true,
+        },
     }
+}
+
+/// Said of a shell whose terminal service stopped under it.
+pub(crate) const STOPPED_WORDS: &str = "The terminal service stopped, so this shell has ended.";
+
+/// Said of a lost shell the terminal service, asked again, no longer runs.
+pub(crate) const GONE_WORDS: &str =
+    "The terminal service no longer runs this shell, so it has ended.";
+
+/// A desktop shell lost without an exit: the words its page shows, and
+/// whether its terminal service stopped. A stopped service took the shell
+/// with it, so the window keeps the tab as ended (DL-661) rather than leaving
+/// it to look live until a list drops it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lost {
+    pub words: String,
+    pub stopped: bool,
+    /// The service could not say whether the shell runs: the window keeps
+    /// the tab as "could not be checked", with Try again, never as ended.
+    pub unchecked: bool,
+}
+
+/// Whether `session`'s shell was lost without an exit: nothing typed reaches
+/// it, and no phone may list it as a terminal to show.
+pub(crate) fn is_lost(session: &Session) -> bool {
+    matches!(lock_sink(&session.sink).ended, Some(Gone::Lost(_)))
 }
 
 impl Session {
@@ -178,8 +224,8 @@ impl Session {
     }
 
     /// The daemon session this terminal is held under, and the link to it:
-    /// a phone's terminal has a name of its own. `None` for a shell this
-    /// process holds itself.
+    /// one found running at launch keeps the name it was found under. `None`
+    /// for a shell this process holds itself.
     #[cfg(unix)]
     pub(super) fn held(&self) -> Option<(&'static daemon::Link, &str)> {
         match &self.control {
@@ -232,6 +278,17 @@ impl Session {
         }
     }
 
+    /// How long a write the daemon will not take waits for its word that the
+    /// input stalled; `None` for a shell held by no daemon connection.
+    #[cfg(test)]
+    pub(super) fn stall_wait(&self) -> Option<std::time::Duration> {
+        match &self.control {
+            #[cfg(unix)]
+            Control::Daemon { conn, .. } => lock(conn).stall_wait(),
+            _ => None,
+        }
+    }
+
     /// Hands `tell` where terminal `id`'s agent stands. No signal is reported
     /// meanwhile, so a listener added before this call misses none after it.
     pub(super) fn tell_agent(&self, id: u32, tell: impl FnOnce(AgentNowSignal)) {
@@ -248,6 +305,19 @@ impl Session {
     }
 
     fn apply_size(&self, cols: u16, rows: u16) -> Result<(), String> {
+        self.resize_terminal(cols, rows)?;
+        // A replay read at one size erases the rows a shell wrapped at
+        // another, so every ring says from where each size holds.
+        if let Some(reload) = &mut lock_sink(&self.sink).reload {
+            reload.resized(cols, rows);
+        }
+        if let Some(fanout) = &self.fanout {
+            fanout.resized(cols, rows);
+        }
+        Ok(())
+    }
+
+    fn resize_terminal(&self, cols: u16, rows: u16) -> Result<(), String> {
         match &self.control {
             Control::Local { master, .. } => lock(master)
                 .resize(PtySize {
@@ -341,6 +411,10 @@ pub(crate) struct Sink {
     /// stays until the user closes it, so a shell never vanishes without a
     /// word.
     pub ended: Option<Gone>,
+    /// A person closed it from outside its pane. Ending with no page to hear
+    /// it, it is forgotten rather than kept ended: no pane is left to close
+    /// it, and a closed terminal never comes back on any list (DL-660 item 2).
+    pub dismissed: bool,
 }
 
 impl Sink {
@@ -433,10 +507,33 @@ pub(super) struct SessionHost {
     pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
     /// Runs once the child has exited and its last output is delivered.
     pub on_reaped: Box<dyn FnOnce() + Send>,
+    /// Runs once when the shell exits by itself or is ended, after the page
+    /// is told: every list of terminals shows it ended at once (DL-656).
+    pub on_exited: Box<dyn FnOnce() + Send>,
+    /// Runs when the shell marks a command starting or ending, the marks the
+    /// desktop's own tab names follow: the program in the foreground changed.
+    pub on_program: Box<dyn Fn() + Send>,
     /// Runs with plain words when a desktop shell whose page is bound was
     /// lost without an exit: the page keeps the pane and says so, where an
     /// exit would close it.
-    pub on_lost: Box<dyn FnOnce(String) + Send>,
+    pub on_lost: Box<dyn FnOnce(Lost) + Send>,
+    /// Runs each time the shell took no input for the declared input timeout,
+    /// so typing was dropped while the terminal itself carried on.
+    pub on_input_dropped: Box<dyn Fn(InputDropped) + Send>,
+}
+
+/// What the page hears when typing was dropped because the program in the
+/// terminal took none of it for the declared input timeout.
+pub(crate) const INPUT_DROPPED_EVENT: &str = "hylla:pty-input-dropped";
+
+/// [`INPUT_DROPPED_EVENT`]'s payload.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct InputDropped {
+    pub id: u32,
+    /// Bytes of the input being written when it stalled; everything typed
+    /// after them until the terminal was reached again is dropped too.
+    pub undelivered: u64,
+    pub waited_ms: u64,
 }
 
 /// What the page hears when its shell was lost without an exit.
@@ -447,6 +544,11 @@ pub(crate) const LOST_EVENT: &str = "hylla:pty-lost";
 pub(crate) struct LostShell {
     pub id: u32,
     pub message: String,
+    /// The terminal service stopped: the window marks the tab ended at once.
+    pub stopped: bool,
+    /// The service could not say whether the shell runs: the window keeps
+    /// the tab as "could not be checked", never ended.
+    pub unchecked: bool,
 }
 
 type Pending = (Mutex<Vec<u8>>, Condvar);
@@ -502,11 +604,15 @@ fn run_flusher(pending: &Pending, done: &AtomicBool, mut emit: impl FnMut(Vec<u8
     }
 }
 
+/// A page's two channels: its output, then its exit.
+pub(crate) type Page = (Channel<Response>, Channel<i32>);
+
+/// `page` is `None` for a terminal no window asked for, as one a phone
+/// starts: its output waits in the replay ring for the tab that binds it.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn<R: Runtime>(
     id: u32,
     app: AppHandle<R>,
-    owner: Owner,
     cols: u16,
     rows: u16,
     cwd: Option<String>,
@@ -514,12 +620,11 @@ pub fn spawn<R: Runtime>(
     blocks: bool,
     shell: Option<String>,
     reload_ring_bytes: Option<usize>,
-    on_data: Channel<Response>,
-    on_exit: Channel<i32>,
+    page: Option<Page>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     let cascade = fanout_cascade(&app)?;
     let cmd = terminal_command(id, cwd, workspace, blocks, shell)?;
-    let host = app_host(app, id, owner);
+    let host = app_host(app, id);
     let size = PtySize {
         rows,
         cols,
@@ -534,27 +639,15 @@ pub fn spawn<R: Runtime>(
             id,
             &cascade,
             &cmd,
-            owner,
             size,
             host,
             reload_ring_bytes,
-            on_data,
-            on_exit,
+            page,
         )?;
         Ok((session, size))
     }
     #[cfg(not(unix))]
-    spawn_command(
-        id,
-        &cascade,
-        cmd,
-        owner,
-        size,
-        host,
-        reload_ring_bytes,
-        on_data,
-        on_exit,
-    )
+    spawn_command(id, &cascade, cmd, size, host, reload_ring_bytes, page)
 }
 
 /// The shell terminal `id` runs, named in its environment: an agent there,
@@ -595,31 +688,60 @@ fn fanout_cascade<R: Runtime>(app: &AppHandle<R>) -> Result<hylla_config::Cascad
         .cascade())
 }
 
-/// An agent signal as the app's event carries it: with whose terminal it is,
-/// which the phone link reads to choose who hears it.
-#[derive(Clone, serde::Serialize)]
-struct Emitted {
-    #[serde(flatten)]
-    signal: AgentSignal,
-    opener: Option<[u8; 32]>,
-}
-
-fn app_host<R: Runtime>(app: AppHandle<R>, id: u32, owner: Owner) -> SessionHost {
+fn app_host<R: Runtime>(app: AppHandle<R>, id: u32) -> SessionHost {
     let app_agent = app.clone();
     let app_lost = app.clone();
+    let app_exited = app.clone();
+    let app_program = app.clone();
+    let app_dropped = app.clone();
+    let settling = Arc::new(AtomicBool::new(false));
     SessionHost {
+        on_input_dropped: Box::new(move |dropped| {
+            if let Err(e) = app_dropped.emit(INPUT_DROPPED_EVENT, dropped) {
+                log::warn!("pty id={id}: telling the page its typing was dropped: {e}");
+            }
+        }),
+        on_exited: Box::new(move || {
+            crate::modules::remote::terminal_ended(id);
+            super::close_exited(&app_exited, id);
+        }),
+        // One telling per settle, however many marks arrive in it, so a burst
+        // of commands costs one read of the list, not one per mark.
+        on_program: Box::new(move || {
+            if settling.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let app = app_program.clone();
+            let settled = settling.clone();
+            let told = thread::Builder::new()
+                .name(format!("hylla-pty-program-{id}"))
+                .spawn(move || {
+                    thread::sleep(PROGRAM_SETTLE);
+                    settled.store(false, Ordering::Release);
+                    super::tell_listed(&app, id);
+                });
+            if let Err(e) = told {
+                settling.store(false, Ordering::Release);
+                log::warn!("pty id={id}: telling the lists its program changed: {e}");
+            }
+        }),
         // Emit fails only once the app is shutting down; nothing listens then.
         on_agent: Box::new(move |signal| {
-            let emitted = Emitted {
-                signal,
-                opener: owner.opener(),
-            };
-            let _ = app_agent.emit(AGENT_EVENT, emitted);
+            let _ = app_agent.emit(AGENT_EVENT, signal);
         }),
-        on_lost: Box::new(move |message| {
-            if let Err(e) = app_lost.emit(LOST_EVENT, LostShell { id, message }) {
+        on_lost: Box::new(move |lost| {
+            let shell = LostShell {
+                id,
+                message: lost.words,
+                stopped: lost.stopped,
+                unchecked: lost.unchecked,
+            };
+            if let Err(e) = app_lost.emit(LOST_EVENT, shell) {
                 log::warn!("pty id={id}: telling the page its terminal service stopped: {e}");
             }
+            // Every phone's list reads again now: the terminal is no longer
+            // one to show, and the window's kept tab takes its place there.
+            super::tell_listed(&app_lost, id);
         }),
         on_reaped: Box::new(move || {
             if let Some(state) = app.try_state::<super::PtyState>() {
@@ -628,22 +750,6 @@ fn app_host<R: Runtime>(app: AppHandle<R>, id: u32, owner: Owner) -> SessionHost
                 }
             }
         }),
-    }
-}
-
-/// The reload ring a terminal keeps. A phone's own terminal comes back to the
-/// phone through it when the link returns, so it keeps at least the declared
-/// replay; the desktop page's ring is the page's own preference.
-fn reload_ring_for(
-    owner: Owner,
-    reload_ring_bytes: Option<usize>,
-    fanout: Option<&Fanout>,
-) -> Option<usize> {
-    match (owner, fanout) {
-        (Owner::Remote(_), Some(fanout)) => {
-            Some(reload_ring_bytes.map_or(fanout.ring_bytes(), |r| r.max(fanout.ring_bytes())))
-        }
-        _ => reload_ring_bytes,
     }
 }
 
@@ -674,18 +780,15 @@ pub(super) fn spawn_daemon(
     id: u32,
     cascade: &hylla_config::Cascade,
     cmd: &CommandBuilder,
-    owner: Owner,
     size: PtySize,
     host: SessionHost,
     reload_ring_bytes: Option<usize>,
-    on_data: Channel<Response>,
-    on_exit: Channel<i32>,
+    page: Option<Page>,
 ) -> Result<Arc<Session>, String> {
     // Before the shell exists, so a malformed declaration starts nothing.
     let fanout = declared_fanout(cascade)?;
     ring_floor(reload_ring_bytes)?;
-    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
-    let name = daemon::session_name(owner, id);
+    let name = daemon::session_name(id);
     let ring = daemon_ring_for(reload_ring_bytes, fanout.as_deref());
     let open = daemon::open_request(name.clone(), cmd, size.cols, size.rows, ring)?;
     let client = link.open(&open)?;
@@ -700,54 +803,56 @@ pub(super) fn spawn_daemon(
         name,
         id,
         client,
-        owner,
         fanout,
         host,
         reload_ring_bytes,
-        Some((on_data, on_exit)),
+        page,
     )
 }
 
-/// Takes over a desktop session a previous launch of this app left in the
-/// daemon, with no page yet: the page that restores it reattaches.
+/// A daemon session a previous launch of this app left running, as the next
+/// launch takes it back.
+#[cfg(unix)]
+pub(super) struct Adoptee {
+    pub id: u32,
+    /// Its name in the daemon, kept as found.
+    pub name: String,
+    pub client: hylla_sessions::Client,
+    pub ring_bytes: usize,
+}
+
+/// Takes over a session a previous launch of this app left in the daemon,
+/// with nobody bound yet: a desktop page that restores it reattaches, and a
+/// phone reaches it by attaching, as it does any desktop terminal.
 #[cfg(unix)]
 pub(super) fn adopt<R: Runtime>(
     app: &AppHandle<R>,
     link: &'static daemon::Link,
-    id: u32,
-    client: hylla_sessions::Client,
-    ring_bytes: usize,
+    found: Adoptee,
 ) -> Result<Arc<Session>, String> {
     let fanout = declared_fanout(&fanout_cascade(app)?)?;
-    // Only the desktop's terminals are adopted.
-    let host = app_host(app.clone(), id, Owner::Desktop);
-    adopt_with(link, id, client, fanout, host, ring_bytes)
+    let host = app_host(app.clone(), found.id);
+    adopt_with(link, found, fanout, host)
 }
 
 #[cfg(unix)]
 pub(super) fn adopt_with(
     link: &'static daemon::Link,
-    id: u32,
-    client: hylla_sessions::Client,
+    found: Adoptee,
     fanout: Option<Arc<Fanout>>,
     host: SessionHost,
-    ring_bytes: usize,
 ) -> Result<Arc<Session>, String> {
-    start_daemon_session(
-        link,
-        daemon::session_name(Owner::Desktop, id),
+    let Adoptee {
         id,
+        name,
         client,
-        Owner::Desktop,
-        fanout,
-        host,
-        Some(ring_bytes),
-        None,
-    )
+        ring_bytes,
+    } = found;
+    start_daemon_session(link, name, id, client, fanout, host, Some(ring_bytes), None)
 }
 
-/// A desktop session whose shell ended while no app held it: its replay and
-/// exit code, kept until the user closes it.
+/// A session whose shell ended while no app held it: its replay and exit
+/// code, kept until the user closes it.
 #[cfg(unix)]
 pub(super) fn ended(
     link: &'static daemon::Link,
@@ -758,7 +863,7 @@ pub(super) fn ended(
 ) -> Arc<Session> {
     let attached = client.attached();
     let mut reload = ReplayRing::new(ring_bytes);
-    reload.seed(client.replay(), attached.truncated);
+    reload.seed(client.replay(), attached.truncated, &drawn_at(&attached));
     Arc::new(Session {
         shell_pid: attached.pid,
         writer: Arc::new(Mutex::new(Box::new(EndedInput))),
@@ -770,7 +875,6 @@ pub(super) fn ended(
         exited: Arc::new(AtomicBool::new(true)),
         answered: Arc::new(AtomicBool::new(false)),
         fanout: None,
-        owner: Owner::Desktop,
         sink: Arc::new(Mutex::new(Sink {
             reload: Some(reload),
             ended: Some(Gone::Exit(code)),
@@ -779,6 +883,20 @@ pub(super) fn ended(
         resizing: Mutex::default(),
         agent: Arc::default(),
     })
+}
+
+/// The sizes a daemon's replay was drawn at. A daemon that kept none drew
+/// it, as far as anyone knows, at the size it has now.
+#[cfg(unix)]
+fn drawn_at(attached: &hylla_sessions::Attached) -> Vec<hylla_sessions::SizeAt> {
+    if !attached.sizes.is_empty() || attached.cols == 0 || attached.rows == 0 {
+        return attached.sizes.clone();
+    }
+    vec![hylla_sessions::SizeAt {
+        at: 0,
+        cols: attached.cols,
+        rows: attached.rows,
+    }]
 }
 
 /// A daemon exit as the page's exit code: a shell a signal ended reports
@@ -797,11 +915,10 @@ fn start_daemon_session(
     name: String,
     id: u32,
     client: hylla_sessions::Client,
-    owner: Owner,
     fanout: Option<Arc<Fanout>>,
     host: SessionHost,
     reload_ring_bytes: Option<usize>,
-    page: Option<(Channel<Response>, Channel<i32>)>,
+    page: Option<Page>,
 ) -> Result<Arc<Session>, String> {
     let hylla_sessions::Parts {
         attached,
@@ -809,30 +926,23 @@ fn start_daemon_session(
         reader,
         writer,
     } = client.into_parts().map_err(|e| e.to_string())?;
+    let (mut reader, mut writer) = (reader, writer);
+    link.bound_stall_wait(&mut writer, attached.input_timeout_ms);
+    link.bound_liveness(&mut reader);
+    let sizes = drawn_at(&attached);
     let mut reload = reload_ring_bytes.map(ReplayRing::new);
     if let Some(ring) = &mut reload {
-        ring.seed(&replay, attached.truncated);
+        ring.seed(&replay, attached.truncated, &sizes);
     }
     if let Some(fanout) = &fanout {
-        fanout.seed(&replay, attached.truncated);
+        fanout.seed(&replay, attached.truncated, &sizes);
     }
-    let (data, exit) = match page {
-        Some((data, exit)) => (Some(data), Some(exit)),
-        None => (None, None),
-    };
+    let (data, exit) = page.unzip();
     let conn = Arc::new(Mutex::new(writer));
     let input: Arc<Mutex<Box<dyn Write + Send>>> =
         Arc::new(Mutex::new(Box::new(DaemonInput(conn.clone()))));
     let let_go = Arc::new(AtomicBool::new(false));
-    let forget_name = name.clone();
     let feed_name = name.clone();
-    // Once the page heard the exit, or for a phone's shell, which nothing
-    // restores: the daemon keeps every other ended session for the user.
-    let forget: Forget = Box::new(move || {
-        if let Err(e) = link.dismiss(&forget_name) {
-            log::warn!("pty: {forget_name} ended but the daemon still lists it: {e}");
-        }
-    });
     let session = Arc::new(Session {
         shell_pid: attached.pid,
         writer: input,
@@ -846,12 +956,12 @@ fn start_daemon_session(
         exited: Arc::new(AtomicBool::new(false)),
         answered: Arc::new(AtomicBool::new(false)),
         fanout,
-        owner,
         sink: Arc::new(Mutex::new(Sink {
             data,
             exit,
             reload,
             ended: None,
+            dismissed: false,
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
@@ -866,7 +976,7 @@ fn start_daemon_session(
             link,
             name: feed_name,
         },
-        Exit::Daemon(forget),
+        Exit::Daemon,
     );
     Ok(session)
 }
@@ -887,23 +997,20 @@ enum Feed {
     },
 }
 
-/// What ends a session in the daemon once nobody needs it kept.
-type Forget = Box<dyn FnOnce() + Send>;
-
 /// How a session's feed ended.
 enum Ended {
     /// The shell exited with this code.
     Exit(i32),
     /// The feed closed with no code of its own, so it carries the one the
-    /// page is told: a local PTY's EOF, whose real code the child wait gives,
-    /// or a phone's daemon connection lost without the exit.
+    /// page is told: a local PTY's EOF, whose real code the child wait gives.
     Closed(i32),
     /// This process let go of a daemon session on purpose; the shell runs
     /// on, so nobody is told of an exit.
     LetGo,
-    /// A desktop shell's daemon connection ended without its exit, in plain
-    /// words for its page.
-    Lost(String),
+    /// The daemon connection ended without the shell's exit, in plain words
+    /// for its page.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Lost(Lost),
 }
 
 /// Where a session's exit comes from, and what follows it.
@@ -911,18 +1018,10 @@ enum Exit {
     /// This process's own shell, waited on here.
     #[cfg_attr(all(unix, not(test)), allow(dead_code))]
     Child(Box<dyn portable_pty::Child + Send + Sync>),
-    /// The daemon's: the exit arrives on the feed, and the session is ended
-    /// in the daemon too once nobody needs it kept.
+    /// The daemon's: the exit arrives on the feed. The daemon keeps an ended
+    /// session until the user closes its pane, so a relaunch still shows it.
     #[cfg(unix)]
-    Daemon(Forget),
-}
-
-/// Notice written into a phone's terminal whose daemon connection ended
-/// without the shell's exit: the reader must know why this terminal stopped.
-#[cfg(unix)]
-fn lost_notice(e: &hylla_sessions::ClientError) -> Vec<u8> {
-    let why = e.to_string().replace(|c: char| c.is_control(), " ");
-    format!("\r\n\x1b[31m[hylla] this terminal lost its session: {why}\x1b[0m\r\n").into_bytes()
+    Daemon,
 }
 
 /// A shell on this process's own PTY: Windows' path, since the daemon serves
@@ -933,17 +1032,17 @@ pub(super) fn spawn_command(
     id: u32,
     cascade: &hylla_config::Cascade,
     cmd: CommandBuilder,
-    owner: Owner,
     size: PtySize,
     host: SessionHost,
     reload_ring_bytes: Option<usize>,
-    on_data: Channel<Response>,
-    on_exit: Channel<i32>,
+    page: Option<Page>,
 ) -> Result<(Arc<Session>, PtySize), String> {
     // Before the child exists, so a malformed declaration spawns nothing.
     let fanout = declared_fanout(cascade)?;
+    if let Some(fanout) = &fanout {
+        fanout.resized(size.cols, size.rows);
+    }
     ring_floor(reload_ring_bytes)?;
-    let reload_ring_bytes = reload_ring_for(owner, reload_ring_bytes, fanout.as_deref());
 
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
@@ -965,6 +1064,7 @@ pub(super) fn spawn_command(
     guard.disarm();
 
     let shell_pid = child.process_id().unwrap_or(0);
+    let (data, exit) = page.unzip();
 
     #[cfg(windows)]
     let job = match child.process_id() {
@@ -990,12 +1090,16 @@ pub(super) fn spawn_command(
         exited: Arc::new(AtomicBool::new(false)),
         answered: Arc::new(AtomicBool::new(false)),
         fanout,
-        owner,
         sink: Arc::new(Mutex::new(Sink {
-            data: Some(on_data),
-            exit: Some(on_exit),
-            reload: reload_ring_bytes.map(ReplayRing::new),
+            data,
+            exit,
+            reload: reload_ring_bytes.map(|cap| {
+                let mut ring = ReplayRing::new(cap);
+                ring.resized(size.cols, size.rows);
+                ring
+            }),
             ended: None,
+            dismissed: false,
         })),
         resizing: Mutex::default(),
         agent: Arc::default(),
@@ -1012,7 +1116,6 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     let answered = session.answered.clone();
     let fanout = session.fanout.clone();
     let writer = session.writer.clone();
-    let owner = session.owner;
 
     let pending: Arc<Pending> =
         Arc::new((Mutex::new(Vec::with_capacity(READ_BUF)), Condvar::new()));
@@ -1027,6 +1130,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
         on_agent: report,
         on_reaped,
         on_lost,
+        on_exited,
+        on_program,
+        on_input_dropped,
     } = host;
     let agent_now = session.agent.clone();
     let on_agent = move |signal: AgentSignal| {
@@ -1053,6 +1159,9 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     agent_detect.person_answered();
                 }
                 agent_detect.process(bytes, |t| on_agent(t.into_signal(id)));
+                if agent_detect.take_program_change() {
+                    on_program();
+                }
                 filtered.clear();
                 da_filter.process(bytes, &mut filtered, |reply| {
                     if let Ok(mut w) = writer_for_da.lock() {
@@ -1098,23 +1207,29 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                         Ok(hylla_sessions::Event::Exit(exit)) => {
                             break Ended::Exit(exit_code(exit))
                         }
+                        // The connection is back; only the typing is gone.
+                        Ok(hylla_sessions::Event::InputDropped {
+                            undelivered,
+                            waited,
+                        }) => {
+                            log::warn!(
+                                "pty id={id}: its program took no input for {waited:?}; \
+                                 {undelivered} bytes and the input after them were dropped"
+                            );
+                            on_input_dropped(InputDropped {
+                                id,
+                                undelivered,
+                                waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                            });
+                        }
                         Err(e) if let_go.load(Ordering::Acquire) => {
                             log::debug!("pty id={id}: let go of its session: {e}");
                             break Ended::LetGo;
                         }
                         // The page says so in its own words and keeps the pane.
-                        Err(e) if owner == Owner::Desktop => {
-                            log::warn!("pty id={id}: the session connection ended: {e}");
-                            break Ended::Lost(lost_words(&e, link, name));
-                        }
                         Err(e) => {
                             log::warn!("pty id={id}: the session connection ended: {e}");
-                            // Straight to the phone, past the terminal-reply
-                            // filter: this text is ours, not the shell's.
-                            let (lock, cv) = &*pending_r;
-                            lock.lock().unwrap().extend_from_slice(&lost_notice(&e));
-                            cv.notify_one();
-                            break Ended::Closed(-1);
+                            break Ended::Lost(lost_words(&e, link, name));
                         }
                     }
                 },
@@ -1153,7 +1268,7 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
     thread::Builder::new()
         .name("hylla-pty-waiter".into())
         .spawn(move || {
-            let (ended, forget) = match exit {
+            let ended = match exit {
                 Exit::Child(mut child) => {
                     let code = match child.wait() {
                         Ok(status) => status.exit_code() as i32,
@@ -1176,22 +1291,21 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                     if let Err(e) = reader_thread.join() {
                         log::error!("pty reader thread panicked: {e:?}");
                     }
-                    (Ended::Exit(code), None)
+                    Ended::Exit(code)
                 }
                 // The feed carries the exit, after the last output.
                 #[cfg(unix)]
-                Exit::Daemon(forget) => {
+                Exit::Daemon => {
                     let ended = reader_thread.join().unwrap_or_else(|e| {
                         log::error!("pty reader thread panicked: {e:?}");
                         Ended::Closed(-1)
                     });
                     exited_w.store(true, Ordering::Release);
-                    (ended, Some(forget))
+                    ended
                 }
             };
-            let let_go = matches!(ended, Ended::LetGo);
             let (lock, cv) = &*pending_e;
-            let (reaped, lost) = {
+            let (reaped, lost, exited) = {
                 let mut sink = lock_sink(&sink_e);
                 let tail = std::mem::take(&mut *lock.lock().unwrap());
                 if !tail.is_empty() {
@@ -1204,41 +1318,43 @@ fn start_threads(id: u32, session: &Arc<Session>, host: SessionHost, mut feed: F
                 cv.notify_all();
                 match ended {
                     // Let go of, the shell runs on in the daemon: no exit to tell.
-                    Ended::LetGo => (true, None),
+                    Ended::LetGo => (true, None, false),
                     // Kept, with the words, until the user closes the pane: the
                     // page never hears an exit, which would close it.
-                    Ended::Lost(words) => {
+                    Ended::Lost(lost) => {
                         let bound = sink.exit.is_some();
-                        sink.ended = Some(Gone::Lost(words.clone()));
-                        (false, bound.then_some(words))
+                        sink.ended = Some(Gone::Lost(lost.words.clone()));
+                        // A stopped service is told even with no page bound:
+                        // a tab restored and not yet shown must be kept too.
+                        let tell = bound || lost.stopped || lost.unchecked;
+                        (false, tell.then_some(lost), false)
+                    }
+                    Ended::Exit(_) | Ended::Closed(_) if sink.dismissed && sink.exit.is_none() => {
+                        (true, None, true)
                     }
                     Ended::Exit(code) | Ended::Closed(code) => {
                         if let Some(Err(e)) = sink.exit.as_ref().map(|exit| exit.send(code)) {
                             log::debug!("pty exit send failed (channel closed): {e}");
                         }
-                        // A desktop shell stays, ended, until the user closes
-                        // its pane: a page that heard the exit may keep the
-                        // pane for a tab in the background, and one that did
-                        // not hear it tells the next page. A phone's has
-                        // nobody coming.
-                        if owner == Owner::Desktop {
-                            sink.ended = Some(Gone::Exit(code));
-                            (false, None)
-                        } else {
-                            (true, None)
-                        }
+                        // The shell stays, ended, until the user closes its
+                        // pane: a page that heard the exit may keep the pane
+                        // for a tab in the background, and one that did not
+                        // hear it tells the next page.
+                        sink.ended = Some(Gone::Exit(code));
+                        (false, None, true)
                     }
                 }
             };
+            // After the sink is let go: a list read on hearing it may ask
+            // this session again.
+            if exited {
+                on_exited();
+            }
             if reaped {
-                // A session let go of is the next launch's, never forgotten.
-                if let (Some(forget), false) = (forget, let_go) {
-                    forget();
-                }
                 on_reaped();
             }
-            if let Some(words) = lost {
-                on_lost(words);
+            if let Some(lost) = lost {
+                on_lost(lost);
             }
         })
         .expect("spawn pty waiter thread");
@@ -1388,7 +1504,6 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
             fanout: None,
-            owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
@@ -1445,7 +1560,6 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             answered: Arc::new(AtomicBool::new(false)),
             fanout: None,
-            owner: Owner::Desktop,
             sink: Default::default(),
             resizing: Mutex::default(),
             agent: Arc::default(),
@@ -1482,12 +1596,14 @@ mod tests {
             on_agent: Box::new(|_| {}),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
+            on_exited: Box::new(|| {}),
+            on_program: Box::new(|| {}),
+            on_input_dropped: Box::new(|_| {}),
         };
         let (session, _) = spawn_command(
             7001,
             &cascade,
             CommandBuilder::new("/bin/cat"),
-            Owner::Desktop,
             PtySize {
                 rows: 24,
                 cols: 80,
@@ -1496,8 +1612,7 @@ mod tests {
             },
             host,
             None,
-            on_data,
-            on_exit,
+            Some((on_data, on_exit)),
         )
         .expect("spawn");
         let (replay, mut sub) = session
@@ -1578,6 +1693,9 @@ mod tests {
             on_agent: Box::new(move |s| into.lock().unwrap().push(s.kind)),
             on_reaped: Box::new(|| {}),
             on_lost: Box::new(|_| {}),
+            on_exited: Box::new(|| {}),
+            on_program: Box::new(|| {}),
+            on_input_dropped: Box::new(|_| {}),
         };
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.arg("-c");
@@ -1589,7 +1707,6 @@ mod tests {
             7002,
             &hylla_config::Cascade::new(),
             cmd,
-            Owner::Desktop,
             PtySize {
                 rows: 24,
                 cols: 80,
@@ -1598,8 +1715,10 @@ mod tests {
             },
             host,
             None,
-            Channel::<Response>::new(|_| Ok(())),
-            Channel::<i32>::new(|_| Ok(())),
+            Some((
+                Channel::<Response>::new(|_| Ok(())),
+                Channel::<i32>::new(|_| Ok(())),
+            )),
         )
         .expect("spawn");
 

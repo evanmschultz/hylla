@@ -56,6 +56,45 @@ impl HeldWriteLock {
     }
 }
 
+/// A rival process's long read on one database file, held until dropped: the
+/// shape of a board server walking the whole board while others write.
+pub struct HeldRead {
+    conn: rusqlite::Connection,
+}
+
+impl HeldRead {
+    /// Opens a read transaction on `path` and reads, so its snapshot is held.
+    ///
+    /// # Panics
+    /// If the file cannot be opened or read within a second.
+    #[must_use]
+    pub fn take(path: &std::path::Path) -> Self {
+        let conn = rusqlite::Connection::open(path)
+            .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+        conn.busy_timeout(std::time::Duration::from_secs(1))
+            .expect("busy timeout");
+        conn.execute_batch("BEGIN DEFERRED")
+            .unwrap_or_else(|e| panic!("begin a read on {}: {e}", path.display()));
+        let _tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", (), |row| row.get(0))
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        Self { conn }
+    }
+
+    /// Ends the read.
+    pub fn release(self) {
+        drop(self);
+    }
+}
+
+impl Drop for HeldRead {
+    fn drop(&mut self) {
+        // A read-only transaction; ending it cannot fail in a way a test
+        // could act on.
+        let _ = self.conn.execute_batch("COMMIT");
+    }
+}
+
 impl Drop for HeldWriteLock {
     fn drop(&mut self) {
         // Nothing was written under the lock, so ending it cannot fail in a

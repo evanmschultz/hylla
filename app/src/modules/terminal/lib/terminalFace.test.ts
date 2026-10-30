@@ -82,7 +82,7 @@ class FakeFontFace {
   }
 }
 
-const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+const FALLBACK = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace';
 const stackOf = (name: string) => `"${name}", ${FALLBACK}`;
 
 /** A fresh module per test: nothing a previous test asked is remembered. */
@@ -113,7 +113,6 @@ describe("the faces the page has already", () => {
     FALLBACK,
     "monospace",
     "ui-monospace, monospace",
-    "'JetBrains Mono', monospace",
   ])("%s is never asked of the host", async (stack) => {
     const face = await fresh();
     await face.loadTerminalFace(stack, "normal", "700");
@@ -223,6 +222,20 @@ describe("every spelling of an installed font", () => {
 });
 
 describe("a font the terminal cannot draw", () => {
+  it("asks the host for a user-chosen JetBrains Mono rather than assuming it ships", async () => {
+    const face = await fresh();
+    const stack = stackOf("JetBrains Mono");
+    await face.loadTerminalFace(stack, "normal", "700");
+    expect(host.asked).toEqual([
+      { cmd: "installed_font_family", args: { name: "JetBrains Mono" } },
+    ]);
+    expect(face.terminalFontRefusal()).toEqual({
+      font: "JetBrains Mono",
+      reason: 'no installed font is named "JetBrains Mono"',
+    });
+    expect(face.terminalStack(stack, "normal", "700")).toBe(stack);
+  });
+
   it("is said with the font and the host's reason, and keeps the stack", async () => {
     const face = await fresh();
     const heard = vi.fn();

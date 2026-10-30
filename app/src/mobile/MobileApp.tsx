@@ -9,6 +9,7 @@ import { getName } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import * as React from "react";
 import { forgetSavedBoard, phoneBoardCopyStore } from "./boardCache";
+import { loadKeptComputerName } from "./computerName";
 import { RPC_PATH } from "./desktopLink";
 import { LockScreen, PrivacyCover } from "./LockScreen";
 import { localNetworkFix } from "./localNetwork";
@@ -278,14 +279,13 @@ function PairedPhone({
         <PrivacyCover />
       ) : gate.kind === "locked" ? (
         <LockScreen
-          host={desktop.host}
           error={gate.error}
           busy={gate.busy}
           removed={removed}
           onUnlock={() => void unlock()}
         />
       ) : gate.kind === "checking" ? (
-        <div className="flex-1" role="status" aria-label="Checking lock" />
+        <BootWait words="Checking the lock…" />
       ) : null}
     </>
   );
@@ -358,6 +358,9 @@ export function MobileApp(): React.ReactElement {
         // Before the first paint of the paired screen, so a removed phone
         // never shows "Connecting" on the way to saying so.
         const removed = desktop ? await removedBy(desktop.fingerprint) : false;
+        // Before the first paint too: the lock screen and the first screen
+        // name the computer as it named itself (DL-686 item 3).
+        if (desktop) await loadKeptComputerName(desktop.fingerprint);
         if (!live) return;
         setState(
           desktop
@@ -484,9 +487,7 @@ export function MobileApp(): React.ReactElement {
 
   switch (state.kind) {
     case "loading":
-      return (
-        <div className="flex-1" role="status" aria-label="Loading pairing" />
-      );
+      return <BootWait words="Opening Hylla…" />;
     case "failed":
       return <UnreadablePairing stuck={state.stuck} onForget={forget} />;
     case "unpaired":
@@ -519,6 +520,22 @@ export function MobileApp(): React.ReactElement {
         />
       );
   }
+}
+
+/**
+ * A wait before the app draws, said in words: an empty screen cannot be told
+ * from a hung app (Rule Zero). The page says the same words before any script
+ * runs (`mobile.html`), so the launch reads as one wait.
+ */
+function BootWait({ words }: { words: string }): React.ReactElement {
+  return (
+    <div
+      role="status"
+      className="flex flex-1 items-center justify-center p-6 text-body text-muted-foreground"
+    >
+      {words}
+    </div>
+  );
 }
 
 /**

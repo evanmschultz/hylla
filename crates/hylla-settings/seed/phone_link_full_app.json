@@ -55,6 +55,7 @@
   "hylla_card_history", "hylla_board_column", "hylla_board_archived_lane",
   "hylla_board_sub_cards",
   "hylla_board_session_remove", "hylla_board_tag",
+  "hylla_draft_get", "hylla_draft_save", "hylla_draft_clear",
   "hylla_bell_list", "hylla_bell_add", "hylla_bell_read", "hylla_bell_clear",
   "hylla_workflow_upsert",
   "hylla_workflow_list", "hylla_workflow_get",

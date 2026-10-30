@@ -24,7 +24,7 @@ use hylla_bench::{BenchError, Manifest, MetricsReport};
 const EPS: f64 = 1e-9;
 
 fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny")
+    Path::new(hylla_config::source_root::test_package_dir_str()).join("tests/fixtures/tiny")
 }
 
 /// A throwaway git repo so the recorded commit is known without touching the real tree.

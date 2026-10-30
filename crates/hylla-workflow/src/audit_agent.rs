@@ -417,9 +417,9 @@ impl ClaimedCheck {
     }
 
     /// The recognized check-runner invocations that EVIDENCE this claim — a `program`
-    /// (argv[0] basename) plus the ORDERED positional sub-command prefix that must
+    /// (argv\[0\] basename) plus the ORDERED positional sub-command prefix that must
     /// lead the segment's positional args. Closed per-claim set: `cargo build`
-    /// (positionals `[build]`) can NOT evidence [`TestsRun`] (needs `[test]` /
+    /// (positionals `[build]`) can NOT evidence [`TestsRun`](Self::TestsRun) (needs `[test]` /
     /// `[nextest, run]`), and `cargo nextest list` can NOT (needs `[nextest, run]`,
     /// not `[nextest, list]`), so mis-claims and list-only invocations do NOT
     /// EVIDENCE and instead surface as suspects (DL-36) for the agent to judge.
@@ -476,11 +476,11 @@ impl ClaimedCheck {
 }
 
 /// A recognized check-runner invocation (a typed capability-predicate entry): the
-/// argv[0] `program` basename + the ordered positional `subs` prefix the segment
+/// argv\[0\] `program` basename + the ordered positional `subs` prefix the segment
 /// must lead with. Matched against ONE lexed shell segment — the anti-substring
 /// contract (neither tool name nor free-position token matching).
 struct Runner {
-    /// The expected program (argv[0] basename after env-assignment skip).
+    /// The expected program (argv\[0\] basename after env-assignment skip).
     program: &'static str,
     /// The required sub-command tokens, in order, that must be the leading
     /// POSITIONAL args (flags dropped) of the segment. Empty ⇒ the program alone
@@ -631,7 +631,7 @@ fn strip_leading_noise(tokens: &[String]) -> &[String] {
     }
 }
 
-/// Basename of a (possibly path-qualified) argv[0] — `/usr/bin/cargo` ⇒ `cargo`.
+/// Basename of a (possibly path-qualified) argv\[0\] — `/usr/bin/cargo` ⇒ `cargo`.
 fn basename(program: &str) -> &str {
     program.rsplit(['/', '\\']).next().unwrap_or(program)
 }
@@ -1112,7 +1112,7 @@ fn command_text(args: &Value) -> Option<&str> {
 }
 
 /// Whether `token` is a `KEY=VALUE` env-assignment prefix (`FOO=bar`) — skipped
-/// when resolving argv[0] so an env-prefixed command still finds its program.
+/// when resolving argv\[0\] so an env-prefixed command still finds its program.
 fn is_env_assignment(token: &str) -> bool {
     match token.split_once('=') {
         Some((key, _)) => {

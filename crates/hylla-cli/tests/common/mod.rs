@@ -161,7 +161,7 @@ impl ServeIo {
     /// BOUND: a trailing partial line is held in the reader's buffer until its
     /// newline arrives or the pipe closes, so while the child is alive that
     /// line is NOT visible here.
-    fn stderr_so_far(&self) -> String {
+    pub fn stderr_so_far(&self) -> String {
         let seen = self.stderr.lock().expect("stderr sink");
         if seen.trim().is_empty() {
             "<empty>".to_string()
@@ -218,6 +218,7 @@ impl ServeIo {
     /// is still running, so a binary that dies (or never binds, closing
     /// stdout) fails in milliseconds instead of riding out a deadline, while a
     /// slow-but-live startup is not punished for the machine being busy.
+    #[allow(dead_code)]
     pub fn recv_response(&self, child: &mut Child, ceiling: Duration) -> Value {
         let started = Instant::now();
         let line = loop {
@@ -260,6 +261,30 @@ impl ServeIo {
             .unwrap_or_else(|e| panic!("response line is not valid JSON: {line:?}: {e}"))
     }
 
+    /// Receives within one caller-declared deadline across all response and event lines.
+    #[allow(dead_code)]
+    pub fn recv_until(&self, child: &mut Child, deadline: Instant) -> Result<Value, String> {
+        loop {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("harness bound expired".to_owned());
+            };
+            match self.rx.recv_timeout(left.min(LIVENESS_SLICE)) {
+                Ok(line) => {
+                    return serde_json::from_str(&line)
+                        .map_err(|error| format!("invalid JSON-RPC line: {error}: {line:?}"));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(format!("serve stdout closed: {:?}", child.try_wait()));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                        return Err(format!("serve exited before response: {status}"));
+                    }
+                }
+            }
+        }
+    }
+
     /// Every stdout line not yet received, read to the end of the pipe. Call
     /// only once the child has exited: it blocks until stdout closes.
     #[allow(dead_code)]
@@ -273,7 +298,26 @@ impl ServeIo {
             .collect()
     }
 
+    /// Whether both drains have reached EOF without waiting for either pipe.
+    #[allow(dead_code)]
+    pub fn drains_finished(&self) -> bool {
+        self.stdout_reader.is_finished() && self.stderr_reader.is_finished()
+    }
+
+    /// Joins the drains before returning the complete stderr evidence.
+    #[allow(dead_code)]
+    pub fn join_with_stderr(self) -> String {
+        self.stdout_reader
+            .join()
+            .expect("stdout reader thread panicked");
+        self.stderr_reader
+            .join()
+            .expect("stderr reader thread panicked");
+        self.stderr.lock().expect("stderr sink").clone()
+    }
+
     /// Joins both reader threads, surfacing a panic in either.
+    #[allow(dead_code)]
     pub fn join(self) {
         self.stdout_reader
             .join()

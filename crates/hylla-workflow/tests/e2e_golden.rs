@@ -442,7 +442,7 @@ fn cache_bytes(base: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 /// Compare `actual` against a checked-in plain-file golden (no `insta` dep).
 /// `HYLLA_WF_BLESS=1` writes/refreshes the snapshot instead of asserting.
 fn assert_golden(name: &str, actual: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"))
         .join("tests/snapshots")
         .join(name);
     if std::env::var("HYLLA_WF_BLESS").is_ok() {

@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 
 /**
  * The Archived lane against the LIVE devserver (HYLLA.md §9): read only once

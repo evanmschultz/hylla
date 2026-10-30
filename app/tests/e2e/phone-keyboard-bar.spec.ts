@@ -1,22 +1,24 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
+import type {
+  Locator,
+  Page,
+  Request,
+  Response,
+  TestInfo,
 } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
-import { openPinnedBox } from "./card-box";
+import { clearCardDrafts } from "./board-drafts";
+import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
@@ -180,6 +182,8 @@ async function longCardId(page: Page, info: TestInfo): Promise<string> {
       `no long card seeded for ${size}; the devserver runs without --seed-board`,
     );
   expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
+  // A draft outlives its test: the box starts empty only once it is cleared.
+  await clearCardDrafts(page.request, card.id);
   return card.id;
 }
 
@@ -364,7 +368,80 @@ test("card: Markdown keys act on the selection, and Preview is the posted card's
   });
 
   await page.addInitScript(fakeKeyboard);
-  await page.goto("/kanban.html", { waitUntil: "load" });
+  // Keep the load barrier: a failure must name what was still in flight.
+  const navigationStarted = performance.now();
+  const lifecycle: { event: string; elapsedMs: number }[] = [];
+  const requests = new Map<
+    Request,
+    {
+      url: string;
+      method: string;
+      resourceType: string;
+      elapsedMs: number;
+      status?: number;
+      outcome?: string;
+    }
+  >();
+  const elapsedMs = () => Math.round(performance.now() - navigationStarted);
+  const requested = (request: Request) => {
+    requests.set(request, {
+      url: request.url(),
+      method: request.method(),
+      resourceType: request.resourceType(),
+      elapsedMs: elapsedMs(),
+    });
+  };
+  const finished = (request: Request) => {
+    const entry = requests.get(request);
+    if (entry) entry.outcome = "finished";
+  };
+  const failed = (request: Request) => {
+    const entry = requests.get(request);
+    if (entry) entry.outcome = request.failure()?.errorText ?? "failed";
+  };
+  const response = (reply: Response) => {
+    const entry = requests.get(reply.request());
+    if (entry) entry.status = reply.status();
+  };
+  const domReady = () =>
+    lifecycle.push({ event: "domcontentloaded", elapsedMs: elapsedMs() });
+  const loaded = () =>
+    lifecycle.push({ event: "load", elapsedMs: elapsedMs() });
+  page.on("request", requested);
+  page.on("response", response);
+  page.on("requestfinished", finished);
+  page.on("requestfailed", failed);
+  page.on("domcontentloaded", domReady);
+  page.on("load", loaded);
+  try {
+    await page.goto("/kanban.html", { waitUntil: "load" });
+  } catch (error) {
+    try {
+      await info.attach("kanban-navigation-failure", {
+        body: JSON.stringify(
+          {
+            elapsedMs: elapsedMs(),
+            url: page.url(),
+            lifecycle,
+            requests: [...requests.values()],
+          },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+    } catch (attachmentError) {
+      console.warn("Could not attach navigation diagnostics:", attachmentError);
+    }
+    throw error;
+  } finally {
+    page.off("request", requested);
+    page.off("response", response);
+    page.off("requestfinished", finished);
+    page.off("requestfailed", failed);
+    page.off("domcontentloaded", domReady);
+    page.off("load", loaded);
+  }
   const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
   await expect(opener).toBeVisible({ timeout: 30_000 });
   await opener.click();
@@ -705,11 +782,8 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
 });
 
 /**
- * Sideways, the keyboard down, with two names: the folded "To" reads
- * "To: builder +1" with no gap before "+1", the label line keeps its label,
- * and the sent comment's delivery line reads as one sentence, each line it
- * runs on to starting at its left. On the simulator "+2" stood a gap away,
- * and "and 2 more" wrapped to a line starting part way along, under the name.
+ * Sideways, the keyboard down: every recipient is drawn whole, the label
+ * stays visible, and the separate delivery line reads as one sentence.
  */
 test("card, sideways 874x402, keyboard down: the folded To and the delivery line read whole", async ({
   page,
@@ -763,7 +837,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   });
   await expect(box).toHaveValue("");
 
-  // builder first, then the default: "To: builder +1".
+  // Builder first, then every default recipient, all drawn by name.
   await mark(page, "typing");
   await box.click();
   await page.keyboard.type("To both");
@@ -786,25 +860,20 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await box.blur();
-  await expect(line).toContainText(`To: builder +${first.length}`);
+  const names = ["builder", ...first];
+  const expectedWords = `To ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  await expect(line.locator("[data-composer-to-words]")).toHaveText(
+    expectedWords,
+  );
   await transitionsDone(page);
   await picture(page, info, "names-folded-to");
   await mark(page, "sending");
-  const gap = await line.evaluate((b) => {
-    const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
-    const range = document.createRange();
-    range.selectNodeContents(name);
-    return {
-      cut: name.scrollWidth > name.clientWidth,
-      after:
-        name.getBoundingClientRect().right -
-        range.getBoundingClientRect().right,
-    };
+  const sight = await recipientWordsSight(line);
+  expect(sight, JSON.stringify(sight)).toMatchObject({
+    text: expectedWords,
+    whole: true,
+    ellipsis: false,
   });
-  expect(gap.cut, JSON.stringify(gap)).toBe(false);
-  expect
-    .soft(gap.after, `room after "builder": ${JSON.stringify(gap)}`)
-    .toBeLessThanOrEqual(1);
   // The label stays on the line beside who it goes to (DL-641), drawn, not
   // only read out.
   const label = await form
@@ -1131,6 +1200,7 @@ test("the terminal's Compose keeps the terminal's own keys, with no second bar",
   page,
 }, info) => {
   phoneAndTabletOnly(info);
+  await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
   await page.goto("/kanban.html", { waitUntil: "load" });
   await page.addScriptTag({
     type: "module",

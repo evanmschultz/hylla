@@ -3,6 +3,20 @@
 // verifies before anything changes. `pnpm mutate:changed` limits `mutate` to the
 // files changed against main; a bare `pnpm mutate` walks every source file.
 
+// Stryker reads no env var for its concurrency, so this config does: `lanes.py
+// run` sets STRYKER_CONCURRENCY to the run's share of the cores. Anything but
+// a whole number of 1 or more fails here, before a runner starts.
+function concurrency() {
+  const raw = process.env.STRYKER_CONCURRENCY;
+  if (raw === undefined || raw === "") return 4;
+  if (!/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error(
+      `STRYKER_CONCURRENCY=${JSON.stringify(raw)} is not a whole number of 1 or more`,
+    );
+  }
+  return Number(raw);
+}
+
 export default {
   packageManager: "pnpm",
   // pnpm's strict layout hides plugins from Stryker's default glob, so each one
@@ -29,9 +43,9 @@ export default {
     "!src/**/*.test-support.{ts,tsx}",
     "!src/**/*.d.ts",
   ],
-  // Bounded on purpose: a lane shares the machine with other lanes. Override
-  // for one run with `--concurrency <n>`.
-  concurrency: 4,
+  // Bounded on purpose: a lane shares the machine with other lanes. Under the
+  // run queue the run's budget; otherwise 4. `--concurrency <n>` outranks both.
+  concurrency: concurrency(),
   incremental: true,
   incrementalFile: ".stryker/incremental.json",
   tempDirName: ".stryker/tmp",
