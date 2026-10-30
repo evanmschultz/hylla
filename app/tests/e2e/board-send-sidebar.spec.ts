@@ -213,7 +213,54 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
     const grip = await handle.boundingBox();
     if (grip === null) throw new Error("the Hylla sidebar has no handle");
     const y = grip.y + grip.height / 2;
+    const header = detail.locator('[data-slot="card-header"]');
+    const stateRow = detail.locator("[data-card-state-row]");
+    const state = stateRow.getByRole("combobox", {
+      name: /^State of Sidebar send /,
+    });
+    const headerShape = () =>
+      header.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          contentWidth:
+            el.clientWidth -
+            Number.parseFloat(style.paddingLeft) -
+            Number.parseFloat(style.paddingRight),
+          borderWidth: Number.parseFloat(style.borderLeftWidth),
+          borderStyle: style.borderLeftStyle,
+          colour: style.borderLeftColor,
+        };
+      });
+    // The same short window must still offer the full state when its pane has room.
     await page.mouse.move(grip.x + grip.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(480, y, { steps: 6 });
+    await page.mouse.up();
+    await transitionsDone(page);
+    expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+    await expect(stateRow).toBeVisible();
+    await expect(state).toBeVisible();
+    await expect(state.locator("option:checked")).toHaveText("Backlog");
+    await state.click({ trial: true });
+    expect(
+      await state.evaluate((el) => {
+        const words = el.previousElementSibling;
+        if (words === null) throw new Error("the state has no label sizer");
+        const range = document.createRange();
+        range.selectNodeContents(words);
+        return (
+          el.getBoundingClientRect().width >=
+          range.getBoundingClientRect().width
+        );
+      }),
+      "the whole state label fits in its control",
+    ).toBe(true);
+    const wideHeader = await headerShape();
+    await shot(page, info, "side-3-wide-state");
+
+    const wideGrip = await handle.boundingBox();
+    if (wideGrip === null) throw new Error("the Hylla sidebar has no handle");
+    await page.mouse.move(wideGrip.x + wideGrip.width / 2, y);
     await page.mouse.down();
     // Its least open width is 220px: further folds it to its edge.
     await page.mouse.move(800 - 222, y, { steps: 6 });
@@ -226,6 +273,27 @@ test.describe("the board in a short window's sidebar (live devserver)", () => {
       "the sidebar at its narrowest, still open",
     ).toBeLessThanOrEqual(230);
     await check("3-narrowest");
+    expect(page.viewportSize()).toEqual({ width: 800, height: 600 });
+    const narrowHeader = await headerShape();
+    expect(narrowHeader.contentWidth).toBeLessThan(wideHeader.contentWidth);
+    expect(
+      narrowHeader.borderWidth,
+      "the state colour bar remains",
+    ).toBeGreaterThan(0);
+    expect(narrowHeader.borderStyle).toBe("solid");
+    expect(narrowHeader.colour).not.toBe("rgba(0, 0, 0, 0)");
+    expect(narrowHeader.colour).toBe(wideHeader.colour);
+    for (const control of [
+      detail.getByTestId("kanban-card-back"),
+      detail.getByTestId("kanban-card-head-toggle"),
+      detail.getByRole("button", { name: "Card actions", exact: true }),
+    ]) {
+      await control.click({ trial: true });
+    }
+    await expect(
+      stateRow,
+      "the redundant state row gives room to the thread",
+    ).toBeHidden();
 
     // Back to the thread: the header stays as the person left it.
     await detail
