@@ -1,29 +1,25 @@
-//! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
-//! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4) — and
-//! `hylla_settings_enrichment_claim_policy_{set,get}`, the declared lease and
-//! foreign-submit rule every enrichment claim runs under — and
-//! `hylla_settings_attachment_limits_{set,get}`, the largest file a board card
-//! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
-//! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
-//! how long a session stays in the board's recipient picker — and
-//! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
-//! and budget, read-only here: an agent writing the row that decides which
-//! links get minted waits on the approval gate a settings write will take.
+//! ORCH-ONLY settings-admin tools:
+//! - `hylla_settings_model_{set,get,list}`: per-algo model tiering.
+//! - `hylla_settings_provider_{set,get,list}`: provider declarations.
+//! - `hylla_settings_direct_route_{set,get}`: global or project-scoped direct routes.
+//! - `hylla_settings_enrichment_claim_policy_{set,get}`: claim leases and foreign submits.
+//! - `hylla_settings_attachment_limits_{set,get}`: board attachment size limits.
+//! - `hylla_settings_board_sync_{set,get}`: open-board refresh rules.
+//! - `hylla_settings_board_sessions_{set,get}`: session recipient-picker lifetime.
+//! - `hylla_settings_concept_analogy_policy_get`: concept-link thresholds and budget.
 //!
-//! These three tools read/mint the `models.<algo_id>` settings.db rows the
+//! All 17 tools use [`crate::registry::AuthorityClass::Sm`]. Unlike WgS writes,
+//! which require a bound session identity, Sm reads AND writes refuse a bound
+//! authority binding at the shared [`rmcp::ServerHandler::call_tool`] dispatch
+//! seam, before wire parameters are deserialized. Only the orchestrator's own
+//! UNBOUND serve (no [`crate::authority::AuthorityBinding`]) reaches them;
+//! there is no Sm pin a policy could mint. Settings writes still require the
+//! person's approval; an unbound caller does not bypass that gate.
+//!
+//! The three model tools read/mint the `models.<algo_id>` settings.db rows the
 //! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
-//! `resolve_algo_model`). They form a NEW authority class
-//! ([`crate::registry::AuthorityClass::Sm`]) whose rule is the INVERSE of the
-//! WgS write class: a WgS write REQUIRES a bound session identity, an Sm settings
-//! op FORBIDS a bound spawn entirely. A lagom-gated agent is
-//! config-mutation-free (§7.7/§5.4) AND cannot even enumerate the tiering — so
-//! ALL THREE (set AND the get/list reads) refuse under a bound authority binding
-//! at the shared [`rmcp::ServerHandler::call_tool`] dispatch seam, before wire
-//! parameters are deserialized. Only the orchestrator's own UNBOUND serve (no
-//! [`crate::authority::AuthorityBinding`]) reaches them; there is no Sm pin a
-//! policy could mint, so the class is orch-only by construction.
-//!
-//! `set` validates through [`hylla_config::AlgoModelSetting::validate`] (which
+//! `resolve_algo_model`). Their `set` validates through
+//! [`hylla_config::AlgoModelSetting::validate`] (which
 //! runs `validate_algo_id` + the closed token/positive-cap/non-negative-margin
 //! domain rules) BEFORE any `setting_set`, so an invalid setting is a typed,
 //! ZERO-partial-write refusal. The wire params carry a local
@@ -31,8 +27,11 @@
 //! itself, which is not `JsonSchema` — a field added to the config DTO fails
 //! THIS build (exhaustive destructure) instead of silently dropping off the wire.
 
-use hylla_config::AlgoModelSetting;
-use hylla_settings::{model_setting_key, strip_model_setting_prefix};
+use hylla_config::{AlgoModelSetting, ProviderSetting};
+use hylla_settings::{
+    DirectRouteBinding, DirectRouteScope, model_setting_key, strip_model_setting_prefix,
+    strip_provider_setting_prefix,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -295,6 +294,203 @@ pub struct SettingsModelListOutput {
     pub models: Vec<ModelSettingEntry>,
     /// `true` iff an explicit `limit` cut rows that otherwise exist.
     pub truncated: bool,
+}
+
+/// Complete provider declaration. Exhaustive conversion prevents a new field
+/// disappearing from the MCP surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSettingDto {
+    /// OpenAI-compatible HTTP(S) endpoint.
+    pub base_url: String,
+    /// `none` or `api_key`.
+    pub auth_mode: String,
+    /// Environment-variable NAME for `api_key`; never a credential value.
+    pub key_env_var: Option<String>,
+    /// Whole-request timeout in milliseconds, greater than zero.
+    pub timeout_ms: i64,
+    /// Connection timeout in milliseconds, greater than zero.
+    pub connect_timeout_ms: i64,
+    /// Optional declared JSON response-format object.
+    pub response_format: Option<String>,
+    /// Optional declared JSON extra-request object.
+    pub request_extra: Option<String>,
+}
+
+impl From<ProviderSettingDto> for ProviderSetting {
+    fn from(d: ProviderSettingDto) -> Self {
+        let ProviderSettingDto {
+            base_url,
+            auth_mode,
+            key_env_var,
+            timeout_ms,
+            connect_timeout_ms,
+            response_format,
+            request_extra,
+        } = d;
+        Self {
+            base_url,
+            auth_mode,
+            key_env_var,
+            timeout_ms,
+            connect_timeout_ms,
+            response_format,
+            request_extra,
+        }
+    }
+}
+
+impl From<ProviderSetting> for ProviderSettingDto {
+    fn from(s: ProviderSetting) -> Self {
+        let ProviderSetting {
+            base_url,
+            auth_mode,
+            key_env_var,
+            timeout_ms,
+            connect_timeout_ms,
+            response_format,
+            request_extra,
+        } = s;
+        Self {
+            base_url,
+            auth_mode,
+            key_env_var,
+            timeout_ms,
+            connect_timeout_ms,
+            response_format,
+            request_extra,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsProviderSetParams {
+    /// Canonical provider id.
+    pub provider_id: String,
+    /// Complete provider declaration.
+    pub setting: ProviderSettingDto,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsProviderGetParams {
+    /// Canonical provider id.
+    pub provider_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsProviderListParams {
+    /// Explicit truncation; omitted drains all provider rows.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsProviderSetOutput {
+    /// Stored provider id.
+    pub provider_id: String,
+    /// True after the write succeeds.
+    pub stored: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsProviderGetOutput {
+    /// Queried provider id.
+    pub provider_id: String,
+    /// Whether the row exists.
+    pub found: bool,
+    /// The complete row when present.
+    pub setting: Option<ProviderSettingDto>,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ProviderSettingEntry {
+    /// Provider id.
+    pub provider_id: String,
+    /// Complete provider declaration.
+    pub setting: ProviderSettingDto,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsProviderListOutput {
+    /// All selected rows.
+    pub providers: Vec<ProviderSettingEntry>,
+    /// Whether an explicit limit cut the listing.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectRouteScopeDto {
+    /// The fallback declaration for every project.
+    Global,
+    /// One exact project root.
+    Project,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsDirectRouteSetParams {
+    /// Task whose model tier is selected.
+    pub task: String,
+    /// Global or project scope.
+    pub scope: DirectRouteScopeDto,
+    /// Absolute normalized project root; required for project, refused for global.
+    pub project: Option<String>,
+    /// Selected model tier; no model is implied.
+    pub model_algo_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsDirectRouteGetParams {
+    /// Task whose binding is read.
+    pub task: String,
+    /// Global or project scope.
+    pub scope: DirectRouteScopeDto,
+    /// Absolute normalized project root; required for project, refused for global.
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsDirectRouteSetOutput {
+    /// Stored task.
+    pub task: String,
+    /// Selected model tier.
+    pub model_algo_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsDirectRouteGetOutput {
+    /// Queried task.
+    pub task: String,
+    /// Whether a binding exists at this exact scope.
+    pub found: bool,
+    /// Selected model tier when present.
+    pub model_algo_id: Option<String>,
+}
+
+fn direct_scope(
+    scope: DirectRouteScopeDto,
+    project: Option<&str>,
+) -> Result<DirectRouteScope<'_>, SettingsModelToolError> {
+    match (scope, project) {
+        (DirectRouteScopeDto::Global, None) => Ok(DirectRouteScope::Global),
+        (DirectRouteScopeDto::Project, Some(project)) => Ok(DirectRouteScope::Project(project)),
+        (DirectRouteScopeDto::Global, Some(_)) => {
+            Err(hylla_settings::SettingsError::InvalidDirectRouteScope {
+                reason: "global scope refuses a project path".to_owned(),
+            }
+            .into())
+        }
+        (DirectRouteScopeDto::Project, None) => {
+            Err(hylla_settings::SettingsError::InvalidDirectRouteScope {
+                reason: "project scope requires a project path".to_owned(),
+            }
+            .into())
+        }
+    }
 }
 
 /// Wire shape of the enrichment claim policy — the declared lease and whether
@@ -689,6 +885,85 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+    /// Validates and persists a provider declaration (orch-only).
+    #[tool(
+        name = "hylla_settings_provider_set",
+        description = "Orch-only: validates and persists an OpenAI-compatible provider declaration with both request and connection timeouts. key_env_var is a variable NAME, never a credential value."
+    )]
+    async fn hylla_settings_provider_set_tool(
+        &self,
+        Parameters(params): Parameters<SettingsProviderSetParams>,
+    ) -> Result<Json<SettingsProviderSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_provider_set")?;
+        self.run_settings_provider_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads one provider declaration (orch-only).
+    #[tool(
+        name = "hylla_settings_provider_get",
+        description = "Orch-only: reads one complete OpenAI-compatible provider declaration; absent is explicit."
+    )]
+    async fn hylla_settings_provider_get_tool(
+        &self,
+        Parameters(params): Parameters<SettingsProviderGetParams>,
+    ) -> Result<Json<SettingsProviderGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_provider_get")?;
+        self.run_settings_provider_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Lists provider declarations (orch-only).
+    #[tool(
+        name = "hylla_settings_provider_list",
+        description = "Orch-only: lists every complete provider declaration, reporting explicit truncation."
+    )]
+    async fn hylla_settings_provider_list_tool(
+        &self,
+        Parameters(params): Parameters<SettingsProviderListParams>,
+    ) -> Result<Json<SettingsProviderListOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_provider_list")?;
+        self.run_settings_provider_list(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Selects a model tier for one direct task (orch-only).
+    #[tool(
+        name = "hylla_settings_direct_route_set",
+        description = "Orch-only: binds a direct task to a models.<algo_id> declaration at global or exact-project scope. No harness fields and no model default."
+    )]
+    async fn hylla_settings_direct_route_set_tool(
+        &self,
+        Parameters(params): Parameters<SettingsDirectRouteSetParams>,
+    ) -> Result<Json<SettingsDirectRouteSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_direct_route_set")?;
+        self.run_settings_direct_route_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads one direct task's exact-scope binding (orch-only).
+    #[tool(
+        name = "hylla_settings_direct_route_get",
+        description = "Orch-only: reads a direct task binding at one exact scope; absence is explicit and never falls back during a read."
+    )]
+    async fn hylla_settings_direct_route_get_tool(
+        &self,
+        Parameters(params): Parameters<SettingsDirectRouteGetParams>,
+    ) -> Result<Json<SettingsDirectRouteGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_direct_route_get")?;
+        self.run_settings_direct_route_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 impl HyllaServer {
@@ -944,6 +1219,102 @@ impl HyllaServer {
         };
         Ok(SettingsModelListOutput { models, truncated })
     }
+    async fn run_settings_provider_set(
+        &self,
+        params: SettingsProviderSetParams,
+    ) -> Result<SettingsProviderSetOutput, SettingsModelToolError> {
+        let setting: ProviderSetting = params.setting.into();
+        self.settings_db()?
+            .provider_set(&params.provider_id, &setting)
+            .await?;
+        Ok(SettingsProviderSetOutput {
+            provider_id: params.provider_id,
+            stored: true,
+        })
+    }
+
+    async fn run_settings_provider_get(
+        &self,
+        params: SettingsProviderGetParams,
+    ) -> Result<SettingsProviderGetOutput, SettingsModelToolError> {
+        let setting = self
+            .settings_db()?
+            .provider_get(&params.provider_id)
+            .await?
+            .map(ProviderSettingDto::from);
+        Ok(SettingsProviderGetOutput {
+            provider_id: params.provider_id,
+            found: setting.is_some(),
+            setting,
+        })
+    }
+
+    async fn run_settings_provider_list(
+        &self,
+        params: SettingsProviderListParams,
+    ) -> Result<SettingsProviderListOutput, SettingsModelToolError> {
+        let mut providers = Vec::new();
+        for entry in self.settings_db()?.setting_list(None).await?.items {
+            let Some(provider_id) = strip_provider_setting_prefix(&entry.key) else {
+                continue;
+            };
+            let setting =
+                serde_json::from_value::<ProviderSetting>(entry.value).map_err(|source| {
+                    SettingsModelToolError::Corrupt {
+                        key: entry.key.clone(),
+                        source,
+                    }
+                })?;
+            providers.push(ProviderSettingEntry {
+                provider_id: provider_id.to_owned(),
+                setting: setting.into(),
+            });
+        }
+        let truncated = match params.limit {
+            Some(limit) if (limit as usize) < providers.len() => {
+                providers.truncate(limit as usize);
+                true
+            }
+            _ => false,
+        };
+        Ok(SettingsProviderListOutput {
+            providers,
+            truncated,
+        })
+    }
+
+    async fn run_settings_direct_route_set(
+        &self,
+        params: SettingsDirectRouteSetParams,
+    ) -> Result<SettingsDirectRouteSetOutput, SettingsModelToolError> {
+        let scope = direct_scope(params.scope, params.project.as_deref())?;
+        let binding = DirectRouteBinding {
+            model_algo_id: params.model_algo_id,
+        };
+        self.settings_db()?
+            .direct_route_set(&scope, &params.task, &binding)
+            .await?;
+        Ok(SettingsDirectRouteSetOutput {
+            task: params.task,
+            model_algo_id: binding.model_algo_id,
+        })
+    }
+
+    async fn run_settings_direct_route_get(
+        &self,
+        params: SettingsDirectRouteGetParams,
+    ) -> Result<SettingsDirectRouteGetOutput, SettingsModelToolError> {
+        let scope = direct_scope(params.scope, params.project.as_deref())?;
+        let binding = self
+            .settings_db()?
+            .direct_route_get(&scope, &params.task)
+            .await?;
+        Ok(SettingsDirectRouteGetOutput {
+            task: params.task,
+            found: binding.is_some(),
+            model_algo_id: binding.map(|binding| binding.model_algo_id),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -970,6 +1341,133 @@ mod tests {
             tokenizer: Some("o200k_base".into()),
             fallback_policy: Some("reject".into()),
             margin: Some(128),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_round_trip_preserves_every_declaration_and_refuses_bad_bounds() {
+        let server = orch_server().await;
+        let setting = ProviderSettingDto {
+            base_url: "http://127.0.0.1:1/v1".to_owned(),
+            auth_mode: "api_key".to_owned(),
+            key_env_var: Some("HYLLA_TEST_PROVIDER_KEY".to_owned()),
+            timeout_ms: 30000,
+            connect_timeout_ms: 5000,
+            response_format: Some(r#"{"type":"json_object"}"#.to_owned()),
+            request_extra: Some(r#"{"provider":{"order":["fixture"]}}"#.to_owned()),
+        };
+        server
+            .run_settings_provider_set(SettingsProviderSetParams {
+                provider_id: "fixture".to_owned(),
+                setting: setting.clone(),
+            })
+            .await
+            .expect("provider set");
+        let got = server
+            .run_settings_provider_get(SettingsProviderGetParams {
+                provider_id: "fixture".to_owned(),
+            })
+            .await
+            .expect("provider get");
+        assert_eq!(got.setting, Some(setting.clone()));
+        assert_eq!(
+            server
+                .run_settings_provider_list(SettingsProviderListParams { limit: None })
+                .await
+                .expect("provider list")
+                .providers,
+            vec![ProviderSettingEntry {
+                provider_id: "fixture".to_owned(),
+                setting: setting.clone(),
+            }]
+        );
+        let mut bad = setting;
+        bad.timeout_ms = 0;
+        assert!(
+            server
+                .run_settings_provider_set(SettingsProviderSetParams {
+                    provider_id: "fixture".to_owned(),
+                    setting: bad,
+                })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_binding_wire_preserves_scope_and_refuses_a_global_project() {
+        let server = orch_server().await;
+        let set = server
+            .run_settings_direct_route_set(SettingsDirectRouteSetParams {
+                task: "summarize".to_owned(),
+                scope: DirectRouteScopeDto::Project,
+                project: Some("/work/one".to_owned()),
+                model_algo_id: "summary_model".to_owned(),
+            })
+            .await
+            .expect("set");
+        assert_eq!(set.model_algo_id, "summary_model");
+        assert_eq!(
+            server
+                .run_settings_direct_route_get(SettingsDirectRouteGetParams {
+                    task: "summarize".to_owned(),
+                    scope: DirectRouteScopeDto::Project,
+                    project: Some("/work/one".to_owned()),
+                })
+                .await
+                .expect("get")
+                .model_algo_id,
+            Some("summary_model".to_owned())
+        );
+        assert!(
+            server
+                .run_settings_direct_route_set(SettingsDirectRouteSetParams {
+                    task: "summarize".to_owned(),
+                    scope: DirectRouteScopeDto::Global,
+                    project: Some("/work/one".to_owned()),
+                    model_algo_id: "summary_model".to_owned(),
+                })
+                .await
+                .is_err()
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in [
+            "hylla_settings_provider_set",
+            "hylla_settings_provider_get",
+            "hylla_settings_provider_list",
+            "hylla_settings_direct_route_set",
+            "hylla_settings_direct_route_get",
+        ] {
+            let spec = crate::registry::find(name).expect("registered");
+            assert!(tools.iter().any(|tool| tool.name == name), "{name}");
+            assert_eq!(
+                crate::tools::settings_request::needs_approval(name),
+                spec.mutating,
+                "writes preserve the person's approval; reads stay reads"
+            );
+            assert_eq!(spec.authority, crate::registry::AuthorityClass::Sm);
+        }
+        for (name, expected) in [
+            (
+                "hylla_settings_provider_set",
+                &["base_url", "auth_mode", "key_env_var", "request_extra"][..],
+            ),
+            (
+                "hylla_settings_direct_route_set",
+                &["task", "scope", "project", "model_algo_id"][..],
+            ),
+        ] {
+            let tool = tools.iter().find(|tool| tool.name == name).expect("routed");
+            let schema = serde_json::to_string(&*tool.input_schema).expect("schema");
+            for field in expected {
+                assert!(schema.contains(&format!("\"{field}\"")), "{schema}");
+            }
+            for harness_field in ["argv", "profile_name", "env", "upstream_command"] {
+                assert!(
+                    !schema.contains(&format!("\"{harness_field}\"")),
+                    "{schema}"
+                );
+            }
         }
     }
 
