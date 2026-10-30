@@ -38,6 +38,9 @@ os.environ["LANE_GRAPH_LOG"] = lanegraph.LOG
 # writes into a box being deleted. Only `hooks_lease_and_rebuild_on_commit` lets them run.
 os.environ["GRAPHIFY_SKIP_HOOK"] = "1"
 os.environ[reap.CONFINE_VAR] = BOX
+# Temporary fixture roots and their children must not inherit the host's lane headroom policy.
+# Dedicated disk cases declare their own minimum and restore this fixture declaration.
+os.environ[reap.MIN_FREE_VAR] = "0"
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 os.environ["CARGO_NET_OFFLINE"] = "true"
@@ -190,6 +193,70 @@ def owner_is_never_guessed():
     if err is None or os.path.lexists(lanes._lane_path(repo, "unowned")) \
             or os.path.lexists(lanes.lane_target(root, "unowned", "workspace")):
         fail(f"new minted a lane for a dead owner ({err})")
+
+
+def fixture_refresh_ignores_host_free_space():
+    """Fixture admission must not depend on the developer's boot volume."""
+    child = '''
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import lanes_test as suite
+observed = []
+assert os.environ[suite.reap.MIN_FREE_VAR] == "0", "fixture inherited host minimum"
+child = subprocess.run(
+    [sys.executable, "-c", "import os, sys; print(os.environ[sys.argv[1]])",
+     suite.reap.MIN_FREE_VAR], capture_output=True, text=True, check=True)
+assert child.stdout.strip() == "0", "fixture child inherited host minimum"
+
+def fixture_statvfs(path):
+    resolved = os.path.realpath(path)
+    assert os.path.commonpath([resolved, suite.BOX]) == suite.BOX, resolved
+    observed.append(resolved)
+    return SimpleNamespace(f_bavail=1, f_frsize=2**30)
+
+with patch.object(os, "statvfs", fixture_statvfs):
+    repo, root = suite.make_case("host-free-space")
+    print("fixture ready", flush=True)
+    _, error = suite.attempt(lambda: suite.lanes.refresh(repo, ["workspace"], root))
+assert observed, "fixture refresh did not reach the external free-space reader"
+assert error is None, f"fixture refresh depends on host free space: {error!r}"
+assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
+'''
+    env = dict(os.environ)
+    env[reap.MIN_FREE_VAR] = "35"
+    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+                            capture_output=True, text=True)
+    assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def real_disk_guard_obeys_declared_minimum():
+    """Fixture isolation must leave the real guard's refusal and control intact."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    observed = []
+
+    def statvfs(path):
+        observed.append(path)
+        return SimpleNamespace(f_bavail=available[0], f_frsize=2**30)
+
+    root = os.path.join(BOX, "disk-guard-boundary")
+    write(os.path.join(root, reap.MARKER), os.path.realpath(root) + "\n")
+    available = [9]
+    with patch.dict(os.environ, {reap.SCRATCH_VAR: root}), patch.object(os, "statvfs", statvfs):
+        assert reap.free_bytes(root) == 9 * 2**30
+        _, error = attempt(lambda: reap.check_free(
+            [root], env={reap.MIN_FREE_VAR: "10"}, root=root))
+        assert isinstance(error, reap.DiskGuardError), repr(error)
+        assert "9.0 GiB free" in str(error) and "=10" in str(error), str(error)
+        available[0] = 11
+        reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root)
+    assert observed == [root, root, root], observed
 
 
 def short_disk_refused_before_any_write():
@@ -6281,14 +6348,15 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 sim_boot_honors_changed_declared_limit)
 
 
+DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_declared_minimum)
+
+
 def run_named(names):
-    """`--case NAME ...`: only the named queue and budget cases, each as the full run runs it, so
-    a suspected load flake is re-run alone. A name no such case has refuses, naming the ones there
-    are."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES}
+    """Named cases keep a focused failure separate from unrelated suite prerequisites."""
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
-        print(f"lanes_test: --case names no queue or budget case: {unknown or 'none given'}; "
+        print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
               f"cases: {', '.join(sorted(known))}", file=sys.stderr)
         return 2
     from unittest.mock import patch
@@ -6393,6 +6461,8 @@ def main():
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
+                 fixture_refresh_ignores_host_free_space,
+                 real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
