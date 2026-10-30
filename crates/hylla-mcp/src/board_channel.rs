@@ -257,6 +257,7 @@ pub(crate) struct ChannelEvent {
     pub(crate) item: NodeId,
     /// When the item was sent, then its id: oldest goes first.
     order: (Option<OffsetDateTime>, String),
+    pub(crate) replay: bool,
     pub(crate) content: String,
     pub(crate) meta: BTreeMap<&'static str, String>,
 }
@@ -348,7 +349,7 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 /// out (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
 /// have changed inside.
-fn due_events(
+pub(crate) fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
     names: &[String],
@@ -364,7 +365,7 @@ fn due_events(
         WorkNodeKind::Answer,
     ] {
         for id in head.ids_of(kind) {
-            if sent.contains(&id) {
+            if sent.contains(&id) || !head.is_delivery_candidate(&id) {
                 continue;
             }
             let item = head.node_ref(&id)?;
@@ -383,6 +384,12 @@ fn due_events(
                 continue;
             }
             let card = head.node(&card_id)?;
+            // A card sent out of the person's own column reaches each reader
+            // as the line that sent it, which carries the whole card; the card
+            // itself would tell them twice.
+            if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+                continue;
+            }
             let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
             let went_in = matches!(
                 item.change,
@@ -433,8 +440,26 @@ fn due_events(
             )?);
         }
     }
-    events.sort_by(|a, b| a.order.cmp(&b.order));
+    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
     Ok(events)
+}
+
+/// Whether a line sent `card` whole, out of the person's own column, to a
+/// reader going by `me`.
+fn sent_whole_to(
+    head: &WorkHead,
+    card: &NodeId,
+    me: &impl Fn(&str) -> bool,
+) -> Result<bool, WorkError> {
+    for id in head.sources_into(card, WorkEdgeKind::On) {
+        let line = head.node(&id)?;
+        if matches!(line.change, Some(BoardChange::Moved { revealed: true, .. }))
+            && line.to.iter().any(|to| me(to))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Who last added a reader going by `me` to `card`'s own recipients, from
@@ -572,6 +597,7 @@ fn event(
     Ok(ChannelEvent {
         item: item.id.clone(),
         order: (sent_at, item.id.to_string()),
+        replay: again,
         content,
         meta,
     })
@@ -735,7 +761,9 @@ impl Watcher {
         {
             self.read_calls.high_water += 1;
         }
+        let poll_started = std::time::Instant::now();
         let written = self.work.high_water().await?;
+        let high_water_us = poll_started.elapsed().as_micros();
         if self.last == Some(written) && settings_same {
             self.work_completed = work_token;
             return Ok(Vec::new());
@@ -744,30 +772,8 @@ impl Watcher {
         {
             self.read_calls.head += 1;
         }
-        let (head, rows_read) = match &self.view {
-            Some(previous) => {
-                #[cfg(test)]
-                let started = std::time::Instant::now();
-                let mut next = previous.clone();
-                #[cfg(test)]
-                {
-                    self.stages_us[0] = started.elapsed().as_micros();
-                }
-                #[cfg(test)]
-                let started = std::time::Instant::now();
-                let read = next.refresh(&self.work, written).await?;
-                #[cfg(test)]
-                {
-                    self.stages_us[1] = started.elapsed().as_micros();
-                }
-                (next, read)
-            }
-            None => {
-                let head = self.work.head_at(written).await?;
-                let read = head.rows_read();
-                (head, read)
-            }
-        };
+        let head_started = std::time::Instant::now();
+        let initial = self.view.is_none();
         #[cfg(test)]
         if self.settings.is_some() {
             self.read_calls.columns += 1;
@@ -784,6 +790,22 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
+        let (head, projection, hydration) = self
+            .work
+            .recipient_head_cached_at(&names, written, self.view.as_ref())
+            .await?;
+        #[cfg(test)]
+        {
+            self.stages_us[0] = projection.as_micros();
+            self.stages_us[1] = hydration.as_micros();
+        }
+        tracing::info!(
+            projection_us = projection.as_micros(),
+            hydration_us = hydration.as_micros(),
+            "board recipient read"
+        );
+        let rows_read = head.rows_read();
+        let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
         let events = due_events(&head, &self.channel, &names, &self.sent, &private)?;
@@ -791,6 +813,16 @@ impl Watcher {
         {
             self.stages_us[2] = started.elapsed().as_micros();
         }
+        tracing::info!(
+            recipient = self.channel.author.as_str(),
+            initial,
+            high_water_us,
+            head_us,
+            elapsed_us = poll_started.elapsed().as_micros(),
+            rows_read,
+            due = events.len(),
+            "board channel poll"
+        );
         self.last = Some(head.at());
         self.rows_read = rows_read;
         self.view = Some(head);
@@ -801,15 +833,35 @@ impl Watcher {
 
     /// Records that `event` was handed over, so this serve never sends it
     /// again and the item shows as delivered.
+    #[cfg(test)]
     pub(crate) async fn delivered(
         &mut self,
         event: &ChannelEvent,
     ) -> Result<(), BoardChannelError> {
+        self.delivered_batch(std::slice::from_ref(event)).await
+    }
+
+    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
+        let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
         self.work
-            .record_receipt(&event.item, &self.channel.author, ReceiptStage::Delivered)
+            .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
             .await?;
-        self.sent.insert(event.item.clone());
+        self.sent.extend(items);
         Ok(())
+    }
+
+    fn replace_pending(
+        &self,
+        pending: &mut Vec<ChannelEvent>,
+        before: (
+            Option<Snapshot>,
+            Option<hylla_settings::SettingsChangeToken>,
+        ),
+        fresh: Vec<ChannelEvent>,
+    ) {
+        if (self.last, self.eligibility_completed) != before || !fresh.is_empty() {
+            *pending = fresh;
+        }
     }
 
     /// Polls until the transport closes, which the pinned rmcp reports only
@@ -820,6 +872,7 @@ impl Watcher {
     /// as a message (DL-574 item 5): the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         self.columns_changed().await?;
+        let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
             self.mark_connected().await?;
@@ -830,13 +883,25 @@ impl Watcher {
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
             }
-            for event in self.poll().await? {
+            let before = (self.last, self.eligibility_completed);
+            let fresh = self.poll().await?;
+            self.replace_pending(&mut pending, before, fresh);
+            let mut handed = Vec::new();
+            let started = std::time::Instant::now();
+            while !pending.is_empty() {
+                let event = pending.remove(0);
+                let replay = event.replay;
                 match peer.send_notification(event.notification()).await {
-                    Ok(()) => self.delivered(&event).await?,
+                    Ok(()) => handed.push(event),
                     Err(ServiceError::TransportClosed) => return Ok(()),
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
+                // Replay yields at each item so a new message gets the next poll.
+                if replay || started.elapsed() >= self.channel.poll_interval {
+                    break;
+                }
             }
+            self.delivered_batch(&handed).await?;
         }
     }
 }
@@ -988,6 +1053,221 @@ mod tests {
             .await
             .expect("test column");
         settings
+    }
+
+    #[tokio::test]
+    async fn retained_replay_is_removed_when_its_column_becomes_private() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        card(&work, "pending-private", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), work, Some(settings.clone()));
+        let mut pending = watcher.poll().await.expect("public");
+        assert_eq!(pending.len(), 1);
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let before = (watcher.last, watcher.eligibility_completed);
+        let fresh = watcher.poll().await.expect("private poll");
+        assert!(fresh.is_empty());
+        watcher.replace_pending(&mut pending, before, fresh);
+        assert!(
+            pending.is_empty(),
+            "private items must not remain in replay backlog"
+        );
+    }
+
+    #[tokio::test]
+    async fn delivered_batch_has_one_committed_snapshot() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "batch-parent", "developer", &[]).await;
+        for index in 0..3 {
+            comment(
+                &work,
+                &on,
+                &format!("batch-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+        }
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(events.len(), 3);
+        let before = work.high_water().await.expect("before");
+        let commits = work.cas_commit_count().expect("owned adapter");
+        watcher
+            .delivered_batch(&events)
+            .await
+            .expect("delivered batch");
+        let after = work.high_water().await.expect("after");
+        assert_eq!(
+            work.cas_commit_count().expect("owned adapter") - commits,
+            1,
+            "a delivered batch must commit one real CAS transaction"
+        );
+        assert_eq!(
+            after.value() - before.value(),
+            Snapshot::SCALE,
+            "a delivered batch must commit once, not once per item"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_items_precede_delivered_only_replay() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "replay-parent", "developer", &[]).await;
+        let replay = comment(&work, &on, "old-replay", "developer", &["orchestrator"]).await;
+        work.record_receipt(&replay.id, &author("orchestrator"), ReceiptStage::Delivered)
+            .await
+            .expect("delivered");
+        for index in 1..300 {
+            let item = comment(
+                &work,
+                &on,
+                &format!("old-replay-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+            work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
+                .await
+                .expect("delivered");
+        }
+        let live = comment(&work, &on, "new-live", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), work, None);
+        let started = std::time::Instant::now();
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(events.len(), 301);
+        assert_eq!(events[0].item, live.id, "live item must precede replay");
+        assert!(
+            events.iter().skip(1).any(|event| event.item == replay.id),
+            "delivered-only must still replay"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn recipient_first_poll_is_bounded_on_large_sqlite_board() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let columns = DeclaredColumns::new(["todo"]).expect("columns");
+        let body = "board fixture content ".repeat(4_800);
+        let mut pending = Vec::new();
+        for index in 0..2_400 {
+            let on = work
+                .create_card(
+                    NewCard {
+                        key: format!("large-{index}"),
+                        author: author("developer"),
+                        title: format!("Large card {index}"),
+                        column: "todo".to_owned(),
+                        body: body.clone(),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("fixture card");
+            let to = if index < 300 {
+                names(&["orchestrator"])
+            } else {
+                names(&["other-reader"])
+            };
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("large-thread-{index}"),
+                        author: author("developer"),
+                        body: body.clone(),
+                        to,
+                    },
+                    &[(WorkEdgeKind::On, on.id.clone())],
+                )
+                .await
+                .expect("fixture thread");
+            if index < 300 {
+                work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
+                    .await
+                    .expect("delivered-only fixture receipt");
+                pending.push(item.id);
+            }
+        }
+        let path = dir.path().join("work.db");
+        let bytes = std::fs::metadata(&path).expect("fixture size").len()
+            + std::fs::metadata(dir.path().join("work.db-wal"))
+                .map_or(0, |metadata| metadata.len());
+        assert!(bytes >= 400_000_000, "fixture must exceed 400 MB: {bytes}");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let payload_before = work
+            .reader_payload_row_count()
+            .expect("owned payload observer");
+        let started = std::time::Instant::now();
+        let events = watcher.poll().await.expect("first poll");
+        let elapsed = started.elapsed();
+        let rows = work
+            .reader_payload_row_count()
+            .expect("owned payload observer")
+            - payload_before;
+        eprintln!(
+            "large SQLite fixture bytes={bytes} first_poll={elapsed:?} payload_rows={rows} due={}",
+            events.len()
+        );
+        eprintln!(
+            "large SQLite projection_us={} hydration_us={} candidate_us={}",
+            watcher.stages_us[0], watcher.stages_us[1], watcher.stages_us[2]
+        );
+        let target = work.node(&pending[0]).await.expect("pending control");
+        let card_id = work
+            .edges_from(&target.id)
+            .await
+            .expect("ownership")
+            .into_iter()
+            .find(|edge| edge.kind == WorkEdgeKind::On)
+            .expect("on card")
+            .to;
+        let on = work.node(&card_id).await.expect("target card");
+        let live = comment(&work, &on, "large-live", "developer", &["orchestrator"]).await;
+        let delta_started = std::time::Instant::now();
+        let delta = watcher.poll().await.expect("delta poll");
+        eprintln!(
+            "large SQLite delta_tick={:?} due={}",
+            delta_started.elapsed(),
+            delta.len()
+        );
+        assert!(delta.iter().any(|event| event.item == live.id));
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let settings = polling_settings(&dir).await;
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
+            .with_notify(hylla_config::NotifyConfig::Disabled)
+            .with_work(Arc::into_inner(self::work(&dir).await).expect("sole handle"))
+            .with_settings(settings);
+        let card_started = std::time::Instant::now();
+        let read = server
+            .run_card_get(crate::tools::card::CardGetParams {
+                card_id: "large-0".to_owned(),
+                include_threads: None,
+            })
+            .await
+            .expect("card read");
+        eprintln!("large SQLite card_read={:?}", card_started.elapsed());
+        assert!(!read.comments.is_empty());
+        assert_eq!(events.len(), pending.len());
+        assert!(events.iter().all(|event| pending.contains(&event.item)));
+        assert!(
+            rows <= 1_500,
+            "recipient poll hydrated unrelated payloads: {rows}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "first poll took {elapsed:?}"
+        );
     }
 
     #[tokio::test]
@@ -1441,6 +1721,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn self_authored_malformed_recipients_fail_loud() {
+        for to in [
+            serde_json::json!(["orchestrator", 42]),
+            serde_json::json!(["orchestrator", " padded"]),
+            serde_json::json!(["orchestrator", "orchestrator"]),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let work = work(&dir).await;
+            let on = card(&work, "self-malformed", "orchestrator", &["orchestrator"]).await;
+            let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+            assert!(
+                watcher
+                    .poll()
+                    .await
+                    .expect("valid self omission")
+                    .is_empty()
+            );
+            let scope = hylla_model::Scope::Artifact(
+                hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+            );
+            let mut row = work.storage().get_node(&scope, &on.id).await.expect("row");
+            let mut payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("payload")).expect("json");
+            payload["to"] = to;
+            row.core.content = Some(payload.to_string());
+            row.version = hylla_model::SnapshotWindow::open(
+                Snapshot::committed(
+                    work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+                )
+                .expect("next"),
+            );
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope,
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("malformed successor");
+            assert!(matches!(watcher.poll().await,
+                Err(BoardChannelError::Work(WorkError::Corrupt { id, .. })) if id == on.id
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_validation_preserves_payload_decoder_failures() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "projection-parity", "developer", &["orchestrator"]).await;
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let original = work.storage().get_node(&scope, &on.id).await.expect("row");
+        let raw = original.core.content.as_deref().expect("payload");
+        let payload: serde_json::Value = serde_json::from_str(raw).expect("json");
+        let mut cases = Vec::new();
+        for (field, value) in [
+            ("body", serde_json::json!(null)),
+            ("body", serde_json::json!(42)),
+            ("title", serde_json::json!(42)),
+            ("uuid", serde_json::json!("invalid")),
+            ("refs", serde_json::json!([42])),
+            ("links", serde_json::json!([42])),
+            (
+                "receipt",
+                serde_json::json!({"to":"other", "stage":"received", "at":"bad"}),
+            ),
+        ] {
+            let mut changed = payload.clone();
+            changed[field] = value;
+            cases.push(changed.to_string());
+        }
+        let mut missing = payload.clone();
+        missing.as_object_mut().expect("object").remove("body");
+        cases.push(missing.to_string());
+        for key in ["author", "body", "title"] {
+            cases.push(format!(
+                "{},\"{key}\":\"duplicate\"}}",
+                &raw[..raw.len() - 1]
+            ));
+        }
+        cases.push("{invalid".into());
+        cases.push(raw.replace("developer", r#"bad\q"#));
+        for content in cases {
+            let mut row = original.clone();
+            row.core.content = Some(content);
+            let at = Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next");
+            row.version = hylla_model::SnapshotWindow::open(at);
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("fixture successor");
+            let full = work.head_at(at).await.expect("full view");
+            assert!(
+                matches!(full.node(&on.id), Err(WorkError::Corrupt { .. })),
+                "original must fail decoder"
+            );
+            assert!(
+                work.recipient_ids_at(&names(&["orchestrator"]), at)
+                    .await
+                    .is_err(),
+                "compact route must not repair invalid payload"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn polling_gate_due_events_failure_keeps_completed_state() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
@@ -1875,7 +2272,8 @@ mod tests {
                     title: "Title c1".to_owned(),
                     column: "drafts".to_owned(),
                     body: "the draft text".to_owned(),
-                    to: Vec::new(),
+                    // A draft leaves Drafts only for whom it names (DL-720).
+                    to: names(&["orchestrator"]),
                 },
                 &declared,
             )
@@ -1917,6 +2315,120 @@ mod tests {
         assert_eq!(
             events[0].content,
             "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+        );
+    }
+
+    /// The person's own draft, saved for someone and then sent, reaches that
+    /// someone once: the send arrives whole, so the card is not told again.
+    #[tokio::test]
+    async fn a_sent_draft_reaches_its_recipient_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let developer = author(hylla_work::DEVELOPER);
+        let draft = work
+            .create_card(
+                NewCard {
+                    key: "idea".to_owned(),
+                    author: developer.clone(),
+                    title: "An idea".to_owned(),
+                    column: "drafts".to_owned(),
+                    body: "the draft text".to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &declared,
+            )
+            .await
+            .expect("draft");
+        hylla_work::Board::new(&work, &settings)
+            .place(&draft, &developer, "ready", None)
+            .await
+            .expect("sent");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let kinds: Vec<&str> = events.iter().map(|e| e.meta["kind"].as_str()).collect();
+        assert_eq!(events.len(), 1, "told more than once: {kinds:?} {events:?}");
+    }
+
+    /// The person's unsent comment, naming the orchestrator, is the person's
+    /// alone (DL-738 item 1): its channel hears nothing of it, while a comment
+    /// sent beside it is heard.
+    #[tokio::test]
+    async fn an_unsent_comment_draft_reaches_no_channel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "plan".to_owned(),
+                    author: author("planner"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "the plan".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                    .expect("limits definition"),
+            );
+            cascade
+        })
+        .expect("limits");
+        work.draft_save(
+            &hylla_work::DraftTarget::Comment {
+                card: on.id.clone(),
+            },
+            hylla_work::DraftText {
+                text: "not yet, orchestrator".to_owned(),
+                to: names(&["orchestrator"]),
+                links: Vec::new(),
+            },
+            None,
+            &limits,
+        )
+        .await
+        .expect("draft");
+        work.create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "sent".to_owned(),
+                author: author(hylla_work::DEVELOPER),
+                body: "this one is sent".to_owned(),
+                to: names(&["orchestrator"]),
+            },
+            &[(WorkEdgeKind::On, on.id.clone())],
+            hylla_work::EntryMeta::default(),
+        )
+        .await
+        .expect("sent comment");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].content.contains("this one is sent"), "{events:?}");
+        assert!(
+            events.iter().all(|e| !e.content.contains("not yet")),
+            "{events:?}"
         );
     }
 
@@ -2223,15 +2735,217 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recipient_projection_does_not_read_foreign_receipt_payloads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "foreign-receipts", "developer", &["orchestrator"]).await;
+        for index in 0..100 {
+            work.record_receipt(
+                &on.id,
+                &author(&format!("foreign-{index}")),
+                ReceiptStage::Received,
+            )
+            .await
+            .expect("foreign receipt");
+        }
+        let at = work.high_water().await.expect("pin");
+        let before = work.reader_payload_row_count().expect("counter");
+        let ids = work
+            .recipient_ids_at(&names(&["orchestrator"]), at)
+            .await
+            .expect("projection");
+        assert_eq!(ids, std::slice::from_ref(&on.id));
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        eprintln!("foreign receipt projection payload_rows={rows}");
+        assert!(
+            rows <= 2,
+            "recipient projection read {rows} foreign receipt payloads"
+        );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let initial = work
+            .storage()
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("ready state");
+        assert!(initial.ready);
+        for index in 0..16 {
+            comment(
+                &work,
+                &on,
+                &format!("unrelated-{index}"),
+                "developer",
+                &["foreign"],
+            )
+            .await;
+            let state = work
+                .storage()
+                .work_receipt_projection_state(&scope)
+                .await
+                .expect("ordinary write state");
+            assert_eq!(state, initial, "ordinary comment must not require refresh");
+            let before = work.reader_payload_row_count().expect("counter");
+            let ids = work
+                .recipient_ids_at(
+                    &names(&["orchestrator"]),
+                    work.high_water().await.expect("pin"),
+                )
+                .await
+                .expect("pending after comment");
+            assert_eq!(ids, std::slice::from_ref(&on.id));
+            let rows = work.reader_payload_row_count().expect("counter") - before;
+            assert!(rows <= 2, "comment {index} caused {rows} payload reads");
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_receipts_keep_alias_pins_and_malformed_routing_loud() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "receipt-routing", "developer", &["orchestrator"]).await;
+        let before = work.high_water().await.expect("before");
+        let written = work
+            .record_receipt(&on.id, &author("old-reader"), ReceiptStage::Received)
+            .await
+            .expect("alias receipt");
+        let after = work.high_water().await.expect("after");
+        let aliases = names(&["orchestrator", "old-reader"]);
+        assert_eq!(
+            work.recipient_ids_at(&aliases, before)
+                .await
+                .expect("old pin"),
+            std::slice::from_ref(&on.id)
+        );
+        assert!(
+            work.recipient_ids_at(&aliases, after)
+                .await
+                .expect("alias received")
+                .is_empty()
+        );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let original = work
+            .storage()
+            .get_node(&scope, &written.node.id)
+            .await
+            .expect("receipt row");
+        let raw = original.core.content.as_deref().expect("payload");
+        let mut cases = Vec::new();
+        for routing in [
+            serde_json::json!(42),
+            serde_json::json!(null),
+            serde_json::json!("foreign"),
+        ] {
+            let mut payload: serde_json::Value = serde_json::from_str(raw).expect("json");
+            payload["receipt"]["to"] = routing;
+            cases.push(payload.to_string());
+        }
+        let foreign = raw.replace("old-reader", "foreign");
+        cases.push("{".to_owned());
+        for (field, value) in [
+            ("stage", serde_json::json!("unknown")),
+            ("at", serde_json::json!("not-a-time")),
+            ("unexpected", serde_json::json!(true)),
+        ] {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(&foreign).expect("foreign json");
+            payload["receipt"][field] = value;
+            cases.push(payload.to_string());
+        }
+        for author in ["", " foreign"] {
+            let mut payload: serde_json::Value =
+                serde_json::from_str(&foreign).expect("foreign json");
+            payload["author"] = serde_json::json!(author);
+            payload["receipt"]["to"] = serde_json::json!(author);
+            cases.push(payload.to_string());
+        }
+        let record =
+            serde_json::from_str::<serde_json::Value>(&foreign).expect("foreign json")["receipt"]
+                .to_string();
+        cases.push(format!(
+            "{},\"receipt\":{record}}}",
+            &foreign[..foreign.len() - 1]
+        ));
+        cases.push(format!(
+            "{},\"author\":\"orchestrator\"}}",
+            &foreign[..foreign.len() - 1]
+        ));
+        cases.push(foreign.replace(
+            "\"to\":\"foreign\"",
+            "\"to\":\"foreign\",\"to\":\"orchestrator\"",
+        ));
+        for (case, content) in cases.into_iter().enumerate() {
+            let mut row = original.clone();
+            row.core.content = Some(content);
+            let at = Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next");
+            row.version = hylla_model::SnapshotWindow::open(at);
+            work.storage()
+                .apply(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![row],
+                    edges: Vec::new(),
+                    evict_file_paths: Vec::new(),
+                })
+                .await
+                .expect("corrupt routing");
+            let result = work.recipient_ids_at(&aliases, at).await;
+            assert!(
+                matches!(&result, Err(WorkError::Corrupt { id, .. }) if id == &written.node.id),
+                "case {case}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn received_card_used_as_support_is_not_replayed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "received-support", "developer", &["orchestrator"]).await;
+        work.record_receipt(&on.id, &author("orchestrator"), ReceiptStage::Received)
+            .await
+            .expect("received card");
+        let live = comment(
+            &work,
+            &on,
+            "live-on-received",
+            "developer",
+            &["orchestrator"],
+        )
+        .await;
+        let mut watcher = Watcher::start(channel(None), work, None);
+        let events = watcher.poll().await.expect("poll");
+        assert_eq!(
+            events.iter().map(|event| &event.item).collect::<Vec<_>>(),
+            [&live.id]
+        );
+    }
+
+    #[tokio::test]
     async fn unchanged_delivery_candidates_are_not_decoded_again() {
         let dir = tempfile::tempdir().expect("tempdir");
         let work = work(&dir).await;
         let on = card(&work, "unrelated", "developer", &[]).await;
         for n in 0..24 {
-            comment(&work, &on, &format!("old-{n}"), "developer", &[]).await;
+            comment(
+                &work,
+                &on,
+                &format!("old-{n}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
         }
         let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
-        assert!(watcher.poll().await.expect("initial").is_empty());
+        let initial = watcher.poll().await.expect("initial");
+        assert_eq!(initial.len(), 24, "addressed positive control");
+        watcher
+            .sent
+            .extend(initial.into_iter().map(|event| event.item));
         let before = watcher.view.as_ref().expect("retained view").decode_count();
         assert!(before >= 24, "initial decode positive control");
         work.record_receipt(&on.id, &author("other"), ReceiptStage::Received)
@@ -2243,6 +2957,85 @@ mod tests {
             after, before,
             "a receipt must not decode unchanged candidate payloads"
         );
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let mut changed = work
+            .storage()
+            .get_node(&scope, &on.id)
+            .await
+            .expect("card row");
+        let mut payload: serde_json::Value =
+            serde_json::from_str(changed.core.content.as_deref().expect("payload")).expect("json");
+        payload["body"] = serde_json::json!("changed context");
+        changed.core.content = Some(payload.to_string());
+        changed.version = hylla_model::SnapshotWindow::open(
+            Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next"),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                nodes: vec![changed],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("change context");
+        assert!(
+            watcher
+                .poll()
+                .await
+                .expect("changed context poll")
+                .is_empty()
+        );
+        let view = watcher.view.as_ref().expect("view");
+        assert_eq!(
+            view.node(&on.id).expect("current card").body,
+            "changed context"
+        );
+        assert_eq!(
+            view.decode_count(),
+            after + 1,
+            "only changed context is decoded"
+        );
+    }
+
+    #[tokio::test]
+    async fn recipient_view_refresh_refuses_without_changing_its_candidates() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let on = card(&work, "scoped-refresh", "developer", &["orchestrator"]).await;
+        let before = work.high_water().await.expect("pin");
+        let mut scoped = work
+            .recipient_head_at(&names(&["orchestrator"]), before)
+            .await
+            .expect("scoped");
+        let mut full = work.head_at(before).await.expect("full");
+        let live = comment(&work, &on, "new-scoped", "developer", &["orchestrator"]).await;
+        let after = work.high_water().await.expect("new pin");
+        assert!(
+            matches!(
+                scoped.refresh(&work, after).await,
+                Err(WorkError::RecipientViewRefreshUnsupported)
+            ),
+            "scoped refresh must require rebuilding recipient selection"
+        );
+        assert_eq!(scoped.at(), before);
+        assert!(!scoped.is_delivery_candidate(&live.id));
+        assert!(scoped.node(&live.id).is_err());
+        full.refresh(&work, after)
+            .await
+            .expect("full refresh control");
+        assert!(full.node(&live.id).is_ok());
+        let rebuilt = work
+            .recipient_head_at(&names(&["orchestrator"]), after)
+            .await
+            .expect("rebuild");
+        assert!(rebuilt.is_delivery_candidate(&live.id));
+        assert!(rebuilt.node(&live.id).is_ok());
     }
 
     #[tokio::test]
@@ -2281,6 +3074,40 @@ mod tests {
             assert_eq!(view.ids_of(kind), fresh.ids_of(kind));
         }
         assert!(view.sources_into(&on.id, WorkEdgeKind::On).is_empty());
+    }
+
+    #[tokio::test]
+    async fn recipient_context_hydration_uses_batched_reader_turns() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work(&dir).await;
+        let mut expected = BTreeSet::new();
+        for index in 0..100 {
+            let on = card(&work, &format!("batch-card-{index}"), "developer", &[]).await;
+            let item = comment(
+                &work,
+                &on,
+                &format!("batch-item-{index}"),
+                "developer",
+                &["orchestrator"],
+            )
+            .await;
+            expected.insert(item.id);
+        }
+        work.observe_reads(true).expect("reader observer");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = watcher.poll().await.expect("poll");
+        let turns = work.observe_reads(false).expect("reader observer").len();
+        assert_eq!(
+            events
+                .into_iter()
+                .map(|event| event.item)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(
+            turns <= 20,
+            "recipient context used {turns} reader turns for 100 items"
+        );
     }
 
     #[tokio::test]

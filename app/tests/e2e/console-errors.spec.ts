@@ -3,12 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
+import { expect, test } from "./protocol-capture";
 import { test as strict, expect as strictExpect } from "./strict-page";
 
 /**

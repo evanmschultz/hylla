@@ -44,6 +44,152 @@ const INTERVAL_MS: u64 = 50;
 /// A column every `settings.db` declares from its first migration.
 const COLUMN: &str = "backlog";
 
+#[tokio::test]
+async fn live_delivery_during_delivered_only_replay() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    for index in 0..300 {
+        let item = raw_comment(&work, CARD, &format!("replay-{index}"), PERSON, &[ASKER]).await;
+        work.record_receipt(&item.id, &author(ASKER), ReceiptStage::Delivered)
+            .await
+            .expect("delivered fixture");
+    }
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let first = serve.next_event();
+    assert!(
+        first["content"]
+            .as_str()
+            .expect("content")
+            .contains(SENT_AGAIN)
+    );
+    let started = Instant::now();
+    let live = raw_comment(&work, CARD, "live-during-replay", PERSON, &[ASKER]).await;
+    let mut replay_before_live = 1;
+    loop {
+        let event = serve.next_event();
+        if event["meta"]["item_id"] == live.id.to_string() {
+            break;
+        }
+        replay_before_live += 1;
+        assert!(
+            replay_before_live < 300,
+            "live delivery waited for all replay"
+        );
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "live delivery took {:?}",
+        started.elapsed()
+    );
+    let remaining = 300 - replay_before_live;
+    for _ in 0..remaining {
+        let event = serve.next_event();
+        assert!(
+            event["content"]
+                .as_str()
+                .expect("content")
+                .contains(SENT_AGAIN)
+        );
+    }
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pending_inventory_and_batch_ack_work_over_stdio() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    let mut ids = Vec::new();
+    for index in 0..4 {
+        ids.push(
+            raw_comment(
+                &work,
+                CARD,
+                &format!("pending-wire-{index}"),
+                PERSON,
+                &[ASKER],
+            )
+            .await
+            .id
+            .to_string(),
+        );
+    }
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    for _ in 0..4 {
+        serve.next_event();
+    }
+    for id in &ids {
+        await_receipt(&work, id, ReceiptStage::Delivered).await;
+    }
+    let pending = serve.call("hylla_board_pending", json!({"limit": 2}));
+    let first = &pending["result"]["structuredContent"];
+    assert_eq!(
+        first.get("receipt_projection_warning"),
+        Some(&Value::Null),
+        "{pending}"
+    );
+    assert_eq!(first.get("total"), Some(&Value::Null), "{pending}");
+    assert_eq!(first["truncated"], true, "{pending}");
+    assert_eq!(first["items"].as_array().expect("items").len(), 2);
+    assert!(
+        first["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| item["delivered"] == true)
+    );
+    let page = serve.call(
+        "hylla_board_pending",
+        json!({"cursor": first["next_cursor"], "limit": 2}),
+    );
+    assert_eq!(
+        page["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("page")
+            .len(),
+        2
+    );
+    let mut listed: Vec<_> = first["items"]
+        .as_array()
+        .expect("first page")
+        .iter()
+        .chain(
+            page["result"]["structuredContent"]["items"]
+                .as_array()
+                .expect("second page"),
+        )
+        .map(|item| item["item_id"].as_str().expect("item id").to_owned())
+        .collect();
+    listed.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(listed, expected);
+    let known = serve.call("hylla_board_pending", json!({"limit": 3}));
+    assert_eq!(known["result"]["structuredContent"]["total"], 4, "{known}");
+    assert_eq!(
+        known["result"]["structuredContent"]["truncated"], true,
+        "{known}"
+    );
+    let acked = serve.call(
+        "hylla_card_ack_batch",
+        json!({"items": ids.iter().map(|id|
+        json!({"card_key": CARD, "item_id": id})).collect::<Vec<_>>()}),
+    );
+    assert_eq!(
+        acked["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("ack results")
+            .len(),
+        4
+    );
+    let empty = serve.call("hylla_board_pending", json!({}));
+    assert_eq!(empty["result"]["structuredContent"]["total"], 0, "{empty}");
+    serve.finish();
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     data_dir: PathBuf,

@@ -9,11 +9,11 @@
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
     python3 -B lanes.py run <job> -- <command>       wait for load5 and a heavy-run slot; run
-                                                       with the lane's env and a core budget
+                                                       with the lane's env and a declared budget
     python3 -B lanes.py queue                        show holders, waiters and settings
     python3 -B lanes.py queue --history [N]          also the last N runs: load, budget, peaks
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
-                                                       wait/poll changes only while idle
+                             [--budget-capacity N]     wait/poll/capacity changes only while idle
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -2604,9 +2604,10 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def sim_boot_load_limit(cores=None):
-    """The 1-minute load under which a simulator may start booting: LOAD_PER_CORE per core."""
-    return LOAD_PER_CORE * (cores or os.cpu_count() or 1)
+def sim_boot_load_limit(cores=None, root=None):
+    """Share queue admission's declared limit, while booting still measures 1-minute load."""
+    with queue_state(reap._root(root)) as state:
+        return state["settings"]["load_limit"]
 
 
 @contextlib.contextmanager
@@ -2621,8 +2622,8 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
     WHY A BOUNDED WAIT: a boot that cannot start is a wait the agent sees, never a retry loop; when
     `wait_s` runs out it raises, naming what it waited on, with nothing created.
     """
-    path = os.path.join(reap._root(root), SIM_BOOT_LOCK)
-    limit = sim_boot_load_limit()
+    root = reap._root(root)
+    path = os.path.join(root, SIM_BOOT_LOCK)
     deadline = clock() + wait_s
     next_note = 0.0
     fh = open(path, "a+")
@@ -2649,13 +2650,14 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.flush()
         next_note = 0.0
         while True:
+            limit = sim_boot_load_limit(root=root)
             now = load()[0]
             if now < limit:
                 break
             if clock() >= deadline:
                 raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
                                 f"is {now:.1f}, at or over the limit {limit:g} "
-                                f"({LOAD_PER_CORE} per core); retry when the machine is quieter")
+                                "declared by the run queue; retry when the machine is quieter")
             if clock() >= next_note:
                 print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
                       f"up to {wait_s:g}s in all", flush=True)
@@ -2885,19 +2887,24 @@ def shipped_list(checkout, name):
     return path, commands
 
 
-def _lsof(argv, refused=DeclareRefused):
-    try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=LSOF_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise refused(f"`{' '.join(argv)}` could not run ({e}); cannot say what holds "
-                      "the port") from None
-    return p.stdout
+def _lsof(argv, what, refused=DeclareRefused):
+    """The finished `lsof` run; one that could not run, or failed (`lanetest.lsof_failure`), is
+    refused naming lsof and `what` it was asked."""
+    result, why = lanetest.lsof_run(argv, timeout=LSOF_TIMEOUT_S)
+    why = why or lanetest.lsof_failure(result)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
+    return result
 
 
 def port_listener(port, refused=DeclareRefused):
-    """The one pid listening on TCP `port`; none, or more than one, is refused."""
-    out = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], refused)
-    pids = sorted({int(x) for x in out.split() if x.isdigit()})
+    """The one pid listening on TCP `port`; none, or more than one, is refused, and so is an
+    answer that is not lsof's pid list (`lanetest.lsof_pids`)."""
+    what = f"what listens on webdriver port {port}"
+    result = _lsof([lanetest.LSOF, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], what, refused)
+    pids, why = lanetest.lsof_pids(result)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
     if not pids:
         raise refused(f"no process listens on webdriver port {port}")
     if len(pids) > 1:
@@ -2907,9 +2914,15 @@ def port_listener(port, refused=DeclareRefused):
 
 
 def held_settings(pid, refused=DeclareRefused):
-    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them."""
-    out = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Fn"], refused)
-    return sorted({line[1:] for line in out.splitlines()
+    """Every settings.db file (and its SQLite siblings) `pid` holds open, as lsof names them. An
+    answer that is not lsof's `-Ffn` record of `pid` (`lanetest.fn_record_failure`) is refused:
+    read as "holds none" or as another process's files, it would judge the wrong app."""
+    what = f"which files pid {pid} holds"
+    result = _lsof([lanetest.LSOF, "-nP", "-a", "-p", str(pid), "-Ffn"], what, refused)
+    why = lanetest.fn_record_failure(result.stdout, pid)
+    if why:
+        raise refused(f"cannot say {what}: {lanetest.LSOF}: {why}")
+    return sorted({line[1:] for line in lanetest.lsof_lines(result.stdout)
                    if line.startswith("n") and SETTINGS_DB.fullmatch(os.path.basename(line[1:]))})
 
 
@@ -4172,17 +4185,37 @@ TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
                  "STRYKER_CONCURRENCY": lambda cores: 4}
 
 
-def run_budget(holders, cores=None):
-    """The parallelism a run admitted as one of `holders` gets: an equal share of the cores as
-    they stand at its admission, at least 1.
+QUEUE_BUDGET = ".hylla-run-budget.json"
 
-    WHY AT ADMISSION AND NEVER AFTER: a running process cannot have its env changed, so an earlier
-    holder keeps the larger share it was given. The worst case is the harmonic sum: six holders on
-    twelve cores ask 12+6+4+3+2+2 = 29 threads, under the 36 (three per core) load limit, while a
-    run alone gets the whole machine, so nothing idles while a lone run works.
+
+def _positive_capacity(value):
+    if type(value) is not int or value <= 0:
+        raise LaneError("run queue budget_capacity must be a positive integer")
+    return value
+
+
+def budget_capacity(root, cores=None):
+    # Separate data keeps strict legacy state and policy readers usable during long runs.
+    try:
+        with open(os.path.join(root, QUEUE_BUDGET)) as source:
+            data = json.load(source)
+    except FileNotFoundError:
+        return _positive_capacity(cores if cores is not None else os.cpu_count() or 1)
+    except (OSError, ValueError) as error:
+        raise LaneError(f"cannot read run budget capacity: {error}") from None
+    if not isinstance(data, dict) or set(data) != {"budget_capacity"}:
+        raise LaneError("invalid run budget capacity data")
+    return _positive_capacity(data["budget_capacity"])
+
+
+def run_budget(holders, cores=None, *, capacity=None):
+    """Admission fixes a run's environment; earlier holders keep their larger shares.
+
+    Capacity bounds parallelism, not load average. Load and slot admission stay independent.
     """
-    cores = cores or os.cpu_count() or 1
-    return max(1, cores // max(1, holders))
+    capacity = _positive_capacity(capacity if capacity is not None else
+                                  cores if cores is not None else os.cpu_count() or 1)
+    return max(1, capacity // max(1, holders))
 
 
 def apply_budget(env, budget, job, out, cores=None):
@@ -4747,11 +4780,9 @@ def queue_prune(state, root, waiters=True, first=None, policy=None):
 def queue_holder(root, holder):
     # Descendants can outlive both the command and its wrapper; the open file is the lease.
     path = os.path.join(root, f".hylla-run-slot-{holder['slot']}.lock")
-    try:
-        result = subprocess.run([lanetest.LSOF, "-t", path], capture_output=True, text=True,
-                                timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {e}") from None
+    result, why = lanetest.lsof_run([lanetest.LSOF, "-t", path])
+    if why:
+        raise LaneError(f"cannot identify run queue slot holders: {lanetest.LSOF}: {why}")
     # The orphan pass reads the same lock with the same rule, so the two never disagree.
     pids, why = lanetest.lsof_pids(result)
     if why:
@@ -4851,6 +4882,11 @@ def show_queue(root=None, changes=None, out=_say):
     with queue_state(root) as state:
         queue_prune(state, root)
         changes = dict(changes or {})
+        capacity_change = "budget_capacity" in changes
+        capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
+                    budget_capacity(root))
+        if capacity_change and (state["holders"] or state["waiters"]):
+            raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
         if no_deadline:
             changes.pop("wait_s")
@@ -4862,7 +4898,15 @@ def show_queue(root=None, changes=None, out=_say):
         if no_deadline or "wait_s" in changes:
             policy["no_deadline"] = no_deadline
             write_queue_policy(root, policy)
+        if capacity_change:
+            with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-budget-",
+                                             delete=False) as target:
+                json.dump({"budget_capacity": capacity}, target)
+                temporary = target.name
+            os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
         state["settings"] = settings
+        lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
+        lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
         lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
         lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
         lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
@@ -4912,13 +4956,13 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     if why:
         raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
     # A value that is no count refuses now, before the wait, not at admission.
-    apply_budget(dict(env), cores or os.cpu_count() or 1, job, lambda _: None, cores)
-    # The command's own values: the budget is known only at admission, but none is ever over the
-    # cores, so a value over them refuses now; the rest are judged against the budget given.
+    with queue_state(root):
+        capacity = budget_capacity(root, cores)
+    apply_budget(dict(env), capacity, job, lambda _: None, cores)
     all_cores = cores or os.cpu_count() or 1
     asks, unreadable = budget_asks(command, invocations, all_cores)
-    why = asks_over(asks, unreadable, all_cores,
-                    f"the most any run's budget can be, {all_cores} (the cores)")
+    why = asks_over(asks, unreadable, capacity,
+                    f"the most any run's budget can be, {capacity} (budget capacity)")
     if why:
         raise LaneError(f"run {job}: refused before the wait: {why}")
     boots = boots_simulator(command)
@@ -4981,7 +5025,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 holder_rows = list(state["holders"])
                 if slot is not None:
                     # Written under the queue lock, so the next waiter's gap already counts it.
-                    budget = run_budget(len(holder_rows), cores)
+                    budget = run_budget(len(holder_rows), capacity=budget_capacity(root, cores))
                     row = {"token": ticket["token"], "job": job,
                            "program": os.path.basename(command[0]), "slot": number,
                            "holders": len(holder_rows), "budget": budget,
@@ -5297,6 +5341,8 @@ def main(argv):
     queue = sub.add_parser("queue", help="show heavy-run holders, waiters and settings")
     queue.add_argument("--load-limit", type=float)
     queue.add_argument("--slots", type=int)
+    queue.add_argument("--budget-capacity", type=int,
+                       help="positive parallelism capacity; default logical cores; idle queue only")
     queue.add_argument("--wait-s", type=float)
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
@@ -5469,7 +5515,7 @@ def main(argv):
         queue_priority(args.job, args.value)
         return 0
     if args.cmd == "queue":
-        changes = {key: getattr(args, key) for key in QUEUE_DEFAULTS
+        changes = {key: getattr(args, key) for key in (*QUEUE_DEFAULTS, "budget_capacity")
                    if getattr(args, key) is not None}
         if args.no_deadline:
             if args.wait_s is not None:

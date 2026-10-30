@@ -211,11 +211,7 @@ async fn answer_to_at(
             .await?,
     )?;
     {
-        for removed in work
-            .storage
-            .work_recipient_removals(&work.scope, &card.id, head.at())
-            .await?
-        {
+        for removed in work.recipient_removals_at(&card.id, head.at()).await? {
             for name in removed {
                 let current = names.current(&name);
                 if !card.to.iter().any(|to| names.current(to) == current)

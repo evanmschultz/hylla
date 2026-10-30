@@ -58,6 +58,9 @@ jobs:
                 shard: [1, 2, 3, 4, 5, 6]
         # The devserver and CLI builds are cold when the warm cache was evicted.
         timeout-minutes: 90
+        # The pinned toolchain's own rustup home, as cache-warm.yml's (the WHY is there).
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,7 +119,11 @@ jobs:
               working-directory: app
               run: node_modules/.bin/playwright install --with-deps chromium webkit
 
+            # E2E_PROTOCOL_CAPTURE: a failed test keeps its browser protocol
+            # capture (app/tests/e2e/README.md). This set runs to find failures;
+            # a pull request's e2e run declares none.
             - name: Checks
               env:
                   XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6
+                  E2E_PROTOCOL_CAPTURE: "1"
               run: cargo xtask ci-job e2e-full

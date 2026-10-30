@@ -815,6 +815,19 @@ const TEST_BUILD: [&str; 6] = [
     "--no-run",
 ];
 
+/// The foundation ratchet's build, as the test job's `foundation_locked` run makes it
+/// ([`foundation::BUILD_ARGS`] and its `--locked`), and no run: its `-p` with `--all-features`
+/// resolves another feature set than [`TEST_BUILD`], so only this build warms its units.
+const FOUNDATION_BUILD: [&str; 7] = [
+    foundation::BUILD_ARGS[0],
+    foundation::BUILD_ARGS[1],
+    foundation::BUILD_ARGS[2],
+    foundation::BUILD_ARGS[3],
+    foundation::BUILD_ARGS[4],
+    "--locked",
+    "--no-run",
+];
+
 /// The three binaries the e2e job's Playwright config builds before any server starts, with its
 /// arguments (`PINNED_BINARIES` in app/tests/e2e-bins.ts): `-p` with features resolves features
 /// for that package alone, so the workspace test build's units do not cover them, and only a
@@ -1179,7 +1192,7 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             root,
             test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
         ),
-        CACHE_WARM => [&TEST_BUILD[..], &XTASK_BUILD[..]]
+        CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
             .chain(E2E_BINARY_BUILDS)
             .map(|args| cmd(root, "cargo", args))
@@ -2108,14 +2121,37 @@ pub(crate) mod tests {
     #[test]
     fn the_cache_warm_job_builds_the_test_jobs_artifacts_and_runs_nothing() {
         let warm = labels(CACHE_WARM);
-        assert_eq!(warm.len(), 2 + E2E_BINARY_BUILDS.len(), "{warm:?}");
-        for (label, args) in warm[2..].iter().zip(E2E_BINARY_BUILDS) {
+        assert_eq!(warm.len(), 3 + E2E_BINARY_BUILDS.len(), "{warm:?}");
+        for (label, args) in warm[3..].iter().zip(E2E_BINARY_BUILDS) {
             assert_eq!(*label, format!("cargo {}", args.join(" ")), "{warm:?}");
         }
         assert!(warm[0].ends_with("--no-run"), "{warm:?}");
         assert!(test_labels(None).contains(&warm[0]), "{warm:?}");
+        // The foundation ratchet's build: its package and features resolve another feature set
+        // than the workspace build, so only a build with its own arguments warms its units.
+        assert_eq!(
+            warm[1], "cargo nextest run -p hylla-foundation --all-features --locked --no-run",
+            "{warm:?}"
+        );
+        let run = foundation::run_args(&["--locked".to_owned()]);
+        assert!(
+            run.starts_with(&foundation::BUILD_ARGS.map(str::to_owned)),
+            "{run:?}"
+        );
+        let built: Vec<&str> = warm[1]["cargo ".len()..].split(' ').collect();
+        assert_eq!(built.last(), Some(&"--no-run"), "{warm:?}");
+        assert!(
+            built[..built.len() - 1]
+                .iter()
+                .all(|a| run.iter().any(|r| r == a)),
+            "the warm builds an argument the ratchet's run does not pass: {built:?} vs {run:?}"
+        );
+        assert!(
+            test_labels(None).contains(&"foundation known-red ratchet".to_owned()),
+            "the ratchet the warm builds for still runs in the test job"
+        );
         // The `changes` job's build: what the `cargo xtask` alias compiles, and no run.
-        assert_eq!(warm[1], "cargo build --locked --package xtask", "{warm:?}");
+        assert_eq!(warm[2], "cargo build --locked --package xtask", "{warm:?}");
         let alias = std::fs::read_to_string(root().join(".cargo/config.toml")).unwrap();
         assert!(
             alias.contains("xtask = \"run --quiet --package xtask --\""),

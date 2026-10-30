@@ -6,7 +6,7 @@
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
 //! `hylla_board_batch` for the orchestrator; `hylla_card_{get,comment,outcome}`,
 //! `hylla_board_entry_get` and `hylla_card_children` for both; and
-//! `hylla_card_ack` for any serve started with `--board-channel`, which records
+//! `hylla_board_pending`, `hylla_card_ack_batch` and `hylla_card_ack` for any serve started with `--board-channel`, which records
 //! that its author read an item a channel event brought.
 //!
 //! Every change to a card's place, pin, archive, parent, text or look goes through
@@ -549,6 +549,14 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<BoardControlError>,
     },
+    /// A card's title or text changed by someone other than its maker, or a
+    /// card leaving the person's own column that names no one.
+    #[error("`{tool}` refused: {source}")]
+    NotAllowed {
+        tool: &'static str,
+        #[source]
+        source: Box<BoardControlError>,
+    },
 }
 
 /// The writer a board call names, refused when it is the person: every MCP
@@ -802,6 +810,12 @@ impl CardToolError {
                 tool,
                 source: Box::new(not_approved),
             },
+            not_allowed @ (BoardControlError::NoRecipients { .. }
+            | BoardControlError::NotTheAuthor { .. }
+            | BoardControlError::EditorsRefused { .. }) => Self::NotAllowed {
+                tool,
+                source: Box::new(not_allowed),
+            },
         }
     }
 }
@@ -881,6 +895,11 @@ impl CardToolError {
             Self::NotApproved { source, .. } => match **source {
                 BoardControlError::ApprovalUsed { .. } => "approval-used",
                 _ => "not-approved",
+            },
+            Self::NotAllowed { source, .. } => match **source {
+                BoardControlError::NoRecipients { .. } => "no-recipients",
+                BoardControlError::EditorsRefused { .. } => "editors-refused",
+                _ => "not-the-author",
             },
         }
     }
@@ -1279,6 +1298,13 @@ pub struct CardEditParams {
     /// changed what.
     #[serde(default)]
     pub to: Option<Vec<String>>,
+    /// Who besides the card's author may change its title and text, e.g.
+    /// ["librarian"], replacing who could; `[]` names no one. Omitted:
+    /// unchanged. Given on its own. Only the card's author names editors;
+    /// an editor cannot name more, and the person's own cards name none. A
+    /// line in the thread says who changed what.
+    #[serde(default)]
+    pub editors: Option<Vec<String>>,
 }
 
 /// What `links` means on `hylla_card_edit`.
@@ -1466,6 +1492,45 @@ pub struct CardAckParams {
     pub card_key: String,
     /// The item read: the event's `item_id`.
     pub item_id: String,
+}
+
+/// Named items to acknowledge together, after every item passes validation.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardAckBatchParams {
+    pub items: Vec<CardAckParams>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CardAckBatchOutput {
+    pub items: Vec<CardAckOutput>,
+}
+
+/// Pending items belong only to this serve's declared channel identity.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardPendingParams {
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardPendingItem {
+    pub card_id: String,
+    pub item_id: String,
+    pub delivered: bool,
+    pub received: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardPendingOutput {
+    /// Present when validated receipt routing is unavailable and reads use the fallback.
+    pub receipt_projection_warning: Option<String>,
+    pub items: Vec<BoardPendingItem>,
+    /// Exact total only for a complete scan from the beginning; otherwise null.
+    pub total: Option<usize>,
+    pub truncated: bool,
+    pub next_cursor: Option<String>,
 }
 
 /// What `hylla_card_ack` left in place.
@@ -2596,6 +2661,10 @@ pub struct CardDto {
     /// Who the card is for, by name. Absent when it names no one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<String>,
+    /// Who besides its author may change its title and text, by name, as
+    /// its author named them. Absent when it names no one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub editors: Vec<String>,
     /// When the card was made, RFC 3339 in UTC; absent when not kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<String>,
@@ -2908,7 +2977,6 @@ fn check_card_key(tool: &'static str, field: &'static str, key: &str) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
 fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u64, u64, u64) {
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
@@ -3144,6 +3212,7 @@ fn card_view(
         node_id: card.id.to_string(),
         author: card.author.as_str().to_owned(),
         to: card.to,
+        editors: card.editors,
         sent_at: card.sent_at,
         body: card.body,
         title: card.title,
@@ -3361,7 +3430,10 @@ impl HyllaServer {
             Err(other) => return Err(work_err(other)),
         };
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = work.board_order_at(at).await.map_err(work_err)?;
+        let mut order = work
+            .board_order_from_facts_at(&facts, at)
+            .await
+            .map_err(work_err)?;
         ahead
             .reorder_from_facts(&facts, &mut order)
             .map_err(work_err)?;
@@ -5080,6 +5152,26 @@ impl HyllaServer {
         }
         let limits = self.limits_for(TOOL)?;
         let board = self.board_for(TOOL)?;
+        if let Some(editors) = params.editors {
+            if params.title.is_some()
+                || params.body.is_some()
+                || params.links.is_some()
+                || params.to.is_some()
+            {
+                return Err(CardToolError::refused_or_work(
+                    TOOL,
+                    WorkError::BadRecipient {
+                        name: editors.join(", "),
+                        reason: "change editors on its own, not with title, body, links or to, so each change has its own line in the thread",
+                    },
+                ));
+            }
+            let changed = board
+                .set_editors(&card, &author, editors)
+                .await
+                .map_err(|source| CardToolError::board(TOOL, source))?;
+            return Ok(card_state(key, changed, None));
+        }
         if let Some(to) = params.to {
             if params.title.is_some() || params.body.is_some() || params.links.is_some() {
                 return Err(CardToolError::refused_or_work(
@@ -5667,12 +5759,257 @@ impl HyllaServer {
 
     /// Records that this serve's channel author read one item addressed to it,
     /// so no later session is offered it again.
+    pub(crate) async fn run_card_ack_batch(
+        &self,
+        params: CardAckBatchParams,
+    ) -> Result<Vec<CardAckOutput>, CardToolError> {
+        const TOOL: &str = "hylla_card_ack_batch";
+        let recipient = self
+            .board_channel
+            .as_ref()
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?
+            .author();
+        let mut validated = Vec::new();
+        for item in params.items {
+            let item = self.validate_ack(TOOL, item).await?;
+            if !validated.iter().any(|(_, id)| id == &item.1) {
+                validated.push(item);
+            }
+        }
+        let ids: Vec<_> = validated.iter().map(|(_, id)| id.clone()).collect();
+        let receipts = self
+            .work_for(TOOL)?
+            .record_receipts(&ids, recipient, hylla_work::ReceiptStage::Received)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        validated
+            .into_iter()
+            .zip(receipts)
+            .map(|((card_id, item), receipt)| {
+                Ok(CardAckOutput {
+                    card_id,
+                    item_id: item.to_string(),
+                    recipient: recipient.as_str().to_owned(),
+                    receipt_id: receipt.node.id.to_string(),
+                    at: receipt
+                        .node
+                        .receipt
+                        .as_ref()
+                        .expect("receipt record")
+                        .at
+                        .clone(),
+                    written: receipt.written,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn run_board_pending(
+        &self,
+        params: BoardPendingParams,
+    ) -> Result<BoardPendingOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_pending";
+        if params.limit == Some(0) {
+            return Err(CardToolError::ZeroLimit { tool: TOOL });
+        }
+        let channel = self
+            .board_channel
+            .as_ref()
+            .ok_or(CardToolError::BoardChannelOff { tool: TOOL })?;
+        let names = match &self.settings {
+            Some(settings) => settings
+                .board_names()
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .all_names_of(channel.author().as_str()),
+            None => vec![channel.author().as_str().to_owned()],
+        };
+        let private = match &self.settings {
+            Some(settings) => hylla_work::board_columns(settings)
+                .await
+                .map_err(|source| CardToolError::settings(TOOL, source))?
+                .private(),
+            None => Default::default(),
+        };
+        let work = self.work_for(TOOL)?;
+        let started = std::time::Instant::now();
+        let at = work
+            .high_water()
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let high_water_us = started.elapsed().as_micros();
+        let read_timing_before = work.reader_timing();
+        let projection_started = std::time::Instant::now();
+        let (ids, addressed, validation, receipts, stages, receipt_counts) = work
+            .recipient_ids_timed_at(&names, at)
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let projection_us = projection_started.elapsed().as_micros();
+        let candidate_count = ids.len();
+        let hydration_started = std::time::Instant::now();
+        let mut batches = 0_usize;
+        let mut selected_count = 0_usize;
+        let mut candidates = ids
+            .into_iter()
+            .filter(|id| {
+                params
+                    .cursor
+                    .as_ref()
+                    .is_none_or(|cursor| id.as_str() > cursor.as_str())
+            })
+            .peekable();
+        let mut items = Vec::new();
+        let target = params.limit.map(|limit| limit as usize + 1);
+        while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
+            let take = target.map_or(256, |target| target - items.len());
+            let batch: Vec<_> = candidates.by_ref().take(take).collect();
+            batches += 1;
+            selected_count += batch.len();
+            let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
+            let head = work
+                .recipient_items_head_at(batch, at)
+                .await
+                .map_err(|source| CardToolError::work(TOOL, source))?;
+            let events = crate::board_channel::due_events(
+                &head,
+                channel,
+                &names,
+                &Default::default(),
+                &private,
+            )
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+            items.extend(
+                events
+                    .into_iter()
+                    .filter(|event| selected.contains(&event.item))
+                    .map(|event| BoardPendingItem {
+                        card_id: event.meta["card_id"].clone(),
+                        item_id: event.item.to_string(),
+                        delivered: event.replay,
+                        received: false,
+                    }),
+            );
+        }
+        let timing = read_timing_before
+            .zip(work.reader_timing())
+            .map(|(before, after)| card_read_timing_delta(before, after));
+        tracing::info!(
+            high_water_us,
+            projection_us,
+            addressed_us = addressed.as_micros(),
+            validation_us = validation.as_micros(),
+            receipts_us = receipts.as_micros(),
+            receipt_edges_us = stages[0].as_micros(),
+            receipt_nodes_us = stages[1].as_micros(),
+            receipt_decode_us = stages[2].as_micros(),
+            receipt_edges = receipt_counts[0],
+            receipt_nodes = receipt_counts[1],
+            reader_timing = ?timing,
+            hydration_us = hydration_started.elapsed().as_micros(),
+            elapsed_us = started.elapsed().as_micros(),
+            candidate_count,
+            selected_count,
+            batches,
+            eligible = items.len(),
+            "board pending read"
+        );
+        items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        let total = (candidates.peek().is_none() && params.cursor.is_none()).then_some(items.len());
+        let truncated = params
+            .limit
+            .is_some_and(|limit| items.len() > limit as usize);
+        if let Some(limit) = params.limit {
+            items.truncate(limit as usize);
+        }
+        let next_cursor = if truncated {
+            items.last().map(|item| item.item_id.clone())
+        } else {
+            None
+        };
+        let receipt_projection_warning = match work.receipt_projection_status().await {
+            Ok(true) => None,
+            Ok(false) => {
+                Some("receipt projection not ready: source changed during validation".into())
+            }
+            Err(WorkError::Storage(
+                hylla_storage::StorageError::WorkReceiptProjectionUnsupported,
+            )) => Some(
+                "receipt projection not ready: storage adapter does not support validated routing"
+                    .into(),
+            ),
+            Err(error @ WorkError::Corrupt { .. }) => {
+                Some(format!("receipt projection not ready: {error}"))
+            }
+            Err(source) => return Err(CardToolError::work(TOOL, source)),
+        };
+        Ok(BoardPendingOutput {
+            receipt_projection_warning,
+            items,
+            total,
+            truncated,
+            next_cursor,
+        })
+    }
+
     pub(crate) async fn run_card_ack(
         &self,
         params: CardAckParams,
     ) -> Result<CardAckOutput, CardToolError> {
         const TOOL: &str = "hylla_card_ack";
-        check_card_key(TOOL, "card_key", &params.card_key)?;
+        let (card_key, id) = self.validate_ack(TOOL, params).await?;
+        let recipient = self
+            .board_channel
+            .as_ref()
+            .expect("validated channel")
+            .author();
+        let receipt = self
+            .work_for(TOOL)?
+            .record_receipt(&id, recipient, hylla_work::ReceiptStage::Received)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
+        let at = receipt
+            .node
+            .receipt
+            .as_ref()
+            .ok_or_else(|| {
+                CardToolError::work(
+                    TOOL,
+                    WorkError::Corrupt {
+                        id: receipt.node.id.clone(),
+                        reason: "a receipt node carries no record".into(),
+                    },
+                )
+            })?
+            .at
+            .clone();
+        Ok(CardAckOutput {
+            card_id: card_key,
+            item_id: id.to_string(),
+            recipient: recipient.as_str().to_owned(),
+            receipt_id: receipt.node.id.to_string(),
+            at,
+            written: receipt.written,
+        })
+    }
+
+    async fn validate_ack(
+        &self,
+        tool: &'static str,
+        params: CardAckParams,
+    ) -> Result<(String, hylla_model::NodeId), CardToolError> {
+        let tool_name = tool;
+        check_card_key(tool_name, "card_key", &params.card_key)?;
+        let (card_key, item) = self.validate_ack_item(tool, params).await?;
+        Ok((card_key, item.id))
+    }
+
+    async fn validate_ack_item(
+        &self,
+        tool: &'static str,
+        params: CardAckParams,
+    ) -> Result<(String, WorkNode), CardToolError> {
+        const TOOL: &str = "hylla_card_ack";
+        check_card_key(tool, "card_key", &params.card_key)?;
         let channel = self
             .board_channel
             .as_ref()
@@ -5717,32 +6054,7 @@ impl HyllaServer {
                 recipient: recipient.as_str().to_owned(),
             });
         }
-        let receipt = work
-            .record_receipt(&item.id, recipient, hylla_work::ReceiptStage::Received)
-            .await
-            .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
-        let at = receipt
-            .node
-            .receipt
-            .as_ref()
-            .map(|r| r.at.clone())
-            .ok_or_else(|| {
-                CardToolError::work(
-                    TOOL,
-                    WorkError::Corrupt {
-                        id: receipt.node.id.clone(),
-                        reason: "a receipt node carries no record".to_owned(),
-                    },
-                )
-            })?;
-        Ok(CardAckOutput {
-            card_id: card_key,
-            item_id: item.id.to_string(),
-            recipient: recipient.as_str().to_owned(),
-            receipt_id: receipt.node.id.to_string(),
-            at,
-            written: receipt.written,
-        })
+        Ok((card_key, item))
     }
 
     pub(crate) async fn run_card_attach(
@@ -7004,6 +7316,34 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
+    #[tool(
+        name = "hylla_board_pending",
+        description = "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. total is null unless the whole set was scanned from the beginning. A pinned channel sees only its own card."
+    )]
+    async fn hylla_board_pending_tool(
+        &self,
+        Parameters(params): Parameters<BoardPendingParams>,
+    ) -> Result<Json<BoardPendingOutput>, rmcp::ErrorData> {
+        self.run_board_pending(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    #[tool(
+        name = "hylla_card_ack_batch",
+        description = "Records receipt of named board items for this channel author in one atomic write. Every card and item is validated before any receipt is written. A pinned channel can acknowledge only its own card; repeated items are returned once and already received items write nothing."
+    )]
+    async fn hylla_card_ack_batch_tool(
+        &self,
+        Parameters(params): Parameters<CardAckBatchParams>,
+    ) -> Result<Json<CardAckBatchOutput>, rmcp::ErrorData> {
+        self.run_card_ack_batch(params)
+            .await
+            .map(|items| Json(CardAckBatchOutput { items }))
+            .map_err(rmcp::ErrorData::from)
+    }
+
     /// Records that this serve's channel author read one board item.
     #[tool(
         name = "hylla_card_ack",
@@ -7142,7 +7482,7 @@ impl HyllaServer {
     /// Changes a board card's title or text.
     #[tool(
         name = "hylla_card_edit",
-        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
+        description = "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns."
     )]
     async fn hylla_card_edit_tool(
         &self,
@@ -7353,6 +7693,624 @@ mod tests {
         .await
         .expect("card");
         work
+    }
+
+    #[tokio::test]
+    async fn pending_reports_corrupt_projection_without_hiding_unrelated_items() {
+        use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+        use hylla_work::ReceiptStage;
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "visible-pending".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "visible".into(),
+                    to: vec!["orchestrator".into()],
+                },
+                &[(WorkEdgeKind::On, card.clone())],
+            )
+            .await
+            .expect("visible item");
+        let hidden = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "foreign-item".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "foreign".into(),
+                    to: vec!["someone-else".into()],
+                },
+                &[(WorkEdgeKind::On, card)],
+            )
+            .await
+            .expect("foreign item");
+        let receipt = work
+            .record_receipt(
+                &hidden.id,
+                &Author::new("someone-else").expect("author"),
+                ReceiptStage::Received,
+            )
+            .await
+            .expect("receipt");
+        let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+        let mut row = work
+            .storage()
+            .get_node(&scope, &receipt.node.id)
+            .await
+            .expect("row");
+        row.core.content = Some("{".into());
+        row.version = SnapshotWindow::open(
+            Snapshot::committed(
+                work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+            )
+            .expect("next"),
+        );
+        work.storage()
+            .apply(ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: vec![],
+                evict_file_paths: vec![],
+            })
+            .await
+            .expect("corrupt legacy receipt");
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+        let output = bound
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("unrelated pending stays readable");
+        assert!(
+            output
+                .items
+                .iter()
+                .any(|entry| entry.item_id == item.id.as_str())
+        );
+        let warning = output.receipt_projection_warning.expect("visible warning");
+        assert!(
+            warning.contains("receipt projection not ready"),
+            "{warning}"
+        );
+        assert!(warning.contains(receipt.node.id.as_str()), "{warning}");
+        let work = bound.work_for("hylla_board_pending").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        for _ in 0..3 {
+            let repeated = bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("repeat pending");
+            assert_eq!(
+                repeated.receipt_projection_warning.as_deref(),
+                Some(warning.as_str())
+            );
+            assert!(
+                repeated
+                    .items
+                    .iter()
+                    .any(|entry| entry.item_id == item.id.as_str())
+            );
+        }
+        let read = work.reader_payload_row_count().expect("counter") - before;
+        assert!(
+            read <= 6,
+            "repeated pending must not scan corrupt receipt history: {read}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_inventory_and_named_ack_batch_preserve_atomicity() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            let node = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("pending-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "pending".into(),
+                        to: vec!["orchestrator".into()],
+                    },
+                    &[(WorkEdgeKind::On, card.clone())],
+                )
+                .await
+                .expect("comment");
+            ids.push(node.id);
+        }
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.high_water().await.expect("before");
+        let first = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("pending inventory");
+        assert_eq!(first.total, Some(3));
+        assert_eq!(first.items.len(), 2);
+        assert!(first.truncated);
+        let next = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: first.next_cursor,
+            })
+            .await
+            .expect("next page");
+        assert_eq!(next.items.len(), 1);
+        assert!(!next.truncated);
+        assert_eq!(work.high_water().await.expect("after read"), before);
+        let invalid = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![
+                    CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: ids[0].to_string(),
+                    },
+                    CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: "missing".into(),
+                    },
+                ],
+            })
+            .await;
+        assert!(invalid.is_err());
+        assert_eq!(work.high_water().await.expect("after refusal"), before);
+        let commits = work.cas_commit_count().expect("counter");
+        let acked = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: ids
+                    .iter()
+                    .map(|id| CardAckParams {
+                        card_key: CARD.into(),
+                        item_id: id.to_string(),
+                    })
+                    .collect(),
+            })
+            .await
+            .expect("batch ack");
+        assert_eq!(acked.len(), 3);
+        assert_eq!(work.cas_commit_count().expect("counter") - commits, 1);
+        assert!(
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("empty")
+                .items
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn unpinned_alias_ack_refuses_private_and_unaddressed_items_without_receipts() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let columns = hylla_work::DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let mut items = Vec::new();
+        for (key, column, to) in [
+            ("visible", "backlog", "old-reader"),
+            ("hidden", "secret", "old-reader"),
+            ("unaddressed", "backlog", "someone-else"),
+        ] {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        title: key.into(),
+                        body: "body".into(),
+                        column: column.into(),
+                        author: Author::new("developer").expect("author"),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("card");
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("item-{key}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, card.id)],
+                )
+                .await
+                .expect("item");
+            items.push((key, item.id));
+        }
+        let reader = server(Some(work), None)
+            .await
+            .with_settings(settings)
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ));
+        let work = reader.work_for("test").expect("work");
+        let before = work.high_water().await.expect("before");
+        let pending = reader
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("pending");
+        assert_eq!(pending.items.len(), 1);
+        assert_eq!(pending.items[0].item_id, items[0].1.to_string());
+        for (key, id) in &items[1..] {
+            let error = reader
+                .run_card_ack_batch(CardAckBatchParams {
+                    items: vec![
+                        CardAckParams {
+                            card_key: "visible".into(),
+                            item_id: items[0].1.to_string(),
+                        },
+                        CardAckParams {
+                            card_key: (*key).into(),
+                            item_id: id.to_string(),
+                        },
+                    ],
+                })
+                .await
+                .expect_err("refused");
+            match *key {
+                "hidden" => assert!(matches!(error, CardToolError::CardNotFound { .. })),
+                "unaddressed" => assert!(matches!(error, CardToolError::NotAddressed { .. })),
+                _ => unreachable!(),
+            }
+            assert_eq!(work.high_water().await.expect("after"), before);
+            let ids: Vec<_> = items.iter().map(|(_, id)| id.clone()).collect();
+            assert!(
+                work.receipts_of(&ids)
+                    .await
+                    .expect("receipts")
+                    .values()
+                    .all(Vec::is_empty)
+            );
+        }
+        let acked = reader
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![CardAckParams {
+                    card_key: "visible".into(),
+                    item_id: items[0].1.to_string(),
+                }],
+            })
+            .await
+            .expect("alias control");
+        assert_eq!(acked[0].recipient, "reader");
+        assert!(acked[0].written);
+    }
+
+    #[tokio::test]
+    async fn pending_and_batch_ack_enforce_alias_privacy_and_card_pin() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        settings
+            .vocab_column_declare("secret", 99)
+            .await
+            .expect("secret column");
+        settings
+            .board_column_set_private("secret", true)
+            .await
+            .expect("private");
+        let columns = hylla_work::DeclaredColumns::new(["backlog", "secret"]).expect("columns");
+        let mut items = Vec::new();
+        for (key, column, to) in [
+            ("visible", "backlog", "old-reader"),
+            ("hidden", "secret", "reader"),
+            ("foreign", "backlog", "reader"),
+            ("unaddressed", "backlog", "someone-else"),
+        ] {
+            let card = work
+                .create_card(
+                    hylla_work::NewCard {
+                        key: key.into(),
+                        title: format!("SECRET-{key}"),
+                        body: "private payload".into(),
+                        column: column.into(),
+                        author: Author::new("developer").expect("author"),
+                        to: Vec::new(),
+                    },
+                    &columns,
+                )
+                .await
+                .expect("card");
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("item-{key}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, card.id)],
+                )
+                .await
+                .expect("item");
+            items.push((key, item.id));
+        }
+        let bound = server(
+            Some(work),
+            Some(
+                CardPin::from_optional_parts(Some("visible".into()), Some("reader".into()))
+                    .expect("pin")
+                    .expect("bound"),
+            ),
+        )
+        .await
+        .with_settings(settings)
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new("reader").expect("author"),
+            Some("visible".into()),
+        ));
+        let work = bound.work_for("test").expect("work");
+        let pending = bound
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("pending");
+        assert_eq!(pending.items.len(), 1);
+        assert_eq!(pending.items[0].item_id, items[0].1.to_string());
+        for (key, id) in &items[1..] {
+            let before = work.high_water().await.expect("before");
+            assert!(
+                bound
+                    .run_card_ack_batch(CardAckBatchParams {
+                        items: vec![
+                            CardAckParams {
+                                card_key: "visible".into(),
+                                item_id: items[0].1.to_string()
+                            },
+                            CardAckParams {
+                                card_key: (*key).into(),
+                                item_id: id.to_string()
+                            },
+                        ]
+                    })
+                    .await
+                    .is_err()
+            );
+            assert_eq!(work.high_water().await.expect("after"), before);
+        }
+        let result = bound
+            .run_card_ack_batch(CardAckBatchParams {
+                items: vec![CardAckParams {
+                    card_key: "visible".into(),
+                    item_id: items[0].1.to_string(),
+                }],
+            })
+            .await
+            .expect("alias ack");
+        assert_eq!(result[0].recipient, "reader");
+        assert!(
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("received")
+                .items
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_page_hydrates_only_until_eligible_lookahead() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        for index in 0..100 {
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: format!("page-{index:03}"),
+                    author: Author::new("developer").expect("author"),
+                    body: "payload".repeat(100),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on.clone())],
+            )
+            .await
+            .expect("item");
+        }
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        let page = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 2);
+        assert!(page.truncated);
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        assert!(
+            rows <= 20,
+            "two-item pending page hydrated {rows} payload rows"
+        );
+        assert_eq!(page.total, None, "early stop must not invent a total");
+        for index in 0..5 {
+            let id = work
+                .id_for(WorkNodeKind::Comment, &format!("page-{index:03}"))
+                .expect("id");
+            work.record_receipt(
+                &id,
+                &Author::new("reader").expect("reader"),
+                hylla_work::ReceiptStage::Received,
+            )
+            .await
+            .expect("received prefix");
+        }
+        let mut cursor = None;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let page = bound
+                .run_board_pending(BoardPendingParams {
+                    limit: Some(7),
+                    cursor,
+                })
+                .await
+                .expect("filtered page");
+            for item in &page.items {
+                assert!(seen.insert(item.item_id.clone()), "duplicate across pages");
+            }
+            if !page.truncated {
+                break;
+            }
+            assert_eq!(
+                page.items.len(),
+                7,
+                "filtered candidates must not underfill a page"
+            );
+            cursor = page.next_cursor;
+            assert!(cursor.is_some());
+        }
+        let expected: std::collections::BTreeSet<_> = (5..100)
+            .map(|index| {
+                work.id_for(WorkNodeKind::Comment, &format!("page-{index:03}"))
+                    .expect("id")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(seen, expected, "cursor pages conserve eligible membership");
+    }
+
+    #[tokio::test]
+    async fn pending_page_does_not_hydrate_self_authored_prefix() {
+        pending_page_rejected_prefix(false).await;
+    }
+
+    #[tokio::test]
+    async fn pending_page_does_not_hydrate_received_prefix() {
+        pending_page_rejected_prefix(true).await;
+    }
+
+    async fn pending_page_rejected_prefix(received: bool) {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut rejected = Vec::new();
+        for index in 0..200 {
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("prefix-{index:03}"),
+                        author: Author::new(if received { "developer" } else { "reader" })
+                            .expect("author"),
+                        body: "payload".repeat(100),
+                        to: vec!["reader".into()],
+                    },
+                    &[(WorkEdgeKind::On, on.clone())],
+                )
+                .await
+                .expect("prefix item");
+            rejected.push(item.id);
+        }
+        if received {
+            work.record_receipts(
+                &rejected,
+                &Author::new("reader").expect("reader"),
+                hylla_work::ReceiptStage::Received,
+            )
+            .await
+            .expect("received prefix");
+        }
+        let expected = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "suffix-eligible".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "eligible".into(),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on)],
+            )
+            .await
+            .expect("eligible control");
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ),
+        );
+        let work = bound.work_for("test").expect("work");
+        let before = work.reader_payload_row_count().expect("counter");
+        let page = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].item_id, expected.id.to_string());
+        let rows = work.reader_payload_row_count().expect("counter") - before;
+        // Candidate metadata already validates items; only receipt bodies need full reads.
+        let bound = if received { 220 } else { 20 };
+        assert!(
+            rows <= bound,
+            "rejected prefix (received={received}) hydrated {rows} payload rows, bound {bound}"
+        );
     }
 
     #[test]
@@ -9145,7 +10103,19 @@ mod tests {
             .unwrap_err();
         for err in [&blind, &phantom, &garbled, &stale] {
             assert_eq!(err.code(), "drift", "{err:?}");
+            // An agent reads what changed, never the person's plain words.
+            assert!(!err.to_string().contains("Delete it again"), "{err}");
         }
+        let said = stale.to_string();
+        assert!(
+            said.contains(read.id.as_str()) && said.contains(&read.uuid.to_string()),
+            "the card and the version read: {said}"
+        );
+        assert!(said.contains("moved it to done"), "what changed: {said}");
+        assert!(
+            phantom.to_string().contains("thread"),
+            "what changed: {phantom}"
+        );
         assert_eq!(
             work.node(&unseen.id)
                 .await
@@ -9758,6 +10728,7 @@ mod tests {
             body: None,
             links: None,
             to,
+            editors: None,
         };
         let changed = orch
             .run_card_edit(edit(Some(named(&["developer", "builder"])), None))
@@ -11227,6 +12198,7 @@ mod tests {
                         body: None,
                         links: None,
                         to: None,
+                        editors: None,
                     })
                     .map(|r| r.map(drop))
                     .boxed_local(),
@@ -11432,6 +12404,106 @@ mod tests {
             said.contains("escalation") && said.contains("Note"),
             "{said}"
         );
+    }
+
+    /// A card's words are its maker's: another writer's edit is refused with
+    /// its own code, and a send naming no one has a code of its own too.
+    #[tokio::test]
+    async fn a_refused_edit_or_send_names_its_own_code() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "x", "Board tidy").await;
+        let err = orch
+            .run_card_edit(CardEditParams {
+                card_key: "x".into(),
+                author: "builder".into(),
+                version: None,
+                title: Some("Taken over".into()),
+                body: None,
+                links: None,
+                to: None,
+                editors: None,
+            })
+            .await
+            .expect_err("not the maker");
+        assert_eq!(err.code(), "not-the-author", "{err}");
+        assert!(
+            err.to_string()
+                .contains("Only orchestrator, who made this card"),
+            "{err}"
+        );
+        let none = CardToolError::NotAllowed {
+            tool: "hylla_card_move",
+            source: Box::new(BoardControlError::NoRecipients {
+                title: "Board tidy".into(),
+                column: "Drafts".into(),
+            }),
+        };
+        assert_eq!(none.code(), "no-recipients");
+    }
+
+    /// The author names an editor through `editors`, which a card read shows;
+    /// that editor then changes the card's words through the same tool, and
+    /// another agent is still refused. An editor naming more is refused with
+    /// its own code, and `editors` goes on its own.
+    #[tokio::test]
+    async fn the_author_names_an_editor_through_the_edit_tool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "almanac-x", "Almanac x").await;
+        let edit = |author: &str, title: Option<&str>, editors: Option<&[&str]>| CardEditParams {
+            card_key: "almanac-x".into(),
+            author: author.into(),
+            version: None,
+            title: title.map(Into::into),
+            body: None,
+            links: None,
+            to: None,
+            editors: editors.map(|e| e.iter().map(|n| (*n).to_owned()).collect()),
+        };
+        // With each other field in turn, editors are refused: each change
+        // has its own line.
+        let with = |set: &dyn Fn(&mut CardEditParams)| {
+            let mut params = edit("orchestrator", None, Some(&["librarian"]));
+            set(&mut params);
+            params
+        };
+        for (what, params) in [
+            ("title", with(&|p| p.title = Some("Both".into()))),
+            ("body", with(&|p| p.body = Some("Both".into()))),
+            ("links", with(&|p| p.links = Some(Vec::new()))),
+            ("to", with(&|p| p.to = Some(vec!["planner".into()]))),
+        ] {
+            let mixed = orch
+                .run_card_edit(params)
+                .await
+                .expect_err("editors on their own");
+            assert_eq!(mixed.code(), "recipient-invalid", "{what}: {mixed}");
+        }
+        orch.run_card_edit(edit("orchestrator", None, Some(&["librarian"])))
+            .await
+            .expect("the author names its editor");
+        let card = orch
+            .run_card_get(CardGetParams {
+                card_id: "almanac-x".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        assert_eq!(card.editors, ["librarian"]);
+        orch.run_card_edit(edit("librarian", Some("By the librarian"), None))
+            .await
+            .expect("the named editor edits");
+        let refused = orch
+            .run_card_edit(edit("builder", Some("Taken over"), None))
+            .await
+            .expect_err("named nowhere");
+        assert_eq!(refused.code(), "not-the-author", "{refused}");
+        let more = orch
+            .run_card_edit(edit("librarian", None, Some(&["librarian", "builder"])))
+            .await
+            .expect_err("an editor names no more");
+        assert_eq!(more.code(), "editors-refused", "{more}");
     }
 
     /// The orchestrator changes a column only with the person's yes to that

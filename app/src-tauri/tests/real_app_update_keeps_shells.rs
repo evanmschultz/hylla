@@ -183,44 +183,179 @@ fn first_start_is_its_own_program(app: &background::Reaped, serving: u32) {
     );
 }
 
-/// Whether the shell `before` lived through the update: the relaunched app's
-/// daemon runs the new daemon program and holds that very shell, running.
-fn shell_moved(socket: &Path, program: &Path, before: &Listed) -> Result<String, String> {
-    let ino = std::fs::metadata(program).expect("the new program").ino();
-    let identity = until(
-        "a daemon of the new install",
-        Duration::from_secs(90),
-        || {
-            identify(socket, ASK)
-                .ok()
-                .filter(|i| i.exe_ino == Some(ino))
-        },
-    );
-    let listed = list(socket, ASK).map_err(|e| format!("no listing: {e}"))?;
-    let kept = listed
+/// Every live desktop shell the old daemon holds once the app has quit: the
+/// whole set the first app opened, since a quit app opens no more. `first`
+/// must be among them, and each must still run.
+fn opened_shells(socket: &Path, first: &Listed) -> Vec<Listed> {
+    let listed = list(socket, ASK).expect("the old daemon's listing after the quit");
+    let opened: Vec<Listed> = listed
         .iter()
-        .find(|l| l.session == before.session && l.pid == before.pid);
-    match kept {
-        Some(l) if l.exited.is_none() && alive(before.pid) => Ok(format!(
-            "shell {} (pid {}) held by daemon pid {} running {}",
-            l.session,
-            l.pid,
-            identity.pid,
-            listed_name(identity.pid)
-        )),
-        Some(l) => Err(format!(
-            "the shell {} (pid {}) ended in the update: {:?}",
-            l.session, l.pid, l.exited
-        )),
-        None => Err(format!(
-            "the shell {} (pid {}) is gone after the update; the daemon holds {:?}",
-            before.session,
-            before.pid,
-            listed
-                .iter()
-                .map(|l| (&l.session, l.pid))
-                .collect::<Vec<_>>()
-        )),
+        .filter(|l| l.session.starts_with("desktop-") && l.exited.is_none())
+        .cloned()
+        .collect();
+    assert!(
+        opened
+            .iter()
+            .any(|l| l.session == first.session && l.pid == first.pid),
+        "the quit ended the shell {} (pid {}); the daemon holds {listed:#?}",
+        first.session,
+        first.pid
+    );
+    for shell in &opened {
+        assert!(
+            alive(shell.pid),
+            "the quit ended the shell {} (pid {}); the daemon holds {listed:#?}",
+            shell.session,
+            shell.pid
+        );
+    }
+    opened
+}
+
+/// What the apps and daemons left, read before any drop removes it: the
+/// daemon that answered, whether the old one still runs, the full listing,
+/// the per-test daemon log and both apps' own output.
+struct Witness<'a> {
+    socket: &'a Path,
+    old_daemon: u32,
+    first_said: &'a str,
+    second: &'a background::Reaped,
+}
+
+impl Witness<'_> {
+    fn report(
+        &self,
+        answered: Option<&hylla_sessions::Identity>,
+        listed: Result<&[Listed], String>,
+    ) -> String {
+        let log = self.socket.with_file_name("sessions-daemon.log");
+        let answered = match answered {
+            Some(i) => format!("pid {} running {} ({i:?})", i.pid, path_of(i.pid)),
+            None => "<no daemon of the new install answered>".to_owned(),
+        };
+        let listed = match listed {
+            Ok(listed) => format!("{listed:#?}"),
+            Err(e) => format!("<no listing: {e}>"),
+        };
+        format!(
+            "The answering daemon: {answered}.\nThe old daemon (pid {}) alive: {}.\nThe daemon \
+             holds:\n{listed}\nIts log {}:\n{}\nThe first app wrote:\n{}\nThe relaunched app \
+             wrote:\n{}",
+            self.old_daemon,
+            alive(self.old_daemon),
+            log.display(),
+            std::fs::read_to_string(&log).unwrap_or_else(|e| format!("<{e}>")),
+            self.first_said,
+            self.second.output()
+        )
+    }
+}
+
+/// [`listed_name`] for a report: a pid that has ended says so instead.
+fn path_of(pid: u32) -> String {
+    if alive(pid) {
+        listed_name(pid)
+    } else {
+        format!("<pid {pid} has ended>")
+    }
+}
+
+/// Whether every shell in `before` lived through the update: the relaunched
+/// app's daemon runs the new daemon program and holds each very shell,
+/// running. On any shell that did not, the verdict carries each shell's own
+/// verdict and all `witness` saw.
+fn shells_moved(
+    socket: &Path,
+    program: &Path,
+    before: &[Listed],
+    witness: &Witness,
+) -> Result<String, Failed> {
+    let ino = std::fs::metadata(program).expect("the new program").ino();
+    let within = Duration::from_secs(90);
+    let deadline = Instant::now() + within;
+    let identity = loop {
+        if let Some(found) = identify(socket, ASK)
+            .ok()
+            .filter(|i| i.exe_ino == Some(ino))
+        {
+            break found;
+        }
+        if Instant::now() >= deadline {
+            let now = list(socket, ASK);
+            panic!(
+                "a daemon of the new install: not within {within:?}.\n{}",
+                witness.report(None, now.as_deref().map_err(|e| e.to_string()))
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let listed = match list(socket, ASK) {
+        Ok(listed) => listed,
+        Err(e) => {
+            let e = e.to_string();
+            return Err(Failed {
+                verdict: format!("no listing: {e}"),
+                evidence: witness.report(Some(&identity), Err(e)),
+            });
+        }
+    };
+    let mut verdicts = Vec::with_capacity(before.len());
+    let mut all_kept = true;
+    for shell in before {
+        let kept = listed
+            .iter()
+            .find(|l| l.session == shell.session && l.pid == shell.pid);
+        let verdict = match kept {
+            Some(l) if l.exited.is_none() && alive(shell.pid) => format!(
+                "shell {} (pid {}) held by daemon pid {} running {}",
+                l.session,
+                l.pid,
+                identity.pid,
+                listed_name(identity.pid)
+            ),
+            Some(l) => {
+                all_kept = false;
+                format!(
+                    "the shell {} (pid {}) ended in the update: {:?}; its pid alive: {}",
+                    l.session,
+                    l.pid,
+                    l.exited,
+                    alive(shell.pid)
+                )
+            }
+            None => {
+                all_kept = false;
+                format!(
+                    "the shell {} (pid {}) is gone after the update; its pid alive: {}",
+                    shell.session,
+                    shell.pid,
+                    alive(shell.pid)
+                )
+            }
+        };
+        verdicts.push(verdict);
+    }
+    let verdicts = verdicts.join("\n");
+    if all_kept {
+        Ok(verdicts)
+    } else {
+        Err(Failed {
+            verdict: verdicts,
+            evidence: witness.report(Some(&identity), Ok(&listed)),
+        })
+    }
+}
+
+/// A check that found a shell lost: each shell's verdict, and the evidence
+/// kept apart, so a run that expects the loss can say only the verdict.
+struct Failed {
+    verdict: String,
+    evidence: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\n{}", self.verdict, self.evidence)
     }
 }
 
@@ -313,7 +448,7 @@ async fn pending_sidebar_choice(app: &RealApp) {
 
 /// One update, start to finish; `kill_daemon` ends the daemon between the quit
 /// and the relaunch. Returns the check's verdict.
-async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
+async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
     let data = short_dir("uk");
     let home = short_dir("ukh");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);
@@ -350,8 +485,10 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     });
     // Gone: nothing may signal its pid again, which the system may reuse.
     first.pid = None;
+    // Read now: the relaunch, under the same id, removes the first app's log.
+    let first_said = first.output();
     assert!(alive(old.pid), "the quit ended the session daemon");
-    assert!(alive(before.pid), "the quit ended the shell");
+    let opened = opened_shells(&socket, &before);
     let audit = std::fs::read_to_string(data.path().join("app-control-audit.jsonl"))
         .expect("the update was recorded");
     assert!(
@@ -373,7 +510,13 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     // on its id goes first, or the relaunch would wait on this test itself.
     if !kill_daemon {
         let second = RealApp::relaunch(&bin.display().to_string(), data.path(), first).await;
-        let verdict = shell_moved(&socket, &program, &before);
+        let witness = Witness {
+            socket: &socket,
+            old_daemon: old.pid,
+            first_said: &first_said,
+            second: &second.app,
+        };
+        let verdict = shells_moved(&socket, &program, &opened, &witness);
         second
             .until_ok(
                 "the relaunched quit guard to be armed",
@@ -401,7 +544,13 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, String> {
     }
     first.release_id();
     let second = background::launch_as(bin, &env, None, &id);
-    let verdict = shell_moved(&socket, &program, &before);
+    let witness = Witness {
+        socket: &socket,
+        old_daemon: old.pid,
+        first_said: &first_said,
+        second: &second,
+    };
+    let verdict = shells_moved(&socket, &program, &opened, &witness);
     drop(second);
     drop(first);
     verdict
@@ -422,7 +571,7 @@ async fn real_app_an_update_quits_without_asking_and_every_shell_lives_on() {
 async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() {
     let bin = bin("real_app_the_update_check_fails_when_the_daemon_is_killed_in_between");
     match update(&bin, true).await {
-        Err(why) => println!("refused as it must be: {why}"),
+        Err(why) => println!("refused as it must be: {}", why.verdict),
         Ok(moved) => panic!("the check passed with the daemon killed: {moved}"),
     }
 }

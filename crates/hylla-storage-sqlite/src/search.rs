@@ -237,7 +237,8 @@ impl SqliteStorage {
             None => 0,
         };
 
-        let (sql, params) = search_sql(&q, offset);
+        let limit = page_rows(&q);
+        let (sql, params) = search_sql(&q, offset, limit);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -246,13 +247,19 @@ impl SqliteStorage {
                 while let Some(row) = rows.next()? {
                     items.push(row_to_hit(row)?);
                 }
-                Ok(build_search_page(items, offset))
+                Ok(build_search_page(items, offset, limit))
             })
             .await
     }
 }
 
-fn search_sql(q: &SearchQuery, offset: usize) -> (String, Vec<Value>) {
+/// The page size `q` asks for, or [`DEFAULT_SEARCH_LIMIT`].
+fn page_rows(q: &SearchQuery) -> usize {
+    q.page_rows
+        .map_or(DEFAULT_SEARCH_LIMIT, std::num::NonZeroU32::get) as usize
+}
+
+fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Value>) {
     let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
     let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
 
@@ -280,17 +287,18 @@ fn search_sql(q: &SearchQuery, offset: usize) -> (String, Vec<Value>) {
         params.push(Value::Text(kind.to_string()));
     }
 
-    // Fetch one more than the default limit so a real "more rows exist"
+    // Fetch one more than the page size so a real "more rows exist"
     // check never depends on a second COUNT(*) round trip — same
     // over-fetch pattern `reads.rs`'s `nodes_page` uses.
-    let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
+    #[allow(clippy::cast_possible_wrap)]
+    let fetch_limit = limit as i64 + 1;
     // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
     let sql = format!(
         "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
              FROM nodes_fts
              CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE {}
-             ORDER BY relevance DESC
+             ORDER BY relevance DESC, n.rowid ASC
              LIMIT ? OFFSET ?",
         clauses.join(" AND ")
     );
@@ -530,13 +538,12 @@ fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, SqliteErro
         .ok_or_else(|| SqliteError::CorruptRow(format!("malformed search cursor: {raw:?}")))
 }
 
-/// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
+/// Turns an over-fetched (`limit + 1`) batch into a
 /// `Page<SearchHit>`, resuming from `offset` (0 on the first page) —
 /// mirrors `crate::page::build_page`'s truncation logic, kept separate
 /// because that helper's `resume_key` closure is typed over
 /// `crate::cursor::ResumeKey`, which has no offset-based search variant.
-fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit> {
-    let limit = DEFAULT_SEARCH_LIMIT as usize;
+fn build_search_page(mut items: Vec<SearchHit>, offset: usize, limit: usize) -> Page<SearchHit> {
     if items.len() > limit {
         items.truncate(limit);
         let next_offset = offset + limit;
@@ -667,7 +674,7 @@ mod tests {
                         kind,
                         ..SearchQuery::default()
                     };
-                    let (sql, params) = search_sql(&query, 20);
+                    let (sql, params) = search_sql(&query, 20, DEFAULT_SEARCH_LIMIT as usize);
                     let plan: Vec<String> = storage
                         .conn
                         .with_read(move |conn| {
@@ -947,6 +954,76 @@ mod tests {
             "matching more rows than DEFAULT_SEARCH_LIMIT must report truncated, never silently"
         );
         assert!(page.next_cursor.is_some());
+    }
+
+    /// A draining caller asks for a wide page so the whole match is read in
+    /// one statement; the page still reports truncation past its own size.
+    #[tokio::test]
+    async fn search_honours_a_declared_page_size_and_still_reports_truncation() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let total = (DEFAULT_SEARCH_LIMIT as usize) * 3;
+        let nodes = (0..total)
+            .map(|i| {
+                let mut n = make_node(&artifact, &format!("wideprobe{i}"), 1);
+                n.core.name = "widepageterm".into();
+                n
+            })
+            .collect();
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("apply the wide-page fixture");
+
+        let query = |rows: u32, after| SearchQuery {
+            query: "widepageterm".to_string(),
+            scope: Some(scope.clone()),
+            after,
+            page_rows: std::num::NonZeroU32::new(rows),
+            ..Default::default()
+        };
+        let whole = storage
+            .search(query(u32::try_from(total).expect("fits"), None))
+            .await
+            .expect("whole-match page");
+        assert_eq!(whole.items.len(), total);
+        assert!(!whole.truncated, "a page as wide as the match is complete");
+
+        let first = storage
+            .search(query(u32::try_from(total - 1).expect("fits"), None))
+            .await
+            .expect("one-short page");
+        assert_eq!(first.items.len(), total - 1);
+        assert!(
+            first.truncated,
+            "one row past the declared size is reported"
+        );
+        let rest = storage
+            .search(query(
+                u32::try_from(total - 1).expect("fits"),
+                first.next_cursor,
+            ))
+            .await
+            .expect("resumed page");
+        assert_eq!(rest.items.len(), 1);
+        assert!(!rest.truncated);
+
+        // Every score ties here, so only a stable order keeps pages disjoint.
+        let mut seen: Vec<_> = first
+            .items
+            .iter()
+            .chain(&rest.items)
+            .map(|h| h.id.clone())
+            .collect();
+        let mut expected: Vec<_> = whole.items.iter().map(|h| h.id.clone()).collect();
+        seen.sort();
+        expected.sort();
+        assert_eq!(
+            seen, expected,
+            "paged rows must be exactly the whole match, none repeated or lost"
+        );
     }
 
     /// The bake-off bug this unit fixes: a multi-word natural-language query
