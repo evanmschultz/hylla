@@ -33,6 +33,7 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod work_embedding_jobs;
 mod work_receipts;
 
 use std::collections::HashMap;
@@ -282,6 +283,10 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    /// Job admission is restricted to an explicitly initialized Work store.
+    #[error("work embedding job admission requires Work schema initialization")]
+    WorkEmbeddingJobSchemaRequired,
+
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
     /// round-trip contract).
@@ -1097,6 +1102,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::WorkEmbeddingJobSchemaRequired => {
+                hylla_storage::StorageError::WorkEmbeddingJobSchemaRequired
+            }
             SqliteError::WorkNodeCorrupt { id, reason } => {
                 hylla_storage::StorageError::WorkNodeCorrupt { id, reason }
             }
@@ -1946,6 +1954,16 @@ impl Storage for SqliteStorage {
             SqliteStorage::edges_by_ids_at(self, scope, ids, incoming, kinds, at),
             |row| row.map_err(StorageError::from),
         ))
+    }
+
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        SqliteStorage::admit_work_embedding_job(self, scope, declaration)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {

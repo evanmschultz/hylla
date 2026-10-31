@@ -14,6 +14,12 @@
 pub mod blob;
 pub mod error;
 pub mod traits;
+mod work_embedding_job;
+
+pub use work_embedding_job::{
+    WorkEmbeddingDeclarationId, WorkEmbeddingDeclarationIdError, WorkEmbeddingJob,
+    WorkEmbeddingJobState,
+};
 
 pub use blob::BlobStore;
 pub use error::{

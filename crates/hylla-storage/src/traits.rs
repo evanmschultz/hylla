@@ -2829,6 +2829,18 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Atomically admits durable pending work, coalesced by artifact, branch and
+    /// resolved non-secret declaration identity within this adapter's store.
+    /// Repeated and concurrent admissions return the same persisted job UUID.
+    /// Requires Work schema initialization; never launches a worker or marks coverage ready.
+    async fn admit_work_embedding_job(
+        &self,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<crate::WorkEmbeddingJob, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Initializes derived receipt storage only for a Work store.
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)
