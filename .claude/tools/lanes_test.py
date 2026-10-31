@@ -5838,6 +5838,31 @@ def run_applies_the_lane_env_and_its_target_rules():
         and "no lane env applied" in notes[0], (got, notes)
 
 
+def run_mutants_uses_the_shared_target_fence():
+    root = queue_root()
+    baseline = os.path.join(root, "hylla-gate-lane-probe")
+    isolated = baseline + "-mutants"
+    env = {"CARGO_HOME": os.path.join(root, "empty-cargo-home")}
+    for command in (["cargo", "mutants", "--in-place"],
+                    ["cargo-mutants", "mutants", "--in-place"]):
+        why, invocations = lanes.cargo_refusal(
+            command, BOX, {**env, "CARGO_TARGET_DIR": isolated}, root)
+        assert why is None and invocations, (command, why, invocations)
+        why, invocations = lanes.cargo_refusal(
+            command, BOX, {**env, "CARGO_TARGET_DIR": baseline}, root)
+        assert why is not None and "mut" in why.lower(), (command, why, invocations)
+
+
+def run_mutants_refuses_foreign_lane_target():
+    root = queue_root()
+    env = {"CARGO_HOME": os.path.join(root, "empty-cargo-home"),
+           "CARGO_TARGET_DIR": os.path.join(root, "bage-gate-lane-probe-mutants")}
+    why, invocations = lanes.cargo_refusal(["cargo", "mutants", "--in-place"], BOX, env, root)
+    assert why is not None and "mut" in why.lower(), (why, invocations)
+    why, invocations = lanes.cargo_refusal(["cargo", "build"], BOX, env, root)
+    assert why is None and invocations, (why, invocations)
+
+
 def run_refuses_cargo_outside_the_root_before_it_starts():
     root = queue_root()
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
@@ -6365,6 +6390,8 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 interrupted_wrapper_with_a_live_child_is_not_ended,
                 history_records_every_field_and_the_peaks,
                 run_applies_the_lane_env_and_its_target_rules,
+                run_mutants_uses_the_shared_target_fence,
+                run_mutants_refuses_foreign_lane_target,
                 run_refuses_cargo_outside_the_root_before_it_starts,
                 run_builds_into_the_lanes_dir_never_its_checkout,
                 simulator_boots_take_the_one_boot_slot,
