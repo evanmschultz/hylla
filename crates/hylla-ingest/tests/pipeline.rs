@@ -95,7 +95,7 @@ impl RetainedCallerRoute {
     }
 }
 
-/// Path endpoints must have an open node window; this does not bind edges to node UUIDs.
+/// A newer row at the same path must not hide an edge's closed endpoint generation.
 async fn open_edge_endpoint_violations(
     storage: &SqliteStorage,
     scope: &hylla_model::Scope,
@@ -123,7 +123,14 @@ async fn open_edge_endpoint_violations(
                 .node_windows(scope, endpoint)
                 .await
                 .expect("endpoint windows");
-            if !windows.iter().any(|window| window.end.is_none()) {
+            let endpoint_at_open = windows.iter().find(|window| {
+                window.start.snapshot <= edge.version.version_start
+                    && window
+                        .end
+                        .as_ref()
+                        .is_none_or(|end| edge.version.version_start < end.snapshot)
+            });
+            if endpoint_at_open.is_none_or(|window| window.end.is_some()) {
                 violations.push((edge.from.clone(), edge.to.clone(), endpoint.clone()));
             }
         }
@@ -366,10 +373,6 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
         .expect("open callee")
         .uuid;
     assert_ne!(
-        old_caller, new_caller,
-        "caller UUID changes at snapshot two"
-    );
-    assert_ne!(
         old_callee, new_callee,
         "callee UUID changes at snapshot two"
     );
@@ -389,9 +392,15 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
             .iter()
             .find(|w| &w.uuid == new_uuid)
             .expect("new window");
-        assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
-        assert_eq!(new.start.snapshot, s2);
-        assert!(new.end.is_none());
+        if old_uuid == new_uuid {
+            assert_eq!(windows.len(), 1, "kept caller has one generation");
+            assert_eq!(old.start.snapshot, s1);
+            assert!(old.end.is_none());
+        } else {
+            assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
+            assert_eq!(new.start.snapshot, s2);
+            assert!(new.end.is_none());
+        }
     }
 
     let calls = call_windows(&storage, &scope, &caller_id, &callee_id).await;
@@ -419,8 +428,19 @@ async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
     assert_eq!(
         open_edge_endpoint_violations(&storage, &scope).await,
         Vec::new(),
-        "every open edge path endpoint must have an open node generation"
+        "every open edge must retain the endpoint generations at which it opened"
     );
+    if matches!(route, RetainedCallerRoute::Update) {
+        assert_eq!(
+            old_caller, new_caller,
+            "kept-caller prerequisite: identical caller bytes must retain the caller generation; endpoint and history assertions passed, but this sample cannot prove a kept-caller edge defect"
+        );
+    } else {
+        assert_ne!(
+            old_caller, new_caller,
+            "full restatement re-versions caller"
+        );
+    }
 }
 
 #[tokio::test]
@@ -463,44 +483,75 @@ async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
         .await
         .expect("bage nodes");
     assert!(!nodes.truncated);
-    let mut pair: Vec<_> = nodes
+    let pair: Vec<_> = nodes
         .items
         .into_iter()
         .filter(|node| node.core.id == edge.from || node.core.id == edge.to)
         .collect();
     assert_eq!(pair.len(), 2, "both real endpoints must be present");
-    for closed_only in [false, true] {
+    for (closed_endpoint, replacement) in [
+        (None, false),
+        (Some(&edge.from), false),
+        (Some(&edge.to), false),
+        (Some(&edge.from), true),
+        (Some(&edge.to), true),
+    ] {
+        let closed_only = closed_endpoint.is_some();
         let storage = store().await;
-        if closed_only {
-            let endpoint = pair
+        let mut control_nodes = pair.clone();
+        if let Some(id) = closed_endpoint {
+            let endpoint = control_nodes
                 .iter_mut()
-                .find(|node| node.core.id == edge.to)
-                .expect("target endpoint");
+                .find(|node| &node.core.id == id)
+                .expect("controlled endpoint");
             endpoint.version = endpoint.version.close(s2).expect("forward close");
+            if replacement {
+                let mut reopened = endpoint.clone();
+                reopened.version = hylla_model::SnapshotWindow::open(s2);
+                control_nodes.push(reopened);
+            }
+        }
+        for node in control_nodes {
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![node],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("persist controlled endpoint window");
         }
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
-                nodes: pair.clone(),
+                nodes: Vec::new(),
                 edges: vec![edge.clone()],
             })
             .await
-            .expect("persist the oracle control fixture");
+            .expect("persist the oracle control edge");
         let windows = storage
             .node_windows(&scope, &edge.to)
             .await
             .expect("target windows");
-        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            windows.len(),
+            1 + usize::from(replacement && closed_endpoint == Some(&edge.to))
+        );
         assert_eq!(
             windows[0].end.as_ref().map(|end| end.snapshot),
-            closed_only.then_some(s2)
+            (closed_endpoint == Some(&edge.to)).then_some(s2)
         );
         let violations = open_edge_endpoint_violations(&storage, &scope).await;
         if closed_only {
             assert_eq!(
                 violations,
-                vec![(edge.from.clone(), edge.to.clone(), edge.to.clone())],
+                vec![(
+                    edge.from.clone(),
+                    edge.to.clone(),
+                    closed_endpoint.unwrap().clone()
+                )],
                 "guard must identify the edge and its closed-only endpoint"
             );
         } else {

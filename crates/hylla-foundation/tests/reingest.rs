@@ -64,18 +64,6 @@ async fn full_reingest_closes_edges_on_either_reversioned_endpoint() {
     let before = world.nodes().await;
     let caller = unit(&before, "src/lib.rs", "total_area");
     let callee = unit(&before, "src/shapes.rs", "area_sum");
-    eprintln!(
-        "caller {} callee {}; calls: {:?}",
-        caller.core.id,
-        callee.core.id,
-        world
-            .edges()
-            .await
-            .iter()
-            .filter(|e| e.relation_kind.as_deref() == Some("calls"))
-            .map(|e| (&e.from, &e.to))
-            .collect::<Vec<_>>()
-    );
     assert!(
         world.edges().await.iter().any(|e| e.from == caller.core.id
             && e.to == callee.core.id
@@ -107,10 +95,6 @@ async fn full_reingest_closes_edges_on_either_reversioned_endpoint() {
         .iter()
         .find(|n| n.core.id == caller.core.id)
         .expect("unchanged caller remains live");
-    eprintln!(
-        "controls: callee {:?}->{:?}; caller {:?}->{:?}",
-        callee.version, new_callee.version, caller.version, new_caller.version
-    );
     let historical: i64 = world
         .raw()
         .query_row(
