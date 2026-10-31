@@ -18,7 +18,8 @@ mod work_embedding_job;
 
 pub use work_embedding_job::{
     WorkEmbeddingDeclarationId, WorkEmbeddingDeclarationIdError, WorkEmbeddingJob,
-    WorkEmbeddingJobState,
+    WorkEmbeddingJobError, WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkEmbeddingJobState,
+    validate_work_embedding_now, validate_work_embedding_uuid,
 };
 
 pub use blob::BlobStore;

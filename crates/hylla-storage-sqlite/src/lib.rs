@@ -283,6 +283,10 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    /// Durable Work job ownership was refused.
+    #[error(transparent)]
+    WorkEmbeddingJob(#[from] hylla_storage::WorkEmbeddingJobError),
+
     /// Job admission is restricted to an explicitly initialized Work store.
     #[error("work embedding job admission requires Work schema initialization")]
     WorkEmbeddingJobSchemaRequired,
@@ -1102,6 +1106,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::WorkEmbeddingJob(error) => {
+                hylla_storage::StorageError::WorkEmbeddingJob(error)
+            }
             SqliteError::WorkEmbeddingJobSchemaRequired => {
                 hylla_storage::StorageError::WorkEmbeddingJobSchemaRequired
             }
@@ -1962,6 +1969,37 @@ impl Storage for SqliteStorage {
         declaration: &hylla_storage::WorkEmbeddingDeclarationId,
     ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
         SqliteStorage::admit_work_embedding_job(self, scope, declaration)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::claim_work_embedding_job(self, job_uuid, owner_uuid, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::renew_work_embedding_job(self, fence, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        SqliteStorage::validate_work_embedding_job_fence(self, fence, now_ms)
             .await
             .map_err(StorageError::from)
     }

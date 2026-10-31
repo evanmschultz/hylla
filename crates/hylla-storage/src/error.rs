@@ -333,6 +333,10 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// Durable Work job ownership was refused.
+    #[error(transparent)]
+    WorkEmbeddingJob(#[from] crate::WorkEmbeddingJobError),
+
     /// The adapter cannot durably coalesce Work embedding jobs.
     #[error("work embedding job admission is not supported by this storage adapter")]
     WorkEmbeddingJobUnsupported,

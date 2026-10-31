@@ -2841,6 +2841,39 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
+    /// Claims unowned or expired pending intent. Every claim advances the epoch,
+    /// including an expired claim by the same owner. Active owners must renew with
+    /// their current token instead of claiming again.
+    async fn claim_work_embedding_job(
+        &self,
+        _job_uuid: &str,
+        _owner_uuid: &str,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Renews a live exact token with a strictly later expiry and a new epoch.
+    /// Old tokens cease to authorize work, even for the same owner.
+    async fn renew_work_embedding_job(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checks an exact live ownership token at the adapter's write lock.
+    /// This check alone cannot authorize a later write: a future checkpoint or
+    /// publication operation must repeat it inside its own write transaction.
+    async fn validate_work_embedding_job_fence(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _now_ms: i64,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Initializes derived receipt storage only for a Work store.
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)

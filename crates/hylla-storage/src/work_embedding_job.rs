@@ -53,6 +53,74 @@ pub struct WorkEmbeddingJob {
     pub state: WorkEmbeddingJobState,
 }
 
+/// An ownership token is valid only while all four persisted fields still match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEmbeddingJobFence {
+    pub job_uuid: String,
+    pub owner_uuid: String,
+    pub epoch: i64,
+    pub lease_until_ms: i64,
+}
+
+/// Absolute caller-declared clock and lease boundary; storage chooses no duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkEmbeddingJobLease {
+    pub now_ms: i64,
+    pub lease_until_ms: i64,
+}
+
+impl WorkEmbeddingJobLease {
+    /// Rejects negative clocks, empty leases and backwards expiry.
+    pub fn validate(self) -> Result<(), WorkEmbeddingJobError> {
+        validate_work_embedding_now(self.now_ms)?;
+        if self.lease_until_ms <= self.now_ms {
+            return Err(WorkEmbeddingJobError::InvalidLease);
+        }
+        Ok(())
+    }
+}
+
+/// A canonical UUID prevents ambiguous owner and job spellings.
+pub fn validate_work_embedding_uuid(value: &str) -> Result<(), WorkEmbeddingJobError> {
+    if value.len() != 36
+        || !value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
+        || value == "00000000-0000-0000-0000-000000000000"
+    {
+        return Err(WorkEmbeddingJobError::InvalidUuid);
+    }
+    Ok(())
+}
+
+/// The caller must supply a non-negative Unix millisecond clock.
+pub fn validate_work_embedding_now(now_ms: i64) -> Result<(), WorkEmbeddingJobError> {
+    if now_ms < 0 {
+        return Err(WorkEmbeddingJobError::InvalidLease);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum WorkEmbeddingJobError {
+    #[error("work embedding job and owner identities must be canonical non-nil UUIDs")]
+    InvalidUuid,
+    #[error("work embedding lease requires non-negative now and an expiry strictly after now")]
+    InvalidLease,
+    #[error("work embedding job was not admitted")]
+    NotFound,
+    #[error("work embedding job has an active competing owner")]
+    OwnerActive,
+    #[error("work embedding ownership token is stale or expired")]
+    StaleFence,
+    #[error("work embedding fence epoch cannot advance")]
+    EpochExhausted,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
