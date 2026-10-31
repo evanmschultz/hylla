@@ -73,6 +73,70 @@ class Accounting(unittest.TestCase):
         self.assertEqual(self.read()["simulators"][0]["udid"], "MINTED")
         self.assertFalse(lanes.sim_owned("proof", {**self.device, "name": "developer"}, self.root))
 
+    def seed_bind_claims(self, reverse=False):
+        records = [
+            {"job": "proof", "pid": 4242, "identity": ["minted", "/keeper"],
+             "udid": "MINTED", "booting": True},
+            {"job": "other", "pid": 4343, "identity": ["other", "/keeper"],
+             "udid": None, "booting": True},
+        ]
+        if reverse:
+            records.reverse()
+        with lanes.queue_state(self.root) as state:
+            state.update(schema=2, simulator_weight=1, simulators=records)
+            state["settings"]["slots"] = 2
+            lanes.validate_queue_state(state, os.path.join(self.root, lanes.QUEUE_STATE))
+        return json.loads(json.dumps(state))
+
+    def queue_bytes(self):
+        with open(os.path.join(self.root, lanes.QUEUE_STATE), "rb") as source:
+            return source.read()
+
+    def duplicate_bind_claim(self, reverse=False, listing_agrees_with_claimant=False):
+        before = self.seed_bind_claims(reverse)
+        raw_before = self.queue_bytes()
+        listed = dict(self.device)
+        if listing_agrees_with_claimant:
+            listed["name"] = "cas-sim-other-4343"
+        refusal = None
+        with patch("devices.list_devices", return_value=[listed]):
+            try:
+                lanes.sim_bind("other", 4343, "MINTED", self.root)
+            except lanes.LaneError as error:
+                refusal = error
+        # A name refusal must not mask a duplicate claim already written to disk.
+        self.assertEqual(self.queue_bytes(), raw_before,
+                         "duplicate binding changed the persisted queue")
+        after = self.read()
+        self.assertEqual(after, before)
+        self.assertIsNone(next(rec for rec in after["simulators"]
+                               if rec["job"] == "other")["udid"])
+        self.assertIsNotNone(refusal, "duplicate UDID binding was accepted")
+        self.assertRegex(str(refusal), "duplicate")
+
+    def test_bind_duplicate_udid_preserves_queue(self):
+        self.duplicate_bind_claim()
+
+    def test_bind_duplicate_udid_preserves_queue_reversed(self):
+        self.duplicate_bind_claim(reverse=True)
+
+    def test_bind_duplicate_udid_rejects_matching_claimant_listing(self):
+        self.duplicate_bind_claim(listing_agrees_with_claimant=True)
+
+    def test_bind_duplicate_udid_rejects_matching_claimant_listing_reversed(self):
+        self.duplicate_bind_claim(reverse=True, listing_agrees_with_claimant=True)
+
+    def test_bind_fresh_udid_changes_only_claimant(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                expected = self.seed_bind_claims(reverse)
+                listed = {"name": "cas-sim-other-4343", "udid": "FRESH", "state": "Booted"}
+                with patch("devices.list_devices", return_value=[self.device, listed]):
+                    lanes.sim_bind("other", 4343, "FRESH", self.root)
+                next(rec for rec in expected["simulators"]
+                     if rec["job"] == "other")["udid"] = "FRESH"
+                self.assertEqual(self.read(), expected)
+
     def test_shutdown_between_bind_and_boot_cannot_free_reservation(self):
         import fcntl
         self.reserve()
