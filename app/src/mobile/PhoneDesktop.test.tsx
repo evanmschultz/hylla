@@ -3,7 +3,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
+import { desktopSocket } from "@/lib/remote/desktopSocket.test-support";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
+import { openNativeLink } from "@/lib/remote/nativeLink";
 import { CLOSE } from "@/lib/remote/frames";
 import {
   clearLinkInfos,
@@ -11,6 +13,7 @@ import {
   linkBandShown,
   linkInfos,
   linkNotices,
+  linkPanel,
   linkStatus,
   onLinkStatus,
   requestRedial,
@@ -38,6 +41,7 @@ import {
 } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as desktopLink from "./desktopLink";
 import { PhoneDesktop, resetPushDismissal } from "./PhoneDesktop";
 import {
   mockPhoneShell,
@@ -462,6 +466,201 @@ describe("Apple push registration", () => {
     await sleep(20);
     expect(desktop.asked).not.toContain("phone_push_register");
     expect(screen.queryByRole("alert")).toBe(null);
+  });
+});
+
+describe("link settlement belongs to its current attempt", () => {
+  it("a loader resolving after its acquired link closes keeps the panel disconnected and skips route refresh", async () => {
+    declare(stored(NO_RETRY));
+    let resolveApp!: (app: typeof Stub) => void;
+    const pending = new Promise<typeof Stub>((resolve) => {
+      resolveApp = resolve;
+    });
+    const loadApp = vi.fn(() => pending);
+    const refresh = vi.spyOn(desktopLink, "refreshRoutes");
+    try {
+      render(<PhoneDesktop desktop={PINNED} loadApp={loadApp} />);
+      await waitFor(() => expect(loadApp).toHaveBeenCalledTimes(1));
+      expect(desktop.link.live).toBe(true);
+      act(() =>
+        desktop.link.end({ kind: "error", message: "lost during load" }),
+      );
+      await waitFor(() => expect(linkPanel()?.label).toBe("Disconnected"));
+      expect(refresh).not.toHaveBeenCalled();
+
+      await act(async () => resolveApp(Stub));
+
+      expect(linkStatus()).toBe("lost");
+      expect(linkPanel()).toMatchObject({ label: "Disconnected", tone: "off" });
+      expect(refresh).not.toHaveBeenCalled();
+      expect(desktop.linkCalls.map((call) => call.cmd)).not.toContain(
+        "rpc_routes",
+      );
+      expect(dialsAsked()).toBe(1);
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
+  it("an obsolete acquired loader rejection cannot mark the replacement link lost", async () => {
+    let rejectApp!: (reason: Error) => void;
+    const pending = new Promise<typeof Stub>((_, reject) => {
+      rejectApp = reject;
+    });
+    const loadApp = vi
+      .fn(async () => Stub)
+      .mockImplementationOnce(() => pending);
+    const view = render(<PhoneDesktop desktop={PINNED} loadApp={loadApp} />);
+    await waitFor(() => expect(loadApp).toHaveBeenCalledTimes(1));
+    expect(desktop.link.live).toBe(true);
+
+    view.rerender(
+      <PhoneDesktop
+        desktop={{ ...PINNED, host: "127.0.0.1:4954" }}
+        loadApp={loadApp}
+      />,
+    );
+    await live();
+    expect(loadApp).toHaveBeenCalledTimes(2);
+    expect(linkStatus()).toBe("live");
+    const seen: string[] = [];
+    const off = onLinkStatus((status) => seen.push(status));
+    try {
+      await act(async () => rejectApp(new Error("obsolete loader")));
+      expect(linkStatus()).toBe("live");
+      expect(seen).toEqual([]);
+      expect(linkPanel()?.tone).toBe("live");
+    } finally {
+      off();
+    }
+  });
+
+  it("an obsolete unacquired dial rejection cannot mark the replacement link lost", async () => {
+    // A socket held before admission keeps dialled null without blocking the
+    // native command queue that the replacement needs to establish its link.
+    const old = desktopSocket();
+    const openLink = vi
+      .fn(openNativeLink)
+      .mockImplementationOnce(() => old.socket);
+    const dialOptions = { openLink };
+    const loadApp = vi.fn(async () => Stub);
+    const view = render(
+      <PhoneDesktop
+        desktop={PINNED}
+        dialOptions={dialOptions}
+        loadApp={loadApp}
+      />,
+    );
+    expect(openLink).toHaveBeenCalledTimes(1);
+    expect(loadApp).not.toHaveBeenCalled();
+    view.rerender(
+      <PhoneDesktop
+        desktop={{ ...PINNED, host: "127.0.0.1:4954" }}
+        dialOptions={dialOptions}
+        loadApp={loadApp}
+      />,
+    );
+    await live();
+    expect(openLink).toHaveBeenCalledTimes(2);
+    expect(linkStatus()).toBe("live");
+    const seen: string[] = [];
+    const off = onLinkStatus((status) => seen.push(status));
+    try {
+      await act(async () =>
+        old.fire("close", { code: 1006, reason: "obsolete dial" }),
+      );
+      expect(linkStatus()).toBe("live");
+      expect(seen).toEqual([]);
+      expect(linkPanel()?.tone).toBe("live");
+      expect(loadApp).toHaveBeenCalledTimes(1);
+    } finally {
+      off();
+    }
+  });
+
+  it("online and visibility hints cannot advance the paused computer backoff deadline", async () => {
+    vi.useFakeTimers();
+    let view: ReturnType<typeof render> | undefined;
+    let release: (() => void) | undefined;
+    try {
+      declare();
+      view = render(phone(false));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.tone).toBe("live");
+      expect(dialsAsked()).toBe(1);
+      const dialStart = Date.now();
+      act(() =>
+        desktop.link.end({
+          kind: "close",
+          code: CLOSE.PAUSED,
+          reason: "desktop_paused",
+        }),
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.label).toContain("Paused");
+      release = holdDials();
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+        setVisibility("hidden");
+        setVisibility("visible");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(dialsAsked()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(POLICY.firstMs - 1);
+      });
+      expect(Date.now() - dialStart).toBe(POLICY.firstMs - 1);
+      expect(dialsAsked()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(dialsAsked()).toBe(2);
+      await act(async () => {
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(linkPanel()?.tone).toBe("live");
+    } finally {
+      view?.unmount();
+      await act(async () => {
+        release?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it("a mounted paused app retains the top link row above its sidebar", async () => {
+    boot();
+    await live();
+    const app = screen.getByTestId("desktop-app");
+    expect(document.querySelector("[data-link-row]")).toBeNull();
+    tapDot();
+    fireEvent.click(screen.getByRole("button", { name: /^pause$/i }));
+    await waitFor(() => expect(linkPanel()?.label).toBe("Paused"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const row = document.querySelector<HTMLElement>("[data-link-row]");
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Paused");
+    expect(row?.getAttribute("data-link-tone")).toBe("off");
+    expect(row?.closest('[data-testid="desktop-app"]')).toBeNull();
+    expect(screen.getByTestId("desktop-app")).toBe(app);
+    expect(
+      screen
+        .getByTestId("phone-drawer-link")
+        .closest('[data-testid="desktop-app"]'),
+    ).toBe(app);
+    expect(
+      (row as HTMLElement).compareDocumentPosition(app) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 });
 
