@@ -1369,6 +1369,15 @@ mod tests {
     fn loopback_pair_with(
         connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
     ) -> std::io::Result<(TcpStream, TcpStream)> {
+        loopback_pair_using(connect, |listener| listener.accept())
+    }
+
+    fn loopback_pair_using(
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+        mut accept: impl FnMut(
+            &std::net::TcpListener,
+        ) -> std::io::Result<(TcpStream, std::net::SocketAddr)>,
+    ) -> std::io::Result<(TcpStream, TcpStream)> {
         use std::io::ErrorKind;
         use std::time::{Duration, Instant};
 
@@ -1385,7 +1394,7 @@ mod tests {
         let observer = connect(&listener.local_addr()?, remaining()?)?;
         loop {
             remaining()?;
-            match listener.accept() {
+            match accept(&listener) {
                 Ok((peer, _)) => {
                     peer.set_nonblocking(false)?;
                     return Ok((observer, peer));
@@ -1409,6 +1418,15 @@ mod tests {
         drain_before_close: bool,
         connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
     ) -> std::io::Result<usize> {
+        loopback_close_observation_hooks(drain_before_close, connect, || {}, || {})
+    }
+
+    fn loopback_close_observation_hooks(
+        drain_before_close: bool,
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+        after_unread: impl FnOnce(),
+        completed: impl FnOnce() + Send,
+    ) -> std::io::Result<usize> {
         use std::sync::mpsc::sync_channel;
         use std::time::Duration;
 
@@ -1431,11 +1449,17 @@ mod tests {
                 assert_eq!(peer.peek(&mut byte).expect("peek queued byte"), 1);
                 assert_eq!(byte, *b"x");
                 if unread_tx.send(byte).is_err() {
+                    drop(peer);
+                    completed();
                     return;
                 }
                 match close_rx.recv_timeout(bound) {
                     Ok(()) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        drop(peer);
+                        completed();
+                        return;
+                    }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         panic!("permission to close peer timed out");
                     }
@@ -1446,6 +1470,7 @@ mod tests {
                     assert_eq!(byte, *b"x");
                 }
                 drop(peer);
+                completed();
             });
             observer.write_all(b"x").expect("send one receive byte");
             assert_eq!(
@@ -1454,6 +1479,7 @@ mod tests {
                     .expect("peer proved unread data"),
                 *b"x"
             );
+            after_unread();
             close_tx.send(()).expect("release ordinary peer close");
             worker.join().expect("peer closed and worker joined");
         });
@@ -1468,6 +1494,90 @@ mod tests {
             ),
         }
         outcome
+    }
+
+    #[test]
+    fn loopback_setup_deadline_beats_finite_accept_retry_sentinel() {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
+
+        for retry in [ErrorKind::WouldBlock, ErrorKind::Interrupted] {
+            let mut calls = 0;
+            let pair = loopback_pair_using(TcpStream::connect_timeout, |listener| {
+                calls += 1;
+                if calls == 1 {
+                    Err(std::io::Error::from(retry))
+                } else {
+                    listener.accept()
+                }
+            });
+            pair.expect("retry reaches a real accepted socket");
+            assert_eq!(calls, 2);
+
+            let mut calls = 0;
+            let outcome = loopback_pair_using(TcpStream::connect_timeout, |_| {
+                calls += 1;
+                if calls == 1 {
+                    // The distinct next error bounds a missing-deadline fault trial.
+                    let wake = Instant::now() + Duration::from_millis(2100);
+                    while let Some(remaining) = wake.checked_duration_since(Instant::now()) {
+                        std::thread::park_timeout(remaining);
+                    }
+                    Err(std::io::Error::from(retry))
+                } else {
+                    Err(std::io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "finite accept sentinel after deadline",
+                    ))
+                }
+            });
+            let error = outcome.expect_err("accept retry must expire");
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            assert_eq!(error.to_string(), "loopback setup deadline");
+            assert_eq!(calls, 1, "deadline wins before the fatal sentinel");
+        }
+    }
+
+    #[test]
+    fn loopback_close_unwind_finishes_worker_before_failure_escapes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for unwind in [false, true] {
+            let completed = AtomicBool::new(false);
+            let acknowledged = AtomicBool::new(false);
+            let outcome = std::panic::catch_unwind(|| {
+                loopback_close_observation_hooks(
+                    true,
+                    TcpStream::connect_timeout,
+                    || {
+                        acknowledged.store(true, Ordering::SeqCst);
+                        assert!(!unwind, "injected failure after unread acknowledgement");
+                    },
+                    || completed.store(true, Ordering::SeqCst),
+                )
+            });
+            // The worker's own socket and channel waits stay bounded even if release breaks.
+            assert!(
+                completed.load(Ordering::SeqCst),
+                "worker completed before escape"
+            );
+            assert!(
+                acknowledged.load(Ordering::SeqCst),
+                "unread data was acknowledged"
+            );
+            if unwind {
+                let panic = outcome.expect_err("foreground assertion must escape");
+                assert_eq!(
+                    panic.downcast_ref::<&str>().copied(),
+                    Some("injected failure after unread acknowledgement")
+                );
+            } else {
+                assert_eq!(
+                    outcome.expect("no assertion failure").expect("EOF control"),
+                    0
+                );
+            }
+        }
     }
 
     #[test]
