@@ -2716,6 +2716,256 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum RetainedHistoryRoute {
+        Single,
+        Page,
+        Stream,
+        BulkIds,
+    }
+
+    async fn retained_history_rows(
+        storage: &SqliteStorage,
+        node: &Node,
+        at: Snapshot,
+        route: RetainedHistoryRoute,
+    ) -> Result<Vec<Node>, SqliteError> {
+        use futures::TryStreamExt;
+
+        let scope = &node.core.scope;
+        let query = hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+            ..Default::default()
+        };
+        match route {
+            RetainedHistoryRoute::Single => storage
+                .get_node_at(scope, &node.core.id, at)
+                .await
+                .map(|node| vec![node]),
+            RetainedHistoryRoute::Page => storage
+                .nodes_page(query, NonZeroU32::new(10).unwrap(), None)
+                .await
+                .map(|page| page.items),
+            RetainedHistoryRoute::Stream => storage.nodes(query).try_collect().await,
+            RetainedHistoryRoute::BulkIds => {
+                storage
+                    .nodes_by_ids_at(scope, std::slice::from_ref(&node.core.id), at)
+                    .try_collect()
+                    .await
+            }
+        }
+    }
+
+    async fn retained_history_upgrade_fixture(
+        legacy: bool,
+        complete: bool,
+    ) -> (tempfile::TempDir, SqliteStorage, Node, Option<Node>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retained-history-upgrade.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let mut original = eligible_node("legacy-retained-caller", c1);
+        original.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "original dependency context".into(),
+        });
+        for band in 1..=3 {
+            let at = Snapshot::committed(band).unwrap();
+            let epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            let mut request = at_epoch(
+                candidate_request(
+                    (band > 1).then(|| Snapshot::committed(band - 1).unwrap()),
+                    at,
+                    if band == 1 {
+                        vec![original.clone()]
+                    } else {
+                        vec![]
+                    },
+                    vec![],
+                    digest('a'),
+                    digest('b'),
+                ),
+                epoch,
+            );
+            if band == 2 {
+                request.retained_summary_invalidations.push(
+                    hylla_storage::RetainedSummaryInvalidation {
+                        node_id: original.core.id.clone(),
+                        expected_version_start: c1,
+                        expected_content_fingerprint: original.core.content_fingerprint(),
+                    },
+                );
+            }
+            storage.apply_ingest_candidate(request).await.unwrap();
+            storage
+                .finalize_ingest_candidate(finalize_request(at, digest('a'), vec![band as u8]))
+                .await
+                .unwrap();
+        }
+        let pending = storage
+            .get_node(&original.core.scope, &original.core.id)
+            .await
+            .unwrap();
+        assert!(pending.enrichment.is_none());
+        let completed = if complete {
+            let mut submitted = pending.clone();
+            submitted.enrichment = Some(hylla_model::Enrichment {
+                summary: "completed legacy dependency context".into(),
+                ..original.enrichment.clone().unwrap()
+            });
+            // The CAS-only door leaves no vector publication time from which to infer completion.
+            storage
+                .apply_cas(
+                    hylla_test_support::fixtures::make_changeset(
+                        original.core.scope.clone(),
+                        vec![submitted.clone()],
+                    ),
+                    hylla_storage::CasExpectation {
+                        node_id: original.core.id.clone(),
+                        expected_version_start: c1,
+                        intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                            expected_content_fingerprint: original.core.content_fingerprint(),
+                            expected_prior_enrichment: None,
+                            children: Default::default(),
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            Some(submitted)
+        } else {
+            None
+        };
+        assert!(summary_rows(&storage, &original).await.is_empty());
+        assert_eq!(
+            row_count(&storage, "retained_summary_invalidations").await,
+            1
+        );
+        assert_eq!(
+            row_count(&storage, "retained_summary_completions").await,
+            i64::from(complete)
+        );
+        if legacy {
+            // The prior schema has invalidations and user_version 2, but no completion table.
+            storage
+                .conn
+                .execute_batch("DROP TABLE retained_summary_completions")
+                .await
+                .unwrap();
+            assert_eq!(storage.schema_version().await.unwrap(), 2);
+        }
+        drop(storage);
+        let recovered = SqliteStorage::open_local(&path).await.unwrap();
+        recovered.ensure_schema().await.unwrap();
+        let head = recovered
+            .get_node(&original.core.scope, &original.core.id)
+            .await
+            .unwrap();
+        assert_eq!(head.core, original.core);
+        assert_eq!(head.version, original.version);
+        assert_eq!(
+            head.enrichment,
+            completed.as_ref().and_then(|node| node.enrichment.clone())
+        );
+        assert_eq!(
+            recovered
+                .get_node_at(&original.core.scope, &original.core.id, c1)
+                .await
+                .unwrap()
+                .enrichment,
+            original.enrichment
+        );
+        (dir, recovered, original, completed)
+    }
+
+    async fn assert_legacy_completion_history_refused(route: RetainedHistoryRoute) {
+        let (_dir, storage, original, _completed) =
+            retained_history_upgrade_fixture(true, true).await;
+        assert_eq!(row_count(&storage, "retained_summary_completions").await, 0);
+        let mut false_successes = Vec::new();
+        for band in [2, 3] {
+            let at = Snapshot::committed(band).unwrap();
+            match retained_history_rows(&storage, &original, at, route).await {
+                Ok(rows) => false_successes.push(format!("{route:?} At C{band}: {rows:?}")),
+                Err(error) => {
+                    assert!(
+                        error.to_string().contains("completion history unavailable"),
+                        "must name the missing completion history, not fail incidentally: {error:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            false_successes.is_empty(),
+            "legacy completed summary has no known completion time; historical reads must refuse, \
+             not fabricate pending or backfill: {false_successes:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_completed_summary_single_history_fails_loud() {
+        assert_legacy_completion_history_refused(RetainedHistoryRoute::Single).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_completed_summary_page_history_fails_loud() {
+        assert_legacy_completion_history_refused(RetainedHistoryRoute::Page).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_completed_summary_stream_history_fails_loud() {
+        assert_legacy_completion_history_refused(RetainedHistoryRoute::Stream).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_completed_summary_bulk_ids_history_fails_loud() {
+        assert_legacy_completion_history_refused(RetainedHistoryRoute::BulkIds).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_pending_and_recorded_completion_history_remain_readable() {
+        for (legacy, complete) in [(true, false), (false, true)] {
+            let (_dir, storage, original, completed) =
+                retained_history_upgrade_fixture(legacy, complete).await;
+            for band in [2, 3] {
+                let expected = if band == 3 {
+                    completed.as_ref().and_then(|node| node.enrichment.clone())
+                } else {
+                    None
+                };
+                for route in [
+                    RetainedHistoryRoute::Single,
+                    RetainedHistoryRoute::Page,
+                    RetainedHistoryRoute::Stream,
+                    RetainedHistoryRoute::BulkIds,
+                ] {
+                    let rows = retained_history_rows(
+                        &storage,
+                        &original,
+                        Snapshot::committed(band).unwrap(),
+                        route,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(rows.len(), 1, "{route:?} At C{band}");
+                    assert_eq!(rows[0].core, original.core);
+                    assert_eq!(rows[0].version, original.version);
+                    assert_eq!(rows[0].enrichment, expected, "{route:?} At C{band}");
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn vectorless_apply_is_head_last_and_finalize_replays_lost_ack() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
