@@ -201,6 +201,91 @@ fn with_embeddings_off_the_live_list_offers_keyword_alone_and_vector_is_refused(
     );
 }
 
+#[tokio::test]
+async fn keyword_modes_follow_missing_removed_and_malformed_models_over_stdio() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    ok(dir, create("heron", "count the herons"));
+    let path = camino::Utf8PathBuf::from_path_buf(dir.join("settings.db")).expect("utf8");
+    let db = hylla_settings::SettingsDb::open(&path)
+        .await
+        .expect("settings");
+    db.board_search_set(&hylla_settings::BoardSearchSettings {
+        embeddings: true,
+        embedding_model: Some("embed_board".to_owned()),
+        similarity_threshold: Some(0.3),
+        keyword_weight: 1.0,
+        vector_weight: 1.0,
+    })
+    .await
+    .expect("stored on declaration");
+    db.setting_set(
+        "providers.boardfix",
+        &json!({
+            "base_url": "http://127.0.0.1:1/v1", "auth_mode": "none",
+            "timeout_ms": 100, "connect_timeout_ms": 100
+        }),
+    )
+    .await
+    .expect("provider");
+    let valid = json!({"model": "boardfix/fixture-embed", "embedding_dim": 8,
+        "max_input_tokens": 8192, "tokenizer": "cl100k_base"});
+    for state in ["missing", "valid", "removed", "malformed"] {
+        match state {
+            "valid" => db
+                .setting_set("models.embed_board", &valid)
+                .await
+                .expect("model"),
+            "removed" => {
+                assert!(
+                    db.setting_delete("models.embed_board")
+                        .await
+                        .expect("delete")
+                );
+            }
+            "malformed" => db
+                .setting_set(
+                    "models.embed_board",
+                    &json!({
+                        "model": "boardfix/fixture-embed", "embedding_dim": "eight"
+                    }),
+                )
+                .await
+                .expect("malformed"),
+            _ => {}
+        }
+        let found = ok(dir, ("hylla_board_search", json!({"query": "herons"})));
+        let found = &found["result"]["structuredContent"];
+        assert_eq!(found["cards"][0]["card_id"], "heron", "{state}: {found}");
+        let expected = if state == "valid" {
+            json!(["keyword", "vector", "mixed"])
+        } else {
+            json!(["keyword"])
+        };
+        assert_eq!(found["modes"], expected, "{state}: {found}");
+        if state != "valid" {
+            for mode in ["vector", "mixed"] {
+                let refused = one(
+                    dir,
+                    (
+                        "hylla_board_search",
+                        json!({"query": "birds", "mode": mode}),
+                    ),
+                );
+                let error = &refused["error"];
+                assert_eq!(
+                    error["data"]["hylla_error"], "board-embedding-model-invalid",
+                    "{state}: {refused}"
+                );
+                assert!(
+                    error.to_string().contains("embed_board"),
+                    "{state}: {error}"
+                );
+            }
+        }
+    }
+}
+
 /// The on path through the real binary: a model declared as settings rows
 /// before the serve starts, the setting turned on through the tool, and a
 /// loopback embeddings endpoint answering. Constant vectors: wiring, not

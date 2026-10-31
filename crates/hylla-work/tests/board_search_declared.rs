@@ -142,6 +142,163 @@ async fn embeddings_on_without_model_declarations_offers_keyword_and_says_why() 
     }
 }
 
+async fn model_settings() -> SettingsDb {
+    let db = settings(true).await;
+    db.setting_set(
+        "models.embed_board",
+        &serde_json::json!({
+            "model": "loopback/fixture-embed",
+            "embedding_dim": 8,
+            "max_input_tokens": 8192,
+            "tokenizer": "cl100k_base"
+        }),
+    )
+    .await
+    .expect("model row");
+    db.setting_set(
+        "providers.loopback",
+        &serde_json::json!({
+            "base_url": "http://127.0.0.1:1/v1",
+            "auth_mode": "none",
+            "timeout_ms": 100,
+            "connect_timeout_ms": 100
+        }),
+    )
+    .await
+    .expect("provider row");
+    db
+}
+
+async fn model_cascade(db: &SettingsDb) -> Cascade {
+    let mut declared = cascade();
+    declared.push(Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML).expect("batch"));
+    declared.push(Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("weights"));
+    let (layer, _) = db
+        .declared_layer_leaving_out_unreadable()
+        .await
+        .expect("host settings layer");
+    declared.push(layer);
+    declared
+}
+
+#[tokio::test]
+async fn a_declared_embedding_model_offers_meaning_without_calling_a_provider() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = board(&dir, 1).await;
+    let db = model_settings().await;
+    let declared = model_cascade(&db).await;
+    let setting = db.board_search().await.expect("read").expect("setting");
+    assert_eq!(
+        hylla_work::offered_modes(Some(&setting), Some(&declared)),
+        SearchMode::ALL.to_vec()
+    );
+    let found = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Keyword),
+    )
+    .await
+    .expect("keyword");
+    assert_eq!(found.cards.len(), 1);
+    assert_eq!(found.modes, SearchMode::ALL.to_vec());
+    let err = search_board_as_declared(
+        &work,
+        Some(&db),
+        Some(&declared),
+        asking(SearchMode::Vector),
+    )
+    .await
+    .expect_err("index not made; no provider request");
+    assert!(
+        matches!(err, BoardSearchRefusal::GettingReady { .. }),
+        "{err:?}"
+    );
+    assert_eq!(work.vector_index_width().await.expect("index"), None);
+}
+
+async fn assert_unusable_model_offers_keyword(db: &SettingsDb) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = board(&dir, 1).await;
+    let declared = model_cascade(db).await;
+    for mode in [SearchMode::Vector, SearchMode::Mixed] {
+        for query in [Some("plover".to_owned()), None] {
+            let err = search_board_as_declared(
+                &work,
+                Some(db),
+                Some(&declared),
+                BoardSearchRequest {
+                    query,
+                    ..asking(mode)
+                },
+            )
+            .await
+            .expect_err("unusable model");
+            assert!(matches!(err, BoardSearchRefusal::Model(_)), "{err:?}");
+        }
+    }
+    for query in [Some("plover".to_owned()), None] {
+        let found = search_board_as_declared(
+            &work,
+            Some(db),
+            Some(&declared),
+            BoardSearchRequest {
+                query,
+                ..asking(SearchMode::Keyword)
+            },
+        )
+        .await
+        .expect("keyword needs no model");
+        assert_eq!(found.cards.len(), 1);
+        assert_eq!(found.modes, vec![SearchMode::Keyword]);
+    }
+    let setting = db.board_search().await.expect("read").expect("setting");
+    assert_eq!(
+        hylla_work::offered_modes(Some(&setting), Some(&declared)),
+        vec![SearchMode::Keyword]
+    );
+    assert_eq!(work.vector_index_width().await.expect("index"), None);
+}
+
+#[tokio::test]
+async fn a_missing_embedding_model_offers_keyword_only() {
+    assert_unusable_model_offers_keyword(&settings(true).await).await;
+}
+
+#[tokio::test]
+async fn a_removed_embedding_model_offers_keyword_only() {
+    let db = model_settings().await;
+    let before = model_cascade(&db).await;
+    let setting = db.board_search().await.expect("read").expect("setting");
+    assert_eq!(
+        hylla_work::offered_modes(Some(&setting), Some(&before)),
+        SearchMode::ALL.to_vec()
+    );
+    assert!(
+        db.setting_delete("models.embed_board")
+            .await
+            .expect("remove")
+    );
+    assert_unusable_model_offers_keyword(&db).await;
+}
+
+#[tokio::test]
+async fn a_malformed_embedding_model_offers_keyword_only() {
+    let db = model_settings().await;
+    db.setting_set(
+        "models.embed_board",
+        &serde_json::json!({
+            "model": "loopback/fixture-embed",
+            "embedding_dim": "eight",
+            "max_input_tokens": 8192,
+            "tokenizer": "cl100k_base"
+        }),
+    )
+    .await
+    .expect("malformed model row");
+    assert_unusable_model_offers_keyword(&db).await;
+}
+
 /// A `board.search` row that cannot be read: keyword search reads past it and
 /// offers keyword alone, and vector and mixed refuse naming the row (DL-627).
 #[tokio::test]
