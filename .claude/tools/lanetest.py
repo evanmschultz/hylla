@@ -984,7 +984,14 @@ def stop_lease_leftovers(job, lock, root, report):
     from the job's own build dirs (`lease_leftovers`), waiting one grace; how many it signalled."""
     import lanes
     with lanes._queue_held(root):
-        return _term_all(lease_leftovers(job, lock, root, report), report)
+        bound = PassBound(job, report)
+        targets = lease_leftovers(job, lock, root, report, bound)
+        try:
+            targets += witnessed_leftovers(job, lock, root, report, bound,
+                                           skip={target[0] for target in targets})
+        except (LaneTestError, OSError, ValueError, KeyError, TypeError) as error:
+            report['kept'].append((lock, f'session scan refused: {error}'))
+        return _term_all(targets, report, bound)
 
 
 def _readable_exe(pid, label, report):
@@ -1115,6 +1122,123 @@ def lease_leftovers(job, lock, root, report, bound=None):
             targets.append((pid, now, label, guard))
             continue
         targets.append((pid, now, label))
+    return targets
+
+
+def _witness_valid(command):
+    witness = command.get('witness')
+    if not isinstance(witness, dict) or type(witness.get('pid')) is not int \
+            or witness['pid'] <= 1 or witness.get('session') != witness['pid'] \
+            or not isinstance(witness.get('identity'), list) or len(witness['identity']) != 2 \
+            or not all(isinstance(value, str) and value for value in witness['identity']) \
+            or not isinstance(witness.get('exe'), str) or not os.path.isabs(witness['exe']) \
+            or command.get('session') != witness['session']:
+        raise LaneTestError('missing or malformed live session witness; no signals permitted')
+    try:
+        if identity(witness['pid']) != tuple(witness['identity']) \
+                or executable(witness['pid']) != witness['exe'] \
+                or os.getsid(witness['pid']) != witness['session']:
+            raise LaneTestError('session witness start/program/session mismatch; no signals permitted')
+    except OSError as error:
+        raise LaneTestError(f'session witness unavailable; no signals permitted: {error}') from None
+    return witness
+
+
+def _run_stop_protected(exe):
+    # Desktop apps and their helpers have a separate release lifecycle, never this stop path.
+    parts = exe.split(os.sep)
+    return (any(part.endswith('.app') for part in parts)
+            or os.path.basename(exe).lower().startswith(('hylla', 'app.hylla', 'io.hylla')))
+
+
+def witnessed_leftovers(job, lock, root, report, bound, skip=()):
+    """Same-session candidates require a continuously live, exact session-leader witness."""
+    import lanes
+    match = re.fullmatch(r'\.hylla-run-slot-([0-9]+)\.lock', os.path.basename(lock))
+    if match is None:
+        return []
+    slot = int(match[1])
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        state = json.load(fh)
+    holders = [h for h in state['holders'] if h['job'] == job and h['slot'] == slot]
+    if len(holders) != 1:
+        raise LaneTestError('session scan: missing or ambiguous run holder')
+    holder = holders[0]
+    command = read_bound_command(root, holder)
+    own = holder['pid'] == os.getpid() and identity(os.getpid()) == tuple(holder['identity'])
+    if not own:
+        report['kept'].append((lock, 'session adoption is own-session only; no historical signals'))
+        return []
+    if not lanes._gone(command['pid'], command['identity']):
+        return []
+    witness = command.get('witness', {})
+    session = command.get('session')
+    failure = None
+    try:
+        _witness_valid(command)
+    except LaneTestError as error:
+        failure = str(error)
+        report['failed'].append((f'run slot {slot}', failure))
+    if type(session) is not int or session <= 1:
+        return []
+    if bound.past('session process listing not done'):
+        return []
+    listed = _ps('-axo', 'pid=')
+    if listed.returncode or any(not line.strip().isdecimal() for line in listed.stdout.splitlines()):
+        raise LaneTestError('session scan: process listing failed or malformed')
+    targets = []
+    for line in listed.stdout.splitlines():
+        if bound.past('same-session candidates not fully judged'):
+            break
+        pid = int(line.strip())
+        if pid <= 1 or pid in (os.getpid(), witness.get('pid'), command['pid']) or pid in skip:
+            continue
+        try:
+            if os.getsid(pid) != session:
+                continue
+        except ProcessLookupError:
+            continue
+        except OSError as error:
+            raise LaneTestError(f'session scan pid {pid}: {error}') from None
+        now = identity(pid)
+        if now is None:
+            continue
+        label = f'pid {pid} (sameSID {session}, start {now[0]}, program {now[1]})'
+        if failure:
+            report['kept'].append((label, failure))
+            continue
+        exe = _readable_exe(pid, label, report)
+        if exe is None:
+            continue
+        if _run_stop_protected(exe):
+            report['kept'].append((label, 'protected app/helper: release only'))
+            continue
+        bindings = [child for child in command['children'] if isinstance(child, dict)
+                    and all(child.get(k) == holder[k] for k in ('job', 'slot', 'token'))
+                    and child.get('exe') == exe]
+        if not bindings:
+            report['kept'].append((label, 'no explicit launch binding for this program'))
+            continue
+
+        def guard(pid=pid, now=now, exe=exe):
+            try:
+                with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+                    current = json.load(fh)
+                fresh_holder = bound_run(current, job, slot, holder['token'])
+                fresh = read_bound_command(root, fresh_holder)
+                if fresh_holder != holder or fresh != command:
+                    raise LaneTestError('session command binding changed')
+                if identity(os.getpid()) != tuple(fresh_holder['identity']) \
+                        or fresh_holder['pid'] != os.getpid() \
+                        or not lanes._gone(fresh['pid'], fresh['identity']):
+                    raise LaneTestError('wrapper ownership or command end not proven')
+                if executable(pid) != exe or identity(pid) != now or os.getsid(pid) != session:
+                    raise LaneTestError('session candidate identity/program/session changed')
+                _witness_valid(fresh)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise LaneTestError(f'session signal binding refused: {error}') from None
+
+        targets.append((pid, now, label, guard))
     return targets
 
 

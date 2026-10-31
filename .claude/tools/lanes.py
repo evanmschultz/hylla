@@ -5563,6 +5563,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     ticket = {"pid": pid, "identity": list(identity), "job": job,
               "token": "priority-v1:" + os.urandom(16).hex()}
     slot = None
+    witness_owner = contextlib.ExitStack()
     began = clock()
     next_note = began
     try:
@@ -5678,7 +5679,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             out(f"run {job}: {where} {raw} stands, the command's own (budget {budget})")
         try:
             result = _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep,
-                               clock, out, procs, sample_s, wall)
+                               clock, out, procs, sample_s, wall, witness_owner)
         except BaseException as e:
             # A refused boot, a failed start or an interrupt: the row says so, never "running".
             # An exit already written (not started; a child still running) is the truer one.
@@ -5693,6 +5694,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         end_leftovers(job, slot.name, root, out)
         return result
     finally:
+        witness_owner.close()
         if slot is not None:
             slot.close()
         with queue_state(root) as state:
@@ -5724,15 +5726,19 @@ def slot_command_path(root, slot):
     return os.path.join(root, f".hylla-run-slot-{slot}.command")
 
 
-def record_slot_command(root, slot, pid, token, job=None):
+def record_slot_command(root, slot, pid, token, job=None, witness=None):
     """Write which process is the command `slot`'s run (queue `token`) started, by pid and
     identity. The token ties the record to that run: a slot outlives its runs, and a record a
     later run leaves unwritten must never stand for it."""
     now = lanetest.identity(pid)
     if now is None:
         raise lanetest.LaneTestError(f"cannot identify queued command pid {pid}")
-    _write_slot_command(root, slot, {"pid": pid, "identity": list(now), "token": token,
-                                     "job": job, "slot": slot, "children": []})
+    record = {"pid": pid, "identity": list(now), "token": token,
+              "job": job, "slot": slot, "children": []}
+    if witness is not None:
+        record["witness"] = witness
+        record["session"] = witness['session']
+    _write_slot_command(root, slot, record)
 
 
 def _write_slot_command(root, slot, command):
@@ -5920,8 +5926,106 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
     return report
 
 
+class WitnessCommand:
+    """Wait for the exact command through its session leader's private channel."""
+
+    def __init__(self, command, slot, cwd, env, owner, root, row, job, out):
+        import socket
+        self.channel, peer = socket.socketpair()
+        self.channel.settimeout(lanetest.PS_TIMEOUT_S)
+        self.buffer = b''
+        self.status = None
+        try:
+            self.keeper = subprocess.Popen(
+                [sys.executable, '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'queued_run_witness.py'),
+                 str(peer.fileno()), str(slot.fileno()), *command],
+                pass_fds=(peer.fileno(), slot.fileno()), start_new_session=True, cwd=cwd, env=env)
+        except BaseException:
+            self.channel.close()
+            raise
+        finally:
+            peer.close()
+        owner.callback(self.close)
+        if self.receive(lanetest.PS_TIMEOUT_S) != {'ready': self.keeper.pid}:
+            raise LaneError('queued run witness handshake failed')
+        # No command may launch until a complete live witness record is verified.
+        for attempt in range(RUN_IDENTITY_TRIES):
+            try:
+                now = lanetest.identity(self.keeper.pid)
+                exe = lanetest.executable(self.keeper.pid)
+                if now is None or os.getsid(self.keeper.pid) != self.keeper.pid:
+                    raise LaneError('queued run witness is not a live session leader')
+                self.witness = {'pid': self.keeper.pid, 'identity': list(now),
+                                'exe': exe, 'session': self.keeper.pid}
+                record_slot_command(root, row['slot'], self.keeper.pid, row['token'], job,
+                                    witness=self.witness)
+                with open(slot_command_path(root, row['slot'])) as fh:
+                    recorded = json.load(fh)
+                if recorded.get('witness') != self.witness or any(
+                        recorded.get(key) != value for key, value in
+                        (('job', job), ('slot', row['slot']), ('token', row['token']))):
+                    raise LaneError('queued run witness record proof failed')
+                lanetest._witness_valid(recorded)
+                break
+            except lanetest.PsTimeout as error:
+                out(f'run {job}: cannot record witness pid {self.keeper.pid}: {error}; '
+                    f'identity verification attempt {attempt + 1} of {RUN_IDENTITY_TRIES}')
+                if attempt == RUN_IDENTITY_TRIES - 1:
+                    raise
+        self.channel.sendall(b'launch\n')
+        launched = self.receive(lanetest.PS_TIMEOUT_S)
+        if type(launched.get('pid')) is not int or launched['pid'] <= 1:
+            raise LaneError(f'run {job}: cannot start command: {launched}')
+        self.pid = launched['pid']
+
+    def receive(self, timeout):
+        import select
+        deadline = time.monotonic() + timeout
+        while b'\n' not in self.buffer:
+            if not select.select([self.channel], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise subprocess.TimeoutExpired('queued command witness', timeout)
+            part = self.channel.recv(4096)
+            if not part:
+                raise LaneError('queued run witness ended without command status')
+            self.buffer += part
+        line, self.buffer = self.buffer.split(b'\n', 1)
+        try:
+            message = json.loads(line)
+        except ValueError as error:
+            raise LaneError(f'malformed queued witness response: {error}') from None
+        if not isinstance(message, dict):
+            raise LaneError('malformed queued witness response')
+        return message
+
+    def wait(self, timeout):
+        if self.status is None:
+            message = self.receive(timeout)
+            if type(message.get('exit')) is not int:
+                raise LaneError(f'queued witness returned no exit status: {message}')
+            self.status = message['exit']
+        return self.status
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def close(self):
+        try:
+            self.channel.shutdown(1)
+        except OSError:
+            pass  # The keeper may already have ended; it is never signalled here.
+        self.channel.close()
+        try:
+            self.keeper.wait(timeout=lanetest.PS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            # A live command still owns its keeper and lease. Never claim it was cleaned up.
+            _say(f'queued witness pid {self.keeper.pid} still owns a live command; kept')
+
+
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
-              sample_s, wall):
+              sample_s, wall, witness_owner):
     """Start the command holding `slot` (and the boot slot when it boots a simulator), sampling
     load and process count into `row` until it ends; its raw wait status."""
     with contextlib.ExitStack() as boot:
@@ -5937,9 +6041,10 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
             env[RUN_CHILD_ENV] = json.dumps({"root": root, "job": job, "slot": row["slot"],
                                                "token": row["token"], "fd": slot.fileno()})
             with _queue_held(root):
-                child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+                child = WitnessCommand(command, slot, cwd, env, witness_owner, root, row, job, out)
                 try:
-                    record_slot_command(root, row["slot"], child.pid, row["token"], job)
+                    record_slot_command(root, row["slot"], child.pid, row["token"], job,
+                                        witness=child.witness)
                 except (lanetest.LaneTestError, OSError) as error:
                     out(f"run {job}: cannot record command pid {child.pid}: {error}; "
                         "external launch binding unavailable; release takes the run as live")
