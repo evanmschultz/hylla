@@ -45,7 +45,11 @@ import time
 STARTED = time.time()
 ALLOW, DENY = 0, 2
 GUARD_PYTHON = (3, 11)
-TIMEOUT_S = 10
+# Long enough that a machine stalled by load still gets a verdict rather than a lockout from the
+# shell, including the commands that would show the load. Far under Claude Code's own limit (600 s
+# by default), past which a hook lets the call run. Spending it only delays a call; every guard
+# still decides, and running out still denies.
+TIMEOUT_S = 30
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
 SCRATCH_MARKER = ".hylla-scratch-root"
 TIMES_LOG = "hylla-hook-times.jsonl"

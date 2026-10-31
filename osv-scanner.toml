@@ -81,3 +81,12 @@ reason = "npm: deepmerge 4.3.1 prototype poisoning, no fixed release; dev-only v
 id = "GHSA-rmxm-3fg6-px4f"
 ignoreUntil = 2026-11-28
 reason = "npm: @hono/node-server 1.19.17 serveStatic double decode, fixed only in 2.1.3; dev-only via the shadcn CLI's MCP SDK; the shipped app does not bundle it"
+
+# minimatch 10.2.5: a crafted glob amplifies its parts into a denial of service. Fixed only in the
+# 11.x major, which eslint, @stryker-mutator/core, @ts-morph/common (shadcn) and deslop-js do not
+# take yet. In app/pnpm-lock.yaml only, all dev tooling matching our own globs; the shipped app does
+# not bundle it.
+[[IgnoredVulns]]
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2026-11-14
+reason = "npm: minimatch 10.2.5 globparts amplification DoS, fixed only in 11.0.1; dev-only via eslint, stryker, shadcn's ts-morph and react-doctor; the shipped app does not bundle it"

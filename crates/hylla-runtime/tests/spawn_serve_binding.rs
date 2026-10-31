@@ -164,6 +164,7 @@ fn definition() -> WorkflowDefinition {
         },
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
     }
 }
 
