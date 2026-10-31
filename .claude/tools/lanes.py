@@ -4813,6 +4813,9 @@ def sim_bind(job, keeper, udid, root, runner=None):
             raise LaneError(f"simulator ownership could not bind minted UDID {udid!r}")
         if found[0]["udid"] not in (None, udid):
             raise LaneError("simulator ownership already bound to another UDID")
+        if any(s is not found[0] and s["udid"] == udid
+               for s in state.get("simulators", [])):
+            raise LaneError(f"simulator ownership refuses duplicate UDID {udid!r}")
         # The returned identity must survive an unavailable external listing.
         found[0]["udid"] = udid
     listed = devices.list_devices(runner)
