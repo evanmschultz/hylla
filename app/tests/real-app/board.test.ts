@@ -952,31 +952,54 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         // and a bar caught on the way is judged at no width the app rests at.
         // Every bar where it was a moment ago.
         const where = () =>
-          wd.run<string>(
-            `return [...document.querySelectorAll("[data-fold-bar]")]
+          wd.run<string | null>(
+            `const detail = document.querySelector('[data-testid="kanban-card-detail"]');
+             if (detail?.dataset.cardId !== arguments[0]) return null;
+             for (let p = detail; p; p = p.parentElement) {
+               if (p.getAnimations().some(a => a.pending || a.playState === 'running' || a.playState === 'paused')) return null;
+             }
+             const target = detail.querySelector('button[aria-label="Hide comment by builder"]')?.closest('[data-fold-bar]');
+             if (!target?.checkVisibility({visibilityProperty:true})) return null;
+             return [...detail.querySelectorAll("[data-fold-bar]")]
                .map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); })
-               .join(";");`,
+               .join(";") || null;`,
+            q.cardId,
           );
         let before = await where();
         await wd.until("the card at rest", async () => {
           await new Promise((r) => setTimeout(r, 250));
           const now = await where();
+          if (now === null) {
+            before = null;
+            await showBoard({ keepCard: true });
+            await wd.run(
+              `document.querySelector('button[aria-label="Hide comment by builder"]')?.closest('[data-fold-bar]')?.scrollIntoView({block:'center'}); return true;`,
+            );
+            return null;
+          }
           const still = now === before;
           before = now;
           return still ? true : null;
         });
-        expect(
-          await wd.run<number>(`
+        const layout = await wd.run<{
+          faults: string[];
+          visible: number;
+        }>(`
           const detail = document.querySelector('[data-testid="kanban-card-detail"]');
-          return detail ? [...detail.querySelectorAll('[data-fold-bar]')].filter(b => {
+          const visible = detail ? [...detail.querySelectorAll('[data-fold-bar]')].filter(b => {
             const r = b.getBoundingClientRect();
             return b.checkVisibility({visibilityProperty:true}) && r.width > 0 && r.height > 0 && r.left < innerWidth && r.right > 0;
           }).length : 0;
-        `),
+          return {visible, faults:(${foldBarFaults.toString()})()};
+        `);
+        if (layout.faults.length || layout.visible === 0)
+          await shot(`board-6b-failed-${at.width}x${at.height}`);
+        expect(
+          layout.visible,
           `visible fold bars in ${at.width}x${at.height}`,
         ).toBeGreaterThan(0);
         expect(
-          await wd.run<string[]>(`return (${foldBarFaults.toString()})();`),
+          layout.faults,
           `fold bars in a ${at.width}x${at.height} window`,
         ).toEqual([]);
         await shot(`board-6b-bars-${at.width}x${at.height}`);
