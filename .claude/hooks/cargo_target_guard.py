@@ -1125,13 +1125,24 @@ def _mutation_config(cwd, assigned):
     return named, None
 
 
-def _mutation_target_problem(source, target, root):
+def _mutation_target_problem(source, target, root, expected_baseline=None):
     """Mutation artefacts need a separate, reapable lane target, not a baseline cache."""
     real = os.path.realpath(target)
     if os.path.dirname(real) != root or not re.fullmatch(
             r"hylla-gate-lane-[a-z0-9][a-z0-9-]*-mutants", os.path.basename(real)):
         return (f"mutation destination {source}={target!r} must be an isolated target at "
                 f"{root}/hylla-gate-lane-<job>-mutants, never the baseline.")
+    if expected_baseline is not None:
+        if not os.path.isabs(expected_baseline):
+            return "the expected mutation baseline must be an absolute lane target"
+        baseline = os.path.realpath(expected_baseline)
+        if os.path.dirname(baseline) != root or not re.fullmatch(
+                r"hylla-gate-lane-[a-z0-9][a-z0-9-]*", os.path.basename(baseline)):
+            return f"the expected mutation baseline {expected_baseline!r} is not a lane target under {root}"
+        if real != baseline + "-mutants":
+            return (f"mutation destination {source}={target!r} must match the requested lane "
+                    f"baseline: use {baseline}-mutants, not another lane's target.")
+        return None
     baseline = os.environ.get(VAR)
     if baseline and os.path.isabs(baseline):
         baseline = os.path.realpath(baseline)
@@ -1737,7 +1748,7 @@ def refusal(command, cwd):
     return jobs_refusal(invocations, found, assigned)
 
 
-def _target_refusal(command, cwd):
+def _target_refusal(command, cwd, expected_baseline=None):
     """(why the build lands outside the root or None, the cargo invocations, the analysis, the
     command's assignments)."""
     try:
@@ -1748,7 +1759,7 @@ def _target_refusal(command, cwd):
         return (f"this command names cargo and cannot be read ({e}), so whether it builds is "
                 f"undecidable. Rewrite it plainly with {VAR}=<root>/hylla-gate-lane-<lane>."), \
             [], None, {}
-    why = _target_verdict(command, cwd, found)
+    why = _target_verdict(command, cwd, found, expected_baseline=expected_baseline)
     return why, found.expanded, found, found.assigned
 
 
@@ -1826,7 +1837,7 @@ def _clean_problem(source, target, root):
             f"{root}.")
 
 
-def _target_verdict(command, cwd, found):
+def _target_verdict(command, cwd, found, expected_baseline=None):
     if found.undecidable:
         return (f"whether this command runs cargo cannot be read: {found.undecidable[0]}. Name the "
                 f"program literally, with {VAR}=<root>/hylla-gate-lane-<lane>.")
@@ -1898,7 +1909,7 @@ def _target_verdict(command, cwd, found):
                 return why
             continue
         if mutation:
-            why = _mutation_target_problem(source, target, root)
+            why = _mutation_target_problem(source, target, root, expected_baseline=expected_baseline)
             if why:
                 return why
         if not _inside(target, root):

@@ -4352,7 +4352,7 @@ def _environ(env):
         os.environ.update(saved)
 
 
-def cargo_refusal(command, cwd, env, root):
+def cargo_refusal(command, cwd, env, root, expected_baseline=None):
     """(why the command's cargo would build outside the scratch root or None, its cargo
     invocations), judged by cargo_target_guard's whole rule (the target dir and the job bound)
     against the child's env and the root this queue runs under.
@@ -4367,7 +4367,8 @@ def cargo_refusal(command, cwd, env, root):
     # evaluate.
     bounds = {name: env.get(name) or "1" for name in BUDGET_VARS}
     with _environ({**env, **bounds, reap.SCRATCH_VAR: root, guard.JOBS_VAR: "1"}):
-        why, invocations, found, assigned = guard._target_refusal(shlex.join(command), cwd)
+        why, invocations, found, assigned = guard._target_refusal(
+            shlex.join(command), cwd, expected_baseline=expected_baseline)
         if not why and invocations:
             why = guard.jobs_refusal(invocations, found, assigned)
     return why, invocations
@@ -5524,7 +5525,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
     env = run_env(job, cwd, root, main=main, environ=environ, out=out)
-    why, invocations = cargo_refusal(command, cwd, env, root)
+    why, invocations = cargo_refusal(
+        command, cwd, env, root, expected_baseline=lane_target(root, job, "workspace"))
     if why:
         raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
     # Budget errors keep their precedence without touching queue state before Stryker safety.
