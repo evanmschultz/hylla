@@ -22,6 +22,7 @@ pub mod board_channel;
 pub mod cascade;
 pub mod components;
 pub mod data_dir;
+pub mod embed_flow;
 pub mod explorer;
 pub mod file_modes_test_env;
 pub mod git_identity;
@@ -76,6 +77,9 @@ pub use data_dir::{
     DATA_DIR_VAR, DataDirs, DataFlavor, GDD_WAL_DIR_KEY, HYLLA_APP_ID, PDFIUM_LIB_PATH_KEY,
     PathProvenance, ResolvedPath, TERMINAL_SESSIONS_SOCKET, TEST_NO_REAL_DATA_DIR_VAR,
     resolve_data_dirs, resolve_gdd_wal_root, resolve_pdfium_lib_path, user_ssh_dir,
+};
+pub use embed_flow::{
+    EMBED_FLOW_DEFAULTS_TOML, EMBED_FLOW_ROW, EmbedFlow, PRESSURE_CAUSES, resolve_embed_flow,
 };
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
@@ -261,6 +265,24 @@ pub enum ConfigError {
         "config bound `{key}` was declared out of range with value {value} (refused, never coerced)"
     )]
     InvalidCap { key: String, value: i64 },
+
+    /// A flow factor resolved outside its domain. A NaN or zero factor would
+    /// pin the in-flight limit or stop the wait from growing, so it is
+    /// refused, never repaired.
+    #[error("config key `{key}` = {value} is outside its domain ({domain})")]
+    InvalidFlowFactor {
+        key: String,
+        value: f64,
+        domain: &'static str,
+    },
+
+    /// A back-off declaration names a cause Hylla's vocabulary does not have.
+    /// A cause the engine cannot recognise would never fire, so the operator
+    /// would believe it counted when it does not.
+    #[error(
+        "config key `{key}` names `{value}`, which is not a pressure cause; the causes are status_429, status_503, status_402_with_retry_after, descriptors_exhausted and timeout"
+    )]
+    UnknownPressureCause { key: String, value: String },
 
     /// A wait the app's webview cannot hold: browsers fire a timer above
     /// `ceiling` ms at once, so the app would stop waiting immediately.

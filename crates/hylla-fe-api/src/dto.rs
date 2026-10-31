@@ -177,6 +177,21 @@ pub enum FeError {
     /// saving or dropping the edits.
     #[error(transparent)]
     EditSessionOpen(hylla_ingest::EditSessionOpen),
+    /// Files the ingest would read have uncommitted changes (DL-673 item 1),
+    /// so it refused with nothing written. The request is sound; the conflict
+    /// is with the repo's own state, which the user ends by committing the
+    /// paths or adding them to Hylla's ignore rules.
+    #[error(
+        "ingest refused: {} path(s) at {repo} have uncommitted changes: {}; commit them, or add them to Hylla's ignore rules (a committed `.ignore` file, or this ingest's ignore list)",
+        paths.len(),
+        paths.join(", ")
+    )]
+    DirtyTree {
+        /// The repo root whose work tree has the changes.
+        repo: String,
+        /// Every counted changed path, root-relative, in path order.
+        paths: Vec<String>,
+    },
     /// Files a text route reached are not what the route says: not UTF-8, a
     /// `.jsonl` line that is not one JSON value, or a character longer than
     /// the declared size. Caller's to fix, the file or the ignore list; zero
@@ -719,7 +734,12 @@ pub struct NodeDetail {
 }
 
 /// A [`crate::api::FeApi::ingest_start`] request.
+///
+/// An unknown field is refused by name, never dropped: a caller passing a
+/// knob this surface does not have, such as the retired `allow_dirty`
+/// (DL-673 item 2), must learn it has no effect.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IngestRequest {
     /// Filesystem path to the repo root to walk (see
     /// `crate::api::run_code_ingest`'s doc for the code-only-route
@@ -2495,6 +2515,32 @@ mod tests {
             .expect("omission stays legal");
         assert!(!q.include_concept_groups);
         assert!(q.kinds.is_empty());
+    }
+
+    /// DL-673 item 2: the app's ingest command (`hylla_ingest_start`, desktop
+    /// and phone alike, both deserialize this type) has no `allow_dirty`, and
+    /// a request still carrying one is refused naming it, never run with the
+    /// field dropped.
+    #[test]
+    fn app_ingest_command_has_no_allow_dirty() {
+        let body = serde_json::json!({
+            "repo": "/tmp/repo",
+            "artifact": { "artifact_id": "github.com/me/foo", "branch": "main" },
+            "version": "0.0.0",
+            "artifact_type": "code",
+            "prompt_profile": "default",
+            "ignore": [],
+        });
+        serde_json::from_value::<IngestRequest>(body.clone())
+            .expect("the control: the form's own body is accepted");
+        let mut dirty = body;
+        dirty["allow_dirty"] = serde_json::json!(true);
+        let err = serde_json::from_value::<IngestRequest>(dirty)
+            .expect_err("allow_dirty must be refused, not dropped");
+        assert!(
+            err.to_string().contains("unknown field `allow_dirty`"),
+            "{err}"
+        );
     }
 
     /// `WorkflowEventPage` carries the truncated flag through serde untouched.

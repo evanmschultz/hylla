@@ -70,7 +70,7 @@ pub use code_only::{
 };
 pub use content_runtime::{
     ContentRuntimeError, DeclaredEmbedder, EMBED_CONTENT_ALGO, declared_key_variable,
-    resolve_content_embedding_runtime, resolve_declared_embedder,
+    resolve_content_embedding_runtime, resolve_declared_embedder, resolve_embed_flow_policy,
 };
 pub use embedding::{EmbeddingUnits, EmbeddingUnitsError};
 pub use evict_inventory::{FileRootInventory, KindRoots, file_root_inventory};

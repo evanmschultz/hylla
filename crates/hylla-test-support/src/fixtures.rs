@@ -222,6 +222,37 @@ pub fn corrupt_open_node_row(db: &std::path::Path, node_id: &str) -> usize {
     .expect("corrupt the open row")
 }
 
+/// Every row the corpus file `db` holds in the tables an ingest writes:
+/// nodes, edges, and snapshot↔version mappings. Read through a second
+/// connection with `count(<column>)`, never `count(*)` (DL-192).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CorpusRowCounts {
+    /// Rows of `nodes`, every window.
+    pub nodes: i64,
+    /// Rows of `edges`, every window.
+    pub edges: i64,
+    /// Rows of `snapshot_versions`.
+    pub mappings: i64,
+}
+
+/// Counts [`CorpusRowCounts`] in the SQLite corpus file `db`.
+///
+/// # Panics
+/// If the file cannot be opened or a count fails.
+#[must_use]
+pub fn corpus_row_counts(db: &std::path::Path) -> CorpusRowCounts {
+    let conn = rusqlite::Connection::open(db).expect("open the corpus file");
+    let count = |sql: &str| -> i64 {
+        conn.query_row(sql, [], |row| row.get(0))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    CorpusRowCounts {
+        nodes: count("SELECT count(node_id) FROM nodes"),
+        edges: count("SELECT count(from_id) FROM edges"),
+        mappings: count("SELECT count(snapshot) FROM snapshot_versions"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

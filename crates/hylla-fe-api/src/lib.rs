@@ -119,7 +119,7 @@ pub use dto::{
 /// exactly the copy-paste divergence `EMBED_CONTENT_ALGO` was centralized to kill.
 pub use hylla_ingest::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,
-    resolve_content_embedding_runtime,
+    resolve_content_embedding_runtime, resolve_embed_flow_policy,
 };
 /// Re-exported so a host names the refusal and builds declarations without a
 /// private `hylla-ingest` edge.

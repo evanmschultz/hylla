@@ -392,14 +392,10 @@ impl Foundation {
     /// The real `hylla ingest repo --mode embeddings` path for the declared
     /// artifact and branch.
     pub async fn ingest(&self) -> anyhow::Result<IngestRunReport> {
-        self.ingest_with(BRANCH, false).await
+        self.ingest_with(BRANCH).await
     }
 
-    pub async fn ingest_with(
-        &self,
-        branch: &str,
-        allow_dirty: bool,
-    ) -> anyhow::Result<IngestRunReport> {
+    pub async fn ingest_with(&self, branch: &str) -> anyhow::Result<IngestRunReport> {
         hylla_cli::cmd::ingest::run(
             &self.config,
             IngestArgs {
@@ -409,7 +405,6 @@ impl Foundation {
                 branch: branch.to_owned(),
                 release_version: None,
                 release_label: None,
-                allow_dirty,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: ARTIFACT_TYPE.to_owned(),
@@ -525,7 +520,7 @@ impl Foundation {
             .expect("setup: content-embedding runtime");
         hylla_enrich::SummaryEmbeddingRuntime::new(
             content.bounded(),
-            *content.guard(),
+            content.guard().clone(),
             *content.token_counter(),
             content.model(),
             content.dimension(),

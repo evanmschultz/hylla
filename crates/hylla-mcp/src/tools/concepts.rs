@@ -62,6 +62,10 @@ pub(crate) enum ConceptToolError {
     /// uncapped embed, §1.1.22).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// The embedding flow declaration (`embeddings.flow`) is absent or cannot
+    /// be enforced; refused before any request.
+    #[error(transparent)]
+    Flow(#[from] Box<hylla_ingest::ContentRuntimeError>),
     /// The embeddings pre-flight token counter could not be built — an unknown
     /// `models.<algo>.tokenizer` name. Fail-loud: a wrong tokenizer yields wrong
     /// pre-flight counts (the silent-cap class §1.1.22 forbids).
@@ -361,6 +365,7 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             // settings rows, not the request's bytes: the agent cannot fix
             // them, so they are internal, tagged so the report names the row.
             other @ (ConceptToolError::Config(_)
+            | ConceptToolError::Flow(_)
             | ConceptToolError::MissingTokenizer { .. }
             | ConceptToolError::MissingFallbackPolicy { .. }
             | ConceptToolError::UnusableBatchBound { .. }) => {
@@ -469,6 +474,9 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 hylla_llm::LlmError::Transport(_)
                 | hylla_llm::LlmError::Timeout { .. }
                 | hylla_llm::LlmError::Status { .. }
+                | hylla_llm::LlmError::DescriptorsExhausted { .. }
+                | hylla_llm::LlmError::Cancelled
+                | hylla_llm::LlmError::BackoffExhausted { .. }
                 | hylla_llm::LlmError::Decode(_)
                 | hylla_llm::LlmError::EmptyResult(_)
                 | hylla_llm::LlmError::NoContent { .. }
@@ -1405,7 +1413,7 @@ impl HyllaServer {
             hylla_ingest::embedding::ContentFallback::Reject => hylla_llm::FallbackPolicy::Reject,
         };
         let guard = hylla_concept::analogy::EmbedGuard {
-            config: *runtime.guard(),
+            config: runtime.guard().clone(),
             counter: *runtime.token_counter(),
             fallback_policy: fallback_policy.as_str().into(),
             run_id: run_id.into(),
@@ -1872,6 +1880,8 @@ fn build_embed_guard(
                     max_batch_items: items,
                     max_batch_bytes: bytes,
                 },
+                flow: hylla_ingest::resolve_embed_flow_policy(cascade, embed_algo_id)
+                    .map_err(Box::new)?,
             },
             counter,
             // Canonical token (`FallbackPolicy::as_str()`), so it round-trips into
@@ -3800,6 +3810,12 @@ mod tests {
     /// rows leave out stays undeclared.
     fn rows_cascade(rows: Rows) -> hylla_config::Cascade {
         let mut cascade = hylla_config::Cascade::new();
+        // The shipped flow definition, under the rows: every guard needs one,
+        // and these tests pin other fields.
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML)
+                .expect("flow definition"),
+        );
         cascade.push(hylla_config::settings_row_layer(rows).expect("rows read"));
         cascade
     }

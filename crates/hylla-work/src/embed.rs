@@ -84,10 +84,17 @@ impl BoardEmbedder {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        guard_embed(self.embedder.as_arc().as_ref(), texts, &self.guard, |t| {
-            self.counter.count(t)
-        })
+        // A board search has no cancel of its own: the request that asked for
+        // it ends when its answer does.
+        guard_embed(
+            self.embedder.as_arc().as_ref(),
+            texts,
+            &self.guard,
+            |t| self.counter.count(t),
+            &hylla_llm::NeverCancelled,
+        )
         .await
+        .map(|run| run.outcomes)
         .map_err(|source| WorkError::Embedding {
             model: self.model_id().to_owned(),
             source,

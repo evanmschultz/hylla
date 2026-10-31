@@ -13,9 +13,9 @@
 //! container's summary accumulates from its children, which is what carries
 //! staleness up to the artifact node.
 //!
-//! The same set is what the unchanged-row keep must restate: a dependant owes
-//! a new generation, and with it a new row id, whether or not it held a
-//! summary (DL-217).
+//! Stale summaries do not require new structural generations. Retained nodes
+//! lose current completion atomically while their historical summaries remain
+//! available at earlier snapshots.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -76,8 +76,8 @@ fn dependencies<'a>(
     out
 }
 
-/// Every candidate node that owes a new generation: new, changed, depending on
-/// other nodes than before, or depending — transitively — on one that is.
+/// Every candidate node whose summary is stale: new, changed, depending on
+/// other nodes than before, or depending transitively on one that is.
 #[must_use]
 pub fn restated(
     previous: &HashMap<NodeId, Node>,

@@ -750,6 +750,16 @@ fn run_pipe_helper(mode: &str) {
                     max_batch_items: Some(NonZeroUsize::new(1).expect("nonzero item budget")),
                     max_batch_bytes: None,
                 },
+                // The shipped flow, through the one production resolver.
+                flow: {
+                    let mut shipped = hylla_config::Cascade::new();
+                    hylla_config::push_shipped_defaults(&mut shipped).expect("shipped definitions");
+                    hylla_ingest::resolve_embed_flow_policy(
+                        &shipped,
+                        hylla_ingest::EMBED_CONTENT_ALGO,
+                    )
+                    .expect("shipped flow resolves")
+                },
             },
             TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("helper tokenizer"),
             model,

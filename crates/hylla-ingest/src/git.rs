@@ -418,9 +418,11 @@ pub fn dirty_paths(repo_root: &Utf8Path) -> Result<Vec<String>, GitError> {
     let platform = repo
         .status(gix::progress::Discard)
         .map_err(|e| op_failed("status", e))?
-        // Force untracked reporting on (like `--untracked-files=normal`); repo
-        // config that would suppress it is already rejected, but this is explicit.
-        .untracked_files(gix::status::UntrackedFiles::Collapsed);
+        // Force untracked reporting on (like `--untracked-files=all`); repo
+        // config that would suppress it is already rejected, but this is
+        // explicit. Each file is named on its own, never folded into its
+        // directory, so the ingest can judge every path by its ignore rules.
+        .untracked_files(gix::status::UntrackedFiles::Files);
     let iter = platform
         .into_iter(Vec::<gix::bstr::BString>::new())
         .map_err(|e| op_failed("status", e))?;
@@ -428,7 +430,7 @@ pub fn dirty_paths(repo_root: &Utf8Path) -> Result<Vec<String>, GitError> {
     for item in iter {
         let item = item.map_err(|e| op_failed("status", e))?;
         let path = item.location().to_string();
-        // gix collapses a tree of empty directories into one untracked entry;
+        // gix may name a tree of empty directories as one untracked entry;
         // git tracks no directory, so `git status` calls that tree clean.
         if holds_no_file(&repo_root.join(&path)) {
             continue;
@@ -1226,7 +1228,10 @@ mod tests {
         assert_eq!(dirty_paths(&root).unwrap(), Vec::<String>::new());
 
         write(&root, "x/swiftpm/configuration/file", "x");
-        assert_eq!(dirty_paths(&root).unwrap(), vec!["x".to_owned()]);
+        assert_eq!(
+            dirty_paths(&root).unwrap(),
+            vec!["x/swiftpm/configuration/file".to_owned()]
+        );
     }
 
     /// EXEC PROBE 1: a hostile repo-local `core.fsmonitor=<marker script>` must

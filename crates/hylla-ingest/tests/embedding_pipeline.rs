@@ -146,6 +146,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
             max_input_tokens: 8_192,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -223,6 +224,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
             max_input_tokens: 8_192,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -280,6 +282,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
             max_input_tokens: 1,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -354,6 +357,7 @@ async fn hung_provider_times_out_and_aborts_ingest_with_typed_timeout() {
             max_input_tokens: 8_192,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -443,6 +447,7 @@ async fn reject_refuses_over_cap_content_before_any_provider_request_or_write() 
             max_input_tokens: 256,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -554,6 +559,7 @@ async fn reject_refuses_provider_isolated_over_cap_content_before_apply() {
             max_input_tokens: 1_000_000,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -617,13 +623,16 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
-    let (embedder, calls) = provider(|_| EmbeddingsReply::Status(503, PROVIDER_DOWN.to_owned()));
+    // 500, not a declared pressure cause: a fault the shipped flow never
+    // retries, so the one request it costs is the whole failure.
+    let (embedder, calls) = provider(|_| EmbeddingsReply::Status(500, PROVIDER_DOWN.to_owned()));
     let runtime = ContentEmbeddingRuntime::new(
         embedder,
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,
@@ -659,7 +668,7 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
             assert!(
                 matches!(
                     *source,
-                    LlmError::Status { status: 503, ref body } if body.contains("test provider failure")
+                    LlmError::Status { status: 500, ref body, .. } if body.contains("test provider failure")
                 ),
                 "{source:?}"
             );

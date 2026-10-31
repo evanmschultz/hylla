@@ -98,6 +98,7 @@ fn runtime_without_a_declared_size() -> ContentEmbeddingRuntime {
             max_input_tokens: 150,
             margin: 0,
             batch: hylla_ingest::testing::one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
         MODEL,

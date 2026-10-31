@@ -248,6 +248,36 @@ sparse_row! {
     }
 }
 
+/// The flow definition as shipped. Locked equal to
+/// [`crate::EMBED_FLOW_DEFAULTS_TOML`] by test.
+pub const EMBED_FLOW_SHIPPED_JSON: &str = r#"{"max_in_flight":8,"pressure":["status_429","status_503","status_402_with_retry_after","descriptors_exhausted"],"on_pressure_multiply":0.5,"on_pressure_add":0,"on_success_multiply":1.0,"on_success_add":1,"wait_initial_ms":500,"wait_multiplier":2.0,"wait_max_ms":30000,"total_wait_ms":300000}"#;
+
+sparse_row! {
+    /// The embedding flow row: requests in flight and their back-off.
+    EmbedFlowRow {
+        /// Requests in flight at once.
+        max_in_flight: i64,
+        /// Causes counted as pressure. A list replaces the shipped list whole.
+        pressure: Vec<String>,
+        /// Factor the limit is multiplied by on pressure.
+        on_pressure_multiply: f64,
+        /// Step added to the limit on pressure.
+        on_pressure_add: i64,
+        /// Factor the limit is multiplied by on success.
+        on_success_multiply: f64,
+        /// Step added to the limit on success.
+        on_success_add: i64,
+        /// The first wait without `Retry-After`, ms.
+        wait_initial_ms: i64,
+        /// Growth per further attempt.
+        wait_multiplier: f64,
+        /// The longest single wait, ms.
+        wait_max_ms: i64,
+        /// The most one call waits in total, ms.
+        total_wait_ms: i64,
+    }
+}
+
 /// The `settings.db` row key holding the workflow runner's bounds.
 pub const WORKFLOW_RUN_ROW: &str = "workflow.run";
 
@@ -497,6 +527,17 @@ const EMBED_BATCH: Component = Component {
     validate: crate::batch_budget::validate_batch_definition,
 };
 
+const EMBED_FLOW: Component = Component {
+    key: crate::EMBED_FLOW_ROW,
+    fields: EmbedFlowRow::FIELDS,
+    shipped: Some(EMBED_FLOW_SHIPPED_JSON),
+    owner: ComponentOwner::Host,
+    children: &[],
+    canonical: canonical::<EmbedFlowRow>,
+    project: project_row::<EmbedFlowRow>,
+    validate: |cascade| crate::resolve_embed_flow(cascade).map(drop),
+};
+
 const WORKFLOW_RUN: Component = Component {
     key: WORKFLOW_RUN_ROW,
     fields: WorkflowRunRow::FIELDS,
@@ -596,6 +637,7 @@ pub const COMPONENTS: &[Component] = &[
     INGEST_WAIT,
     WEIGHTS,
     EMBED_BATCH,
+    EMBED_FLOW,
     WORKFLOW_RUN,
     STORAGE_WRITE,
     SPLIT,
@@ -844,7 +886,7 @@ mod tests {
             compared += 1;
         }
         assert_eq!(
-            compared, 10,
+            compared, 11,
             "a component gained or lost its shipped definition"
         );
     }

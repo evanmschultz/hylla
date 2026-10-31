@@ -77,7 +77,7 @@ fn embedder() -> SummaryEmbeddingRuntime {
     let content = hylla_ingest::testing::content_embedding_runtime();
     SummaryEmbeddingRuntime::new(
         content.bounded(),
-        *content.guard(),
+        content.guard().clone(),
         *content.token_counter(),
         content.model(),
         content.dimension(),
@@ -354,6 +354,7 @@ fn unreachable_embedder() -> SummaryEmbeddingRuntime {
                 max_batch_items: None,
                 max_batch_bytes: None,
             },
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("setup: tokenizer"),
         MODEL,
@@ -499,7 +500,7 @@ async fn an_over_cap_summary_refuses_the_submit_and_writes_nothing() {
         hylla_llm::GuardConfig {
             // A margin at the limit declares a cap of zero: every input is over.
             margin: content.guard().max_input_tokens,
-            ..*content.guard()
+            ..content.guard().clone()
         },
         *content.token_counter(),
         content.model(),

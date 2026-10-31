@@ -696,6 +696,14 @@ impl SqliteStorage {
                 read_schema_version(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
+                conn.execute_batch(concat!(
+                    "CREATE TABLE IF NOT EXISTS retained_summary_invalidations (",
+                    "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",
+                    "node_id TEXT NOT NULL, version_start INTEGER NOT NULL, invalidated_at INTEGER NOT NULL, ",
+                    "prior_enrichment_json TEXT NOT NULL, uuid TEXT NOT NULL UNIQUE ",
+                    hylla_sqlite::uuid_v4_default!(),
+                    ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at))"
+                ))?;
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
                 ensure_veracity_columns(conn)?;

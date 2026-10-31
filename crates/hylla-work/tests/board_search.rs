@@ -30,6 +30,7 @@ fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
     cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    cascade.push(Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML).expect("flow definition"));
     cascade
 }
 
@@ -926,8 +927,26 @@ async fn a_failing_model_fails_the_search_loudly_and_writes_no_vector() {
     card(&work, "b", "backlog", "u", "c").await;
     // One piece per request: the query, then the first piece, land; the
     // second piece's request fails after a sibling was already embedded.
+    // The fixture answers 503 once down, which the shipped flow waits out as
+    // pressure; this test is about the loud end, so its flow names no
+    // pressure and the first 503 is the fault. Back-off has its own tests in
+    // `hylla-llm`.
     let down = spawn_bag_of_words_embeddings_server(DIM as usize, Some(3), PROVIDER_REFUSES);
-    let one_at_a_time = embedder_batching(down.clone(), 8192, NonZeroUsize::new(1));
+    let mut declared = cascade();
+    declared.push(Layer::defaults("[embeddings.flow]\npressure = []\n").expect("flow override"));
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/{FIXTURE_MODEL}\"\nembedding_dim = {DIM}\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+             max_batch_items = 1\n\n\
+             [providers.fx]\nbase_url = \"{}/v1\"\nauth_mode = \"none\"\n\
+             timeout_ms = 5000\nconnect_timeout_ms = 5000\n",
+            down.base_url
+        ))
+        .expect("board model declaration"),
+    );
+    let one_at_a_time = BoardEmbedder::resolve(&declared, "embed_board")
+        .unwrap_or_else(|e| panic!("the declared route resolves: {}", e.explain()));
     let broken = BoardVectors::open(&work, &cascade(), one_at_a_time, KEEP_ALL)
         .await
         .expect("vectors");

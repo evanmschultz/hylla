@@ -13,6 +13,7 @@ pub mod batch;
 pub mod bounded;
 pub mod fallback;
 pub mod fence;
+pub mod flow;
 pub mod guard;
 pub mod openai_compat;
 pub mod prompts;
@@ -26,8 +27,15 @@ pub use fallback::{
     MAX_RESUMMARIZE_ATTEMPTS, resolve_fallback,
 };
 pub use fence::{HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, fence_untrusted};
-pub use guard::{EmbedOutcome, GuardConfig, guard_embed};
+pub use flow::{
+    BackoffPolicy, BackoffRecord, CancelSignal, FlowPolicy, FlowPolicyError, FlowReport,
+    LimitChange, NeverCancelled, PressureCause, WaitRule,
+};
+pub use guard::{EmbedOutcome, GuardConfig, GuardRun, guard_embed};
 pub use openai_compat::{Completion, DeclaredWidth, OpenAiCompat, Usage};
 pub use prompts::{PromptError, Template};
 pub use token_counter::{CL100K_BASE, TokenCounter};
-pub use traits::{AnalogyJudge, ChatModel, ConceptCard, Embedder, LlmError, Verdict};
+pub use traits::{
+    AnalogyJudge, ChatModel, ConceptCard, DescriptorScope, Embedded, Embedder, LlmError,
+    ProviderSignals, RetryAfter, Verdict,
+};

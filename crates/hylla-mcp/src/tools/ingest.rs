@@ -989,7 +989,12 @@ pub enum IngestMode {
 }
 
 /// Wire params for `hylla_ingest`.
+///
+/// An unknown field is refused by name, never dropped: a caller passing a
+/// knob this surface does not have, such as the retired `allow_dirty`
+/// (DL-673 item 2), must learn it has no effect.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IngestParams {
     /// Filesystem path to the repo root to ingest.
     pub repo: String,
@@ -2578,6 +2583,41 @@ mod tests {
         .with_pairing_units(crate::testing::pairing_units())
         .with_settings(crate::testing::unit_declared_settings().await);
         (server, storage, blob_dir)
+    }
+
+    /// DL-673 item 2: the ingest `allow_dirty` is retired, so a request that
+    /// still sends it is refused naming the field, never run with the field
+    /// silently dropped. The schema an MCP client reads says the same.
+    #[test]
+    fn mcp_ingest_refuses_an_allow_dirty_field_by_name() {
+        let body = serde_json::json!({
+            "repo": "/tmp/repo",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+            "version": "0.0.1",
+            "artifact_type": "code",
+            "prompt_profile": "default",
+        });
+        serde_json::from_value::<IngestParams>(body.clone())
+            .expect("the control: the same body without the field is accepted");
+        let mut dirty = body;
+        dirty["allow_dirty"] = serde_json::json!(true);
+        let err = serde_json::from_value::<IngestParams>(dirty)
+            .expect_err("allow_dirty must be refused, not dropped");
+        assert!(
+            err.to_string().contains("unknown field `allow_dirty`"),
+            "{err}"
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(IngestParams)).expect("schema");
+        assert_eq!(
+            schema.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false)),
+            "{schema}"
+        );
+        assert!(
+            schema["properties"].get("allow_dirty").is_none(),
+            "{schema}"
+        );
     }
 
     fn split_params(repo: &tempfile::TempDir, blobs: &tempfile::TempDir) -> IngestParams {

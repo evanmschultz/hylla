@@ -31,6 +31,10 @@ hylla-test-support = { path = "../hylla-test-support" }
 # and reports it as evidence about the shipped one. Dev-dep only; acyclic —
 # hylla-workflow carries no hylla-concept edge.
 hylla-workflow = { path = "../hylla-workflow" }
+# Fixtures embed under the SHIPPED flow declaration, resolved by the one
+# production resolver, never a flow restated here. Dev-dep only; acyclic —
+# hylla-ingest carries no hylla-concept edge.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # WHY: each test binary that opens the adapter asks the engine linked into it which engine it is.
 rusqlite = { workspace = true }
 tempfile = { workspace = true }

@@ -212,7 +212,6 @@ impl World {
                 "github.com/hylla-io/ts-readiness-fixture",
                 "--branch",
                 "main",
-                "--allow-dirty",
             ])
             .output()
             .expect("spawn hylla");

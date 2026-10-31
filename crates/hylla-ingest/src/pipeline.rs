@@ -450,22 +450,21 @@ where
         /// Always empty: ingest never sweeps working rows (SPEC INV-077).
         reconcile: hylla_storage::ReconcileReport,
     },
-    /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
-    /// the caller did not pass `allow_dirty` (ratified default-reject for
-    /// dirty-tree ingest). A dirty tree matches no commit, so ingesting
-    /// it would record a snapshot↔version mapping carrying a HEAD hash the tree
-    /// does not match — a provenance lie. Raised BEFORE any walk/build/apply, so
-    /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
-    /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
+    /// Files the ingest would read have uncommitted changes (DL-673 item 1).
+    /// The user meant the work on disk, and the ingest reads only the
+    /// declared branch's commit, so going on would publish a graph of work
+    /// the user did not mean. Raised before any write. A path Hylla's ignore
+    /// rules leave out (the committed `.ignore` files, the call's ignore
+    /// list) is not counted, since the ingest never reads it.
     #[error(
-        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes in {} path(s): {}); commit or remove them, or pass allow_dirty to ingest the declared branch without recording a snapshot↔version mapping",
+        "ingest refused: {} path(s) at {repo} have uncommitted changes: {}; commit them, or add them to Hylla's ignore rules (a committed `.ignore` file, or this ingest's ignore list)",
         paths.len(),
         paths.join(", ")
     )]
     DirtyTree {
-        /// The repo root whose work tree is dirty.
+        /// The repo root whose work tree has the changes.
         repo: Utf8PathBuf,
-        /// Every dirty path, root-relative, in path order.
+        /// Every counted changed path, root-relative, in path order.
         paths: Vec<String>,
     },
     /// The work tree is not on the declared branch. An ingest records one
@@ -612,14 +611,49 @@ struct IngestRunOptions<'a> {
     /// bage-file build fan-out bound; clamped to at least 1. `1` = the forced
     /// serial baseline the parallel-vs-serial equivalence test drives.
     concurrency: usize,
-    /// `false` (every entry point but `ingest_allow_dirty`) rejects a dirty git
-    /// work tree up front, since a dirty tree matches no commit.
-    allow_dirty: bool,
     /// Typed snapshot↔release publication intent; `None` = publish no mapping.
     publication_mapping: Option<SnapshotVersion>,
     /// Caller-owned idempotency dimension folded into the request digest —
     /// distinct from, and never a substitute for, `publication_mapping`.
     operation_identity: Option<&'a [u8]>,
+}
+
+/// A guarded embed that failed, as the ingest reports it: the user's cancel
+/// is the cancel it already reports, never a provider fault.
+fn embed_failure<E>(
+    source: hylla_llm::LlmError,
+    reconcile: &hylla_storage::ReconcileReport,
+) -> IngestError<E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    match source {
+        hylla_llm::LlmError::Cancelled => IngestError::CancelledAfterReconcile {
+            reconcile: reconcile.clone(),
+        },
+        source => IngestError::EmbeddingAfterReconcile {
+            reconcile: Box::new(reconcile.clone()),
+            source: EmbeddingExecutionError::Provider(Box::new(source)),
+        },
+    }
+}
+
+/// One info line per guarded embed: what the flow declaration did, for the
+/// run's measurements (plan section 4.3).
+fn log_flow(artifact: &ArtifactRef, phase: &str, flow: &hylla_llm::FlowReport) {
+    let mut by_cause = std::collections::BTreeMap::<&str, usize>::new();
+    for backoff in &flow.backoffs {
+        *by_cause.entry(backoff.cause.name()).or_default() += 1;
+    }
+    tracing::info!(
+        artifact = %artifact,
+        phase,
+        requests = flow.requests,
+        peak_in_flight = flow.peak_in_flight,
+        backoffs = ?by_cause,
+        waited_ms = flow.waited.as_millis(),
+        "embedding flow"
+    );
 }
 
 /// The kind a lockfile counts as for an artifact type's `covers` list.
@@ -1106,45 +1140,6 @@ where
             .await
     }
 
-    /// Ingests `repo` with an explicit `allow_dirty` override — the
-    /// dirty-tree-aware entry point the CLI/`--allow-dirty` drives.
-    ///
-    /// `allow_dirty == false` (the default every other entry point here passes)
-    /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
-    /// walk/build/apply. `allow_dirty == true` admits the dirty tree: ingest
-    /// and its servers read the declared branch's objects, so neither an
-    /// untracked file nor an edit to a tracked one reaches the graph. A
-    /// non-git root has no dirtiness notion and is always admitted regardless
-    /// of this flag.
-    ///
-    /// # Errors
-    /// See [`IngestError`] — adds [`IngestError::DirtyTree`] on top of
-    /// [`Self::ingest`]'s failure modes when `allow_dirty` is `false`.
-    pub async fn ingest_allow_dirty(
-        &self,
-        repo: &Utf8Path,
-        artifact: ArtifactRef,
-        version: Snapshot,
-        allow_dirty: bool,
-    ) -> Result<IngestReport, IngestError<L::Error>>
-    where
-        S: 'static,
-    {
-        self.ingest_inner(
-            repo,
-            artifact,
-            version,
-            IngestRunOptions {
-                cancel: &CancelToken::new(),
-                concurrency: default_concurrency(),
-                allow_dirty,
-                publication_mapping: None,
-                operation_identity: None,
-            },
-        )
-        .await
-    }
-
     /// Ingests `repo` at `artifact`/`version`, aborting cooperatively if
     /// `cancel` is (or becomes) cancelled. A cancelled run never reaches the
     /// candidate structural apply.
@@ -1169,7 +1164,6 @@ where
             IngestRunOptions {
                 cancel,
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: None,
             },
@@ -1200,7 +1194,6 @@ where
             IngestRunOptions {
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: Some(operation_identity),
             },
@@ -1236,7 +1229,6 @@ where
             IngestRunOptions {
                 cancel: &CancelToken::new(),
                 concurrency: default_concurrency(),
-                allow_dirty: false,
                 publication_mapping,
                 operation_identity: None,
             },
@@ -1318,7 +1310,6 @@ where
         let IngestRunOptions {
             cancel,
             concurrency,
-            allow_dirty,
             publication_mapping,
             operation_identity,
         } = options;
@@ -1379,9 +1370,8 @@ where
 
         // The branch and dirty checks and the read of every committed blob.
         let source_phase = PhaseClock::start(timings, &artifact, "source");
-        // Independent of `allow_dirty`: a dirty tree is still the declared
-        // branch's work, another branch's tree never is. A non-git root carries
-        // no branch and is admitted, exactly as the dirty check admits it.
+        // Another branch's tree is never the declared branch's work. A non-git
+        // root carries no branch and is admitted, as the dirty check admits it.
         match crate::git::checked_out_branch(repo) {
             Ok(checked_out) if checked_out.is_branch(&artifact.branch) => {}
             Ok(checked_out) => {
@@ -1400,38 +1390,45 @@ where
             }
         }
 
-        // Dirty-tree default-reject (ratified): a dirty git work tree matches no
-        // commit, so ingesting it without `allow_dirty` would later record a
-        // provenance-lying mapping. Checked BEFORE the forward guard and the
-        // walk so a rejected ingest is a pure no-op. A non-git root has no
-        // dirtiness notion (`NotAGitRepo`) and is admitted; any OTHER git error
-        // is fail-loud (never silently treated as clean).
-        if !allow_dirty {
-            match crate::git::dirty_paths(repo) {
-                Ok(paths) if !paths.is_empty() => {
+        let source_error = |source| IngestError::Source {
+            repo: repo.to_owned(),
+            source,
+        };
+        // Ingest and its servers both read the declared branch's objects, so
+        // nothing on disk reaches the graph; the dirty check below is what
+        // stops a user ingesting work they have not committed.
+        let source = Arc::new(SourceTree::open(repo, &artifact.branch).map_err(source_error)?);
+
+        // DL-673 item 1: refuse while a file the ingest would read has
+        // uncommitted changes, before any write. The rules that decide "would
+        // read" are the ones the walk applies: the branch's committed
+        // `.ignore` files and this call's ignore list. A non-git root
+        // (`NotAGitRepo`) has no commit to differ from and is admitted; any
+        // other git error fails loud, never read as clean.
+        match crate::git::dirty_paths(repo) {
+            Ok(paths) => {
+                let paths: Vec<String> = paths
+                    .into_iter()
+                    .filter(|path| {
+                        let path = Utf8Path::new(path);
+                        !source.committed_rules_ignore(path) && !self.call_ignore.ignores(path)
+                    })
+                    .collect();
+                if !paths.is_empty() {
                     return Err(IngestError::DirtyTree {
                         repo: repo.to_owned(),
                         paths,
                     });
                 }
-                Ok(_) => {}
-                Err(crate::git::GitError::NotAGitRepo { .. }) => {}
-                Err(source) => {
-                    return Err(IngestError::Git {
-                        repo: repo.to_owned(),
-                        source,
-                    });
-                }
+            }
+            Err(crate::git::GitError::NotAGitRepo { .. }) => {}
+            Err(source) => {
+                return Err(IngestError::Git {
+                    repo: repo.to_owned(),
+                    source,
+                });
             }
         }
-
-        let source_error = |source| IngestError::Source {
-            repo: repo.to_owned(),
-            source,
-        };
-        // Disk edits are not compared: ingest and its servers both read the
-        // declared branch's objects, so nothing on disk reaches the graph.
-        let source = Arc::new(SourceTree::open(repo, &artifact.branch).map_err(source_error)?);
         source_phase.finish(source.tracked_files().map_or(0, Iterator::count));
 
         let head = match self.storage.get_artifact(&artifact).await {
@@ -2604,9 +2601,8 @@ where
             }
             _ => None,
         };
-        // On the carry-over's own set, so every node owing a new summary also
-        // gets a new generation; before the embedding plan is final and before
-        // the digest, so neither covers a row left open.
+        // Structural retention does not depend on summary completion. Both
+        // retained invalidations and structural writes enter the same digest.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
         let unchanged = match &kept_against {
             Some(base) if base.keeps_vectors_under(&declaration) => {
@@ -2623,6 +2619,19 @@ where
                 crate::report::UnchangedReport::default()
             }
         };
+        let written: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
+        let mut retained_summary_invalidations: Vec<_> = restated
+            .iter()
+            .filter(|id| !written.contains(id))
+            .filter_map(|id| reader.nodes.get(id))
+            .filter(|node| node.enrichment.is_some())
+            .map(|node| hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            })
+            .collect();
+        retained_summary_invalidations.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         drop(restated);
         drop(prior_edges);
         phase.finish(usize::try_from(unchanged.nodes).unwrap_or(usize::MAX));
@@ -2672,6 +2681,7 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
+            retained_summary_invalidations: &retained_summary_invalidations,
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -2727,17 +2737,17 @@ where
                 let inputs: Vec<&str> =
                     prepared.inputs().iter().map(|input| input.text()).collect();
                 let phase = PhaseClock::start(timings, &artifact, "embed");
-                let outcomes = hylla_llm::guard_embed(
+                let run = hylla_llm::guard_embed(
                     runtime.embedder().as_ref(),
                     &inputs,
                     runtime.guard(),
                     |text| runtime.token_counter().count(text),
+                    cancel,
                 )
                 .await
-                .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                    reconcile: Box::new(reconcile.clone()),
-                    source: EmbeddingExecutionError::Provider(Box::new(source)),
-                })?;
+                .map_err(|source| embed_failure(source, &reconcile))?;
+                log_flow(&artifact, "embed", &run.flow);
+                let outcomes = run.outcomes;
                 phase.finish(inputs.len());
                 let plan = lower_content_outcomes(
                     prepared,
@@ -2774,19 +2784,17 @@ where
                 if !carried.is_empty() {
                     let texts: Vec<&str> = carried.iter().map(|c| c.text()).collect();
                     let phase = PhaseClock::start(timings, &artifact, "embed.carried");
-                    let outcomes = hylla_llm::guard_embed(
+                    let run = hylla_llm::guard_embed(
                         runtime.embedder().as_ref(),
                         &texts,
                         runtime.guard(),
                         |text| runtime.token_counter().count(text),
+                        cancel,
                     )
                     .await
-                    .map_err(|source| {
-                        IngestError::EmbeddingAfterReconcile {
-                            reconcile: Box::new(reconcile.clone()),
-                            source: EmbeddingExecutionError::Provider(Box::new(source)),
-                        }
-                    })?;
+                    .map_err(|source| embed_failure(source, &reconcile))?;
+                    log_flow(&artifact, "embed.carried", &run.flow);
+                    let outcomes = run.outcomes;
                     phase.finish(texts.len());
                     writes.extend(
                         crate::carryover::lower_carried_summaries(
@@ -2876,6 +2884,7 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
+                retained_summary_invalidations,
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
@@ -3741,6 +3750,7 @@ mod tests {
                 max_input_tokens: 8_192,
                 margin: 0,
                 batch: crate::testing::one_request_limits(),
+                flow: crate::testing::shipped_flow(),
             },
             TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
             TEST_EMBEDDING_MODEL,
@@ -3816,7 +3826,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 1,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                 },
@@ -3834,7 +3843,6 @@ mod tests {
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: 8,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                 },
@@ -3888,51 +3896,8 @@ mod tests {
         );
     }
 
-    /// A dirty git work tree (untracked file present) with the default
-    /// `allow_dirty = false` is REJECTED with [`IngestError::DirtyTree`] BEFORE
-    /// any write — the artifact is never recorded (no apply, so structurally no
-    /// mapping row a CLI caller would record afterwards). Folds in the L2
-    /// ROUTE-V7 finding: a dirty tree used to ingest fine and record a
-    /// provenance-lying HEAD-hash mapping.
-    #[tokio::test]
-    async fn dirty_git_tree_without_allow_dirty_is_rejected_before_any_write() {
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        gix::init(root.as_std_path()).expect("gix init");
-        // An untracked source file makes the tree dirty AND gives the walk a
-        // real file to (not) ingest.
-        std::fs::write(
-            root.join("lib.rs").as_std_path(),
-            "fn f() -> i32 {\n    1\n}\n",
-        )
-        .expect("write untracked file");
-
-        let artifact = ArtifactRef::new("github.com/me/dirty", "main").unwrap();
-        let storage = store().await;
-        let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages());
-
-        let err = p
-            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
-            .await
-            .expect_err("dirty tree must be rejected by default");
-        match &err {
-            IngestError::DirtyTree { paths, .. } => assert_eq!(paths, &vec!["lib.rs".to_owned()]),
-            other => panic!("expected DirtyTree, got {other:?}"),
-        }
-        assert!(err.to_string().contains("lib.rs"), "{err}");
-
-        // Pure no-op: nothing was applied, so the artifact was never recorded.
-        let read = Storage::get_artifact(&storage, &artifact).await;
-        assert!(
-            matches!(read, Err(StorageError::ArtifactNotFound(_))),
-            "rejected dirty ingest must write nothing, got {read:?}"
-        );
-    }
-
     /// A detached HEAD is on no branch, so no declared branch can match it; the
-    /// refusal names the commit and writes nothing, `allow_dirty` or not.
+    /// refusal names the commit and writes nothing.
     #[tokio::test]
     async fn detached_head_is_refused_naming_it_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
@@ -3961,12 +3926,7 @@ mod tests {
             .with_language_servers(crate::testing::serverless_languages());
 
         let err = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect_err("detached HEAD must be refused");
         match &err {
@@ -4017,53 +3977,28 @@ mod tests {
             email: "t@t.test".into(),
             time: "1700000000 +0000",
         };
-        repo.commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
+        let head = repo
+            .commit_as(sig, sig, "HEAD", "c1", tree, None::<gix::ObjectId>)
             .expect("commit")
-            .detach()
+            .detach();
+        write_head_index(root);
+        head
     }
 
-    /// The explicit `allow_dirty` override admits a tree dirty only with
-    /// untracked files, and ingest reads the declared branch's objects: the
-    /// untracked file is not part of `main` and never reaches the graph.
-    #[tokio::test]
-    async fn allow_dirty_override_ingests_the_branch_and_ignores_untracked_files() {
-        use futures::StreamExt;
-
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        commit_main(&root, &[("lib.rs", "fn tracked() -> i32 {\n    1\n}\n")]);
-        std::fs::write(
-            root.join("extra.rs").as_std_path(),
-            "fn untracked_only() -> i32 {\n    2\n}\n",
-        )
-        .expect("write untracked file");
-
-        let artifact = ArtifactRef::new("github.com/me/dirty-ok", "main").unwrap();
-        let storage = embedding_store().await;
-        let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
-
-        let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(1).unwrap(),
-                true,
-            )
-            .await
-            .expect("allow_dirty admits untracked-only dirt");
-        assert_eq!(report.files_walked, 1, "only the tracked file: {report:?}");
-        assert!(report.reconcile.is_clean(), "first ingest sweeps nothing");
-        let names: Vec<String> = storage
-            .nodes(NodeQuery {
-                scope: Some(Scope::Artifact(artifact.clone())),
-                ..Default::default()
-            })
-            .map(|n| n.expect("node").core.name.to_string())
-            .collect()
-            .await;
-        assert!(names.iter().any(|n| n == "tracked"), "{names:?}");
-        assert!(!names.iter().any(|n| n == "untracked_only"), "{names:?}");
+    /// Writes the index of `root`'s head tree, so a checkout that matches the
+    /// head is clean to `git status`, as after `git commit -a`.
+    fn write_head_index(root: &Utf8Path) {
+        let repo = gix::open(root.as_std_path()).expect("open repo");
+        let tree = repo
+            .head_commit()
+            .expect("head commit")
+            .tree_id()
+            .expect("head tree")
+            .detach();
+        repo.index_from_tree(tree.as_ref())
+            .expect("index from tree")
+            .write(gix::index::write::Options::default())
+            .expect("write index");
     }
 
     /// A file the branch's committed `.ignore` comes to leave out is closed by
@@ -4092,14 +4027,9 @@ mod tests {
                 .collect()
         };
 
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first ingest");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
         assert_eq!(
             open_files(node_rows(&storage, &scope, None).await),
             BTreeSet::from(["dropped.rs".to_owned(), "lib.rs".to_owned()]),
@@ -4108,12 +4038,7 @@ mod tests {
 
         commit_next(&root, &[(".ignore", "dropped.rs\n")]);
         let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("second ingest");
         assert_eq!(report.files_walked, 1, "{report:?}");
@@ -4168,14 +4093,9 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first");
         let first = node_rows(&storage, &scope, None).await;
         assert_eq!(
             open_file_roots(&artifact, &first),
@@ -4196,14 +4116,9 @@ mod tests {
         );
 
         commit_removing(&root, &["gone.rs", "empty.md"]);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(2).unwrap(),
-            true,
-        )
-        .await
-        .expect("second");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("second");
         let open = node_rows(&storage, &scope, None).await;
         assert_eq!(
             open_file_roots(&artifact, &open),
@@ -4273,14 +4188,9 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         let p = embedding_pipeline(storage.clone(), blobs);
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("first");
+        p.ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first");
         assert!(
             open_file_roots(&artifact, &node_rows(&storage, &scope, None).await)
                 .contains("notes.md"),
@@ -4289,12 +4199,7 @@ mod tests {
 
         commit_next(&root, &[(".ignore", "notes.md\n")]);
         let report = p
-            .ingest_allow_dirty(
-                &root,
-                artifact.clone(),
-                Snapshot::committed(2).unwrap(),
-                true,
-            )
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
             .await
             .expect("an ingest that only drops a file publishes");
         let open = node_rows(&storage, &scope, None).await;
@@ -4314,57 +4219,6 @@ mod tests {
                 .as_ref()
                 .is_some_and(|l| l.file_path == "notes.md")),
             "and every located row of it"
-        );
-    }
-
-    /// Ingest and its language servers both read the declared branch's
-    /// objects (DL-346 item 1), so a tracked file edited on disk changes
-    /// nothing the graph holds: under `allow_dirty` the edit is admitted and
-    /// the graph carries the committed bytes, never the edit.
-    #[tokio::test]
-    async fn tracked_file_edited_on_disk_is_admitted_and_the_branch_bytes_are_ingested() {
-        use futures::StreamExt;
-
-        let dir = TempDir::new().expect("tempdir");
-        let root = utf8_root(&dir);
-        commit_main(
-            &root,
-            &[
-                ("a.rs", "fn a() -> i32 {\n    1\n}\n"),
-                ("b.rs", "fn b() -> i32 {\n    2\n}\n"),
-            ],
-        );
-        std::fs::write(
-            root.join("b.rs").as_std_path(),
-            "fn b() -> i32 {\n    2\n}\n\nfn worktree_only() {}\n",
-        )
-        .expect("edit tracked file");
-
-        let artifact = ArtifactRef::new("github.com/me/diverged", "main").unwrap();
-        let storage = embedding_store().await;
-        let (blobs, _bd) = blob_store();
-        let p = embedding_pipeline(storage.clone(), blobs);
-
-        p.ingest_allow_dirty(
-            &root,
-            artifact.clone(),
-            Snapshot::committed(1).unwrap(),
-            true,
-        )
-        .await
-        .expect("an edited tracked file never refuses a branch-true ingest");
-        let names: Vec<String> = storage
-            .nodes(NodeQuery {
-                scope: Some(Scope::Artifact(artifact.clone())),
-                ..Default::default()
-            })
-            .map(|n| n.expect("node").core.name.to_string())
-            .collect()
-            .await;
-        assert!(names.iter().any(|n| n == "b"), "{names:?}");
-        assert!(
-            !names.iter().any(|n| n == "worktree_only"),
-            "the disk edit reached the graph: {names:?}"
         );
     }
 
@@ -4419,21 +4273,7 @@ mod tests {
     async fn reingesting_an_already_published_commit_refuses_before_any_write() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
-        let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]);
-        // `commit_main` writes no index; a clean tree needs one, since the
-        // publication path refuses a dirty tree.
-        let repo = gix::open(root.as_std_path()).expect("open repo");
-        let tree = repo
-            .find_commit(head)
-            .expect("head commit")
-            .tree_id()
-            .expect("head tree")
-            .detach();
-        repo.index_from_tree(tree.as_ref())
-            .expect("index from tree")
-            .write(gix::index::write::Options::default())
-            .expect("write index");
-        let head = head.to_string();
+        let head = commit_main(&root, &[("lib.rs", "fn f() -> i32 {\n    1\n}\n")]).to_string();
         let artifact = ArtifactRef::new("github.com/me/same-commit", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
@@ -5380,6 +5220,7 @@ mod tests {
                 max_input_tokens: 8_192,
                 margin: 0,
                 batch: crate::testing::one_request_limits(),
+                flow: crate::testing::shipped_flow(),
             },
             TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
             TEST_EMBEDDING_MODEL,
@@ -5797,14 +5638,8 @@ mod tests {
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
                 .with_session_pool(pool.clone());
-            // `commit_main` writes no index, so git reports the tree dirty.
             let error = pl
-                .ingest_allow_dirty(
-                    &root,
-                    artifact.clone(),
-                    Snapshot::committed(1).unwrap(),
-                    true,
-                )
+                .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
                 .await
                 .expect_err("vectorless eligible content refuses after sessions open");
             assert!(
@@ -6130,7 +5965,6 @@ mod tests {
                     IngestRunOptions {
                         cancel: &cancel,
                         concurrency: 1,
-                        allow_dirty: false,
                         publication_mapping: None,
                         operation_identity: None,
                     },
@@ -6530,6 +6364,7 @@ while True:
         };
         repo.commit_as(sig, sig, "HEAD", "next", tree, [head.id])
             .expect("commit");
+        write_head_index(root);
     }
 
     /// Commits the head tree less `names` onto `main`, and removes them from
@@ -6557,6 +6392,7 @@ while True:
         };
         repo.commit_as(sig, sig, "HEAD", "remove", tree, [head.id])
             .expect("commit");
+        write_head_index(root);
     }
 
     /// A server kept warm across a commit answers from the new head (DL-603
@@ -6606,13 +6442,7 @@ while True:
                     .with_embedding_units(crate::testing::shipped_embedding_units())
                     .with_language_servers(declared)
                     .with_session_pool(pool)
-                    // `commit_main` writes no index, so git reports the tree dirty.
-                    .ingest_allow_dirty(
-                        &root,
-                        artifact,
-                        Snapshot::committed(snapshot).unwrap(),
-                        true,
-                    )
+                    .ingest(&root, artifact, Snapshot::committed(snapshot).unwrap())
                     .await
                     .expect("ingest with rust-analyzer");
             }
@@ -7202,16 +7032,43 @@ while True:
         let pool = crate::LspSessionPool::new();
         let storage = vector_store(crate::testing::dimension()).await;
         let (blobs, _bd) = blob_store();
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
             .with_content_embedding(crate::testing::content_embedding_runtime())
             .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(declared)
             .with_session_pool(pool.clone());
         let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
+        std::fs::write(
+            root.join("lib.rs"),
+            format!("{LOADING_LIB}\n// uncommitted\n"),
+        )
+        .expect("dirty included file");
+        let refused = pipeline
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("included dirt refuses before a server starts");
+        assert!(
+            matches!(&refused, IngestError::DirtyTree { repo, paths }
+                if repo == &root && paths == &["lib.rs"]),
+            "{refused:?}"
+        );
+        assert!(pool.spawned().is_empty());
+        assert!(pool.warm().is_empty());
+        assert_untouched(&storage, &artifact).await;
+
+        std::fs::write(root.join("lib.rs"), LOADING_LIB).expect("restore committed bytes");
+        assert_eq!(
+            crate::git::dirty_paths(&root).expect("clean control"),
+            Vec::<String>::new()
+        );
         let result = pipeline
-            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .ingest(&root, artifact, Snapshot::committed(1).unwrap())
             .await;
-        let error = result.expect_err("server refuses");
+        let error = result.expect_err("clean tree reaches the server refusal");
+        assert!(
+            matches!(&error, IngestError::CallEdges(_)),
+            "the clean control must reach the calls phase: {error:?}"
+        );
         assert_eq!(error.missing_server_executable().is_some(), missing);
         let spawned = pool.spawned();
         let held = pool.warm();
@@ -7637,11 +7494,78 @@ while True:
                 .count()
         );
 
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change (DL-217, DL-348 item 3), restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
+        // A dependency change invalidates summaries, not the caller's own
+        // structural identity. Only the changed file owes new node windows.
+        let caller = nodes_before
+            .iter()
+            .find(|node| {
+                node.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == "rust/src/lib.rs")
+                    && edges_before.iter().any(|edge| {
+                        edge.from == node.core.id
+                            && edge.relation_kind.as_deref() == Some("calls")
+                            && nodes_before.iter().any(|target| {
+                                target.core.id == edge.to
+                                    && target
+                                        .core
+                                        .locator
+                                        .as_ref()
+                                        .is_some_and(|l| l.file_path == "rust/src/shapes.rs")
+                            })
+                    })
+            })
+            .expect("a real cross-file caller");
+        let call = edges_before
+            .iter()
+            .find(|edge| {
+                edge.from == caller.core.id
+                    && edge.relation_kind.as_deref() == Some("calls")
+                    && nodes_before.iter().any(|target| {
+                        target.core.id == edge.to
+                            && target
+                                .core
+                                .locator
+                                .as_ref()
+                                .is_some_and(|l| l.file_path == "rust/src/shapes.rs")
+                    })
+            })
+            .expect("caller edge");
+        let caller_windows = storage.node_windows(&scope, &caller.core.id).await.unwrap();
+        let target_windows = storage.node_windows(&scope, &call.to).await.unwrap();
+        let call_windows = storage
+            .edge_windows(&scope, &call.from, &call.to, "depends_on", Some("calls"))
+            .await
+            .unwrap();
+        assert_eq!(caller_windows.len(), 1);
+        assert_eq!(target_windows.len(), 1);
+        assert_eq!(call_windows.len(), 1);
+        summarize(
+            &storage,
+            &scope,
+            &caller.core.id,
+            "caller before dependency change",
+        )
+        .await;
+        let unaffected = nodes_before
+            .iter()
+            .find(|node| {
+                node.core.name == "extra"
+                    && node
+                        .core
+                        .locator
+                        .as_ref()
+                        .is_some_and(|l| l.file_path == "rust/src/extra.rs")
+            })
+            .expect("unrelated function");
+        summarize(
+            &storage,
+            &scope,
+            &unaffected.core.id,
+            "unrelated summary stays current",
+        )
+        .await;
         std::fs::write(
             root.join("rust/src/shapes.rs"),
             CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
@@ -7661,9 +7585,7 @@ while True:
         let stray: Vec<&str> = rewritten
             .iter()
             .filter(|n| {
-                !under(n, "rust/src/shapes.rs")
-                    && !under(n, "rust/src/lib.rs")
-                    && n.core.id.as_str() != artifact.to_string()
+                !under(n, "rust/src/shapes.rs") && n.core.id.as_str() != artifact.to_string()
             })
             .map(|n| n.core.id.as_str())
             .collect();
@@ -7687,7 +7609,64 @@ while True:
                 .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
             "a file holding no dependant of the change was rewritten"
         );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
+        assert_eq!(
+            storage.node_windows(&scope, &caller.core.id).await.unwrap(),
+            caller_windows
+        );
+        let target_after = storage.node_windows(&scope, &call.to).await.unwrap();
+        assert_eq!(target_after.len(), 2);
+        assert_eq!(target_after[0].uuid, target_windows[0].uuid);
+        assert_eq!(
+            target_after[0].end.as_ref().unwrap().snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert_ne!(target_after[1].uuid, target_windows[0].uuid);
+        assert!(target_after[1].end.is_none());
+        let calls_after = storage
+            .edge_windows(&scope, &call.from, &call.to, "depends_on", Some("calls"))
+            .await
+            .unwrap();
+        assert_eq!(calls_after.len(), 2);
+        assert_eq!(calls_after[0].uuid, call_windows[0].uuid);
+        assert_eq!(
+            calls_after[0].end.as_ref().unwrap().snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert_ne!(calls_after[1].uuid, call_windows[0].uuid);
+        assert_eq!(
+            calls_after[1].start.snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert!(calls_after[1].end.is_none());
+        assert_eq!(
+            storage
+                .get_node(&scope, &unaffected.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "unrelated summary stays current"
+        );
+        assert!(
+            storage
+                .get_node(&scope, &caller.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &caller.core.id, Snapshot::committed(2).unwrap())
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "caller before dependency change"
+        );
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -7824,14 +7803,9 @@ while True:
         );
     }
 
-    /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
-    /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
-    /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row (DL-217), `f` without the summary it no
-    /// longer earns (DL-348 item 3), so it is offered for one again. `lone`
-    /// and its file are kept.
+    /// Unchanged callers retain identity but must not serve stale completion.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
+    async fn a_dependant_of_a_changed_node_is_retained_and_owes_a_new_summary() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
@@ -7916,18 +7890,19 @@ while True:
             let open = storage.get_node(&scope, &unit(name)).await.expect("open");
             assert_eq!(
                 open.version.version_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
+                at(1),
+                "`{name}` keeps its unchanged own-content generation"
             );
         }
         let f = storage.get_node(&scope, &unit("f")).await.expect("f");
         assert_eq!(f.enrichment, None, "f's summary described the old g");
-        let history = all_committed_rows(&storage, &scope).await;
-        assert!(
-            history.iter().any(|n| n.core.id == unit("f")
-                && n.version.version_end == Some(at(2))
-                && n.enrichment.is_some()),
-            "the summarised row closed at the change, summary and all"
+        let historical = storage
+            .get_node_at(&scope, &unit("f"), at(1))
+            .await
+            .expect("historical f");
+        assert_eq!(
+            historical.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("f returns g")
         );
         let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
         assert_eq!(
@@ -10156,7 +10131,6 @@ while True:
                 IngestRunOptions {
                     cancel: &cancel,
                     concurrency: BOUND,
-                    allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
                 },

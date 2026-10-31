@@ -366,14 +366,15 @@ language whose server is not installed is refused, and the error names the serve
 - **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
   commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
   instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.
-- **Dirty trees** are refused by default; `--allow-dirty` accepts one and skips the clean-commit
-  provenance.
+- **Uncommitted changes** are refused, before anything is written. The refusal names each file.
+  Commit it, or add it to Hylla's ignore rules (a committed `.ignore`, or `--ignore`). A file those
+  rules leave out never refuses. There is no override.
 - **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
   structural ingest committed, so read the whole report.
 - **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, `branch`, a bare semver `version`,
   `artifact_type`, `prompt_profile`, an optional `ignore` list, an optional `mode` (`full`,
-  `embeddings`, `structural`) and an optional `blob_root`. It has no dirty-tree or git-history
-  option.
+  `embeddings`, `structural`) and an optional `blob_root`. It refuses uncommitted changes the same
+  way, and refuses any field it does not know, by name.
 
 **What gets included.** A branch ingest reads the branch's committed files, whatever `.gitignore`
 says, less what the branch's own committed `.ignore` files leave out. A directory ingest honours
@@ -403,8 +404,8 @@ decompressed, 10,000 pages.
 **A git commit is ingested once.** `hylla ingest repo` on a commit an earlier ingest already
 recorded is refused before anything is written. Commit a change, then ingest again.
 
-**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo, or
-an `--allow-dirty` ingest, can replace existing summaries and repeat embedding cost. Refusing an
+**Re-ingesting unchanged content is not otherwise detected.** A checkout that is not a git repo
+can replace existing summaries and repeat embedding cost. Refusing an
 unchanged re-ingest is planned for after MVP.
 
 **Interrupted ingests.** If an ingest reports an unsupported retained checkpoint, it names the exact

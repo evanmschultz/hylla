@@ -11,8 +11,7 @@
 //! after the artifact's current max; first ingest = band 1) — the KILLED
 //! unix-timestamp default is gone. Release identity is a SEPARATE axis:
 //! optional `--release-version`/`--release-label` is recorded write-once in the
-//! snapshot↔version mapping, except for `--allow-dirty` ingests (F11), which
-//! claim none. A git ingest records the raw commit `git_hash` AND — when no
+//! snapshot↔version mapping. A git ingest records the raw commit `git_hash` AND — when no
 //! explicit `--release-version` is given — the HEAD first-parent `ordinal` as a
 //! scheme-tagged `GitOrdinal` release value (DL-24, reversing the DL-22
 //! `version=NULL` interim). An explicit `--release-version` takes DL-3
@@ -242,12 +241,6 @@ pub struct IngestArgs {
     /// into the release identity.
     #[arg(long)]
     pub release_label: Option<String>,
-    /// Ingest without recording any snapshot↔version mapping row (F11): a
-    /// dirty work tree matches no commit, so claiming a release identity for
-    /// it would be a lie. Suppresses the row even when `--release-version` is
-    /// given; no effect on non-git ingests (which already record no row).
-    #[arg(long)]
-    pub allow_dirty: bool,
     /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5)
     /// so a later `hylla ingest retractions` run can match a retraction-source
     /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
@@ -514,26 +507,19 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
     };
     // The mapping publishes in the SAME transaction as the graph head, so a
     // mapping the store would refuse — this commit already ingested — refuses
-    // the whole ingest before any write instead of after it. A dirty tree
-    // matches no commit, so `--allow-dirty` claims no release identity (F11).
+    // the whole ingest before any write instead of after it.
     // The refusal is lifted out of `IngestError`: its transparent variant
     // forwards `source()`, so left wrapped the typed refusal is never a chain
     // element and `--json` could not report it as data.
-    let ingested = if args.allow_dirty {
-        pipeline
-            .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, true)
-            .await
-    } else {
-        let mapping = release_mapping(
-            snapshot,
-            &args.repo,
-            release_version,
-            args.release_label.clone(),
-        )?;
-        pipeline
-            .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
-            .await
-    };
+    let mapping = release_mapping(
+        snapshot,
+        &args.repo,
+        release_version,
+        args.release_label.clone(),
+    )?;
+    let ingested = pipeline
+        .ingest_with_publication(&args.repo, artifact.clone(), snapshot, mapping)
+        .await;
     let report = ingested
         .map_err(|err| match err {
             IngestError::LanguageServerMissing(missing) => anyhow::Error::new(missing),
@@ -969,7 +955,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -1028,7 +1013,6 @@ mod tests {
             branch: "main".to_string(),
             release_version: None,
             release_label: None,
-            allow_dirty: false,
             doi: None,
             split_max_chars: None,
             artifact_type: "code".into(),
@@ -1202,7 +1186,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "paper".into(),
@@ -1281,7 +1264,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "paper".into(),
@@ -1325,7 +1307,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -1387,7 +1368,6 @@ mod tests {
             branch: "main".to_string(),
             release_version: None,
             release_label: None,
-            allow_dirty: false,
             doi: None,
             split_max_chars: None,
             artifact_type: "code".into(),
@@ -1440,7 +1420,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -1487,7 +1466,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -1508,45 +1486,6 @@ mod tests {
         assert_eq!(rows[0].version, None, "label-only claims no release value");
         assert_eq!(rows[0].label, Some("rc.1".to_string()));
         assert_eq!(rows[0].git_hash, None);
-    }
-
-    /// F11: `allow_dirty` records NO mapping row even when `--release-version`
-    /// is supplied — a dirty tree matches no commit, so it claims no release
-    /// identity. `snapshot_versions` stays empty.
-    #[tokio::test]
-    async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
-        let (_repo_dir, repo) = tiny_repo();
-        let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
-            write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
-
-        run(
-            &config_path,
-            IngestArgs {
-                repo,
-                mode: IngestMode::Embeddings,
-                artifact_id: "github.com/hylla-io/dirty".to_string(),
-                branch: "main".to_string(),
-                release_version: Some("9.9.9".to_string()),
-                release_label: Some("rc.1".to_string()),
-                allow_dirty: true,
-                doi: None,
-                split_max_chars: None,
-                artifact_type: "code".into(),
-                prompt_profile: "default".into(),
-                ignore: Vec::new(),
-                plain_text: false,
-            },
-        )
-        .await
-        .expect("ingest with allow_dirty");
-
-        let storage = common::open_storage(&config_path).await.unwrap();
-        let artifact = ArtifactRef::new("github.com/hylla-io/dirty", "main").unwrap();
-        let rows = Storage::snapshot_versions(&storage, &artifact)
-            .await
-            .unwrap();
-        assert!(rows.is_empty(), "allow_dirty must record no row: {rows:?}");
     }
 
     /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
@@ -1571,7 +1510,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: Some("2097152.0.0".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -1633,7 +1571,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
-                allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
                 artifact_type: "code".into(),
@@ -2127,7 +2064,6 @@ mod tests {
                 branch: "main".to_string(),
                 release_version: None,
                 release_label: None,
-                allow_dirty: false,
                 doi: Some("10.5/z".to_string()),
                 split_max_chars: None,
                 artifact_type: "code".into(),

@@ -68,6 +68,17 @@ impl Embedder for DeadlineEmbedder {
             })?
     }
 
+    async fn embed_signalled(
+        &self,
+        inputs: &[&str],
+    ) -> Result<crate::traits::Embedded, crate::traits::LlmError> {
+        tokio::time::timeout(self.timeout, self.inner.embed_signalled(inputs))
+            .await
+            .map_err(|_elapsed| crate::traits::LlmError::Timeout {
+                connect_phase: false,
+            })?
+    }
+
     fn model_id(&self) -> &str {
         self.inner.model_id()
     }

@@ -179,6 +179,26 @@ pub enum ContentRuntimeError {
         #[source]
         source: Box<ConfigError>,
     },
+    /// The in-flight and back-off declaration (`embeddings.flow`) is absent
+    /// or malformed. Refused before any request: no compiled flow stands in
+    /// for one the operator did not declare (DL-669 item 1).
+    #[error("resolve the embeddings flow declaration (embeddings.flow) for models.{algo}")]
+    FlowUnresolved {
+        /// The declared model id.
+        algo: String,
+        /// Underlying keyed config reason.
+        #[source]
+        source: Box<ConfigError>,
+    },
+    /// The flow declaration resolved but the guard cannot enforce it.
+    #[error("the embeddings flow declaration for models.{algo} cannot be enforced")]
+    FlowInvalid {
+        /// The declared model id.
+        algo: String,
+        /// The guard's own reason.
+        #[source]
+        source: Box<hylla_llm::FlowPolicyError>,
+    },
     /// Declared fallback token has no counterpart in the embedding fallback
     /// domain — bridged by the SHARED canonical token, never a hand-written map.
     #[error("models.embed_content.fallback_policy `{token}` maps to no embedding fallback policy")]
@@ -225,6 +245,8 @@ impl ContentRuntimeError {
             Self::TokenizerUnresolved { .. } => "tokenizer-unresolved",
             Self::TokenCountOverflow { .. } => "token-count-overflow",
             Self::BatchBoundsUnresolved { .. } => "batch-bounds-unresolved",
+            Self::FlowUnresolved { .. } => "flow-unresolved",
+            Self::FlowInvalid { .. } => "flow-invalid",
             Self::FallbackPolicyUnmapped { .. } => "fallback-policy-unmapped",
             Self::RuntimeInvalid(_) => "runtime-invalid",
             Self::SplitSizeUnresolved { .. } => "split-size-unresolved",
@@ -430,8 +452,75 @@ fn declared_guard(
             max_batch_items: items,
             max_batch_bytes: bytes,
         },
+        flow: resolve_embed_flow_policy(cascade, algo)?,
     };
     Ok((guard, counter))
+}
+
+/// The declared `embeddings.flow` as the guard enforces it: requests in
+/// flight and the back-off. Every embedding surface's guard takes it from
+/// here, so no two surfaces can flow the same provider differently.
+///
+/// # Errors
+/// [`ContentRuntimeError::FlowUnresolved`] naming the key at fault, before any
+/// request; [`ContentRuntimeError::FlowInvalid`] when the guard cannot
+/// enforce what resolved.
+pub fn resolve_embed_flow_policy(
+    cascade: &Cascade,
+    algo: &str,
+) -> Result<hylla_llm::FlowPolicy, ContentRuntimeError> {
+    let unresolved = |source: ConfigError| ContentRuntimeError::FlowUnresolved {
+        algo: algo.to_owned(),
+        source: Box::new(source),
+    };
+    let declared = hylla_config::resolve_embed_flow(cascade).map_err(unresolved)?;
+    let max_in_flight = usize::try_from(declared.max_in_flight.value)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(|| ContentRuntimeError::TokenCountOverflow {
+            key: "embeddings.flow.max_in_flight".to_owned(),
+            value: declared.max_in_flight.value,
+        })?;
+    let pressure = declared
+        .pressure
+        .value
+        .iter()
+        .map(|name| {
+            hylla_llm::PressureCause::parse(name).ok_or_else(|| {
+                unresolved(ConfigError::UnknownPressureCause {
+                    key: "embeddings.flow.pressure".to_owned(),
+                    value: name.clone(),
+                })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let policy = hylla_llm::FlowPolicy {
+        max_in_flight,
+        backoff: hylla_llm::BackoffPolicy {
+            pressure,
+            on_pressure: hylla_llm::LimitChange {
+                multiply: declared.on_pressure_multiply,
+                add: declared.on_pressure_add,
+            },
+            on_success: hylla_llm::LimitChange {
+                multiply: declared.on_success_multiply,
+                add: declared.on_success_add,
+            },
+            wait: hylla_llm::WaitRule {
+                initial: Duration::from_millis(declared.wait_initial_ms),
+                multiplier: declared.wait_multiplier,
+                max: Duration::from_millis(declared.wait_max_ms),
+            },
+            total_wait: Duration::from_millis(declared.total_wait_ms),
+        },
+    };
+    policy
+        .validate()
+        .map_err(|source| ContentRuntimeError::FlowInvalid {
+            algo: algo.to_owned(),
+            source: Box::new(source),
+        })?;
+    Ok(policy)
 }
 
 /// The over-cap policy content declares. Content alone needs one: a board text
@@ -637,7 +726,8 @@ mod tests {
     use std::error::Error as _;
 
     use hylla_config::{
-        Cascade, EMBED_BATCH_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML, resolve_provider_model,
+        Cascade, EMBED_BATCH_DEFAULTS_TOML, EMBED_FLOW_DEFAULTS_TOML, Layer, SPLIT_DEFAULTS_TOML,
+        resolve_provider_model,
     };
 
     use super::*;
@@ -690,9 +780,43 @@ mod tests {
         assert_hermetic_env_unset();
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        cascade.push(Layer::defaults(EMBED_FLOW_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(Layer::defaults(SPLIT_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(Layer::defaults(body).expect("valid fixture toml"));
         cascade
+    }
+
+    /// No `embeddings.flow` in any layer: the runtime refuses at resolution,
+    /// before any walk, request or write, naming the key. The control: the
+    /// same cascade with the shipped definition resolves.
+    #[test]
+    fn missing_inflight_or_backoff_declaration_refuses_the_runtime_naming_the_key() {
+        assert_hermetic_env_unset();
+        let mut bare = Cascade::new();
+        bare.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        bare.push(Layer::defaults(SPLIT_DEFAULTS_TOML).expect("valid definition toml"));
+        bare.push(Layer::defaults(&route("split", "")).expect("valid fixture toml"));
+        let err = resolve(&bare).expect_err("no flow declared");
+        assert!(
+            matches!(&err, ContentRuntimeError::FlowUnresolved { source, .. }
+                if matches!(&**source, ConfigError::MissingKey(key) if key == "embeddings.flow.max_in_flight")),
+            "{err:?}"
+        );
+        let runtime = resolve(&cascade(&route("split", ""))).expect("the control resolves");
+        assert_eq!(runtime.guard().flow, crate::testing::shipped_flow());
+    }
+
+    /// The two cause lists, the config's and the guard's, name the same
+    /// causes: a name one accepts and the other refuses would pass a write
+    /// and fail every embed.
+    #[test]
+    fn the_config_and_guard_name_the_same_pressure_causes() {
+        let config: Vec<&str> = hylla_config::PRESSURE_CAUSES.to_vec();
+        let guard: Vec<&str> = hylla_llm::PressureCause::ALL
+            .iter()
+            .map(|cause| cause.name())
+            .collect();
+        assert_eq!(config, guard);
     }
 
     fn route(fallback: &str, extra: &str) -> String {
@@ -732,6 +856,7 @@ mod tests {
         assert_hermetic_env_unset();
         let mut bare = Cascade::new();
         bare.push(Layer::defaults(EMBED_BATCH_DEFAULTS_TOML).expect("valid definition toml"));
+        bare.push(Layer::defaults(EMBED_FLOW_DEFAULTS_TOML).expect("valid definition toml"));
         bare.push(Layer::defaults(&route("split", "")).expect("valid fixture toml"));
         let err = resolve(&bare).expect_err("split needs a size");
         assert!(
@@ -794,7 +919,8 @@ mod tests {
         ))
     }
 
-    const THREE_WIDE: &[u8] = br#"{"object":"list","data":[{"embedding":[0.1,0.2,0.3]}]}"#;
+    const THREE_WIDE: &[u8] =
+        br#"{"object":"list","data":[{"index":0,"embedding":[0.1,0.2,0.3]}]}"#;
 
     /// The declared width reaches the request the runtime sends, not only the
     /// client type: `request_dimensions` is read off the route.
@@ -848,7 +974,7 @@ mod tests {
     async fn runtime_refuses_a_returned_width_other_than_declared() {
         let base_url = hylla_test_support::fixture_server::spawn_fixture_server(
             200,
-            br#"{"object":"list","data":[{"embedding":[0.1,0.2]}]}"#.to_vec(),
+            br#"{"object":"list","data":[{"index":0,"embedding":[0.1,0.2]}]}"#.to_vec(),
         );
         let cascade = fixture_route(&base_url, "");
         let runtime =
@@ -1094,6 +1220,7 @@ connect_timeout_ms = 5000
             .replace("max_batch_bytes = 1200000", "max_batch_bytes = 13");
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(&edited).expect("valid definition toml"));
+        cascade.push(Layer::defaults(EMBED_FLOW_DEFAULTS_TOML).expect("valid definition toml"));
         cascade.push(
             Layer::defaults(&format!(
                 "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\n{FB}\n\n{OLLAMA}"

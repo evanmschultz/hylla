@@ -254,6 +254,7 @@ fn loopback_declared(
             max_input_tokens,
             margin: 0,
             batch: one_request_limits(),
+            flow: hylla_ingest::testing::shipped_flow(),
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         model,

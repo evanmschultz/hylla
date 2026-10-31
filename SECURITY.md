@@ -73,7 +73,7 @@ Pre-1.0: only the latest release receives security fixes.
   On omp the denylist removes nothing from context, and a removal declaration is unenforceable there
   and must fail loud rather than pretend. The authority boundary is the lagom seal plus
   pinned-argument policy, and it is **designed, not yet demonstrated** — see the status note above.
-  Dirty-git-tree ingest is a typed reject by default (explicit `allow_dirty` override) — the
+  Ingest refuses uncommitted changes to the files it reads, with no override (DL-673) — the
   declare-and-enforce shape we want everywhere.
   **REMOVED as an outward claim: an optional `hylla gdd install-hooks` pre-commit guard.** It has
   **zero bytes of implementation** (`rg -in 'install.hook|install_hooks|hooksPath' crates/`

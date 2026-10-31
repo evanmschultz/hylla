@@ -723,6 +723,9 @@ mod tests {
     fn cascade() -> Cascade {
         let mut cascade = Cascade::new();
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
+        cascade.push(
+            Layer::defaults(hylla_config::EMBED_FLOW_DEFAULTS_TOML).expect("flow definition"),
+        );
         cascade
     }
 

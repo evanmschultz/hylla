@@ -276,7 +276,6 @@ mod tests {
             "1.2.3",
             "--release-label",
             "rc.1",
-            "--allow-dirty",
             "--doi",
             "10.1/x",
             "--type",
@@ -294,11 +293,32 @@ mod tests {
                 assert_eq!(args.branch, "dev");
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
-                assert!(args.allow_dirty);
                 assert_eq!(args.doi.as_deref(), Some("10.1/x"));
             }
             other => panic!("expected Ingest/Repo, got {other:?}"),
         }
+    }
+
+    /// DL-673 item 2: the ingest escape hatch is retired, so the flag is an
+    /// unknown argument, refused by name, never silently accepted.
+    #[test]
+    fn cli_rejects_the_allow_dirty_flag() {
+        let err = Cli::try_parse_from([
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+            "--allow-dirty",
+        ])
+        .expect_err("--allow-dirty is retired");
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        assert!(err.to_string().contains("--allow-dirty"), "{err}");
     }
 
     #[test]
