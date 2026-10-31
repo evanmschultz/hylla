@@ -282,6 +282,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -4357,7 +4358,7 @@ def _environ(env):
         os.environ.update(saved)
 
 
-def cargo_refusal(command, cwd, env, root):
+def cargo_refusal(command, cwd, env, root, expected_baseline=None):
     """(why the command's cargo would build outside the scratch root or None, its cargo
     invocations), judged by cargo_target_guard's whole rule (the target dir and the job bound)
     against the child's env and the root this queue runs under.
@@ -4372,7 +4373,8 @@ def cargo_refusal(command, cwd, env, root):
     # evaluate.
     bounds = {name: env.get(name) or "1" for name in BUDGET_VARS}
     with _environ({**env, **bounds, reap.SCRATCH_VAR: root, guard.JOBS_VAR: "1"}):
-        why, invocations, found, assigned = guard._target_refusal(shlex.join(command), cwd)
+        why, invocations, found, assigned = guard._target_refusal(
+            shlex.join(command), cwd, expected_baseline=expected_baseline)
         if not why and invocations:
             why = guard.jobs_refusal(invocations, found, assigned)
     return why, invocations
@@ -4558,6 +4560,274 @@ def asks_over(asks, unreadable, limit, phrase):
         if count > limit:
             return f"{where} {raw!r} ({count}) is over {phrase}; {fix}"
     return None
+
+
+# Only these reviewed executable bytes have a known, literal filesystem policy.
+STRYKER_CONFIG_SHA256 = "c12398aa18dc3ccf92561fd5ffb7089735f3e113bcf455179f15eb7c16733408"
+STRYKER_CHANGED_SHA256 = "d98d25c0c663754710b2bf9c54492c21ca9d0e04ef8b4a3432683f90a133ea55"
+
+
+def _stryker_options(args, cwd):
+    fix = "use the reviewed app/stryker.config.mjs or JSON config plus supported CLI options"
+    overrides, config, i = {}, None, 0
+    values = {"--tempDirName": "tempDirName", "--mutate": "mutate",
+              "--concurrency": "concurrency", "-c": "concurrency",
+              "--htmlReporter.fileName": "htmlReporter.fileName",
+              "--jsonReporter.fileName": "jsonReporter.fileName",
+              "--incrementalFile": "incrementalFile"}
+    while i < len(args):
+        word = args[i]
+        flag, eq, value = word.partition("=")
+        if flag == "--inPlace" and not eq:
+            overrides["inPlace"] = True
+        elif flag == "--incremental" and not eq:
+            if args[i + 1:i + 2] == ["false"]:
+                i += 1
+            else:
+                raise LaneError(f"Stryker: only --incremental false is supported; {fix}")
+        elif flag in values:
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if not value or value.startswith("--"):
+                raise LaneError(f"Stryker: missing CLI value for {flag}; {fix}")
+            overrides[values[flag]] = value
+        elif not word.startswith("-") and config is None:
+            config = word
+        else:
+            raise LaneError(f"Stryker: unsupported CLI argument {word!r}; {fix}")
+        i += 1
+    if config is None:
+        # Installed Stryker 10 config-file-formats.ts orders prefix, suffix, extension.
+        for prefix in ("", "."):
+            for suffix in (".conf", ".config"):
+                for extension in ("json", "js", "mjs", "cjs"):
+                    candidate = os.path.join(cwd, f"{prefix}stryker{suffix}.{extension}")
+                    try:
+                        os.stat(candidate)
+                    except FileNotFoundError:
+                        if os.path.lexists(candidate):
+                            raise LaneError(f"Stryker: dangling config {candidate}; {fix}")
+                    else:
+                        config = candidate
+                        break
+                if config is not None:
+                    break
+            if config is not None:
+                break
+    options = {"inPlace": False, "tempDirName": ".stryker-tmp"}
+    if config is not None:
+        path = os.path.join(cwd, config)
+        with open(path, "rb") as source:
+            content = source.read()
+        if path.lower().endswith(".json"):
+            declared = json.loads(content)
+            if not isinstance(declared, dict):
+                raise LaneError(f"Stryker: config {path} must be a JSON object")
+            options.update(declared)
+        elif os.path.basename(path) == "stryker.config.mjs" \
+                and hashlib.sha256(content).hexdigest() == STRYKER_CONFIG_SHA256:
+            # Concurrency reads the environment; inPlace and tempDirName are literals.
+            options.update(inPlace=True, tempDirName=".stryker/tmp")
+        else:
+            raise LaneError(f"Stryker: unreviewed executable config {path}; {fix}; "
+                            "the queue never evaluates JavaScript config")
+    options.update(overrides)
+    if type(options["inPlace"]) is not bool or not isinstance(options["tempDirName"], str) \
+            or not options["tempDirName"] or "\x00" in options["tempDirName"]:
+        raise LaneError("Stryker: unknown or invalid inPlace/tempDirName configuration")
+    return options
+
+
+def _stryker_device(cwd, temp):
+    path = os.path.join(cwd, temp)
+    try:
+        current = os.stat(cwd)
+        if not stat.S_ISDIR(current.st_mode):
+            raise LaneError(f"Stryker: process cwd is not a directory: {cwd}")
+        ancestor = path
+        while True:
+            try:
+                metadata = os.stat(ancestor)
+            except FileNotFoundError:
+                # lstat distinguishes a missing component from a dangling symlink.
+                try:
+                    os.lstat(ancestor)
+                except FileNotFoundError:
+                    parent = os.path.dirname(ancestor)
+                    if parent == ancestor:
+                        raise LaneError(f"Stryker: no known directory ancestor for temp {path}")
+                    ancestor = parent
+                    continue
+                raise LaneError(f"Stryker: dangling temp directory ancestor {ancestor} for {path}")
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise LaneError(f"Stryker: temp {path} has a non-directory ancestor {ancestor}")
+            if metadata.st_dev != current.st_dev:
+                raise LaneError(f"Stryker: inPlace temp {path} (ancestor {ancestor}) and cwd "
+                                f"{cwd} are on different devices; rename would fail EXDEV; "
+                                "set --tempDirName to a directory on the cwd device")
+            return
+    except OSError as error:
+        raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
+
+
+def stryker_refusal(command, cwd):
+    """Check effective launch policy without executing config, scripts or filesystem writes."""
+    guard = _hook("cargo_target_guard")
+    def names_launch(argv):
+        return any(_tool_of(word) == "stryker" or word in ("mutate", "mutate:changed")
+                   or os.path.basename(word) == "mutate-changed.mjs" for word in argv)
+
+    text = shlex.join(command)
+    launches = []
+    probe = guard.Analysis()
+    probe.visitor = lambda argv: launches.append(argv) or False
+    try:
+        guard._analyze(text, guard._assignments(text), probe, 0)
+    except guard.Undecidable:
+        # An unreadable launch must not become permission to run it.
+        if re.search(r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved") from None
+        return
+    if not any(names_launch(argv) for argv in launches):
+        if probe.undecidable and re.search(
+                r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+        return
+    if probe.undecidable or probe.defines or probe.stdin_shell:
+        raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    def analyze(text, directory, depth=0):
+        if depth > 12:
+            raise LaneError("Stryker: recursive command wrapper cannot be resolved")
+        tokens = guard.lex(text)
+        # Only a literal builtin false followed by one simple command is known not to launch.
+        # Budget inspection still reads the original command, including this dead branch.
+        if all(isinstance(t, str) and t in ("&&", ";")
+               or isinstance(t, guard.Word) and guard._plain(t) and not t.subs for t in tokens):
+            parts, operators, part = [], [], []
+            for token in tokens:
+                if isinstance(token, str):
+                    parts.append(part)
+                    operators.append(token)
+                    part = []
+                else:
+                    part.append(token)
+            parts.append(part)
+            for i in range(len(operators)):
+                if operators[i] == "&&" and len(parts[i]) == 1 \
+                        and guard._keyword(parts[i][0], "false") \
+                        and (i + 1 == len(operators) or operators[i + 1] == ";"):
+                    parts[i + 1] = []
+                    operators[i] = ";"
+            text = " ".join(shlex.join([word.text for word in part])
+                            + (" " + operators[i] if i < len(operators) else "")
+                            for i, part in enumerate(parts))
+        found = guard.Analysis()
+        location = directory
+        relevant = bool(re.search(
+            r"(?<![\w-])(?:stryker|mutate|mutate-changed\.mjs)(?![\w-])", text, re.I))
+        if not relevant:
+            return
+
+        def visit(argv):
+            nonlocal location, relevant
+            base, args = os.path.basename(argv[0]), argv[1:]
+            if guard.UNKNOWN in " ".join(argv):
+                raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+            if base == "cd":
+                # The existing lexer defines the shell grammar; only a linear && chain has
+                # one unambiguous cwd for every visited command.
+                if any(isinstance(t, str) and t != "&&" for t in guard.lex(text)) \
+                        or len(args) != 1 or args[0].startswith("-"):
+                    raise LaneError("Stryker: cannot resolve shell cd; use a plain cd path && command")
+                location = os.path.join(location, args[0])
+                return True
+            if base in guard.SHELLS:
+                if len(args) != 2 or args[0] != "-c":
+                    raise LaneError("Stryker: unreadable shell wrapper; use plain shell -c or CLI")
+                analyze(args[1], location, depth + 1)
+                return True
+            if base == "env":
+                rest, opts, unknown = guard._split_wrapper(base, args)
+                if unknown or any(f in ("-S", "--split-string") for f, _ in opts):
+                    raise LaneError("Stryker: unreadable env wrapper")
+                target = location
+                for flag, value in opts:
+                    if flag in ("-C", "--chdir"):
+                        target = os.path.join(target, value)
+                analyze(shlex.join(rest), target, depth + 1)
+                return True
+            if base == "pnpm":
+                target, words = location, list(args)
+                while words and (words[0] in ("--dir", "-C")
+                                 or words[0].startswith("--dir=")):
+                    option = words.pop(0)
+                    value = option.split("=", 1)[1] if "=" in option else words.pop(0)
+                    target = os.path.join(target, value)
+                if words[:1] in (["exec"], ["run"]):
+                    words.pop(0)
+                if words and words[0] in ("mutate", "mutate:changed"):
+                    relevant = True
+                    with open(os.path.join(target, "package.json"), encoding="utf-8") as source:
+                        package = json.load(source)
+                    name, extra = words[0], words[1:]
+                    scripts = package.get("scripts", {})
+                    if any(scripts.get(prefix + name) for prefix in ("pre", "post")):
+                        raise LaneError("Stryker: mutation lifecycle wrappers are not supported")
+                    script = scripts.get(name)
+                    if not isinstance(script, str):
+                        raise LaneError(f"Stryker: cannot resolve package script {name}")
+                    if extra[:1] == ["--"]:
+                        extra = extra[1:]
+                    analyze(script + " " + shlex.join(extra), target, depth + 1)
+                    return True
+                if words and _tool_of(words[0]) == "stryker":
+                    analyze(shlex.join(words), target, depth + 1)
+                    return True
+                if relevant:
+                    raise LaneError("Stryker: unknown pnpm wrapper; use repo config + CLI")
+            if base in ("npx", "pnpx") and args and _tool_of(args[0]) == "stryker":
+                analyze(shlex.join(args), location, depth + 1)
+                return True
+            if base == "node" and args and args[0].endswith("mutate-changed.mjs"):
+                relevant = True
+                path = os.path.join(location, args[0])
+                with open(path, "rb") as source:
+                    digest = hashlib.sha256(source.read()).hexdigest()
+                if digest != STRYKER_CHANGED_SHA256:
+                    raise LaneError("Stryker: unreviewed mutate:changed wrapper; use repo config + CLI")
+                extra = args[1:]
+                if extra[:1] == ["--"]:
+                    extra = extra[1:]
+                analyze(shlex.join(["stryker", "run", *extra]),
+                        os.path.dirname(os.path.dirname(path)), depth + 1)
+                return True
+            start = 1 if base == "node" and args and _tool_of(args[0]) == "stryker" else 0
+            tool = argv[start]
+            if _tool_of(tool) == "stryker":
+                relevant = True
+                words = argv[start + 1:]
+                if words[:1] != ["run"]:
+                    raise LaneError("Stryker: only the run command is supported by the launch guard")
+                options = _stryker_options(words[1:], location)
+                if options["inPlace"]:
+                    _stryker_device(location, options["tempDirName"])
+                return True
+            if relevant and base not in guard.WRAPPERS \
+                    and base not in ("export", "cd", "false", "unset"):
+                raise LaneError(f"Stryker: unknown command wrapper {base!r}; use repo config + CLI")
+            return False
+
+        found.visitor = visit
+        guard._analyze(text, guard._assignments(text), found, depth)
+        if relevant and (found.undecidable or found.defines or found.stdin_shell):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    try:
+        analyze(shlex.join(command), cwd)
+    except (OSError, ValueError, IndexError, guard.Undecidable) as error:
+        raise LaneError(f"Stryker: cannot resolve effective config/cwd/CLI: {error}") from None
 
 
 def boots_simulator(command):
@@ -4816,6 +5086,9 @@ def sim_bind(job, keeper, udid, root, runner=None):
             raise LaneError(f"simulator ownership could not bind minted UDID {udid!r}")
         if found[0]["udid"] not in (None, udid):
             raise LaneError("simulator ownership already bound to another UDID")
+        if any(s is not found[0] and s["udid"] == udid
+               for s in state.get("simulators", [])):
+            raise LaneError(f"simulator ownership refuses duplicate UDID {udid!r}")
         # The returned identity must survive an unavailable external listing.
         found[0]["udid"] = udid
     listed = devices.list_devices(runner)
@@ -5257,9 +5530,19 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
     env = run_env(job, cwd, root, main=main, environ=environ, out=out)
-    why, invocations = cargo_refusal(command, cwd, env, root)
+    why, invocations = cargo_refusal(
+        command, cwd, env, root, expected_baseline=lane_target(root, job, "workspace"))
     if why:
         raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
+    # Budget errors keep their precedence without touching queue state before Stryker safety.
+    all_cores = cores or os.cpu_count() or 1
+    asks, unreadable = budget_asks(command, invocations, all_cores)
+    capacity = budget_capacity(root, cores)
+    why = asks_over(asks, unreadable, capacity,
+                    f"the most any run's budget can be, {capacity} (budget capacity)")
+    if why:
+        raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):
         capacity = budget_capacity(root, cores)
@@ -5285,6 +5568,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     ticket = {"pid": pid, "identity": list(identity), "job": job,
               "token": "priority-v1:" + os.urandom(16).hex()}
     slot = None
+    witness_owner = contextlib.ExitStack()
     began = clock()
     next_note = began
     try:
@@ -5400,7 +5684,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             out(f"run {job}: {where} {raw} stands, the command's own (budget {budget})")
         try:
             result = _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep,
-                               clock, out, procs, sample_s, wall)
+                               clock, out, procs, sample_s, wall, witness_owner)
         except BaseException as e:
             # A refused boot, a failed start or an interrupt: the row says so, never "running".
             # An exit already written (not started; a child still running) is the truer one.
@@ -5415,6 +5699,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         end_leftovers(job, slot.name, root, out)
         return result
     finally:
+        witness_owner.close()
         if slot is not None:
             slot.close()
         with queue_state(root) as state:
@@ -5446,19 +5731,74 @@ def slot_command_path(root, slot):
     return os.path.join(root, f".hylla-run-slot-{slot}.command")
 
 
-def record_slot_command(root, slot, pid, token):
+def record_slot_command(root, slot, pid, token, job=None, witness=None):
     """Write which process is the command `slot`'s run (queue `token`) started, by pid and
     identity. The token ties the record to that run: a slot outlives its runs, and a record a
     later run leaves unwritten must never stand for it."""
     now = lanetest.identity(pid)
     if now is None:
-        return
-    path = slot_command_path(root, slot)
+        raise lanetest.LaneTestError(f"cannot identify queued command pid {pid}")
+    record = {"pid": pid, "identity": list(now), "token": token,
+              "job": job, "slot": slot, "children": []}
+    if witness is not None:
+        record["witness"] = witness
+        record["session"] = witness['session']
+    _write_slot_command(root, slot, record)
+
+
+def _write_slot_command(root, slot, command):
     with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
                                      delete=False) as fh:
-        json.dump({"pid": pid, "identity": list(now), "token": token}, fh)
+        json.dump(command, fh)
         temporary = fh.name
-    os.replace(temporary, path)
+    os.replace(temporary, slot_command_path(root, slot))
+
+
+RUN_CHILD_ENV = "HYLLA_RUN_CHILD_CONTEXT"
+
+
+def launch_slot_child(argv, **kwargs):
+    """Launch an explicitly owned child from the queued command, not from a process scan.
+
+    A launch before its atomic record can survive a launcher crash. No handshake closes
+    that window; such an unbound external holder stays kept, never adopted later.
+    """
+    try:
+        context = json.loads(os.environ[RUN_CHILD_ENV])
+        root, job, slot, token, fd = (context[k] for k in
+                                      ("root", "job", "slot", "token", "fd"))
+    except (KeyError, ValueError, TypeError) as error:
+        raise LaneError(f"external child: missing or malformed run context: {error}") from None
+    if not isinstance(root, str) or not os.path.isabs(root) \
+            or not isinstance(job, str) or not lanetest.valid_job(job) \
+            or type(slot) is not int or slot < 0 or not isinstance(token, str) or not token:
+        raise LaneError("external child: malformed run binding")
+    lock = os.path.join(root, f".hylla-run-slot-{slot}.lock")
+    with _queue_held(root) as state:
+        holder = lanetest.bound_run(state, job, slot, token)
+        command = lanetest.read_bound_command(root, holder)
+        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+            raise LaneError("external child: only the recorded queued command may launch it")
+        if type(fd) is not int:
+            raise LaneError("external child: malformed slot descriptor")
+        opened, named = os.fstat(fd), os.stat(lock)
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise LaneError("external child: slot descriptor does not name its lease")
+        if not argv or not os.path.isabs(argv[0]):
+            raise LaneError("external child: an absolute executable is required")
+        expected = os.path.realpath(argv[0])
+        if "pass_fds" in kwargs or kwargs.get("close_fds") is False:
+            raise LaneError("external child: lease inheritance is owned by this launch API")
+        child = subprocess.Popen(argv, pass_fds=(fd,), **kwargs)
+        now = lanetest.identity(child.pid)
+        exe = lanetest.executable(child.pid)
+        if now is None or exe != expected or lanetest.identity(child.pid) != now:
+            raise LaneError(f"external child pid {child.pid}: launch identity/executable not proven; "
+                            "not registered, child may remain running")
+        command["children"].append({"job": job, "slot": slot, "token": token,
+                                    "pid": child.pid, "identity": list(now), "exe": exe})
+        _write_slot_command(root, slot, command)
+        return child
 
 
 def _gone(pid, identity):
@@ -5591,8 +5931,106 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
     return report
 
 
+class WitnessCommand:
+    """Wait for the exact command through its session leader's private channel."""
+
+    def __init__(self, command, slot, cwd, env, owner, root, row, job, out):
+        import socket
+        self.channel, peer = socket.socketpair()
+        self.channel.settimeout(lanetest.PS_TIMEOUT_S)
+        self.buffer = b''
+        self.status = None
+        try:
+            self.keeper = subprocess.Popen(
+                [sys.executable, '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'queued_run_witness.py'),
+                 str(peer.fileno()), str(slot.fileno()), *command],
+                pass_fds=(peer.fileno(), slot.fileno()), start_new_session=True, cwd=cwd, env=env)
+        except BaseException:
+            self.channel.close()
+            raise
+        finally:
+            peer.close()
+        owner.callback(self.close)
+        if self.receive(lanetest.PS_TIMEOUT_S) != {'ready': self.keeper.pid}:
+            raise LaneError('queued run witness handshake failed')
+        # No command may launch until a complete live witness record is verified.
+        for attempt in range(RUN_IDENTITY_TRIES):
+            try:
+                now = lanetest.identity(self.keeper.pid)
+                exe = lanetest.executable(self.keeper.pid)
+                if now is None or os.getsid(self.keeper.pid) != self.keeper.pid:
+                    raise LaneError('queued run witness is not a live session leader')
+                self.witness = {'pid': self.keeper.pid, 'identity': list(now),
+                                'exe': exe, 'session': self.keeper.pid}
+                record_slot_command(root, row['slot'], self.keeper.pid, row['token'], job,
+                                    witness=self.witness)
+                with open(slot_command_path(root, row['slot'])) as fh:
+                    recorded = json.load(fh)
+                if recorded.get('witness') != self.witness or any(
+                        recorded.get(key) != value for key, value in
+                        (('job', job), ('slot', row['slot']), ('token', row['token']))):
+                    raise LaneError('queued run witness record proof failed')
+                lanetest._witness_valid(recorded)
+                break
+            except lanetest.PsTimeout as error:
+                out(f'run {job}: cannot record witness pid {self.keeper.pid}: {error}; '
+                    f'identity verification attempt {attempt + 1} of {RUN_IDENTITY_TRIES}')
+                if attempt == RUN_IDENTITY_TRIES - 1:
+                    raise
+        self.channel.sendall(b'launch\n')
+        launched = self.receive(lanetest.PS_TIMEOUT_S)
+        if type(launched.get('pid')) is not int or launched['pid'] <= 1:
+            raise LaneError(f'run {job}: cannot start command: {launched}')
+        self.pid = launched['pid']
+
+    def receive(self, timeout):
+        import select
+        deadline = time.monotonic() + timeout
+        while b'\n' not in self.buffer:
+            if not select.select([self.channel], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise subprocess.TimeoutExpired('queued command witness', timeout)
+            part = self.channel.recv(4096)
+            if not part:
+                raise LaneError('queued run witness ended without command status')
+            self.buffer += part
+        line, self.buffer = self.buffer.split(b'\n', 1)
+        try:
+            message = json.loads(line)
+        except ValueError as error:
+            raise LaneError(f'malformed queued witness response: {error}') from None
+        if not isinstance(message, dict):
+            raise LaneError('malformed queued witness response')
+        return message
+
+    def wait(self, timeout):
+        if self.status is None:
+            message = self.receive(timeout)
+            if type(message.get('exit')) is not int:
+                raise LaneError(f'queued witness returned no exit status: {message}')
+            self.status = message['exit']
+        return self.status
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def close(self):
+        try:
+            self.channel.shutdown(1)
+        except OSError:
+            pass  # The keeper may already have ended; it is never signalled here.
+        self.channel.close()
+        try:
+            self.keeper.wait(timeout=lanetest.PS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            # A live command still owns its keeper and lease. Never claim it was cleaned up.
+            _say(f'queued witness pid {self.keeper.pid} still owns a live command; kept')
+
+
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
-              sample_s, wall):
+              sample_s, wall, witness_owner):
     """Start the command holding `slot` (and the boot slot when it boots a simulator), sampling
     load and process count into `row` until it ends; its raw wait status."""
     with contextlib.ExitStack() as boot:
@@ -5604,21 +6042,22 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
                                              poll_s=SIM_BOOT_POLL_S, sleep=sleep, clock=clock))
         # The child inherits the lease: killing this wrapper cannot free a running child's slot.
         try:
-            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+            env = dict(env)
+            env[RUN_CHILD_ENV] = json.dumps({"root": root, "job": job, "slot": row["slot"],
+                                               "token": row["token"], "fd": slot.fileno()})
+            with _queue_held(root):
+                child = WitnessCommand(command, slot, cwd, env, witness_owner, root, row, job, out)
+                try:
+                    record_slot_command(root, row["slot"], child.pid, row["token"], job,
+                                        witness=child.witness)
+                except (lanetest.LaneTestError, OSError) as error:
+                    out(f"run {job}: cannot record command pid {child.pid}: {error}; "
+                        "external launch binding unavailable; release takes the run as live")
         except OSError as e:
             row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         try:
-            # A release judges the run ended only once this command is gone too.
-            # WHY a failed read here is said and the wait goes on: the command already runs and
-            # holds the slot, so failing the run would lose its exit and leave the slot held. With
-            # no record, a release takes the run as live, the safe side.
-            try:
-                record_slot_command(root, row["slot"], child.pid, row["token"])
-            except lanetest.LaneTestError as e:
-                out(f"run {job}: could not record command pid {child.pid} for slot "
-                    f"{row['slot']} ({e}); a release takes this run as live until its slot is free")
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
                 now_load = tuple(round(v, 2) for v in load())

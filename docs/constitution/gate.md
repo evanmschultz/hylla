@@ -81,15 +81,27 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ### Rust: cargo-mutants 27.1.0
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
-- Run on the lane's changed Rust, with the lane's own build env (`lanes.py env <job>` prints it):
+- Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
-CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
   cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- Mutation builds can replace cached test binaries. Every artifact destination, including env,
+  Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
+  `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
+  When inherited `CARGO_TARGET_DIR` names an absolute baseline lane directly under the scratch
+  root, mutation destinations must be that baseline plus `-mutants`. Without that identity, the
+  guard checks the path shape only; it does not prove lane ownership. A baseline name ending in
+  `-mutants` is ambiguous and supplies no job identity. Plain `-mutants` targets need no creation
+  stamp. Lane cleanup enumerates this suffix and keeps a colliding target owned by a registered
+  sibling job.
+- Forwarded `--config` values use the direct Cargo file check. An existing file is refused even
+  when its name looks like `net.retry=3`; that inline setting is allowed when no such file exists.
+- Run from the source root. Source relocation and unreadable config fail loudly.
 - `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
 - **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
   leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
