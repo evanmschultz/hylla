@@ -1693,8 +1693,20 @@ impl SqliteStorage {
             vector_heads.push(vector_head);
         }
 
+        let coverage_present: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_embedding_coverage')",
+            [], |row| row.get(0),
+        )?;
         let mut report = EmbeddingApplyReport::default();
         for (write, vector_head) in writes.iter().zip(vector_heads) {
+            // A same-window overwrite may change the model without changing the
+            // vector UUID. Only the publishing transaction can certify its config.
+            if coverage_present {
+                tx.execute(
+                    "DELETE FROM work_embedding_coverage WHERE artifact_id=? AND branch=? AND node_id=? AND facet=?",
+                    (artifact_id, branch, write.node_id.as_str(), write.facet.as_str()),
+                )?;
+            }
             match &write.outcome {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);

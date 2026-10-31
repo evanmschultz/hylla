@@ -116,6 +116,8 @@ pub struct WorkEmbeddingAcceptedBatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkEmbeddingResultState {
     Accepted,
+    Published,
+    CasRefused,
 }
 
 /// Internal recovery data; this payload must not be exposed by public status tools.
@@ -148,6 +150,8 @@ pub enum WorkEmbeddingJobError {
     EmptyBatch,
     #[error("work embedding accepted result is malformed")]
     InvalidResult,
+    #[error("work embedding publication scope or captured declaration differs from admission")]
+    AdmissionMismatch,
 }
 
 #[cfg(test)]

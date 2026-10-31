@@ -2015,6 +2015,26 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::publish_work_embedding_accepted_attempt(
+            self,
+            fence,
+            attempt_uuid,
+            scope,
+            declaration,
+            now_ms,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
     async fn work_embedding_result(
         &self,
         fence: &hylla_storage::WorkEmbeddingJobFence,

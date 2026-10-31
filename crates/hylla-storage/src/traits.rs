@@ -2885,6 +2885,20 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
+    /// Publishes a durable accepted attempt atomically with its terminal state.
+    /// The captured declaration must match admission; callers still owe a paired
+    /// settings-freshness bridge. Content anchors do not authorize summary writes.
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Internal recovery only. Requires the job's current live fence, not the owner
     /// that originally accepted the batch. Never expose payloads in public status.
     async fn work_embedding_result(

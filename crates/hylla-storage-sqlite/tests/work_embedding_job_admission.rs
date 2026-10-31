@@ -199,6 +199,26 @@ async fn initialized_work_store_has_durable_accepted_result_checkpoints() {
     }
 }
 
+#[tokio::test]
+async fn initialized_work_store_can_record_published_or_cas_refused_results() {
+    let dir = tempfile::tempdir().expect("owned publication fixture");
+    let path = dir.path().join("work.db");
+    let _store = open(&path).await;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("inspect owned publication schema");
+    let definition: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='work_embedding_job_results'",
+        [], |row| row.get(0),
+    ).unwrap();
+    for state in ["published", "cas_refused"] {
+        assert!(
+            definition.contains(&format!("'{state}'")),
+            "durable publication needs a distinct {state} result state"
+        );
+    }
+}
+
 const OWNER_A: &str = "11111111-1111-4111-8111-111111111111";
 const OWNER_B: &str = "22222222-2222-4222-8222-222222222222";
 

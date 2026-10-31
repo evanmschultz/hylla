@@ -50,7 +50,35 @@ pub(crate) fn ensure_schema(conn: &mut rusqlite::Connection) -> Result<(), Sqlit
             job_uuid TEXT NOT NULL REFERENCES work_embedding_jobs(uuid),
             attempt_uuid TEXT NOT NULL UNIQUE,
             payload TEXT NOT NULL,
-            state TEXT NOT NULL CHECK (state = 'accepted')
+            state TEXT NOT NULL CHECK (state IN ('accepted','published','cas_refused'))
+        );"
+    ))?;
+    let definition: String = tx.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='work_embedding_job_results'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !definition.contains("'published'") {
+        tx.execute_batch(concat!(
+            "CREATE TABLE work_embedding_job_results_publication (
+                uuid TEXT NOT NULL PRIMARY KEY ", hylla_sqlite::uuid_v4_default!(),
+            ", job_uuid TEXT NOT NULL REFERENCES work_embedding_jobs(uuid),
+                attempt_uuid TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN ('accepted','published','cas_refused')));
+             INSERT INTO work_embedding_job_results_publication(uuid,job_uuid,attempt_uuid,payload,state)
+                SELECT uuid,job_uuid,attempt_uuid,payload,state FROM work_embedding_job_results;
+             DROP TABLE work_embedding_job_results;
+             ALTER TABLE work_embedding_job_results_publication RENAME TO work_embedding_job_results;"
+        ))?;
+    }
+    tx.execute_batch(concat!(
+        "CREATE TABLE IF NOT EXISTS work_embedding_coverage (
+            uuid TEXT NOT NULL PRIMARY KEY ", hylla_sqlite::uuid_v4_default!(),
+        ", result_uuid TEXT NOT NULL REFERENCES work_embedding_job_results(uuid),
+            artifact_id TEXT NOT NULL, branch TEXT NOT NULL, declaration_id TEXT NOT NULL,
+            node_id TEXT NOT NULL, facet TEXT NOT NULL CHECK (facet='content'),
+            version_start INTEGER NOT NULL, content_fingerprint TEXT NOT NULL,
+            UNIQUE(artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
         );"
     ))?;
     tx.commit()?;
@@ -101,17 +129,108 @@ fn read_result(
     let batch: hylla_storage::WorkEmbeddingAcceptedBatch =
         serde_json::from_str(&payload).map_err(|_| WorkEmbeddingJobError::InvalidResult)?;
     validate_work_embedding_uuid(&uuid)?;
-    if state != "accepted" || batch.job_uuid != job_uuid || batch.attempt_uuid != attempt_uuid {
+    if batch.job_uuid != job_uuid || batch.attempt_uuid != attempt_uuid {
         return Err(WorkEmbeddingJobError::InvalidResult.into());
     }
+    let state = match state.as_str() {
+        "accepted" => hylla_storage::WorkEmbeddingResultState::Accepted,
+        "published" => hylla_storage::WorkEmbeddingResultState::Published,
+        "cas_refused" => hylla_storage::WorkEmbeddingResultState::CasRefused,
+        _ => return Err(WorkEmbeddingJobError::InvalidResult.into()),
+    };
     Ok(Some(hylla_storage::WorkEmbeddingJobResult {
         uuid,
         batch,
-        state: hylla_storage::WorkEmbeddingResultState::Accepted,
+        state,
     }))
 }
 
 impl SqliteStorage {
+    /// Publishes only the durable attempt under its current lease and captured admission.
+    /// This does not establish freshness against a separate settings database.
+    pub async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, SqliteError> {
+        self.require_work_embedding_schema()?;
+        validate_work_embedding_uuid(attempt_uuid)?;
+        let fence = fence.clone();
+        let attempt_uuid = attempt_uuid.to_owned();
+        let scope = scope.clone();
+        let declaration = declaration.clone();
+        let this = self.clone();
+        self.conn.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            check_fence(&tx, &fence, now_ms)?;
+            let admitted: (String, String, String) = tx.query_row(
+                "SELECT artifact_id,branch,declaration_id FROM work_embedding_jobs WHERE uuid=?",
+                [&fence.job_uuid], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            if admitted != (scope.artifact_id.to_string(), scope.branch.to_string(), declaration.as_str().to_owned()) {
+                return Err(WorkEmbeddingJobError::AdmissionMismatch.into());
+            }
+            let mut result = read_result(&tx, &fence.job_uuid, &attempt_uuid)?
+                .ok_or(WorkEmbeddingJobError::NotFound)?;
+            if result.state != hylla_storage::WorkEmbeddingResultState::Accepted {
+                tx.commit()?;
+                return Ok(result);
+            }
+            if result.batch.writes.is_empty() || result.batch.writes.iter().any(|write|
+                write.facet != hylla_model::EmbeddingFacet::Content
+                || write.expected_version_start.value() < 0
+                || crate::apply::is_gdd_working_band(write.expected_version_start)) {
+                // The content anchor does not identify summary bytes. Summary publication
+                // needs a distinct durable summary anchor before it can be safe.
+                return Err(WorkEmbeddingJobError::InvalidResult.into());
+            }
+            let prefix = format!("{scope}/");
+            if result.batch.writes.iter().any(|write| !write.node_id.as_str().starts_with(&prefix)) {
+                return Err(WorkEmbeddingJobError::AdmissionMismatch.into());
+            }
+            this.prevalidate_embedding_outcomes(&tx, &result.batch.writes)?;
+            // A savepoint keeps even a late writer refusal from publishing a sibling.
+            tx.execute_batch("SAVEPOINT publish_attempt")?;
+            let state = match this.write_prevalidated_embedding_outcomes(
+                &tx, &hylla_model::Scope::Artifact(scope.clone()), &result.batch.writes,
+            ) {
+                Ok(_) => "published",
+                Err(SqliteError::CasDrift { cause: hylla_storage::CasDriftCause::TargetAbsent | hylla_storage::CasDriftCause::AnchorDrift, .. }) => {
+                    tx.execute_batch("ROLLBACK TO publish_attempt")?;
+                    "cas_refused"
+                }
+                Err(error) => return Err(error),
+            };
+            tx.execute_batch("RELEASE publish_attempt")?;
+            if state == "published" {
+                for write in &result.batch.writes {
+                    if matches!(write.outcome, hylla_storage::EmbeddingOutcome::Embedded(_)) {
+                        tx.execute(
+                            "INSERT INTO work_embedding_coverage(result_uuid,artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
+                             VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(artifact_id,branch,declaration_id,node_id,facet,version_start,content_fingerprint)
+                             DO UPDATE SET result_uuid=excluded.result_uuid",
+                            rusqlite::params![result.uuid, scope.artifact_id.as_str(), scope.branch.as_str(), declaration.as_str(),
+                                write.node_id.as_str(), write.facet.as_str(), write.expected_version_start.value(),
+                                write.expected_content_fingerprint.as_str()],
+                        )?;
+                    }
+                }
+            }
+            let changed = tx.execute(
+                "UPDATE work_embedding_job_results SET state=? WHERE uuid=? AND state='accepted'",
+                rusqlite::params![state, result.uuid],
+            )?;
+            if changed != 1 { return Err(WorkEmbeddingJobError::InvalidResult.into()); }
+            result.state = if state == "published" { hylla_storage::WorkEmbeddingResultState::Published }
+                else { hylla_storage::WorkEmbeddingResultState::CasRefused };
+            tx.commit()?;
+            Ok(result)
+        }).await
+    }
+
     pub async fn checkpoint_work_embedding_result(
         &self,
         fence: &WorkEmbeddingJobFence,
@@ -349,17 +468,41 @@ mod tests {
             )
             .await
             .unwrap();
+        let node = hylla_model::Node {
+            core: hylla_model::NodeCore {
+                id: hylla_model::NodeIdBuilder::new(&scope)
+                    .segment("card")
+                    .build(),
+                scope: hylla_model::Scope::Artifact(scope.clone()),
+                kind: "work.Card".into(),
+                name: "card".into(),
+                content: Some("real card content".into()),
+                ..Default::default()
+            },
+            version: hylla_model::SnapshotWindow::open(
+                hylla_model::Snapshot::committed(1).unwrap(),
+            ),
+            enrichment: None,
+        };
+        hylla_storage::Storage::apply(
+            &store,
+            hylla_model::ChangeSet {
+                scope: hylla_model::Scope::Artifact(scope),
+                nodes: vec![node.clone()],
+                edges: vec![],
+                evict_file_paths: vec![],
+            },
+        )
+        .await
+        .unwrap();
         let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
             job_uuid: job.uuid,
             attempt_uuid: ATTEMPT.into(),
             writes: vec![hylla_storage::EmbeddingWrite {
-                node_id: hylla_model::NodeIdBuilder::new(&scope)
-                    .segment("card")
-                    .build(),
+                node_id: node.core.id.clone(),
                 facet: hylla_model::EmbeddingFacet::Content,
                 expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
-                expected_content_fingerprint: hylla_model::HashHex::parse("aaaaaaaaaaaaaaaa")
-                    .unwrap(),
+                expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
             }],
         };
@@ -427,6 +570,54 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 == saved
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_schema_upgrade_preserves_payload_uuid_and_attempt_identity() {
+        let (store, fence, saved) = accepted_result_fixture().await;
+        store
+            .conn
+            .with_conn(move |conn| -> Result<(), SqliteError> {
+                // Model the exact accepted-only schema while retaining its real payload.
+                conn.execute_batch(concat!(
+                    "DROP TABLE work_embedding_coverage;
+                 CREATE TABLE accepted_only (
+                    uuid TEXT NOT NULL PRIMARY KEY ",
+                    hylla_sqlite::uuid_v4_default!(),
+                    ", job_uuid TEXT NOT NULL REFERENCES work_embedding_jobs(uuid),
+                    attempt_uuid TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK (state = 'accepted'));
+                 INSERT INTO accepted_only SELECT * FROM work_embedding_job_results;
+                 DROP TABLE work_embedding_job_results;
+                 ALTER TABLE accepted_only RENAME TO work_embedding_job_results;"
+                ))?;
+                ensure_schema(conn)?;
+                ensure_schema(conn)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let recovered = store
+            .work_embedding_result(&fence, ATTEMPT, 12)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(recovered == saved);
+        let published = store
+            .publish_work_embedding_accepted_attempt(
+                &fence,
+                ATTEMPT,
+                &ArtifactRef::new("hylla.work", "main").unwrap(),
+                &WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap(),
+                12,
+            )
+            .await
+            .unwrap();
+        assert_eq!(published.uuid, saved.uuid);
+        assert_eq!(
+            published.state,
+            hylla_storage::WorkEmbeddingResultState::Published
         );
     }
 
