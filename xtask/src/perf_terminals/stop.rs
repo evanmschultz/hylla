@@ -105,10 +105,34 @@ mod tests {
         fn raise(sig: c_int) -> c_int;
     }
 
-    /// A real SIGTERM, then a real SIGINT, sent to this test's own process: both are recorded,
-    /// and the process lives on to read them.
+    /// A child owns the real handlers so sibling tests keep their process-wide signal state.
     #[test]
     fn a_real_signal_is_recorded_not_fatal() {
+        const CHILD_ENV: &str = "HYLLA_PERF_TERMINALS_SIGNAL_TEST_CHILD";
+        const CHILD_OK: &str = "real signal assertions passed";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "perf_terminals::stop::tests::a_real_signal_is_recorded_not_fatal",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "signal child exited {}\nstdout: {stdout}\nstderr: {stderr}",
+                output.status
+            );
+            assert!(
+                stdout.lines().any(|line| line.ends_with(CHILD_OK)),
+                "signal child did not finish its assertions\nstdout: {stdout}\nstderr: {stderr}"
+            );
+            return;
+        }
         let stop = Stop::install().unwrap();
         assert_eq!(stop.caught(), None);
         // SAFETY: the handler for SIGTERM is installed above; raise takes a plain signal number.
@@ -119,6 +143,7 @@ mod tests {
         assert_eq!(stop.caught().as_deref(), Some("SIGINT"));
         let err = format!("{:#}", stop.check().unwrap_err());
         assert_eq!(err, "stopped by SIGINT");
+        println!("{CHILD_OK}");
     }
 
     #[test]
