@@ -81,7 +81,8 @@ def no_signal(pid, sig):
     if bound != 'bound' or sig != signal.SIGTERM or pid != children[0]:
         raise AssertionError(('unexpected signal', pid, sig))
     pathlib.Path(root, 'owned-stop').touch()
-with mock.patch.object(os, 'kill', side_effect=no_signal):
+with mock.patch.object(os, 'kill', side_effect=no_signal), \\
+     mock.patch.object(os, 'killpg', side_effect=AssertionError('no group signals')):
     sys.exit(lanes.queued_run(job, [sys.executable, '-B', '-c', command, exe, root, bound],
                              root=root, load=lambda: (0, 0, 0), sample_s=.02))
 """
@@ -101,6 +102,8 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             env.pop(name, None)
         self.enterContext(mock.patch.dict(os.environ, env, clear=True))
         self.signals = self.enterContext(mock.patch.object(os, 'kill'))
+        self.enterContext(mock.patch.object(os, 'killpg',
+                                           side_effect=AssertionError('no group signals')))
         reap.init_root(str(self.root), repo=str(self.box / 'no-repo'))
         lanes.show_queue(str(self.root), {'slots': 1, 'load_limit': 1000000.,
                                         'poll_s': .02, 'wait_s': 5.}, out=lambda _: None)
@@ -287,6 +290,139 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                     else:
                         self.signals.assert_not_called()
                         self.assertTrue(report['failed'])
+
+    def witnessed_case(self, count=1, invalidate=None, matched=True):
+        job = 'external-owner'
+        wrapper = os.getpid()
+        witness, command_pid, launch_pid = range(2147482700, 2147482703)
+        candidates = list(range(2147482710, 2147482710 + count))
+        exe = '/external/sleeper'
+        identities = {wrapper: ('wrapper-start', '/wrapper'),
+                      witness: ('witness-start', '/witness')}
+        identities.update({pid: ('candidate-start', exe) for pid in candidates})
+        paths = {pid: identity[1] for pid, identity in identities.items()}
+        holder = dict(job=job, slot=0, token='current-run', pid=wrapper,
+                      identity=list(identities[wrapper]))
+        child = dict(job=job, slot=0, token=holder['token'], pid=launch_pid,
+                     identity=['launch-start', exe],
+                     exe=exe if matched else '/external/other-program')
+        command = dict(job=job, slot=0, token=holder['token'], pid=command_pid,
+                       identity=['command-start', '/command'], children=[child],
+                       session=witness,
+                       witness=dict(pid=witness, session=witness, exe=paths[witness],
+                                    identity=list(identities[witness])))
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        sidecar = Path(lanes.slot_command_path(str(self.root), 0))
+        sidecar.write_text(json.dumps(command))
+        original = sidecar.read_bytes()
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        report = {'kept': [], 'failed': [], 'killed': []}
+        phase = 'selection'
+        witness_reads = []
+        sent = []
+        ended_checks = []
+
+        def identity(pid):
+            self.assertIn(pid, identities)
+            if pid == witness:
+                witness_reads.append((phase, identities[pid]))
+            return identities[pid]
+
+        def executable(pid):
+            self.assertIn(pid, paths)
+            return paths[pid]
+
+        def getsid(pid):
+            self.assertIn(pid, [witness, *candidates])
+            return witness
+
+        def change_witness():
+            identities[witness] = ('replacement-start', '/witness')
+
+        def signal_probe(pid, sig):
+            if sig == 0:
+                self.assertEqual(pid, command_pid)
+                ended_checks.append(phase)
+                raise ProcessLookupError(pid)
+            self.assertEqual(sig, signal.SIGTERM)
+            self.assertIn(pid, candidates)
+            self.assertNotIn(pid, sent)
+            sent.append(pid)
+            identities[pid] = None
+            if invalidate == 'between' and len(sent) == 1:
+                change_witness()
+
+        self.signals.side_effect = signal_probe
+        with mock.patch.object(lanetest, 'identity', side_effect=identity), \
+             mock.patch.object(lanetest, 'executable', side_effect=executable), \
+             mock.patch.object(os, 'getsid', side_effect=getsid), \
+             mock.patch.object(lanetest, '_ps', return_value=subprocess.CompletedProcess(
+                 [], 0, ''.join(f'{pid}\n' for pid in candidates), '')) as listing, \
+             mock.patch.object(subprocess, 'run',
+                               side_effect=AssertionError('unmocked process read')), \
+             mock.patch.object(lanetest, '_witness_valid',
+                               wraps=lanetest._witness_valid) as validate:
+            self.assertEqual(lanetest.read_bound_command(str(self.root), holder), command)
+            targets = lanetest.witnessed_leftovers(
+                job, lock, str(self.root), report, lanetest.PassBound(job, report))
+            listing.assert_called_once_with('-axo', 'pid=')
+            self.assertEqual(validate.call_count, 1)
+            self.assertEqual(witness_reads, [('selection', tuple(command['witness']['identity']))])
+            self.assertEqual(ended_checks, ['selection'])
+            self.assertEqual(report['failed'], [])
+            self.assertEqual([target[0] for target in targets], candidates if matched else [])
+            self.assertTrue(all(len(target) == 4 for target in targets))
+            if matched:
+                self.assertEqual(report['kept'], [])
+            else:
+                self.assertEqual(len(report['kept']), count)
+                self.assertTrue(all(reason == 'no explicit launch binding for this program'
+                                    for _, reason in report['kept']))
+            phase = 'signal'
+            if invalidate == 'before':
+                change_witness()
+            lanetest._term_all(targets, report)
+            self.assertEqual(validate.call_count, 1 + (count if matched else 0))
+        expected = [] if not matched or invalidate == 'before' else candidates
+        if invalidate == 'between':
+            expected = candidates[:1]
+        self.assertEqual(sent, expected)
+        self.assertEqual([call.args for call in self.signals.call_args_list
+                          if call.args[1] != 0], [(pid, signal.SIGTERM) for pid in expected])
+        self.assertEqual(len(report['killed']), len(expected))
+        self.assertEqual(sidecar.read_bytes(), original)
+        self.assertEqual(ended_checks, ['selection'] + (['signal'] * count if matched else []))
+        self.assertEqual(len(witness_reads), 1 + (count if matched else 0))
+        if invalidate:
+            failed, = report['failed']
+            refused = candidates[0] if invalidate == 'before' else candidates[1]
+            self.assertIn(f'pid {refused} ', failed[0])
+            self.assertIn('session witness start/program/session mismatch', failed[1])
+            self.assertEqual(witness_reads[-1], ('signal', ('replacement-start', '/witness')))
+        else:
+            self.assertEqual(report['failed'], [])
+            self.assertTrue(all(now == tuple(command['witness']['identity'])
+                                for _, now in witness_reads))
+
+    def test_session_witness_changed_after_selection_refuses_term(self):
+        self.witnessed_case(invalidate='before')
+
+    def test_session_witness_unchanged_after_selection_allows_one_term(self):
+        self.witnessed_case()
+
+    def test_session_witness_changed_after_first_term_refuses_second(self):
+        self.witnessed_case(count=2, invalidate='between')
+
+    def test_session_witness_valid_for_both_targets_allows_two_terms(self):
+        self.witnessed_case(count=2)
+
+    def test_session_candidate_without_program_binding_is_kept(self):
+        self.witnessed_case(matched=False)
+
+    def test_session_candidate_with_program_binding_allows_term(self):
+        self.witnessed_case(matched=True)
 
     def test_real_selector_signals_only_own_build_dir_lease_holder(self):
         own, external, closed, bystander = range(2147482900, 2147482904)
