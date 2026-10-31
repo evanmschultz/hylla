@@ -2960,15 +2960,13 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
 }
 
 /// Every card key at HEAD, archived ones included.
-async fn card_keys(work: &WorkGraph, private: &BTreeSet<String>) -> Result<Vec<String>, WorkError> {
+async fn card_keys(work: &WorkGraph, sight: &Sight) -> Result<Vec<String>, WorkError> {
     let head = work.head().await?;
     let mut keys = Vec::new();
     for id in head.ids_of(WorkNodeKind::Card) {
-        if !head
-            .column_of(&id)?
-            .as_ref()
-            .is_some_and(|column| private.contains(column))
-        {
+        if sight.sees_place(Place::Card {
+            column: head.column_of(&id)?.as_deref(),
+        }) {
             keys.push(head.key(&id)?.to_owned());
         }
     }
@@ -3360,16 +3358,15 @@ impl HyllaServer {
                 params.card_id
             }
             BoardCaller::Orchestrator => {
-                let private = self.private_columns(TOOL).await?;
+                let sight = self.sight(TOOL).await?;
                 let key = resolve_key(
                     TOOL,
                     facts
                         .iter()
                         .filter(|fact| {
-                            !fact
-                                .column
-                                .as_ref()
-                                .is_some_and(|column| private.contains(column))
+                            sight.sees_place(Place::Card {
+                                column: fact.column.as_deref(),
+                            })
                         })
                         .map(|fact| fact.key.as_str()),
                     &params.card_id,
@@ -3473,12 +3470,24 @@ impl HyllaServer {
         tool: &'static str,
         named: &str,
     ) -> Result<String, CardToolError> {
+        check_card_key(
+            tool,
+            if matches!(
+                tool,
+                "hylla_card_get" | "hylla_card_ask" | "hylla_card_batch" | "hylla_question_ask"
+            ) {
+                "card_id"
+            } else {
+                "card_key"
+            },
+            named,
+        )?;
         match self.board_caller(tool)? {
             BoardCaller::Agent(pin) => {
                 Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
             }
             BoardCaller::Orchestrator => {
-                let keys = card_keys(work, &self.private_columns(tool).await?)
+                let keys = card_keys(work, &self.sight(tool).await?)
                     .await
                     .map_err(|source| CardToolError::work(tool, source))?;
                 let key = resolve_key(tool, keys.iter().map(String::as_str), named)?;
@@ -4143,24 +4152,39 @@ impl HyllaServer {
         if matches!(self.board_caller(tool)?, BoardCaller::Agent(_)) {
             return self.reached_card_key(work, tool, named).await;
         }
+        check_card_key(
+            tool,
+            if matches!(
+                tool,
+                "hylla_question_ask" | "hylla_card_comment" | "hylla_card_outcome"
+            ) {
+                "card_id"
+            } else {
+                "card_key"
+            },
+            named,
+        )?;
         if plan.cards.contains_key(named) {
-            return Ok(named.to_owned());
+            return Ok(self.reached(tool, Some(named))?.to_owned());
         }
         if let Ok(id) = work.id_for(WorkNodeKind::Card, named) {
             match work.node(&id).await {
-                Ok(card) if card.kind == WorkNodeKind::Card => return Ok(named.to_owned()),
+                Ok(card) if card.kind == WorkNodeKind::Card => {
+                    return Ok(self.reached(tool, Some(named))?.to_owned());
+                }
                 Ok(_)
                 | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
                 Err(source) => return Err(CardToolError::work(tool, source)),
             }
         }
-        let mut keys = card_keys(work, &self.private_columns(tool).await?)
+        let mut keys = card_keys(work, &self.sight(tool).await?)
             .await
             .map_err(|source| CardToolError::work(tool, source))?;
         keys.extend(plan.cards.keys().cloned());
         keys.sort();
         keys.dedup();
-        resolve_key(tool, keys.iter().map(String::as_str), named)
+        let key = resolve_key(tool, keys.iter().map(String::as_str), named)?;
+        Ok(self.reached(tool, Some(&key))?.to_owned())
     }
 
     /// The card `key` names as the items before this one leave it.
@@ -4214,7 +4238,14 @@ impl HyllaServer {
         // The new card joins its parent's thread, so naming a parent is a write
         // on the parent and must reach it.
         let parent_card_key = match parent_card_key {
-            Some(key) => Some(self.planned_card_key(work, plan, TOOL, &key).await?),
+            Some(key) => match self.planned_card_key(work, plan, TOOL, &key).await {
+                Ok(key) => Some(key),
+                Err(CardToolError::CardNotFound { .. }) => {
+                    let id = work.id_for(WorkNodeKind::Card, &key).map_err(refuse)?;
+                    return Err(refuse(WorkError::UnknownParent { id }));
+                }
+                Err(other) => return Err(other),
+            },
             None => None,
         };
         let author = writer(TOOL, author)?;
@@ -8336,6 +8367,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn card_keys_exclude_private_prefix_collisions() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work_graph(&dir).await;
+        let columns = hylla_work::DeclaredColumns::new(["todo", "secret"]).expect("columns");
+        for (key, column) in [
+            ("shared-visible", "todo"),
+            ("shared-private", "secret"),
+            ("other-visible", "todo"),
+        ] {
+            work.create_card(
+                hylla_work::NewCard {
+                    key: key.into(),
+                    title: key.into(),
+                    body: "body".into(),
+                    column: column.into(),
+                    author: Author::new("developer").expect("author"),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("card");
+        }
+        let sight = Sight::new(Reader::Agent, BTreeSet::from(["secret".into()]));
+        let keys = card_keys(&work, &sight).await.expect("visible keys");
+        assert!(keys.iter().any(|key| key == "shared-visible"));
+        assert!(keys.iter().any(|key| key == "other-visible"));
+        assert!(!keys.iter().any(|key| key == "shared-private"));
+        assert_eq!(
+            resolve_key("guard", keys.iter().map(String::as_str), "shared-")
+                .expect("private card must not cause ambiguity"),
+            "shared-visible"
+        );
+        assert!(matches!(
+            resolve_key("guard", keys.iter().map(String::as_str), "shared-private"),
+            Err(CardToolError::CardNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn card_keys_exclude_noncard_prefix_collisions() {
         let dir = tempfile::tempdir().expect("directory");
         let work = work_graph(&dir).await;
@@ -8351,7 +8422,9 @@ mod tests {
         )
         .await
         .expect("noncard");
-        let keys = card_keys(&work, &BTreeSet::new()).await.expect("card keys");
+        let keys = card_keys(&work, &Sight::new(Reader::Agent, BTreeSet::new()))
+            .await
+            .expect("card keys");
         assert_eq!(keys, vec![CARD.to_owned()]);
         assert_eq!(
             resolve_key("guard", keys.iter().map(String::as_str), "card-")
