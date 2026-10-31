@@ -294,6 +294,21 @@ mod tests {
         storage
     }
 
+    async fn publish_head(storage: &SqliteStorage, artifact: &ArtifactRef, band: i64) {
+        storage
+            .upsert_artifact(
+                artifact,
+                &hylla_storage::ArtifactMeta {
+                    display_name: "summary submit fixture".into(),
+                    latest_version: Snapshot::committed(band).expect("committed fixture head"),
+                    split_label: None,
+                    structural_only: false,
+                },
+            )
+            .await
+            .expect("publish fixture artifact head");
+    }
+
     /// The declared summary route these fixtures submit through: the shared
     /// test content declaration, reused so one model identity governs both
     /// facets exactly as a real corpus's single declaration does.
@@ -374,16 +389,20 @@ mod tests {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
+        let version = Snapshot::committed(1)
+            .expect("committed fixture snapshot")
+            .value();
 
-        let parent = node(&artifact, "parent", "file.Source", 1);
-        let child = node(&artifact, "child", "code.Function", 1);
+        let parent = node(&artifact, "parent", "file.Source", version);
+        let child = node(&artifact, "child", "code.Function", version);
         let cs = ChangeSet {
             scope: scope.clone(),
             evict_file_paths: Vec::new(),
             nodes: vec![parent.clone(), child.clone()],
-            edges: vec![contains_edge(&artifact, "parent", "child", 1)],
+            edges: vec![contains_edge(&artifact, "parent", "child", version)],
         };
         storage.apply(cs).await.expect("apply fixture");
+        publish_head(&storage, &artifact, 1).await;
 
         // Parent rejected: child has no summary yet.
         let outcomes = submit_summaries(
@@ -445,8 +464,11 @@ mod tests {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
+        let version = Snapshot::committed(1)
+            .expect("committed fixture snapshot")
+            .value();
 
-        let leaf = node(&artifact, "leaf", "code.Function", 1);
+        let leaf = node(&artifact, "leaf", "code.Function", version);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
@@ -456,6 +478,7 @@ mod tests {
             })
             .await
             .expect("apply fixture");
+        publish_head(&storage, &artifact, 1).await;
 
         let outcomes = submit_summaries(
             &storage,
@@ -469,13 +492,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn re_submission_increments_review_pass() {
+    async fn fresh_re_submission_is_refused_without_replacing_first_summary() {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
+        let version = Snapshot::committed(1)
+            .expect("committed fixture snapshot")
+            .value();
 
-        let leaf = node(&artifact, "leaf", "code.Function", 1);
+        let leaf = node(&artifact, "leaf", "code.Function", version);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
@@ -485,29 +511,84 @@ mod tests {
             })
             .await
             .expect("apply fixture");
+        publish_head(&storage, &artifact, 1).await;
 
-        let outcomes = submit_summaries(
+        let committed = Snapshot::committed(1).expect("committed pin");
+        let runtime = embedder();
+        let first_context = crate::handlers::context::enrichment_context(
             &storage,
             &policy,
-            &embedder(),
             &scope,
-            vec![
-                submission(leaf.core.id.clone()),
-                submission(leaf.core.id.clone()),
-            ],
+            &leaf.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
         )
-        .await;
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| matches!(outcome, SubmitOutcome::Accepted { .. }))
+        .await
+        .expect("first context");
+        submit_summary(
+            &storage,
+            &runtime,
+            &scope,
+            first_context,
+            submission(leaf.core.id.clone()),
+        )
+        .await
+        .expect("identical route accepts the first summary");
+        let mut expected = leaf.clone();
+        let mut enrichment = submission(leaf.core.id.clone()).enrichment;
+        enrichment.review_pass = 1;
+        expected.enrichment = Some(enrichment);
+        assert_eq!(
+            storage.get_node(&scope, &leaf.core.id).await.unwrap(),
+            expected
         );
-
-        let stored = storage
-            .get_node(&scope, &leaf.core.id)
+        let history_query = hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(committed)),
+            ..Default::default()
+        };
+        let before = storage
+            .nodes_page(
+                history_query.clone(),
+                std::num::NonZeroU32::new(2).unwrap(),
+                None,
+            )
             .await
-            .expect("get_node");
-        assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
+            .expect("history before overwrite");
+        assert!(before.next_cursor.is_none());
+        assert_eq!(before.items, vec![expected.clone()]);
+
+        // A fresh anchor isolates immutable-summary refusal from stale-context drift.
+        let fresh_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &leaf.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("fresh context includes the accepted summary");
+        let mut overwrite = submission(leaf.core.id.clone());
+        overwrite.enrichment.summary = "a different summary that must not land".into();
+        let err = submit_summary(&storage, &runtime, &scope, fresh_context, overwrite)
+            .await
+            .expect_err("freshly anchored overwrite must be refused");
+        assert!(matches!(
+            err,
+            HandlerError::Store(hylla_storage_sqlite::SqliteError::CasDrift {
+                cause: hylla_storage::CasDriftCause::MalformedIntent,
+                ..
+            })
+        ));
+        assert_eq!(
+            storage.get_node(&scope, &leaf.core.id).await.unwrap(),
+            expected
+        );
+        let after = storage
+            .nodes_page(history_query, std::num::NonZeroU32::new(2).unwrap(), None)
+            .await
+            .expect("history after overwrite");
+        assert!(after.next_cursor.is_none());
+        assert_eq!(after.items, vec![expected]);
     }
 
     /// DL-124, one batch, one real SQLite store: an ineligible TARGET is a
@@ -519,6 +600,9 @@ mod tests {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
+        let version = Snapshot::committed(1)
+            .expect("committed fixture snapshot")
+            .value();
 
         // (segment, kind, expected reason — `None` = must be accepted).
         let cases: [(&str, &str, Option<crate::policy::IneligibleReason>); 5] = [
@@ -543,7 +627,7 @@ mod tests {
 
         let nodes: Vec<Node> = cases
             .iter()
-            .map(|(seg, kind, _)| node(&artifact, seg, kind, 1))
+            .map(|(seg, kind, _)| node(&artifact, seg, kind, version))
             .collect();
         let dangling_child = NodeIdBuilder::new(&artifact).segment("missing").build();
         storage
@@ -553,11 +637,12 @@ mod tests {
                 nodes: nodes.clone(),
                 edges: vec![Edge {
                     to: dangling_child,
-                    ..contains_edge(&artifact, "anchor", "ignored", 1)
+                    ..contains_edge(&artifact, "anchor", "ignored", version)
                 }],
             })
             .await
             .expect("apply fixture");
+        publish_head(&storage, &artifact, 1).await;
 
         let outcomes = submit_summaries(
             &storage,
@@ -614,19 +699,23 @@ mod tests {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = fixture_policy();
+        let version = Snapshot::committed(1)
+            .expect("committed fixture snapshot")
+            .value();
 
-        let parent = node(&artifact, "parent", "file.Source", 1);
-        let child = node(&artifact, "child", "code.Function", 1);
-        let leaf = node(&artifact, "leaf", "code.Function", 1);
+        let parent = node(&artifact, "parent", "file.Source", version);
+        let child = node(&artifact, "child", "code.Function", version);
+        let leaf = node(&artifact, "leaf", "code.Function", version);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![parent.clone(), child.clone(), leaf.clone()],
-                edges: vec![contains_edge(&artifact, "parent", "child", 1)],
+                edges: vec![contains_edge(&artifact, "parent", "child", version)],
             })
             .await
             .expect("apply fixture");
+        publish_head(&storage, &artifact, 1).await;
 
         // parent has an unsummarized child (rejected); leaf has none (accepted)
         // — one batch call, independent outcomes for each.
@@ -667,6 +756,7 @@ mod tests {
             })
             .await
             .expect("seed target");
+        publish_head(&storage, &artifact, 1).await;
         let target_context = crate::handlers::context::enrichment_context(
             &storage,
             &policy,
@@ -707,8 +797,7 @@ mod tests {
             .expect("target");
         assert_eq!(saved.enrichment.expect("first enrichment").review_pass, 1);
 
-        // Child drift: parent context quoted pass 1; a child re-review to pass
-        // 2 invalidates that context and leaves the parent unwritten.
+        // A changed child version invalidates the parent's pinned grounding.
         let parent = node(&artifact, "parent", "file.Source", version);
         let child = node(&artifact, "child", "code.Function", version);
         storage
@@ -747,35 +836,35 @@ mod tests {
         )
         .await
         .expect("parent context");
-        let child_context = crate::handlers::context::enrichment_context(
-            &storage,
-            &policy,
-            &scope,
-            &child.core.id,
-            hylla_model::SnapshotPredicate::at(committed),
-        )
-        .await
-        .expect("child context after pass one");
-        submit_summary(
+        let mut changed_child = child.clone();
+        changed_child.core.content = Some("changed child body".into());
+        changed_child.version = SnapshotWindow::open(Snapshot::committed(2).expect("child v2"));
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![changed_child],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("publish changed child version");
+        publish_head(&storage, &artifact, 2).await;
+        let err = submit_summary(
             &storage,
             &embedder(),
             &scope,
-            child_context,
-            submission(child.core.id.clone()),
+            parent_context,
+            submission(parent.core.id.clone()),
         )
         .await
-        .expect("child pass two");
-        assert!(
-            submit_summary(
-                &storage,
-                &embedder(),
-                &scope,
-                parent_context,
-                submission(parent.core.id.clone())
-            )
-            .await
-            .is_err()
-        );
+        .expect_err("stale child grounding must drift");
+        assert!(matches!(
+            err,
+            HandlerError::Store(hylla_storage_sqlite::SqliteError::CasDrift {
+                cause: hylla_storage::CasDriftCause::AnchorDrift,
+                ..
+            })
+        ));
         assert!(
             storage
                 .get_node(&scope, &parent.core.id)
@@ -787,12 +876,20 @@ mod tests {
 
         // Frontier drift: a child added after the context pin invalidates the
         // set-equal contains anchor and leaves the target unwritten.
-        let frontier = node(&artifact, "frontier", "file.Source", version);
+        let frontier_snapshot = Snapshot::committed(2).expect("frontier v2");
+        let frontier_version = frontier_snapshot.value();
+        let frontier = node(&artifact, "frontier", "file.Source", frontier_version);
+        let control = node(
+            &artifact,
+            "unchanged-frontier",
+            "file.Source",
+            frontier_version,
+        );
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
-                nodes: vec![frontier.clone()],
+                nodes: vec![frontier.clone(), control.clone()],
                 edges: Vec::new(),
             })
             .await
@@ -802,38 +899,74 @@ mod tests {
             &policy,
             &scope,
             &frontier.core.id,
-            hylla_model::SnapshotPredicate::at(committed),
+            hylla_model::SnapshotPredicate::at(frontier_snapshot),
         )
         .await
         .expect("frontier context");
-        let added = node(&artifact, "added", "code.Function", version);
+        let control_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &control.core.id,
+            hylla_model::SnapshotPredicate::at(frontier_snapshot),
+        )
+        .await
+        .expect("unchanged frontier context at the same committed pin");
+        let runtime = embedder();
+        let added = node(&artifact, "added", "code.Function", frontier_version);
         storage
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![added],
-                edges: vec![contains_edge(&artifact, "frontier", "added", version)],
+                edges: vec![contains_edge(
+                    &artifact,
+                    "frontier",
+                    "added",
+                    frontier_version,
+                )],
             })
             .await
             .expect("add child");
-        assert!(
-            submit_summary(
-                &storage,
-                &embedder(),
-                &scope,
-                frontier_context,
-                submission(frontier.core.id.clone())
-            )
-            .await
-            .is_err()
+        submit_summary(
+            &storage,
+            &runtime,
+            &scope,
+            control_context,
+            submission(control.core.id.clone()),
+        )
+        .await
+        .expect("unchanged file.Source frontier accepts on the same route");
+        let mut expected_control = control.clone();
+        let mut control_enrichment = submission(control.core.id.clone()).enrichment;
+        control_enrichment.review_pass = 1;
+        expected_control.enrichment = Some(control_enrichment);
+        assert_eq!(
+            storage.get_node(&scope, &control.core.id).await.unwrap(),
+            expected_control
         );
-        assert!(
+        let err = submit_summary(
+            &storage,
+            &runtime,
+            &scope,
+            frontier_context,
+            submission(frontier.core.id.clone()),
+        )
+        .await
+        .expect_err("old frontier context must drift after adding a child");
+        assert!(matches!(
+            err,
+            HandlerError::Store(hylla_storage_sqlite::SqliteError::CasDrift {
+                cause: hylla_storage::CasDriftCause::AnchorDrift,
+                ..
+            })
+        ));
+        assert_eq!(
             storage
                 .get_node(&scope, &frontier.core.id)
                 .await
-                .expect("frontier")
-                .enrichment
-                .is_none()
+                .expect("frontier"),
+            frontier
         );
     }
 }

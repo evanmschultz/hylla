@@ -111,6 +111,18 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
+/// The canonical source of a summary-only publication within one artifact.
+///
+/// Neither endpoint carries a new git identity. `source_snapshot` names a
+/// canonical [`SnapshotVersion`], never another summary publication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummarySnapshotSource {
+    /// The committed summary publication snapshot.
+    pub snapshot: Snapshot,
+    /// The canonical source snapshot in the same artifact and branch.
+    pub source_snapshot: Snapshot,
+}
+
 /// When one snapshot was made (DL-595 item 1). Node, edge and embedding rows
 /// carry no time of their own; each dates itself through the snapshot at
 /// either end of its window.
@@ -1413,7 +1425,7 @@ pub struct GraphHead {
 /// meeting an unrecognised variant degrades the WHOLE embedding report to
 /// `Unknown`, silently voiding every EMBEDDINGS-REQUIRED receipt in it. The
 /// version-equality gate is what turns that fail-soft into a fail-loud reject.
-pub const INGEST_RECEIPT_PAYLOAD_VERSION: u32 = 2;
+pub const INGEST_RECEIPT_PAYLOAD_VERSION: u32 = 3;
 
 /// Canonical lowercase SHA-256 digest used by the durable ingest checkpoint.
 ///
@@ -1892,6 +1904,50 @@ pub trait Storage: Send + Sync {
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError>;
+
+    /// Whether this version owes a dependency-triggered summary replacement.
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        let _ = (scope, id, version, at);
+        Err(StorageError::Backend(Box::new(std::io::Error::other(
+            "summary replacement state is unsupported",
+        ))))
+    }
+
+    /// Reads summary-only publications and their canonical source snapshots.
+    async fn summary_snapshot_sources(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SummarySnapshotSource>, StorageError> {
+        let _ = r;
+        Err(StorageError::Backend(Box::new(std::io::Error::other(
+            "summary snapshot sources are unsupported",
+        ))))
+    }
+
+    /// Resolves a summary publication to its canonical source git hash.
+    async fn snapshot_source_git_hash(
+        &self,
+        r: &ArtifactRef,
+        snapshot: Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        let sources = self.summary_snapshot_sources(r).await?;
+        let source = sources
+            .iter()
+            .find(|row| row.snapshot == snapshot)
+            .map_or(snapshot, |row| row.source_snapshot);
+        Ok(self
+            .snapshot_versions(r)
+            .await?
+            .into_iter()
+            .find(|row| row.snapshot == source)
+            .and_then(|row| row.git_hash))
+    }
 
     /// When `snapshot` of `scope` was made; `None` when no row of `scope` has
     /// ever named it.

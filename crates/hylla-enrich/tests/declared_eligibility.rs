@@ -51,6 +51,16 @@ struct RealStore(SqliteStorage);
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        Storage::summary_replacement_due(&self.0, scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         Storage::get_node(&self.0, scope, id).await
     }
@@ -149,6 +159,18 @@ async fn ingested() -> (RealStore, Vec<Node>) {
     )
     .await
     .expect("setup: apply build");
+    Storage::upsert_artifact(
+        &storage,
+        &artifact(),
+        &hylla_storage::ArtifactMeta {
+            display_name: "declared eligibility fixture".into(),
+            latest_version: Snapshot::committed(1).expect("setup: committed artifact head"),
+            split_label: None,
+            structural_only: false,
+        },
+    )
+    .await
+    .expect("setup: publish artifact head");
     (RealStore(storage), nodes)
 }
 

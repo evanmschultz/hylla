@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 6;
+const DIGEST_SCHEMA_VERSION: u32 = 7;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.

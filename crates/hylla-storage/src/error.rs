@@ -550,6 +550,17 @@ pub enum StorageError {
         id: NodeId,
     },
 
+    /// An incompatible corpus must be rebuilt rather than converted in place.
+    #[error(
+        "corpus schema version {found} is incompatible with supported version {supported}; re-ingest into a fresh corpus"
+    )]
+    SchemaRequiresReingest {
+        /// The file's recorded schema version.
+        found: i64,
+        /// The schema version this build uses.
+        supported: i64,
+    },
+
     /// A retained summary has no recorded completion time for this pin.
     #[error(
         "completion history unavailable in scope {scope:?}: {node_id}, version start {version_start:?}, requested At {requested_at:?}"

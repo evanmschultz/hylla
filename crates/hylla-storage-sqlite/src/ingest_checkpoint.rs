@@ -379,6 +379,11 @@ impl SqliteStorage {
                     });
                 }
 
+                tx.execute(
+                    "INSERT INTO structural_publications (artifact_id, branch, snapshot, mapping_required) VALUES (?1, ?2, ?3, ?4)",
+                    (request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(), request.candidate.value(), checkpoint.publication_mapping.is_some()),
+                )?;
+
                 // Advance the durable ABA token before HEAD publication. The strict
                 // head write stays the final SQL statement before commit; a failed
                 // head predicate rolls back receipt + epoch together. No MAX.
@@ -603,19 +608,7 @@ impl SqliteStorage {
 /// Inverts every durable effect an unpublished candidate's TX1 can produce.
 fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Result<(), SqliteError> {
     tx.execute(
-        "UPDATE nodes SET enrichment_json=stale.prior_enrichment_json, \
-         enrichment_status=json_extract(stale.prior_enrichment_json, '$.status'), \
-         review_due=json_extract(stale.prior_enrichment_json, '$.review_due'), \
-         review_pass=json_extract(stale.prior_enrichment_json, '$.review_pass') \
-         FROM retained_summary_invalidations stale WHERE stale.scope_kind='artifact' \
-         AND stale.artifact_id=?1 AND stale.branch=?2 AND stale.invalidated_at=?3 \
-         AND nodes.scope_kind=stale.scope_kind AND nodes.artifact_id=stale.artifact_id \
-         AND nodes.branch=stale.branch AND nodes.node_id=stale.node_id \
-         AND nodes.version_start=stale.version_start",
-        scoped,
-    )?;
-    tx.execute(
-        "DELETE FROM retained_summary_invalidations WHERE scope_kind='artifact' \
+        "DELETE FROM summary_replacements_due WHERE scope_kind='artifact' \
          AND artifact_id=?1 AND branch=?2 AND invalidated_at=?3",
         scoped,
     )?;
@@ -716,7 +709,11 @@ fn invalidate_retained_summaries(
             ));
         }
         let stored: (String, String, Option<String>, Option<String>) = tx.query_row(
-            "SELECT kind, name, content, locator_json FROM nodes WHERE scope_kind='artifact' \
+            "SELECT kind, name, CASE WHEN content_source_version IS NULL THEN content ELSE \
+             (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind \
+              AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch \
+              AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END, \
+             locator_json FROM nodes WHERE scope_kind='artifact' \
              AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 AND version_end IS NULL",
             rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
                 invalidation.node_id.as_str(), invalidation.expected_version_start.value()],
@@ -739,13 +736,18 @@ fn invalidate_retained_summaries(
             ));
         }
         let preserved = tx.execute(
-            "INSERT INTO retained_summary_invalidations \
-             (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, prior_enrichment_json) \
-             SELECT scope_kind, artifact_id, branch, node_id, version_start, ?5, enrichment_json FROM nodes \
+            "INSERT INTO summary_replacements_due \
+             (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at) \
+             SELECT scope_kind, artifact_id, branch, node_id, version_start, ?5 FROM nodes \
              WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
              AND version_start=?4 AND version_end IS NULL AND enrichment_json IS NOT NULL",
-            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
-                invalidation.node_id.as_str(), invalidation.expected_version_start.value(), request.candidate.value()],
+            rusqlite::params![
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+                invalidation.node_id.as_str(),
+                invalidation.expected_version_start.value(),
+                request.candidate.value()
+            ],
         )?;
         if preserved != 1 {
             return Err(corrupt(
@@ -753,21 +755,7 @@ fn invalidate_retained_summaries(
                 "retained summary completion drifted",
             ));
         }
-        if embedding_table_in_transaction(tx)? {
-            tx.execute(
-                "UPDATE node_embeddings SET version_end=?4 WHERE scope_kind='artifact' \
-                 AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND facet='summary' AND version_end IS NULL",
-                rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
-                    invalidation.node_id.as_str(), request.candidate.value()],
-            )?;
-        }
-        tx.execute(
-            "UPDATE nodes SET enrichment_json=NULL, enrichment_status=NULL, review_due=NULL, review_pass=NULL \
-             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
-             AND version_start=?4 AND version_end IS NULL",
-            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
-                invalidation.node_id.as_str(), invalidation.expected_version_start.value()],
-        )?;
+        // The accepted predecessor and its vectors remain visible until replacement publication.
     }
     Ok(())
 }
@@ -856,7 +844,7 @@ fn prevalidate_candidate_request(
     prevalidate_apply_batch_at(&request.changes, Some(request.candidate))
 }
 
-fn checkpoint_in_transaction(
+pub(crate) fn checkpoint_in_transaction(
     tx: &Connection,
     artifact: &ArtifactRef,
 ) -> Result<Option<IngestCheckpoint>, SqliteError> {
@@ -1587,14 +1575,16 @@ mod tests {
         storage: &SqliteStorage,
         pending: &Node,
     ) -> Result<hylla_model::ApplyReport, SqliteError> {
-        assert!(pending.enrichment.is_none());
         let mut completed = pending.clone();
         completed.enrichment = Some(hylla_model::Enrichment {
             algo_provenance: "test".into(),
             algo_version: "1".into(),
             review_due: false,
             last_reviewed_at: None,
-            review_pass: 1,
+            review_pass: pending
+                .enrichment
+                .as_ref()
+                .map_or(1, |prior| prior.review_pass + 1),
             status: hylla_model::EnrichmentStatus::Enriched,
             summary: "fresh dependency context".into(),
         });
@@ -1756,16 +1746,21 @@ mod tests {
 
     async fn retained_guard_capture(storage: &SqliteStorage) -> Vec<(String, Vec<Vec<String>>)> {
         let mut captured = database_dump(storage).await;
-        for table in [
-            "retained_summary_invalidations",
-            "retained_summary_completions",
+        for (table, order) in [
+            (
+                "retained_summary_invalidations",
+                "scope_kind, artifact_id, branch, node_id, version_start, invalidated_at",
+            ),
+            (
+                "summary_replacements_due",
+                "scope_kind, artifact_id, branch, node_id, version_start, invalidated_at",
+            ),
+            ("structural_publications", "artifact_id, branch, snapshot"),
+            ("summary_snapshot_sources", "artifact_id, branch, snapshot"),
         ] {
             let mut rows = storage
                 .conn
-                .query(
-                    &format!("SELECT * FROM {table} ORDER BY node_id, version_start"),
-                    (),
-                )
+                .query(&format!("SELECT * FROM {table} ORDER BY {order}"), ())
                 .await
                 .unwrap();
             let columns = rows.column_count();
@@ -1846,27 +1841,1423 @@ mod tests {
             table_rows(&durable_before, "artifacts")
         );
         let after = summary_rows(storage, node).await;
-        assert_eq!(
-            after,
-            vec![(
-                before[0].0.clone(),
-                before[0].1,
-                Some(request.candidate.value()),
-                before[0].3.clone()
-            )]
-        );
+        assert_eq!(after, before);
         assert_eq!(
             node_windows(storage, "nodes", node.core.id.as_str()).await,
             vec![(node.version.version_start.value(), None)]
         );
-        assert!(
+        assert_eq!(
             storage
                 .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        assert!(
+            storage
+                .summary_replacement_due(
+                    &node.core.scope,
+                    &node.core.id,
+                    node.version.version_start,
+                    request.candidate,
+                )
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_replacement_reuses_content_and_reopens_self_edge_once() {
+        let (_dir, storage, node) = summary_lock_store().await;
+        let first = node.version.version_start;
+        let second = Snapshot::committed(2).unwrap();
+        summary_lock_submit(&storage, &node, "first").await.unwrap();
+        let mut edge = contains_edge(&node, &node, second);
+        edge.edge_family = EdgeFamily::DependsOn;
+        edge.relation_kind = Some("calls".into());
+        let mut request = candidate_request(
+            Some(first),
+            second,
+            vec![eligible_node("unrelated", second)],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        request.changes.edges.push(edge);
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: first,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        summary_lock_publish(&storage, request).await;
+        assert!(
+            storage
+                .summary_replacement_due(&node.core.scope, &node.core.id, first, second)
+                .await
+                .unwrap()
+        );
+        let stale = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        summary_lock_submit(&storage, &stale, "replacement")
+            .await
+            .unwrap();
+        let successor = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(successor.core, node.core);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(content), count(DISTINCT uuid) FROM nodes WHERE node_id=?1",
+                [node.core.id.as_str()],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 1);
+        assert_eq!(row.get::<i64>(1).unwrap(), 2);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT count(*), count(DISTINCT uuid), sum(version_end IS NULL) FROM edges \
+             WHERE from_id=?1 AND to_id=?1 AND relation_kind='calls'",
+                [node.core.id.as_str()],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 2);
+        assert_eq!(row.get::<i64>(1).unwrap(), 2);
+        assert_eq!(row.get::<i64>(2).unwrap(), 1);
+        assert_eq!(
+            storage
+                .snapshot_source_git_hash(&artifact(), successor.version.version_start)
+                .await
+                .unwrap(),
+            Some(format!("{:040x}", second.value()))
+        );
+    }
+
+    async fn summary_lock_publish(storage: &SqliteStorage, mut request: IngestCandidateApply) {
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        let mapping = SnapshotVersion {
+            snapshot: request.candidate,
+            version: Some(ReleaseStamp::semver_bitpack(request.candidate.value())),
+            label: None,
+            git_hash: Some(format!("{:040x}", request.candidate.value())),
+        };
+        request.publication_mapping = Some(mapping.clone());
+        let mut finalize =
+            finalize_request(request.candidate, request.request_digest.clone(), vec![1]);
+        finalize.publication_mapping = Some(mapping);
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage.finalize_ingest_candidate(finalize).await.unwrap();
+    }
+
+    async fn summary_lock_store() -> (tempfile::TempDir, SqliteStorage, Node) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let node = eligible_node("summary-owner", c1);
+        let dependency = eligible_node("dependency", c1);
+        let mut request = candidate_request(
+            None,
+            c1,
+            vec![node.clone(), dependency.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        let mut calls = contains_edge(&node, &dependency, c1);
+        calls.edge_family = EdgeFamily::DependsOn;
+        calls.relation_kind = Some("calls".into());
+        request.changes.edges.push(calls);
+        summary_lock_publish(&storage, request).await;
+        (dir, storage, node)
+    }
+
+    async fn summary_lock_identity(
+        storage: &SqliteStorage,
+        node: &Node,
+    ) -> Vec<(String, i64, Option<i64>)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT uuid, version_start, version_end FROM nodes WHERE scope_kind='artifact' \
+             AND artifact_id=?1 AND branch=?2 AND node_id=?3 ORDER BY version_start",
+                (
+                    artifact().artifact_id.as_str(),
+                    artifact().branch.as_str(),
+                    node.core.id.as_str(),
+                ),
+            )
+            .await
+            .unwrap();
+        let mut identities = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            identities.push((
+                row.get(0).unwrap(),
+                row.get(1).unwrap(),
+                row.get(2).unwrap(),
+            ));
+        }
+        identities
+    }
+
+    async fn summary_lock_submit(
+        storage: &SqliteStorage,
+        prior: &Node,
+        text: &str,
+    ) -> Result<ApplyReport, SqliteError> {
+        summary_lock_submit_vector(storage, prior, text, vec![0.8, 0.1, 0.2]).await
+    }
+
+    async fn summary_lock_submit_vector(
+        storage: &SqliteStorage,
+        prior: &Node,
+        text: &str,
+        vector: Vec<f32>,
+    ) -> Result<ApplyReport, SqliteError> {
+        let mut completed = prior.clone();
+        completed.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: prior
+                .enrichment
+                .as_ref()
+                .map_or(1, |value| value.review_pass + 1),
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: text.into(),
+        });
+        storage
+            .apply_enrichment_submit(
+                hylla_test_support::fixtures::make_changeset(
+                    prior.core.scope.clone(),
+                    vec![completed],
+                ),
+                hylla_storage::CasExpectation {
+                    node_id: prior.core.id.clone(),
+                    expected_version_start: prior.version.version_start,
+                    intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                        expected_content_fingerprint: prior.core.content_fingerprint(),
+                        expected_prior_enrichment: prior.enrichment.clone(),
+                        children: Default::default(),
+                    },
+                },
+                vector,
+            )
+            .await
+    }
+
+    async fn replacement_repro_due(storage: &SqliteStorage, nodes: &[Node]) {
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut dependency = eligible_node("dependency", c2);
+        dependency.core.content = Some("changed dependency content".into());
+        let mut request = candidate_request(
+            Some(c1),
+            c2,
+            vec![dependency],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        for node in nodes {
+            request.retained_summary_invalidations.push(
+                hylla_storage::RetainedSummaryInvalidation {
+                    node_id: node.core.id.clone(),
+                    expected_version_start: node.version.version_start,
+                    expected_content_fingerprint: node.core.content_fingerprint(),
+                },
+            );
+        }
+        summary_lock_publish(storage, request).await;
+        for node in nodes {
+            assert!(
+                storage
+                    .summary_replacement_due(
+                        &node.core.scope,
+                        &node.core.id,
+                        node.version.version_start,
+                        c2,
+                    )
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    fn replacement_repro_submit(
+        prior: &Node,
+        child: Option<&Node>,
+        text: &str,
+    ) -> (hylla_model::ChangeSet, hylla_storage::CasExpectation) {
+        let mut completed = prior.clone();
+        let mut enrichment = prior.enrichment.clone().expect("accepted predecessor");
+        enrichment.review_pass += 1;
+        enrichment.summary = text.into();
+        completed.enrichment = Some(enrichment);
+        let mut children = std::collections::BTreeMap::new();
+        if let Some(child) = child {
+            children.insert(
+                child.core.id.clone(),
+                hylla_storage::traits::EnrichmentChildAnchor {
+                    expected_version_start: child.version.version_start,
+                    expected_content_hash: child.core.content_fingerprint(),
+                    expected_prior_enrichment: child.enrichment.clone(),
+                },
+            );
+        }
+        (
+            hylla_test_support::fixtures::make_changeset(prior.core.scope.clone(), vec![completed]),
+            hylla_storage::CasExpectation {
+                node_id: prior.core.id.clone(),
+                expected_version_start: prior.version.version_start,
+                intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                    expected_content_fingerprint: prior.core.content_fingerprint(),
+                    expected_prior_enrichment: prior.enrichment.clone(),
+                    children,
+                },
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn replacement_repro_cas_without_summary_vector_refuses_atomically() {
+        let (dir, storage, node) = summary_lock_store().await;
+        summary_lock_submit(&storage, &node, "accepted S1")
+            .await
+            .unwrap();
+        assert_eq!(summary_rows(&storage, &node).await.len(), 1);
+        replacement_repro_due(&storage, std::slice::from_ref(&node)).await;
+        let prior = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        let before = retained_guard_capture(&storage).await;
+        let (changes, expectation) = replacement_repro_submit(&prior, None, "vectorless S2");
+        let outcome = storage.apply_cas(changes, expectation).await;
+        assert!(
+            matches!(outcome, Err(SqliteError::CasDrift { .. })),
+            "the vectorless CAS door must refuse an otherwise valid replacement: {outcome:?}"
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(retained_guard_capture(&reopened).await, before);
+        reopened
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        summary_lock_submit_vector(&reopened, &prior, "vector-bearing S2", vec![0.2, 0.6, 0.9])
+            .await
+            .unwrap();
+        let rows = summary_rows(&reopened, &node).await;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].2.is_some());
+        assert!(rows[1].2.is_none());
+        assert_ne!(rows[0].3, rows[1].3);
+    }
+
+    #[tokio::test]
+    async fn mapping_free_source_survives_checkpoint_replacement_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("publication-ledger.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let c4 = Snapshot::committed(4).unwrap();
+        let c6 = Snapshot::committed(6).unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let mut node = eligible_node("document.md", c1);
+        node.core.kind = "document.Markdown".into();
+        let dependency = eligible_node("dependency", c1);
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![node.clone(), dependency.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        let mut depends = contains_edge(&node, &dependency, c1);
+        depends.edge_family = EdgeFamily::DependsOn;
+        depends.relation_kind = Some("references".into());
+        first.changes.edges.push(depends);
+        storage.apply_ingest_candidate(first).await.unwrap();
+        let a = artifact();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                assert!(matches!(
+                    crate::mapping::record_summary_source(
+                        conn,
+                        &a,
+                        &hylla_storage::SummarySnapshotSource {
+                            snapshot: c2,
+                            source_snapshot: c1
+                        }
+                    ),
+                    Err(SqliteError::SnapshotVersionConflict { .. })
+                ));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .summary_snapshot_sources(&artifact())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        summary_lock_submit(&storage, &node, "Markdown S1")
+            .await
+            .unwrap();
+
+        let mut expected_sources = Vec::new();
+        let mut history = vec![(c1, "Markdown S1")];
+        for (structural, request_token, write_token, text) in
+            [(c2, 'c', 'd', "Markdown S2"), (c4, 'e', 'f', "Markdown S3")]
+        {
+            let head = storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version;
+            let prior = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap();
+            let mut changed = eligible_node("dependency", structural);
+            changed.core.content = Some(format!("dependency at {}", structural.value()));
+            let mut next = candidate_request(
+                Some(head),
+                structural,
+                vec![changed],
+                vec![],
+                digest(request_token),
+                digest(write_token),
+            );
+            next.expected_mutation_epoch =
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            next.retained_summary_invalidations
+                .push(hylla_storage::RetainedSummaryInvalidation {
+                    node_id: prior.core.id.clone(),
+                    expected_version_start: prior.version.version_start,
+                    expected_content_fingerprint: prior.core.content_fingerprint(),
+                });
+            storage.apply_ingest_candidate(next).await.unwrap();
+            storage
+                .finalize_ingest_candidate(finalize_request(
+                    structural,
+                    digest(request_token),
+                    vec![1],
+                ))
+                .await
+                .unwrap();
+            assert_eq!(
+                storage
+                    .get_artifact(&artifact())
+                    .await
+                    .unwrap()
+                    .latest_version,
+                structural
+            );
+            assert!(
+                storage
+                    .summary_replacement_due(
+                        &prior.core.scope,
+                        &prior.core.id,
+                        prior.version.version_start,
+                        structural,
+                    )
+                    .await
+                    .unwrap()
+            );
+            let awaiting = storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap();
+            summary_lock_submit(&storage, &awaiting, text)
+                .await
+                .unwrap();
+            let publication = storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version;
+            assert_eq!(
+                publication,
+                Snapshot::committed(structural.band() + 1).unwrap()
+            );
+            assert_eq!(
+                storage
+                    .get_node(&node.core.scope, &node.core.id)
+                    .await
+                    .unwrap()
+                    .version
+                    .version_start,
+                publication
+            );
+            expected_sources.push(hylla_storage::SummarySnapshotSource {
+                snapshot: publication,
+                source_snapshot: structural,
+            });
+            assert_eq!(
+                storage.summary_snapshot_sources(&artifact()).await.unwrap(),
+                expected_sources
+            );
+            history.push((publication, text));
+        }
+        let head = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        let mut next = candidate_request(
+            Some(head),
+            c6,
+            vec![eligible_node("later.md", c6)],
+            vec![],
+            digest('1'),
+            digest('2'),
+        );
+        next.expected_mutation_epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(next).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c6, digest('1'), vec![6]))
+            .await
+            .unwrap();
+        drop(storage);
+        let reopened = SqliteStorage::open_local(&path).await.unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(
+            reopened
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            c6
+        );
+        assert_eq!(
+            reopened
+                .summary_snapshot_sources(&artifact())
+                .await
+                .unwrap(),
+            expected_sources
+        );
+        assert!(
+            reopened
+                .snapshot_versions(&artifact())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for snapshot in history
+            .iter()
+            .map(|(snapshot, _)| *snapshot)
+            .chain([c2, c4, c6])
+        {
+            assert_eq!(
+                reopened
+                    .snapshot_source_git_hash(&artifact(), snapshot)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+        for (snapshot, text) in &history {
+            assert_eq!(
+                reopened
+                    .get_node_at(&node.core.scope, &node.core.id, *snapshot)
+                    .await
+                    .unwrap()
+                    .enrichment
+                    .unwrap()
+                    .summary,
+                *text
+            );
+        }
+        assert_eq!(
+            reopened
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "Markdown S3"
+        );
+        let vectors = summary_rows(&reopened, &node).await;
+        assert_eq!(vectors.len(), history.len());
+        for (index, (snapshot, _)) in history.iter().enumerate() {
+            assert_eq!(
+                (vectors[index].1, vectors[index].2),
+                (
+                    snapshot.value(),
+                    history.get(index + 1).map(|(next, _)| next.value())
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_forward_cas_without_vector_refuses_atomically() {
+        let (dir, storage, node) = summary_lock_store().await;
+        summary_lock_submit(&storage, &node, "accepted S1")
+            .await
+            .unwrap();
+        replacement_repro_due(&storage, std::slice::from_ref(&node)).await;
+        let prior = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        let before = retained_guard_capture(&storage).await;
+        let (changes, expectation) = replacement_repro_submit(&prior, None, "vectorless S2");
+        assert!(matches!(
+            storage.apply_cas_forward(changes, expectation).await,
+            Err(SqliteError::CasDrift {
+                cause: hylla_storage::CasDriftCause::MalformedIntent,
+                ..
+            })
+        ));
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(retained_guard_capture(&reopened).await, before);
+        reopened
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        summary_lock_submit(&reopened, &prior, "vector-bearing S2")
+            .await
+            .unwrap();
+    }
+
+    async fn replacement_repro_parent_child() -> (tempfile::TempDir, SqliteStorage, Node, Node) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let mut child = eligible_node("summary-owner", c1);
+        child.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "child S1".into(),
+        });
+        let mut parent = eligible_node("replacement-parent", c1);
+        parent.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "parent S1".into(),
+        });
+        let mut vector = embedding_write(&parent, vec![0.3, 0.5, 0.7]);
+        vector.facet = EmbeddingFacet::Summary;
+        let mut child_vector = embedding_write(&child, vec![0.8, 0.1, 0.2]);
+        child_vector.facet = EmbeddingFacet::Summary;
+        let mut request = candidate_request(
+            None,
+            c1,
+            vec![
+                parent.clone(),
+                child.clone(),
+                eligible_node("dependency", c1),
+            ],
+            vec![vector, child_vector],
+            digest('a'),
+            digest('b'),
+        );
+        request
+            .changes
+            .edges
+            .push(contains_edge(&parent, &child, c1));
+        summary_lock_publish(&storage, request).await;
+        replacement_repro_due(&storage, &[parent.clone(), child.clone()]).await;
+        let child = storage
+            .get_node(&child.core.scope, &child.core.id)
+            .await
+            .unwrap();
+        let parent = storage
+            .get_node(&parent.core.scope, &parent.core.id)
+            .await
+            .unwrap();
+        (dir, storage, parent, child)
+    }
+
+    #[tokio::test]
+    async fn replacement_repro_parent_storage_gate_refuses_pending_child() {
+        let (_control_dir, control, parent, child) = replacement_repro_parent_child().await;
+        summary_lock_submit(&control, &child, "fresh child S2")
+            .await
+            .unwrap();
+        let fresh_child = control
+            .get_node(&child.core.scope, &child.core.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh_child.enrichment.as_ref().unwrap().summary,
+            "fresh child S2"
+        );
+        let (changes, expectation) =
+            replacement_repro_submit(&parent, Some(&fresh_child), "fresh parent S2");
+        control
+            .apply_enrichment_submit(changes, expectation, vec![0.9, 0.2, 0.4])
+            .await
+            .unwrap();
+        assert_eq!(
+            control
+                .get_node(&parent.core.scope, &parent.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "fresh parent S2"
+        );
+
+        let (dir, storage, parent, child) = replacement_repro_parent_child().await;
+        assert_eq!(child.enrichment.as_ref().unwrap().summary, "child S1");
+        let before = retained_guard_capture(&storage).await;
+        let (changes, expectation) =
+            replacement_repro_submit(&parent, Some(&child), "stale-grounded parent S2");
+        let outcome = storage
+            .apply_enrichment_submit(changes, expectation, vec![0.9, 0.2, 0.4])
+            .await;
+        assert!(
+            matches!(outcome, Err(SqliteError::CasDrift { .. })),
+            "a retained child summary is not fresh grounding while replacement is due: {outcome:?}"
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(retained_guard_capture(&reopened).await, before);
+    }
+
+    #[tokio::test]
+    async fn replacement_repro_mapping_free_markdown_source_remains_valid() {
+        let (_control_dir, control, mapped) = summary_lock_store().await;
+        summary_lock_submit(&control, &mapped, "mapped S1")
+            .await
+            .unwrap();
+        replacement_repro_due(&control, std::slice::from_ref(&mapped)).await;
+        let mapped = control
+            .get_node(&mapped.core.scope, &mapped.core.id)
+            .await
+            .unwrap();
+        summary_lock_submit(&control, &mapped, "mapped S2")
+            .await
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mapping-free-markdown.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut node = eligible_node("document.md", c1);
+        node.core.kind = "document.Markdown".into();
+        node.core.content = Some("# Local document\n\nGrounded Markdown content.".into());
+        let dependency = eligible_node("dependency", c1);
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![node.clone(), dependency.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        let mut depends = contains_edge(&node, &dependency, c1);
+        depends.edge_family = EdgeFamily::DependsOn;
+        depends.relation_kind = Some("references".into());
+        first.changes.edges.push(depends);
+        storage.apply_ingest_candidate(first).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        summary_lock_submit(&storage, &node, "Markdown S1")
+            .await
+            .unwrap();
+        let mut changed = eligible_node("dependency", c2);
+        changed.core.content = Some("changed Markdown dependency".into());
+        let mut next = candidate_request(
+            Some(c1),
+            c2,
+            vec![changed],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        next.expected_mutation_epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        next.retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        storage.apply_ingest_candidate(next).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .snapshot_versions(&artifact())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            storage
+                .summary_replacement_due(&node.core.scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        let prior = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        summary_lock_submit_vector(&storage, &prior, "Markdown S2", vec![0.2, 0.6, 0.9])
+            .await
+            .expect("a finalized non-git source needs no invented release or git mapping");
+        let publication = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        assert!(publication > c2);
+        drop(storage);
+        let reopened = SqliteStorage::open_local(&path).await.unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert!(
+            reopened
+                .snapshot_versions(&artifact())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            reopened
+                .snapshot_source_git_hash(&artifact(), publication)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            reopened
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "Markdown S2"
+        );
+        assert_eq!(
+            reopened
+                .get_node_at(&node.core.scope, &node.core.id, c1)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "Markdown S1"
+        );
+        let vectors = summary_rows(&reopened, &node).await;
+        assert_eq!(vectors.len(), 2);
+        assert_eq!(vectors[0].2, Some(publication.value()));
+        assert_eq!((vectors[1].1, vectors[1].2), (publication.value(), None));
+    }
+
+    #[tokio::test]
+    async fn summary_lock_1_late_first_summary_keeps_version_identity() {
+        let (dir, storage, node) = summary_lock_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let before = summary_lock_identity(&storage, &node).await;
+        assert!(
+            storage
+                .get_node_at(&node.core.scope, &node.core.id, c1)
                 .await
                 .unwrap()
                 .enrichment
                 .is_none()
         );
+        summary_lock_publish(
+            &storage,
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![eligible_node("unrelated", c2)],
+                vec![],
+                digest('c'),
+                digest('d'),
+            ),
+        )
+        .await;
+        summary_lock_submit(&storage, &node, "S1").await.unwrap();
+        assert_eq!(summary_lock_identity(&storage, &node).await, before);
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        let mappings = reopened.snapshot_versions(&artifact()).await.unwrap();
+        assert_eq!(mappings.len(), 2);
+        let source_hash = format!("{:040x}", c1.value());
+        let resolved_c1 = mappings
+            .iter()
+            .find(|mapping| mapping.git_hash.as_deref() == Some(source_hash.as_str()))
+            .unwrap()
+            .snapshot;
+        assert_eq!(resolved_c1, c1);
+        let historical = reopened
+            .get_node_at(&node.core.scope, &node.core.id, resolved_c1)
+            .await
+            .unwrap();
+        assert_eq!(historical.version, node.version);
+        assert_eq!(historical.enrichment.unwrap().summary, "S1");
+        assert_eq!(summary_lock_identity(&reopened, &node).await, before);
+    }
+
+    #[tokio::test]
+    async fn summary_lock_2_dependency_resummary_preserves_predecessor_until_publication() {
+        let (dir, storage, node) = summary_lock_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        summary_lock_submit(&storage, &node, "S1").await.unwrap();
+        let original = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        let before = summary_lock_identity(&storage, &node).await;
+        let original_vectors = summary_rows(&storage, &node).await;
+        let dependency = eligible_node("dependency", c1);
+        let mut changed_dependency = dependency.clone();
+        changed_dependency.core.content = Some("dependency body changed at C2".into());
+        changed_dependency.version = SnapshotWindow::open(c2);
+        let mut request = candidate_request(
+            Some(c1),
+            c2,
+            vec![changed_dependency.clone()],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        let mut calls = contains_edge(&node, &changed_dependency, c2);
+        calls.edge_family = EdgeFamily::DependsOn;
+        calls.relation_kind = Some("calls".into());
+        request.changes.edges.push(calls);
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        summary_lock_publish(&storage, request).await;
+        let awaiting = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(awaiting.core, original.core);
+        assert_eq!(summary_lock_identity(&storage, &node).await, before);
+        assert_eq!(
+            awaiting.enrichment, original.enrichment,
+            "S1 must stay open while its dependency re-summary is owed"
+        );
+        assert_eq!(
+            summary_rows(&storage, &node).await,
+            original_vectors,
+            "S1's vector must also stay open before publication"
+        );
+        summary_lock_submit_vector(&storage, &awaiting, "S2", vec![0.2, 0.6, 0.9])
+            .await
+            .unwrap();
+        let publication = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        let successor = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        let identities = summary_lock_identity(&storage, &node).await;
+        assert_eq!(identities.len(), 2);
+        assert_ne!(identities[0].0, identities[1].0);
+        assert!(
+            publication > c2,
+            "replacement publication must follow dependency invalidation"
+        );
+        assert_eq!(
+            successor.version.version_start, publication,
+            "replacement opens at the observed published head"
+        );
+        assert_eq!(identities[0].0, before[0].0);
+        assert_eq!(identities[0].1, c1.value());
+        assert_eq!(identities[1].1, publication.value());
+        assert_eq!(
+            identities[0].2,
+            Some(successor.version.version_start.value())
+        );
+        assert_eq!(identities[1].2, None);
+        assert_eq!(successor.core, original.core);
+        assert_eq!(successor.enrichment.as_ref().unwrap().summary, "S2");
+        let predecessor = storage
+            .get_node_at(&node.core.scope, &node.core.id, c1)
+            .await
+            .unwrap();
+        assert_eq!(predecessor.enrichment, original.enrichment);
+        assert_eq!(predecessor.version.version_start, c1);
+        assert_eq!(predecessor.version.version_end, Some(publication));
+        let vectors = summary_rows(&storage, &node).await;
+        assert_eq!(vectors.len(), 2, "one summary vector per version");
+        assert_eq!(
+            vectors[0],
+            (
+                original_vectors[0].0.clone(),
+                c1.value(),
+                Some(publication.value()),
+                original_vectors[0].3.clone()
+            )
+        );
+        assert_ne!(vectors[0].0, vectors[1].0);
+        assert_eq!((vectors[1].1, vectors[1].2), (publication.value(), None));
+        assert_ne!(vectors[0].3, vectors[1].3, "S2 owns its new vector bytes");
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(summary_lock_identity(&reopened, &node).await, identities);
+        assert_eq!(summary_rows(&reopened, &node).await, vectors);
+        assert_eq!(
+            reopened
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            publication
+        );
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            for (at, expected, start) in [
+                (c1, "S1", c1),
+                (c2, "S1", c1),
+                (publication, "S2", publication),
+            ] {
+                let rows = retained_history_rows(&reopened, &node, at, route)
+                    .await
+                    .unwrap();
+                let selected = rows
+                    .iter()
+                    .filter(|row| row.core.id == node.core.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "{route:?} at {at:?}");
+                assert_eq!(
+                    selected[0].version.version_start, start,
+                    "{route:?} at {at:?}"
+                );
+                assert_eq!(
+                    selected[0].enrichment.as_ref().unwrap().summary,
+                    expected,
+                    "{route:?} at {at:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_lock_3_competing_first_summary_stale_loser_has_zero_effects() {
+        let (dir, storage, node) = summary_lock_store().await;
+        let other = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        other
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        other.ensure_schema().await.unwrap();
+        let stale = other
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        summary_lock_submit(&storage, &node, "winner S1")
+            .await
+            .unwrap();
+        let before = retained_guard_capture(&storage).await;
+        let identities = summary_lock_identity(&storage, &node).await;
+        let error = summary_lock_submit(&other, &stale, "loser S2")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SqliteError::CasDrift { id, cause: hylla_storage::CasDriftCause::AnchorDrift, .. } if id == node.core.id)
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        assert_eq!(summary_lock_identity(&storage, &node).await, identities);
+        assert_eq!(identities.len(), 1);
+        assert_eq!(
+            storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "winner S1"
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_lock_4_selected_version_owns_late_summary_on_all_read_routes() {
+        use futures::TryStreamExt;
+        use hylla_model::SnapshotPredicate;
+
+        let (dir, storage, node) = summary_lock_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut replacement = node.clone();
+        replacement.core.content = Some("own content changed at C2".into());
+        replacement.version = SnapshotWindow::open(c2);
+        summary_lock_publish(
+            &storage,
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![replacement.clone()],
+                vec![],
+                digest('c'),
+                digest('d'),
+            ),
+        )
+        .await;
+        summary_lock_publish(
+            &storage,
+            candidate_request(
+                Some(c2),
+                c3,
+                vec![eligible_node("unrelated", c3)],
+                vec![],
+                digest('e'),
+                digest('f'),
+            ),
+        )
+        .await;
+        summary_lock_submit(&storage, &replacement, "S2 written after C3")
+            .await
+            .unwrap();
+        drop(storage);
+        let storage = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            for (at, expected) in [
+                (c1, None),
+                (c2, Some("S2 written after C3")),
+                (c3, Some("S2 written after C3")),
+            ] {
+                let rows = retained_history_rows(&storage, &node, at, route)
+                    .await
+                    .unwrap();
+                let selected = rows
+                    .iter()
+                    .filter(|row| row.core.id == node.core.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "{route:?} at {at:?}");
+                assert_eq!(
+                    selected[0]
+                        .enrichment
+                        .as_ref()
+                        .map(|value| value.summary.as_str()),
+                    expected,
+                    "{route:?} at {at:?}"
+                );
+            }
+        }
+        for (predicate, starts) in [
+            (SnapshotPredicate::Before(c2), vec![c1]),
+            (SnapshotPredicate::AtOrBefore(c2), vec![c1, c2]),
+            (SnapshotPredicate::After(c1), vec![c2]),
+            (SnapshotPredicate::AtOrAfter(c2), vec![c2]),
+            (SnapshotPredicate::After(c2), vec![]),
+        ] {
+            let query = hylla_model::NodeQuery {
+                scope: Some(node.core.scope.clone()),
+                snapshot: Some(predicate),
+                ..Default::default()
+            };
+            let streamed: Vec<Node> = storage.nodes(query.clone()).try_collect().await.unwrap();
+            let paged = storage
+                .nodes_page(query, NonZeroU32::new(1).unwrap(), None)
+                .await
+                .unwrap();
+            let mut page_rows = paged.items;
+            let mut cursor = paged.next_cursor;
+            while let Some(next) = cursor {
+                let page = storage
+                    .nodes_page(
+                        hylla_model::NodeQuery {
+                            scope: Some(node.core.scope.clone()),
+                            snapshot: Some(predicate),
+                            ..Default::default()
+                        },
+                        NonZeroU32::new(1).unwrap(),
+                        Some(next),
+                    )
+                    .await
+                    .unwrap();
+                page_rows.extend(page.items);
+                cursor = page.next_cursor;
+            }
+            for rows in [streamed, page_rows] {
+                let selected = rows
+                    .iter()
+                    .filter(|row| row.core.id == node.core.id)
+                    .collect::<Vec<_>>();
+                let mut actual = selected
+                    .iter()
+                    .map(|row| row.version.version_start)
+                    .collect::<Vec<_>>();
+                actual.sort();
+                assert_eq!(actual, starts, "membership for {predicate:?}");
+                for row in selected {
+                    let expected = if row.version.version_start == c1 {
+                        None
+                    } else {
+                        Some("S2 written after C3")
+                    };
+                    assert_eq!(
+                        row.enrichment.as_ref().map(|value| value.summary.as_str()),
+                        expected,
+                        "selected version for {predicate:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_lock_5_fresh_anchor_cannot_overwrite_original_uuid() {
+        let (dir, storage, node) = summary_lock_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        summary_lock_submit(&storage, &node, "S1").await.unwrap();
+        summary_lock_publish(
+            &storage,
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![eligible_node("unrelated", c2)],
+                vec![],
+                digest('c'),
+                digest('d'),
+            ),
+        )
+        .await;
+        let fresh = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(fresh.enrichment.as_ref().unwrap().summary, "S1");
+        let before = retained_guard_capture(&storage).await;
+        let original_ids = summary_lock_identity(&storage, &node).await;
+        let original_vectors = summary_rows(&storage, &node).await;
+        match summary_lock_submit_vector(&storage, &fresh, "S2", vec![0.2, 0.6, 0.9]).await {
+            Err(error) => {
+                assert!(
+                    matches!(error, SqliteError::CasDrift { id, cause: hylla_storage::CasDriftCause::MalformedIntent, .. } if id == node.core.id),
+                    "a first-summary-only door must refuse with a typed intent error"
+                );
+                assert_eq!(retained_guard_capture(&storage).await, before);
+            }
+            Ok(_) => {
+                let ids = summary_lock_identity(&storage, &node).await;
+                assert_eq!(
+                    ids.len(),
+                    2,
+                    "fresh S1 anchor must not permit S2 to overwrite the original UUID"
+                );
+                let publication = storage
+                    .get_artifact(&artifact())
+                    .await
+                    .unwrap()
+                    .latest_version;
+                assert!(publication > c2);
+                assert_eq!(
+                    ids[0],
+                    (
+                        original_ids[0].0.clone(),
+                        c1.value(),
+                        Some(publication.value())
+                    )
+                );
+                assert_ne!(ids[0].0, ids[1].0);
+                assert_eq!((ids[1].1, ids[1].2), (publication.value(), None));
+                let vectors = summary_rows(&storage, &node).await;
+                assert_eq!(vectors.len(), 2);
+                assert_eq!(
+                    vectors[0],
+                    (
+                        original_vectors[0].0.clone(),
+                        original_vectors[0].1,
+                        Some(publication.value()),
+                        original_vectors[0].3.clone()
+                    )
+                );
+                assert_ne!(vectors[0].0, vectors[1].0);
+                assert_eq!((vectors[1].1, vectors[1].2), (publication.value(), None));
+                assert_ne!(vectors[0].3, vectors[1].3);
+            }
+        }
+        let ids = summary_lock_identity(&storage, &node).await;
+        let vectors = summary_rows(&storage, &node).await;
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        assert_eq!(summary_lock_identity(&reopened, &node).await, ids);
+        assert_eq!(summary_rows(&reopened, &node).await, vectors);
+        assert_eq!(
+            reopened
+                .get_node_at(&node.core.scope, &node.core.id, c1)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "S1"
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_lock_6_fresh_resummary_preserves_s1_on_all_read_routes() {
+        let (dir, storage, node) = summary_lock_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        summary_lock_submit(&storage, &node, "S1").await.unwrap();
+        summary_lock_publish(
+            &storage,
+            candidate_request(
+                Some(c1),
+                c2,
+                vec![eligible_node("unrelated", c2)],
+                vec![],
+                digest('c'),
+                digest('d'),
+            ),
+        )
+        .await;
+        let fresh = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(fresh.enrichment.as_ref().unwrap().summary, "S1");
+        let before = retained_guard_capture(&storage).await;
+        let accepted = match summary_lock_submit(&storage, &fresh, "S2").await {
+            Ok(_) => true,
+            Err(error) => {
+                assert!(
+                    matches!(error, SqliteError::CasDrift { id, cause: hylla_storage::CasDriftCause::MalformedIntent, .. } if id == node.core.id)
+                );
+                assert_eq!(retained_guard_capture(&storage).await, before);
+                false
+            }
+        };
+        let publication = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        drop(storage);
+        let reopened = SqliteStorage::open_local(dir.path().join("summary-locks.db"))
+            .await
+            .unwrap();
+        reopened.ensure_schema().await.unwrap();
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            for (at, expected) in [
+                (c1, "S1"),
+                (c2, "S1"),
+                (publication, if accepted { "S2" } else { "S1" }),
+            ] {
+                let rows = retained_history_rows(&reopened, &node, at, route)
+                    .await
+                    .unwrap();
+                let selected = rows
+                    .iter()
+                    .filter(|row| row.core.id == node.core.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "{route:?} at {at:?}");
+                assert_eq!(
+                    selected[0].enrichment.as_ref().unwrap().summary,
+                    expected,
+                    "fresh re-summary must not rewrite selected history: {route:?} at {at:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -2189,6 +3580,9 @@ mod tests {
             .unwrap();
         assert_eq!(initial_latest, 1_000_000);
         let before = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        let identities_before = summary_lock_identity(&storage, &node).await;
+        let vectors_before = summary_rows(&storage, &node).await;
+        let state_before = retained_guard_capture(&storage).await;
         let mut request = at_epoch(
             candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d')),
             2,
@@ -2219,10 +3613,7 @@ mod tests {
                 .enrichment,
             node.enrichment
         );
-        assert_eq!(
-            row_count(&storage, "retained_summary_invalidations").await,
-            0
-        );
+        assert_eq!(retained_guard_capture(&storage).await, state_before);
         storage
             .conn
             .execute_batch("DROP TRIGGER reject_retained_checkpoint")
@@ -2232,14 +3623,15 @@ mod tests {
             .apply_ingest_candidate(request.clone())
             .await
             .unwrap();
-        assert!(
+        assert_eq!(
             storage
                 .get_node(&scope, &node.core.id)
                 .await
                 .unwrap()
-                .enrichment
-                .is_none()
+                .enrichment,
+            node.enrichment
         );
+        assert_eq!(summary_rows(&storage, &node).await, vectors_before);
         assert_eq!(
             storage
                 .get_node_at(&scope, &node.core.id, c1)
@@ -2248,21 +3640,25 @@ mod tests {
                 .enrichment,
             node.enrichment
         );
-        assert!(
+        assert_eq!(
             storage
                 .get_node_at(&scope, &node.core.id, c2)
                 .await
                 .unwrap()
-                .enrichment
-                .is_none()
+                .enrichment,
+            node.enrichment
         );
         assert_eq!(
             storage.node_windows(&scope, &node.core.id).await.unwrap(),
             before
         );
         assert_eq!(
+            summary_lock_identity(&storage, &node).await,
+            identities_before
+        );
+        assert_eq!(
             node_windows(&storage, "node_embeddings", node.core.id.as_str()).await,
-            vec![(c1.value(), None), (c1.value(), Some(c2.value()))]
+            vec![(c1.value(), None), (c1.value(), None)]
         );
         let historical_page = storage
             .nodes_page(
@@ -2300,6 +3696,7 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
         recovered.ensure_schema().await.unwrap();
+        let applied_state = retained_guard_capture(&recovered).await;
         assert!(
             !recovered
                 .apply_ingest_candidate(request)
@@ -2307,10 +3704,7 @@ mod tests {
                 .unwrap()
                 .newly_applied
         );
-        assert_eq!(
-            row_count(&recovered, "retained_summary_invalidations").await,
-            1
-        );
+        assert_eq!(retained_guard_capture(&recovered).await, applied_state);
         recovered
             .abandon_ingest_candidate(&artifact(), c2)
             .await
@@ -2323,9 +3717,16 @@ mod tests {
                 .enrichment,
             node.enrichment
         );
+        assert_eq!(summary_rows(&recovered, &node).await, vectors_before);
         assert_eq!(
-            row_count(&recovered, "retained_summary_invalidations").await,
-            0
+            summary_lock_identity(&recovered, &node).await,
+            identities_before
+        );
+        assert!(
+            !recovered
+                .summary_replacement_due(&scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
         );
         let mut published = at_epoch(
             candidate_request(Some(c1), c2, vec![], vec![], digest('e'), digest('f')),
@@ -2351,14 +3752,21 @@ mod tests {
                 .enrichment,
             node.enrichment
         );
-        assert!(
+        assert_eq!(
             recovered
                 .get_node_at(&scope, &node.core.id, c2)
                 .await
                 .unwrap()
-                .enrichment
-                .is_none()
+                .enrichment,
+            node.enrichment
         );
+        assert!(
+            recovered
+                .summary_replacement_due(&scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        assert_eq!(summary_rows(&recovered, &node).await, vectors_before);
         if !resubmit {
             return;
         }
@@ -2368,7 +3776,7 @@ mod tests {
         let vectors_before = summary_rows(&recovered, &node).await;
         assert_eq!(vectors_before.len(), 1);
         assert_eq!(vectors_before[0].1, c1.value());
-        assert_eq!(vectors_before[0].2, Some(c2.value()));
+        assert_eq!(vectors_before[0].2, None);
         assert_eq!(
             vectors_before[0].3,
             [0.4_f32, 0.3, 0.2]
@@ -2376,49 +3784,60 @@ mod tests {
                 .flat_map(f32::to_le_bytes)
                 .collect::<Vec<_>>()
         );
-        let epoch_before = recovered
-            .artifact_mutation_epoch(&artifact())
-            .await
-            .unwrap();
-        let result = submit_retained_summary(&recovered, &pending).await;
-        if let Err(error) = &result {
-            assert!(
-                matches!(error, SqliteError::Backend(source)
-                    if source.code().is_some_and(|code|
-                        code.extended == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)),
-                "expected summary-vector primary-key collision, not a setup/CAS failure: {error:?}"
-            );
-            assert_eq!(
-                recovered.get_node(&scope, &node.core.id).await.unwrap(),
-                pending
-            );
-            assert_eq!(summary_rows(&recovered, &node).await, vectors_before);
-            assert_eq!(
-                recovered
-                    .artifact_mutation_epoch(&artifact())
-                    .await
-                    .unwrap(),
-                epoch_before
-            );
-            assert_eq!(
-                recovered.node_windows(&scope, &node.core.id).await.unwrap(),
-                before
-            );
-        }
-        result.expect(
-            "valid retained-caller re-enrichment must commit its summary and vector atomically",
+        submit_retained_summary(&recovered, &pending).await.expect(
+            "valid retained-caller replacement must publish its summary and vector atomically",
         );
         let completed = recovered.get_node(&scope, &node.core.id).await.unwrap();
+        let publication = recovered
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        assert!(publication > c2);
+        assert_eq!(
+            recovered
+                .summary_snapshot_sources(&artifact())
+                .await
+                .unwrap(),
+            vec![hylla_storage::SummarySnapshotSource {
+                snapshot: publication,
+                source_snapshot: c2
+            }]
+        );
         assert_eq!(completed.core, node.core);
-        assert_eq!(completed.version, node.version);
+        assert_eq!(completed.version, SnapshotWindow::open(publication));
+        assert_eq!(completed.enrichment.as_ref().unwrap().review_pass, 4);
+        let identities = summary_lock_identity(&recovered, &node).await;
+        assert_eq!(identities.len(), 2);
+        assert_eq!(
+            identities[0],
+            (
+                identities_before[0].0.clone(),
+                c1.value(),
+                Some(publication.value())
+            )
+        );
+        assert_eq!(
+            (identities[1].1, identities[1].2),
+            (publication.value(), None)
+        );
+        assert_ne!(identities[0].0, identities[1].0);
         assert_eq!(
             completed.enrichment.as_ref().unwrap().summary,
             "fresh dependency context"
         );
         let vectors_after = summary_rows(&recovered, &node).await;
         assert_eq!(vectors_after.len(), 2);
-        assert_eq!(vectors_after[0], vectors_before[0]);
-        assert_eq!(vectors_after[1].1, 2_000_000);
+        assert_eq!(
+            vectors_after[0],
+            (
+                vectors_before[0].0.clone(),
+                c1.value(),
+                Some(publication.value()),
+                vectors_before[0].3.clone()
+            )
+        );
+        assert_eq!(vectors_after[1].1, publication.value());
         let latest_version: i64 = recovered
             .conn
             .with_conn(|conn| {
@@ -2430,9 +3849,37 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(latest_version, 2_000_000);
+        assert_eq!(latest_version, publication.value());
         assert!(vectors_after[1].2.is_none());
         assert_ne!(vectors_after[0].0, vectors_after[1].0);
+        assert_eq!(
+            vectors_after[1].3,
+            [0.8_f32, 0.1, 0.2]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            for (at, enrichment) in [
+                (c1, node.enrichment.clone()),
+                (c2, node.enrichment.clone()),
+                (publication, completed.enrichment.clone()),
+            ] {
+                let rows = retained_history_rows(&recovered, &node, at, route)
+                    .await
+                    .unwrap();
+                assert_eq!(rows.len(), 1, "{route:?} at {at:?}");
+                assert_eq!(rows[0].enrichment, enrichment);
+            }
+        }
+        let state = retained_guard_capture(&recovered).await;
+        assert!(submit_retained_summary(&recovered, &pending).await.is_err());
+        assert_eq!(retained_guard_capture(&recovered).await, state);
     }
 
     #[tokio::test]
@@ -2494,14 +3941,20 @@ mod tests {
         let pending = storage.get_node(&scope, &node.core.id).await.unwrap();
         assert_eq!(pending.core, node.core);
         assert_eq!(pending.version, node.version);
-        assert!(pending.enrichment.is_none());
+        assert_eq!(pending.enrichment, node.enrichment);
         assert!(
+            storage
+                .summary_replacement_due(&scope, &node.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
             storage
                 .get_node_at(&scope, &node.core.id, c2)
                 .await
                 .unwrap()
-                .enrichment
-                .is_none()
+                .enrichment,
+            node.enrichment
         );
         assert_eq!(
             storage
@@ -2512,7 +3965,7 @@ mod tests {
             node.enrichment
         );
 
-        // A later publication gives completion a real, distinct as-of boundary.
+        let original_ids = summary_lock_identity(&storage, &node).await;
         let later = eligible_node("later-publication", c3);
         storage
             .apply_ingest_candidate(at_epoch(
@@ -2538,14 +3991,28 @@ mod tests {
             .expect("first summary vector has no closed primary key to collide with");
         let completed = storage.get_node(&scope, &node.core.id).await.unwrap();
         assert_eq!(completed.core, node.core);
-        assert_eq!(completed.version, node.version);
+        let publication = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        assert!(publication > c3);
+        assert_eq!(
+            storage.summary_snapshot_sources(&artifact()).await.unwrap(),
+            vec![hylla_storage::SummarySnapshotSource {
+                snapshot: publication,
+                source_snapshot: c3
+            }]
+        );
+        assert_eq!(completed.version, SnapshotWindow::open(publication));
+        assert_eq!(completed.enrichment.as_ref().unwrap().review_pass, 4);
         assert_eq!(
             completed.enrichment.as_ref().unwrap().summary,
             "fresh dependency context"
         );
         let vectors = summary_rows(&storage, &node).await;
         assert_eq!(vectors.len(), 1);
-        assert_eq!(vectors[0].1, 3_000_000);
+        assert_eq!(vectors[0].1, publication.value());
         assert!(vectors[0].2.is_none());
         assert_eq!(
             vectors[0].3,
@@ -2554,10 +4021,22 @@ mod tests {
                 .flat_map(f32::to_le_bytes)
                 .collect::<Vec<_>>()
         );
+        assert_eq!(original_windows.len(), 1);
+        let identities = summary_lock_identity(&storage, &node).await;
+        assert_eq!(identities.len(), 2);
         assert_eq!(
-            storage.node_windows(&scope, &node.core.id).await.unwrap(),
-            original_windows
+            identities[0],
+            (
+                original_ids[0].0.clone(),
+                c1.value(),
+                Some(publication.value())
+            )
         );
+        assert_eq!(
+            (identities[1].1, identities[1].2),
+            (publication.value(), None)
+        );
+        assert_ne!(identities[0].0, identities[1].0);
         drop(storage);
 
         let recovered = SqliteStorage::open_local(&path).await.unwrap();
@@ -2570,23 +4049,31 @@ mod tests {
                 .enrichment,
             node.enrichment
         );
-        assert_eq!(
-            recovered
-                .get_node_at(&scope, &node.core.id, c3)
-                .await
-                .unwrap()
-                .enrichment,
-            completed.enrichment
-        );
-        assert!(
-            recovered
-                .get_node_at(&scope, &node.core.id, c2)
-                .await
-                .unwrap()
-                .enrichment
-                .is_none(),
-            "completion after C3 must not fill the pending interval that began at C2"
-        );
+        assert_eq!(summary_lock_identity(&recovered, &node).await, identities);
+        assert_eq!(summary_rows(&recovered, &node).await, vectors);
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            for (at, expected, start) in [
+                (c2, node.enrichment.clone(), c1),
+                (c3, node.enrichment.clone(), c1),
+                (publication, completed.enrichment.clone(), publication),
+            ] {
+                let rows = retained_history_rows(&recovered, &node, at, route)
+                    .await
+                    .unwrap();
+                let selected = rows
+                    .iter()
+                    .filter(|row| row.core.id == node.core.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "{route:?} at {at:?}");
+                assert_eq!(selected[0].enrichment, expected);
+                assert_eq!(selected[0].version.version_start, start);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2625,31 +4112,41 @@ mod tests {
             .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
             .await
             .unwrap();
-        for band in 2..=5 {
-            let at = Snapshot::committed(band).unwrap();
-            let base = Snapshot::committed(band - 1).unwrap();
+        let mut expected_versions = vec![(c1, node.clone())];
+        let mut expected_sources = Vec::new();
+        for round in 0..2 {
+            let base = storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version;
+            let at = Snapshot::committed(base.value() / 1_000_000 + 1).unwrap();
             let epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
             let mut request = at_epoch(
                 candidate_request(Some(base), at, vec![], vec![], digest('a'), digest('b')),
                 epoch,
             );
-            if band == 2 || band == 4 {
-                request.retained_summary_invalidations.push(
-                    hylla_storage::RetainedSummaryInvalidation {
-                        node_id: node.core.id.clone(),
-                        expected_version_start: c1,
-                        expected_content_fingerprint: node.core.content_fingerprint(),
-                    },
-                );
-            }
+            let prior = storage.get_node(&scope, &node.core.id).await.unwrap();
+            let prior_vectors = summary_rows(&storage, &node).await;
+            request.retained_summary_invalidations.push(
+                hylla_storage::RetainedSummaryInvalidation {
+                    node_id: node.core.id.clone(),
+                    expected_version_start: prior.version.version_start,
+                    expected_content_fingerprint: prior.core.content_fingerprint(),
+                },
+            );
             storage.apply_ingest_candidate(request).await.unwrap();
             storage
-                .finalize_ingest_candidate(finalize_request(at, digest('a'), vec![band as u8]))
+                .finalize_ingest_candidate(finalize_request(at, digest('a'), vec![round as u8]))
                 .await
                 .unwrap();
-            if band == 3 || band == 5 {
-                let pending = storage.get_node(&scope, &node.core.id).await.unwrap();
-                if band == 3 {
+            let pending = storage.get_node(&scope, &node.core.id).await.unwrap();
+            assert_eq!(pending, prior);
+            assert_eq!(summary_rows(&storage, &node).await, prior_vectors);
+            expected_versions.push((at, prior.clone()));
+            {
+                if round == 0 {
+                    let before = retained_guard_capture(&storage).await;
                     storage.conn.execute_batch(
                         "CREATE TRIGGER reject_completion_vector BEFORE INSERT ON node_embeddings \
                          BEGIN SELECT RAISE(ABORT, 'completion rollback probe'); END;",
@@ -2661,12 +4158,12 @@ mod tests {
                         error.to_string().contains("completion rollback probe"),
                         "{error:?}"
                     );
-                    assert_eq!(row_count(&storage, "retained_summary_completions").await, 0);
+                    assert_eq!(retained_guard_capture(&storage).await, before);
                     assert_eq!(
                         storage.get_node(&scope, &node.core.id).await.unwrap(),
                         pending
                     );
-                    assert!(summary_rows(&storage, &node).await.is_empty());
+                    assert_eq!(summary_rows(&storage, &node).await, prior_vectors);
                     storage
                         .conn
                         .execute_batch("DROP TRIGGER reject_completion_vector")
@@ -2674,15 +4171,54 @@ mod tests {
                         .unwrap();
                 }
                 submit_retained_summary(&storage, &pending).await.unwrap();
+                let completed = storage.get_node(&scope, &node.core.id).await.unwrap();
+                let publication = storage
+                    .get_artifact(&artifact())
+                    .await
+                    .unwrap()
+                    .latest_version;
+                assert!(publication > at);
+                expected_sources.push(hylla_storage::SummarySnapshotSource {
+                    snapshot: publication,
+                    source_snapshot: at,
+                });
+                assert_eq!(
+                    storage.summary_snapshot_sources(&artifact()).await.unwrap(),
+                    expected_sources
+                );
+                assert_eq!(completed.version, SnapshotWindow::open(publication));
+                assert_eq!(
+                    completed.enrichment.as_ref().unwrap().review_pass,
+                    prior.enrichment.as_ref().unwrap().review_pass + 1
+                );
+                let vectors = summary_rows(&storage, &node).await;
+                assert_eq!(vectors.len(), round + 1);
+                assert_eq!(
+                    (vectors[round].1, vectors[round].2),
+                    (publication.value(), None)
+                );
+                if round > 0 {
+                    assert_eq!(
+                        vectors[0],
+                        (
+                            prior_vectors[0].0.clone(),
+                            prior_vectors[0].1,
+                            Some(publication.value()),
+                            prior_vectors[0].3.clone()
+                        )
+                    );
+                    assert_ne!(vectors[0].0, vectors[1].0);
+                }
+                expected_versions.push((publication, completed));
             }
         }
-        for band in 1..=5 {
-            let at = Snapshot::committed(band).unwrap();
-            let expected = match band {
-                1 => Some("original context"),
-                3 | 5 => Some("fresh dependency context"),
-                _ => None,
-            };
+        let identities = summary_lock_identity(&storage, &node).await;
+        assert_eq!(identities.len(), 3);
+        for pair in identities.windows(2) {
+            assert_eq!(pair[0].2, Some(pair[1].1));
+            assert_ne!(pair[0].0, pair[1].0);
+        }
+        for (at, expected) in expected_versions {
             let query = hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
@@ -2703,15 +4239,14 @@ mod tests {
                 .await
                 .unwrap();
             for actual in [&single, &page.items[0], &stream[0], &ids[0]] {
-                assert_eq!(
-                    actual
-                        .enrichment
-                        .as_ref()
-                        .map(|value| value.summary.as_str()),
-                    expected
-                );
-                assert_eq!(actual.core, node.core);
-                assert_eq!(actual.version, node.version);
+                assert_eq!(actual.enrichment, expected.enrichment);
+                assert_eq!(actual.core, expected.core);
+                assert_eq!(actual.version.version_start, expected.version.version_start);
+                let identity = identities
+                    .iter()
+                    .find(|(_, start, _)| *start == expected.version.version_start.value())
+                    .unwrap();
+                assert_eq!(actual.version.version_end.map(Snapshot::value), identity.2);
             }
         }
     }
@@ -2816,66 +4351,53 @@ mod tests {
             .get_node(&original.core.scope, &original.core.id)
             .await
             .unwrap();
-        assert!(pending.enrichment.is_none());
-        let completed = if complete {
-            let mut submitted = pending.clone();
-            submitted.enrichment = Some(hylla_model::Enrichment {
-                summary: "completed legacy dependency context".into(),
-                ..original.enrichment.clone().unwrap()
-            });
-            // The CAS-only door leaves no vector publication time from which to infer completion.
+        assert!(pending.enrichment.is_some());
+        assert!(
             storage
-                .apply_cas(
-                    hylla_test_support::fixtures::make_changeset(
-                        original.core.scope.clone(),
-                        vec![submitted.clone()],
-                    ),
-                    hylla_storage::CasExpectation {
-                        node_id: original.core.id.clone(),
-                        expected_version_start: c1,
-                        intent: hylla_storage::CasIntent::EnrichmentSubmit {
-                            expected_content_fingerprint: original.core.content_fingerprint(),
-                            expected_prior_enrichment: None,
-                            children: Default::default(),
-                        },
-                    },
+                .summary_replacement_due(
+                    &original.core.scope,
+                    &original.core.id,
+                    c1,
+                    Snapshot::committed(3).unwrap()
                 )
                 .await
+                .unwrap()
+        );
+        assert!(
+            !legacy,
+            "this fixture exercises only fresh-corpus publication"
+        );
+        let completed = if complete {
+            summary_lock_submit(&storage, &pending, "completed dependency context")
+                .await
                 .unwrap();
-            Some(submitted)
+            Some(
+                storage
+                    .get_node(&original.core.scope, &original.core.id)
+                    .await
+                    .unwrap(),
+            )
         } else {
             None
         };
-        assert!(summary_rows(&storage, &original).await.is_empty());
-        assert_eq!(
-            row_count(&storage, "retained_summary_invalidations").await,
-            1
-        );
-        assert_eq!(
-            row_count(&storage, "retained_summary_completions").await,
-            i64::from(complete)
-        );
-        if legacy {
-            // The prior schema has invalidations and user_version 2, but no completion table.
-            storage
-                .conn
-                .execute_batch("DROP TABLE retained_summary_completions")
-                .await
-                .unwrap();
-            assert_eq!(storage.schema_version().await.unwrap(), 2);
-        }
         drop(storage);
         let recovered = SqliteStorage::open_local(&path).await.unwrap();
+        recovered
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
         recovered.ensure_schema().await.unwrap();
         let head = recovered
             .get_node(&original.core.scope, &original.core.id)
             .await
             .unwrap();
         assert_eq!(head.core, original.core);
-        assert_eq!(head.version, original.version);
+        assert_eq!(
+            head.version,
+            completed.as_ref().unwrap_or(&original).version
+        );
         assert_eq!(
             head.enrichment,
-            completed.as_ref().and_then(|node| node.enrichment.clone())
+            completed.as_ref().unwrap_or(&original).enrichment
         );
         assert_eq!(
             recovered
@@ -2919,7 +4441,7 @@ mod tests {
                 algo_version: "1".into(),
                 review_due: false,
                 last_reviewed_at: None,
-                review_pass: 1,
+                review_pass: pending.enrichment.as_ref().unwrap().review_pass + 1,
                 status: hylla_model::EnrichmentStatus::Enriched,
                 summary: "fresh dependency context".into(),
             });
@@ -2937,107 +4459,33 @@ mod tests {
                             expected_version_start: pending.version.version_start,
                             intent: hylla_storage::CasIntent::EnrichmentSubmit {
                                 expected_content_fingerprint: pending.core.content_fingerprint(),
-                                expected_prior_enrichment: None,
+                                expected_prior_enrichment: pending.enrichment.clone(),
                                 children: Default::default(),
                             },
                         },
                     )
                     .await
             };
-            let accepted = result.is_ok();
-            if !accepted {
-                assert_eq!(
-                    retained_guard_capture(&storage).await,
-                    before,
-                    "rejection must roll back summary, vector, timeline and epoch: {result:?}"
-                );
-            }
+            assert!(
+                result.is_err(),
+                "a replacement cannot publish without artifact metadata"
+            );
+            assert_eq!(
+                retained_guard_capture(&storage).await,
+                before,
+                "rejection must roll back summary, vector, timeline and epoch: {result:?}"
+            );
             drop(storage);
             let recovered =
                 SqliteStorage::open_local(dir.path().join("retained-history-upgrade.db"))
                     .await
                     .unwrap();
             recovered.ensure_schema().await.unwrap();
-            if !accepted {
-                assert_eq!(retained_guard_capture(&recovered).await, before);
-                assert_eq!(
-                    recovered.get_node(scope, &original.core.id).await.unwrap(),
-                    pending
-                );
-                return;
-            }
+            assert_eq!(retained_guard_capture(&recovered).await, before);
             assert_eq!(
                 recovered.get_node(scope, &original.core.id).await.unwrap(),
-                submitted
+                pending
             );
-            let mut rows = recovered
-                .conn
-                .query(
-                    "SELECT scope_kind, artifact_id, branch, node_id, version_start, completed_at, \
-                     enrichment_json, uuid FROM retained_summary_completions",
-                    (),
-                )
-                .await
-                .unwrap();
-            let row = rows.next().await.unwrap().expect(
-                "successful enrichment after metadata deletion must durably record completion",
-            );
-            assert_eq!(row.get::<String>(0).unwrap(), "artifact");
-            assert_eq!(
-                row.get::<String>(1).unwrap(),
-                artifact().artifact_id.as_str()
-            );
-            assert_eq!(row.get::<String>(2).unwrap(), artifact().branch.as_str());
-            assert_eq!(row.get::<String>(3).unwrap(), original.core.id.as_str());
-            assert_eq!(
-                row.get::<i64>(4).unwrap(),
-                original.version.version_start.value()
-            );
-            assert_eq!(
-                row.get::<i64>(5).unwrap(),
-                Snapshot::committed(3).unwrap().value()
-            );
-            let enrichment: hylla_model::Enrichment =
-                serde_json::from_str(&row.get::<String>(6).unwrap()).unwrap();
-            assert_eq!(Some(enrichment), submitted.enrichment);
-            assert!(!row.get::<String>(7).unwrap().is_empty());
-            assert!(rows.next().await.unwrap().is_none());
-            drop(rows);
-            let after = retained_guard_capture(&recovered).await;
-            assert_eq!(
-                table_rows(&after, "retained_summary_invalidations"),
-                table_rows(&before, "retained_summary_invalidations")
-            );
-            let vectors = summary_rows(&recovered, &original).await;
-            assert_eq!(vectors.len(), usize::from(with_vector));
-            if with_vector {
-                assert_eq!(vectors[0].1, Snapshot::committed(3).unwrap().value());
-                assert!(vectors[0].2.is_none());
-                assert_eq!(
-                    vectors[0].3,
-                    [0.8_f32, 0.1, 0.2]
-                        .into_iter()
-                        .flat_map(f32::to_le_bytes)
-                        .collect::<Vec<_>>()
-                );
-            }
-            for band in 1..=3 {
-                let at = Snapshot::committed(band).unwrap();
-                let historical = recovered
-                    .get_node_at(scope, &original.core.id, at)
-                    .await
-                    .unwrap();
-                assert_eq!(historical.core, original.core);
-                assert_eq!(historical.version, original.version);
-                assert_eq!(
-                    historical.enrichment,
-                    match band {
-                        1 => original.enrichment.clone(),
-                        2 => None,
-                        _ => submitted.enrichment.clone(),
-                    }
-                );
-            }
         }
     }
 
@@ -3058,12 +4506,17 @@ mod tests {
             .await
             .unwrap();
         let before = retained_guard_capture(&storage).await;
+        let source = Snapshot::committed(3).unwrap();
+        assert!(completed.version.version_start > source);
         assert_eq!(
-            table_rows(&before, "retained_summary_invalidations").len(),
-            1
+            storage.summary_snapshot_sources(&artifact()).await.unwrap(),
+            vec![hylla_storage::SummarySnapshotSource {
+                snapshot: completed.version.version_start,
+                source_snapshot: source,
+            }]
         );
-        assert_eq!(table_rows(&before, "retained_summary_completions").len(), 1);
-        let c4 = Snapshot::committed(4).unwrap();
+        let c4 =
+            Snapshot::committed(completed.version.version_start.value() / 1_000_000 + 1).unwrap();
         let mut replacement = original.clone();
         replacement.version = SnapshotWindow::open(c4);
         replacement.core.content = Some("replacement content without a summary".into());
@@ -3072,7 +4525,7 @@ mod tests {
         storage
             .apply_ingest_candidate(at_epoch(
                 candidate_request(
-                    Some(Snapshot::committed(3).unwrap()),
+                    Some(completed.version.version_start),
                     c4,
                     vec![replacement.clone()],
                     vec![],
@@ -3090,7 +4543,11 @@ mod tests {
         assert_eq!(
             node_windows(&storage, "nodes", original.core.id.as_str()).await,
             vec![
-                (original.version.version_start.value(), Some(c4.value())),
+                (
+                    original.version.version_start.value(),
+                    Some(completed.version.version_start.value())
+                ),
+                (completed.version.version_start.value(), Some(c4.value())),
                 (c4.value(), None)
             ]
         );
@@ -3105,13 +4562,17 @@ mod tests {
         let after = retained_guard_capture(&recovered).await;
         for table in [
             "retained_summary_invalidations",
-            "retained_summary_completions",
+            "summary_replacements_due",
+            "summary_snapshot_sources",
         ] {
             assert_eq!(
                 table_rows(&after, table),
                 table_rows(&before, table),
                 "{table}"
             );
+        }
+        for prior in table_rows(&before, "structural_publications") {
+            assert!(table_rows(&after, "structural_publications").contains(prior));
         }
         assert_eq!(
             recovered
@@ -3120,7 +4581,7 @@ mod tests {
                 .unwrap(),
             replacement
         );
-        for band in 1..=3 {
+        for band in 1..c4.band() {
             for route in [
                 RetainedHistoryRoute::Single,
                 RetainedHistoryRoute::Page,
@@ -3140,138 +4601,29 @@ mod tests {
                 assert_eq!(
                     rows[0].version,
                     SnapshotWindow {
-                        version_start: original.version.version_start,
-                        version_end: Some(c4),
+                        version_start: if band < completed.version.version_start.band() {
+                            original.version.version_start
+                        } else {
+                            completed.version.version_start
+                        },
+                        version_end: Some(if band < completed.version.version_start.band() {
+                            completed.version.version_start
+                        } else {
+                            c4
+                        }),
                     }
                 );
                 assert_eq!(
                     rows[0].enrichment,
-                    match band {
-                        1 => original.enrichment.clone(),
-                        2 => None,
-                        _ => completed.enrichment.clone(),
+                    if band < completed.version.version_start.band() {
+                        original.enrichment.clone()
+                    } else {
+                        completed.enrichment.clone()
                     },
                     "{route:?} at C{band}"
                 );
             }
         }
-    }
-
-    async fn assert_legacy_completion_history_refused(route: RetainedHistoryRoute) {
-        let (_dir, storage, original, _completed) =
-            retained_history_upgrade_fixture(true, true).await;
-        assert_eq!(row_count(&storage, "retained_summary_completions").await, 0);
-        let mut false_successes = Vec::new();
-        for band in [2, 3] {
-            let at = Snapshot::committed(band).unwrap();
-            match retained_history_rows(&storage, &original, at, route).await {
-                Ok(rows) => false_successes.push(format!("{route:?} At C{band}: {rows:?}")),
-                Err(error) => {
-                    assert!(
-                        error.to_string().contains("completion history unavailable"),
-                        "must name the missing completion history, not fail incidentally: {error:?}"
-                    );
-                }
-            }
-        }
-        assert!(
-            false_successes.is_empty(),
-            "legacy completed summary has no known completion time; historical reads must refuse, \
-             not fabricate pending or backfill: {false_successes:#?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_completed_summary_single_history_fails_loud() {
-        assert_legacy_completion_history_refused(RetainedHistoryRoute::Single).await;
-    }
-
-    #[tokio::test]
-    async fn legacy_completed_summary_page_history_fails_loud() {
-        assert_legacy_completion_history_refused(RetainedHistoryRoute::Page).await;
-    }
-
-    #[tokio::test]
-    async fn legacy_completed_summary_stream_history_fails_loud() {
-        assert_legacy_completion_history_refused(RetainedHistoryRoute::Stream).await;
-    }
-
-    #[tokio::test]
-    async fn legacy_completed_summary_bulk_ids_history_fails_loud() {
-        assert_legacy_completion_history_refused(RetainedHistoryRoute::BulkIds).await;
-    }
-
-    #[tokio::test]
-    async fn legacy_pending_and_recorded_completion_history_remain_readable() {
-        for (legacy, complete) in [(true, false), (false, true)] {
-            let (_dir, storage, original, completed) =
-                retained_history_upgrade_fixture(legacy, complete).await;
-            for band in [2, 3] {
-                let expected = if band == 3 {
-                    completed.as_ref().and_then(|node| node.enrichment.clone())
-                } else {
-                    None
-                };
-                for route in [
-                    RetainedHistoryRoute::Single,
-                    RetainedHistoryRoute::Page,
-                    RetainedHistoryRoute::Stream,
-                    RetainedHistoryRoute::BulkIds,
-                ] {
-                    let rows = retained_history_rows(
-                        &storage,
-                        &original,
-                        Snapshot::committed(band).unwrap(),
-                        route,
-                    )
-                    .await
-                    .unwrap();
-                    assert_eq!(rows.len(), 1, "{route:?} At C{band}");
-                    assert_eq!(rows[0].core, original.core);
-                    assert_eq!(rows[0].version, original.version);
-                    assert_eq!(rows[0].enrichment, expected, "{route:?} At C{band}");
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn legacy_history_refusal_preserves_typed_identity_and_membership() {
-        use futures::TryStreamExt;
-
-        let (_dir, storage, original, _) = retained_history_upgrade_fixture(true, true).await;
-        let at = Snapshot::committed(2).unwrap();
-        for route in [
-            RetainedHistoryRoute::Single,
-            RetainedHistoryRoute::Page,
-            RetainedHistoryRoute::Stream,
-            RetainedHistoryRoute::BulkIds,
-        ] {
-            let error = retained_history_rows(&storage, &original, at, route)
-                .await
-                .unwrap_err();
-            let error = StorageError::from(error);
-            assert!(matches!(
-                error,
-                StorageError::CompletionHistoryUnavailable {
-                    scope,
-                    node_id,
-                    version_start,
-                    requested_at,
-                } if scope == original.core.scope && node_id == original.core.id
-                    && version_start == original.version.version_start && requested_at == at
-            ));
-        }
-        let ids: Vec<_> = storage
-            .node_ids(hylla_model::NodeQuery {
-                scope: Some(original.core.scope.clone()),
-                snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
-                ..Default::default()
-            })
-            .try_collect()
-            .await
-            .unwrap();
-        assert_eq!(ids, vec![original.core.id]);
     }
 
     #[tokio::test]

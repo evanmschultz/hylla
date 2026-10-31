@@ -308,14 +308,10 @@ impl SqliteStorage {
     /// [`CasIntent::EnrichmentSubmit`] plus the summary's own vector, in ONE
     /// transaction.
     ///
-    /// A summary is ALWAYS embedded (DL-320 item 3), so the summary and its
-    /// vector are one decision: a second call could land the text and lose the
-    /// vector, and the node would then be permanently unsearchable by its
-    /// summary with nothing left to retry. The vector's content anchor remains
-    /// the submit's `version_start` and fingerprint; its publication window starts
-    /// at the committed artifact head so retained content cannot overwrite an
-    /// older dependency context. EnrichmentSubmit writes the summary in place,
-    /// making it visible to the facet's accepted-summary gate in this transaction.
+    /// Summary text and its vector are one decision, so a failed vector write
+    /// cannot strand an accepted but unsearchable summary. A first summary
+    /// belongs to its selected version even when written later. A stale summary
+    /// keeps its predecessor visible until an atomic successor publication.
     ///
     /// # Errors
     /// [`SqliteError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
@@ -862,6 +858,126 @@ impl SqliteStorage {
             .await
     }
 
+    fn publish_summary_replacement(
+        &self,
+        tx: &Connection,
+        artifact: &hylla_model::ArtifactRef,
+        cs: &ChangeSet,
+        expect: &CasExpectation,
+        summary_vector: Option<&EmbeddingWrite>,
+    ) -> Result<ApplyReport, SqliteError> {
+        let mut statement =
+            tx.prepare("SELECT latest_version FROM artifacts WHERE artifact_id=?1 AND branch=?2")?;
+        let mut rows =
+            statement.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+        let head: i64 = rows
+            .next()?
+            .ok_or_else(|| SqliteError::ArtifactNotFound(artifact.clone()))?
+            .get(0)?;
+        crate::artifact_mutation::reject_unpublished_committed_state(tx, artifact, Some(head))?;
+        let publication =
+            Snapshot::committed(Snapshot::new(head).band().checked_add(1).ok_or_else(|| {
+                SqliteError::CorruptRow("summary publication snapshot overflow".into())
+            })?)
+            .map_err(|error| SqliteError::CorruptRow(error.to_string()))?;
+        let source_snapshot =
+            crate::mapping::canonical_source_snapshot(tx, artifact, Snapshot::new(head))?;
+        crate::mapping::record_summary_source(
+            tx,
+            artifact,
+            &hylla_storage::SummarySnapshotSource {
+                snapshot: publication,
+                source_snapshot,
+            },
+        )?;
+        let target = &cs.nodes[0];
+        let enrichment = target
+            .enrichment
+            .as_ref()
+            .ok_or_else(|| SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: "replacement must carry an accepted summary".into(),
+            })?;
+        let parameters = (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            expect.node_id.as_str(),
+            publication.value(),
+        );
+        let closed = tx.execute(
+            "UPDATE nodes SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 \
+             AND branch=?2 AND node_id=?3 AND version_end IS NULL",
+            parameters,
+        )?;
+        if closed != 1 {
+            return Err(SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::CorruptHistory,
+                detail: "replacement requires one predecessor".into(),
+            });
+        }
+        tx.execute(
+            "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, file_path, \
+             locator_json, version_start, version_end, enrichment_json, enrichment_status, review_due, \
+             review_pass, content, content_source_version, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only) \
+             SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path, locator_json, ?4, NULL, \
+             ?5, ?6, ?7, ?8, NULL, COALESCE(content_source_version, version_start), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only \
+             FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?9",
+            rusqlite::params![artifact.artifact_id.as_str(), artifact.branch.as_str(), expect.node_id.as_str(),
+                publication.value(), serde_json::to_string(enrichment)?, enrichment_status_str(enrichment.status),
+                enrichment.review_due, enrichment.review_pass, expect.expected_version_start.value()],
+        )?;
+        let edges_closed = tx.execute(
+            "UPDATE edges SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 \
+             AND branch=?2 AND (from_id=?3 OR to_id=?3) AND version_end IS NULL",
+            parameters,
+        )?;
+        tx.execute(
+            "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, \
+             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end, span_ordinal, span_start, span_end) \
+             SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, algo_provenance, \
+             confidence, confidence_tier, veracity, ?4, NULL, span_ordinal, span_start, span_end FROM edges \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND (from_id=?3 OR to_id=?3) AND version_end=?4",
+            parameters,
+        )?;
+        let vectors_exist: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='node_embeddings')",
+            [], |row| row.get(0),
+        )?;
+        if vectors_exist {
+            tx.execute(
+                "UPDATE node_embeddings SET version_end=?4 WHERE scope_kind='artifact' AND artifact_id=?1 \
+                 AND branch=?2 AND node_id=?3 AND version_end IS NULL", parameters,
+            )?;
+            tx.execute(
+                "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, facet, embedding, version_start, version_end) \
+                 SELECT scope_kind, artifact_id, branch, node_id, facet, embedding, ?4, NULL FROM node_embeddings \
+                 WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
+                 AND facet='content' AND version_end=?4", parameters,
+            )?;
+        }
+        if let Some(write) = summary_vector {
+            let mut write = write.clone();
+            write.expected_version_start = publication;
+            self.write_summary_embedding_at(tx, &cs.scope, &write, publication)?;
+        }
+        tx.execute(
+            "UPDATE artifacts SET latest_version=?3 WHERE artifact_id=?1 AND branch=?2",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                publication.value(),
+            ),
+        )?;
+        Ok(ApplyReport {
+            nodes_written: 1,
+            edges_written: edges_closed as u64,
+            windows_closed: (closed + edges_closed) as u64,
+            ..Default::default()
+        })
+    }
+
     /// One fresh-transaction attempt of [`apply_cas`](Self::apply_cas).
     ///
     /// Starts from the PRISTINE caller batch: non-EnrichmentSubmit intents
@@ -974,6 +1090,55 @@ impl SqliteStorage {
             &cs_attempt.edges,
         )?;
 
+        if matches!(
+            &expect.intent,
+            CasIntent::EnrichmentSubmit {
+                expected_prior_enrichment: None,
+                ..
+            }
+        ) {
+            let artifact = artifact.ok_or_else(|| SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: "summary publication requires artifact scope".into(),
+            })?;
+            let mut statement = tx.prepare(
+                "SELECT latest_version FROM artifacts WHERE artifact_id=?1 AND branch=?2",
+            )?;
+            let mut rows = statement.query((artifact_id, branch))?;
+            let head: i64 = rows
+                .next()?
+                .ok_or_else(|| SqliteError::ArtifactNotFound(artifact.clone()))?
+                .get(0)?;
+            if is_gdd_working_band(Snapshot::new(head))
+                || head < expect.expected_version_start.value()
+            {
+                return Err(SqliteError::CasDrift {
+                    id: expect.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail:
+                        "summary publication must be committed and not precede its content anchor"
+                            .into(),
+                });
+            }
+        }
+
+        if matches!(
+            &expect.intent,
+            CasIntent::EnrichmentSubmit {
+                expected_prior_enrichment: Some(_),
+                ..
+            }
+        ) && summary_vector.is_none()
+        {
+            return Err(SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: "summary replacement requires its vector; use apply_enrichment_submit"
+                    .into(),
+            });
+        }
+
         // After the anchors, so a lost race on the rows themselves reports as
         // the drift it is; before the batch, so the mark is what every other
         // writer committed and nothing of ours.
@@ -1016,172 +1181,155 @@ impl SqliteStorage {
             expect,
         )?;
 
-        // The corpus leg of the concept substrate. It rides THIS transaction, so
-        // a membership write that fails after it cannot leave the sense behind:
-        // the whole multi-scope lowering lands or none of it does.
-        if let CasIntent::ConceptMutation {
-            mint: Some(mint), ..
+        let report = if let CasIntent::EnrichmentSubmit {
+            expected_prior_enrichment: Some(_),
+            ..
         } = &expect.intent
         {
-            let mut corpus_cs = ChangeSet {
-                scope: Scope::Corpus,
-                evict_file_paths: Vec::new(),
-                nodes: vec![mint.node.clone()],
-                edges: Vec::new(),
-            };
-            // A blank heal writes over a row that may already carry enrichment
-            // and veracity the caller never read.
-            graft_open_carryforward(&tx, "corpus", "", "", &mut corpus_cs.nodes, expect)?;
-            let mint_outcome = write_batch(
+            let artifact = artifact.ok_or_else(|| SqliteError::CasDrift {
+                id: expect.node_id.clone(),
+                cause: CasDriftCause::MalformedIntent,
+                detail: "summary replacement requires artifact scope".into(),
+            })?;
+            let report = self.publish_summary_replacement(
                 &tx,
-                &corpus_cs,
-                "corpus",
-                "",
-                "",
-                Some(mint.node.version.version_start),
-                true,
+                artifact,
+                &cs_attempt,
+                expect,
+                summary_vector,
             )?;
-            if !mint_outcome.committed_node_closes.is_empty() {
-                crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
-            }
-        }
-
-        let write_outcome = write_batch(
-            &tx,
-            &cs_attempt,
-            scope_kind,
-            artifact_id,
-            branch,
-            batch_version,
-            true,
-        )?;
-
-        // After the batch, never before: its own closes are what clear the
-        // edges it retires, and an edge committed since the caller read is
-        // what this exists to catch.
-        if let CasIntent::Retire { anchors } = &expect.intent {
-            reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys())?;
-        }
-
-        if matches!(&expect.intent, CasIntent::EnrichmentSubmit { .. }) {
-            // Retained completion needs the artifact head; missing metadata must roll back the submit.
-            if let Some(artifact) = artifact {
-                let missing_completion_head: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM retained_summary_invalidations \
-                     WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4 \
-                     AND version_start=?5) AND NOT EXISTS \
-                     (SELECT 1 FROM artifacts WHERE artifact_id=?2 AND branch=?3)",
-                    rusqlite::params![
-                        scope_kind,
-                        artifact_id,
-                        branch,
-                        expect.node_id.as_str(),
-                        expect.expected_version_start.value()
-                    ],
-                    |row| row.get(0),
+            bump_mutation_epoch(&tx, artifact)?;
+            report
+        } else {
+            // The corpus leg of the concept substrate. It rides THIS transaction, so
+            // a membership write that fails after it cannot leave the sense behind:
+            // the whole multi-scope lowering lands or none of it does.
+            if let CasIntent::ConceptMutation {
+                mint: Some(mint), ..
+            } = &expect.intent
+            {
+                let mut corpus_cs = ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![mint.node.clone()],
+                    edges: Vec::new(),
+                };
+                // A blank heal writes over a row that may already carry enrichment
+                // and veracity the caller never read.
+                graft_open_carryforward(&tx, "corpus", "", "", &mut corpus_cs.nodes, expect)?;
+                let mint_outcome = write_batch(
+                    &tx,
+                    &corpus_cs,
+                    "corpus",
+                    "",
+                    "",
+                    Some(mint.node.version.version_start),
+                    true,
                 )?;
-                if missing_completion_head {
-                    return Err(SqliteError::ArtifactNotFound(artifact.clone()));
+                if !mint_outcome.committed_node_closes.is_empty() {
+                    crate::vector::sweep_orphan_embedding_windows(&tx, "corpus", "", "")?;
                 }
             }
-            // Completion belongs to the published dependency context, not the older content window.
-            tx.execute(
-                "INSERT INTO retained_summary_completions \
-                 (scope_kind, artifact_id, branch, node_id, version_start, completed_at, enrichment_json) \
-                 SELECT n.scope_kind, n.artifact_id, n.branch, n.node_id, n.version_start, \
-                 a.latest_version, n.enrichment_json FROM nodes n JOIN artifacts a \
-                 ON a.artifact_id=n.artifact_id AND a.branch=n.branch \
-                 WHERE n.scope_kind=?1 AND n.artifact_id=?2 AND n.branch=?3 AND n.node_id=?4 \
-                 AND n.version_start=?5 AND n.version_end IS NULL AND EXISTS \
-                 (SELECT 1 FROM retained_summary_invalidations stale WHERE \
-                 stale.scope_kind=n.scope_kind AND stale.artifact_id=n.artifact_id \
-                 AND stale.branch=n.branch AND stale.node_id=n.node_id \
-                 AND stale.version_start=n.version_start) \
-                 ON CONFLICT(scope_kind, artifact_id, branch, node_id, version_start, completed_at) \
-                 DO UPDATE SET enrichment_json=excluded.enrichment_json",
-                rusqlite::params![scope_kind, artifact_id, branch, expect.node_id.as_str(),
-                    expect.expected_version_start.value()],
-            )?;
-        }
 
-        // After the submit, never before: the facet's own gate demands an
-        // accepted non-empty summary on the open row, and this intent is what
-        // puts it there.
-        if let Some(write) = summary_vector {
-            // Content identity can predate the dependency context being summarised.
-            // Publish at the committed head, without reopening its closed vectors.
-            let head: Option<i64> = tx.query_row(
-                "SELECT MAX(latest_version) FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
-                (artifact_id, branch),
-                |row| row.get(0),
-            )?;
-            let published_at = head.map_or(write.expected_version_start, Snapshot::new);
-            self.write_summary_embedding_at(&tx, &cs.scope, write, published_at)?;
-        }
-
-        // Structural CAS has two distinct bands. A committed structural
-        // re-ingest owns durable vector retirement just like ordinary
-        // apply/candidate and closes the plan in this SAME transaction.
-        // A working-band GDD edit is an overlay whose reconcile/promote
-        // lifecycle owns its vector state, so it must not close durable
-        // vector history here.
-        if matches!(&expect.intent, CasIntent::Structural { .. })
-            && batch_version.is_some_and(|snapshot| !is_gdd_working_band(snapshot))
-        {
-            crate::vector::close_retired_embedding_windows(
+            let write_outcome = write_batch(
                 &tx,
+                &cs_attempt,
                 scope_kind,
                 artifact_id,
                 branch,
-                &write_outcome.retired_embedding_windows,
+                batch_version,
+                true,
             )?;
-        }
 
-        // Retirement is an invariant of the committed transaction, not of
-        // one route or one intent: any node window this batch closes
-        // outside the eviction plan would otherwise leave its embedding row
-        // open, and `top_k` filters the EMBEDDING window. The working band
-        // is exempt for the same reason as the close above — a GDD overlay's
-        // promote/reconcile lifecycle owns durable vector state.
-        //
-        // The decision reads what this transaction CLOSED, never a summary
-        // over what it was HANDED: a Structural batch may legitimately mix a
-        // committed close with a working-band mint, and any aggregate over
-        // the input ranks the working sibling highest, hiding the close.
-        // Whether to sweep is all this decides — each orphan's ENDPOINT is
-        // its own node's close, read by the sweep itself, because one batch
-        // may close many identities at many snapshots.
-        if !write_outcome.committed_node_closes.is_empty() {
-            crate::vector::sweep_orphan_embedding_windows(&tx, scope_kind, artifact_id, branch)?;
-        }
-
-        let mut report = ApplyReport::for_changeset(&cs_attempt);
-        report.windows_closed = write_outcome.windows_closed;
-
-        if let Some(artifact) = artifact {
-            bump_mutation_epoch(&tx, artifact)?;
-        }
-        if let Some(routes) = addressed_routes {
-            crate::work_receipts::write_addressed_routes(
-                &tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                routes,
-            )?;
-            if addressed_projection_ready {
-                tx.execute("UPDATE work_addressed_projection_state SET validated_generation=generation WHERE scope_kind=? AND artifact_id=? AND branch=?", (scope_kind,artifact_id,branch))?;
+            // After the batch, never before: its own closes are what clear the
+            // edges it retires, and an edge committed since the caller read is
+            // what this exists to catch.
+            if let CasIntent::Retire { anchors } = &expect.intent {
+                reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys())?;
             }
-        }
-        if let Some(routes) = receipt_routes {
-            crate::work_receipts::write_routes(&tx, scope_kind, artifact_id, branch, routes)?;
-            if receipt_projection_ready {
-                tx.execute(
+
+            // After the submit, never before: the facet's own gate demands an
+            // accepted non-empty summary on the open row, and this intent is what
+            // puts it there.
+            if let Some(write) = summary_vector {
+                self.write_summary_embedding_at(
+                    &tx,
+                    &cs.scope,
+                    write,
+                    write.expected_version_start,
+                )?;
+            }
+
+            // Structural CAS has two distinct bands. A committed structural
+            // re-ingest owns durable vector retirement just like ordinary
+            // apply/candidate and closes the plan in this SAME transaction.
+            // A working-band GDD edit is an overlay whose reconcile/promote
+            // lifecycle owns its vector state, so it must not close durable
+            // vector history here.
+            if matches!(&expect.intent, CasIntent::Structural { .. })
+                && batch_version.is_some_and(|snapshot| !is_gdd_working_band(snapshot))
+            {
+                crate::vector::close_retired_embedding_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    &write_outcome.retired_embedding_windows,
+                )?;
+            }
+
+            // Retirement is an invariant of the committed transaction, not of
+            // one route or one intent: any node window this batch closes
+            // outside the eviction plan would otherwise leave its embedding row
+            // open, and `top_k` filters the EMBEDDING window. The working band
+            // is exempt for the same reason as the close above — a GDD overlay's
+            // promote/reconcile lifecycle owns durable vector state.
+            //
+            // The decision reads what this transaction CLOSED, never a summary
+            // over what it was HANDED: a Structural batch may legitimately mix a
+            // committed close with a working-band mint, and any aggregate over
+            // the input ranks the working sibling highest, hiding the close.
+            // Whether to sweep is all this decides — each orphan's ENDPOINT is
+            // its own node's close, read by the sweep itself, because one batch
+            // may close many identities at many snapshots.
+            if !write_outcome.committed_node_closes.is_empty() {
+                crate::vector::sweep_orphan_embedding_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                )?;
+            }
+
+            let mut report = ApplyReport::for_changeset(&cs_attempt);
+            report.windows_closed = write_outcome.windows_closed;
+
+            if let Some(artifact) = artifact {
+                bump_mutation_epoch(&tx, artifact)?;
+            }
+            if let Some(routes) = addressed_routes {
+                crate::work_receipts::write_addressed_routes(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    routes,
+                )?;
+                if addressed_projection_ready {
+                    tx.execute("UPDATE work_addressed_projection_state SET validated_generation=generation WHERE scope_kind=? AND artifact_id=? AND branch=?", (scope_kind,artifact_id,branch))?;
+                }
+            }
+            if let Some(routes) = receipt_routes {
+                crate::work_receipts::write_routes(&tx, scope_kind, artifact_id, branch, routes)?;
+                if receipt_projection_ready {
+                    tx.execute(
                     "UPDATE work_receipt_projection_state SET validated_generation=generation WHERE scope_kind=? AND artifact_id=? AND branch=?",
                     (scope_kind, artifact_id, branch),
                 )?;
+                }
             }
-        }
+            report
+        };
         tx.commit()?;
         self.cas_commits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3073,7 +3221,7 @@ fn graft_open_carryforward(
             "SELECT CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
                             locator_json,
-                            CAST(content AS BLOB) AS content,
+                            CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content,
                             veracity, embedding_rejected, external_calls_json,
                             split_label_json, structural_only
                      FROM nodes
@@ -3449,7 +3597,7 @@ fn gate_initialize_content(
         // `content` casts to BLOB so the blankness gate below sees the whole
         // stored value: content may legally begin with U+0000 (`crate::text`),
         // and a populated row read short would look blank and be healed over.
-        "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+        "SELECT version_start, version_end, CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
              ORDER BY version_start",
@@ -3779,6 +3927,28 @@ fn cas_gate(
                 });
             }
 
+            if expected_prior_enrichment.is_some() {
+                let stale: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM summary_replacements_due WHERE scope_kind=?1 \
+                     AND artifact_id=?2 AND branch=?3 AND node_id=?4 AND version_start=?5)",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        expect.node_id.as_str(),
+                        row.version_start,
+                    ),
+                    |row| row.get(0),
+                )?;
+                if !stale {
+                    return Err(SqliteError::CasDrift {
+                        id: expect.node_id.clone(),
+                        cause: CasDriftCause::MalformedIntent,
+                        detail: "an accepted summary is immutable; replacement requires a stale-summary transition".into(),
+                    });
+                }
+            }
+
             // (2) FRONTIER: the exact live containment children, read in THIS
             //     transaction. A working-band edge means the frontier is mid-GDD
             //     edit and no committed grounding claim can be made about it.
@@ -3861,6 +4031,25 @@ fn cas_gate(
                             anchor.expected_content_hash.as_str(),
                             child_hash.as_str()
                         ),
+                    });
+                }
+                let replacement_due: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM summary_replacements_due WHERE scope_kind=?1 \
+                     AND artifact_id=?2 AND branch=?3 AND node_id=?4 AND version_start=?5)",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        child_id.as_str(),
+                        child.version_start,
+                    ),
+                    |row| row.get(0),
+                )?;
+                if replacement_due {
+                    return Err(SqliteError::CasDrift {
+                        id: child_id.clone(),
+                        cause: CasDriftCause::AnchorDrift,
+                        detail: "child summary replacement is pending; refresh grounding after publication".into(),
                     });
                 }
                 if child.enrichment()? != anchor.expected_prior_enrichment {
@@ -4610,7 +4799,7 @@ fn open_cas_row(
         "SELECT version_start, locator_json,
                     CAST(kind AS BLOB) AS kind,
                     CAST(name AS BLOB) AS name,
-                    CAST(content AS BLOB) AS content, enrichment_json
+                    CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content, enrichment_json
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -4739,7 +4928,7 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             enrichment_status = excluded.enrichment_status,
             review_due = excluded.review_due,
             review_pass = excluded.review_pass,
-            content = excluded.content,
+            content = CASE WHEN nodes.content_source_version IS NULL THEN excluded.content ELSE NULL END,
             veracity = excluded.veracity,
             embedding_rejected = excluded.embedding_rejected,
             external_calls_json = excluded.external_calls_json,
@@ -10501,14 +10690,77 @@ mod tests {
         );
     }
 
-    /// TWO REAL HANDLES on ONE file db submit from the SAME stale prior read:
-    /// exactly one lands, the loser is a typed `CasDrift`, and the durable row
-    /// carries exactly the winner's summary at ONE physical row (in-place, no
-    /// second lineage entry). The barrier proves same-stale-expectation
-    /// one-winner serialization; it intentionally does not claim forced
-    /// transaction overlap or lock contention. `version_start` alone cannot
-    /// supply this guarantee — an in-place write never advances it, so the
-    /// prior-enrichment anchor serializes the two writers.
+    /// Graph rows do not establish an authoritative artifact publication head.
+    #[tokio::test]
+    async fn first_summary_without_artifact_metadata_is_typed_and_has_zero_node_effects() {
+        use futures::StreamExt;
+
+        let storage = store().await;
+        let committed = Snapshot::committed(1).expect("committed head");
+        let (parent, child, edge) = enrichment_seed(committed.value());
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed graph without artifact metadata");
+        let before = stored_node_rows(&storage).await;
+        let submitted = submit_enrichment(1, "grounded summary");
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submitted.clone()),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect_err("graph rows cannot supply the authoritative artifact head");
+        assert!(
+            matches!(err, SqliteError::ArtifactNotFound(ref missing) if missing == &artifact()),
+            "missing metadata must be typed ArtifactNotFound, got {err:?}"
+        );
+        assert_eq!(
+            stored_node_rows(&storage).await,
+            before,
+            "no node column changes"
+        );
+        let edges = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(Scope::Artifact(artifact())),
+                ..hylla_model::EdgeQuery::default()
+            })
+            .map(|row| row.expect("edge after refused summary"))
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(edges, vec![edge], "the refused summary changes no edge");
+        assert!(matches!(
+            storage.get_artifact(&artifact()).await,
+            Err(SqliteError::ArtifactNotFound(_))
+        ));
+
+        storage
+            .advance_artifact_latest_version(&artifact(), committed)
+            .await
+            .expect("seed authoritative committed head");
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submitted.clone()),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect("the same submission succeeds with committed metadata");
+        let head = storage
+            .get_node(&Scope::Artifact(artifact()), &parent.core.id)
+            .await
+            .expect("accepted control");
+        assert_eq!(head.enrichment, Some(submitted));
+        assert_eq!(head.version, parent.version);
+    }
+
+    /// Two real handles submit from the same stale prior read. The barrier
+    /// proves one-winner serialization, not forced transaction overlap. The
+    /// prior-enrichment anchor matters because an in-place write advances no window.
     #[tokio::test]
     async fn enrichment_submit_two_handles_same_stale_expectation_have_one_winner() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10516,6 +10768,9 @@ mod tests {
         let a = SqliteStorage::open_local_waiting(&path).await;
         a.ensure_schema().await.expect("ensure schema");
         let b = SqliteStorage::open_local_waiting(&path).await;
+        a.advance_artifact_latest_version(&artifact(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("seed authoritative committed enrichment head");
 
         let committed = Snapshot::committed(1).unwrap().value();
         let (parent, child, edge) = enrichment_seed(committed);
@@ -10845,6 +11100,10 @@ mod tests {
     #[tokio::test]
     async fn enrichment_submit_grafts_a_concurrent_same_version_veracity_and_embed_write() {
         let storage = store().await;
+        storage
+            .advance_artifact_latest_version(&artifact(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("seed authoritative committed enrichment head");
         let scope = Scope::Artifact(artifact());
         let committed = Snapshot::committed(1).unwrap().value();
         let (parent, child, edge) = enrichment_seed(committed);
@@ -10903,6 +11162,10 @@ mod tests {
     #[tokio::test]
     async fn enrichment_submit_keeps_the_stored_split_label() {
         let storage = store().await;
+        storage
+            .advance_artifact_latest_version(&artifact(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("seed authoritative committed enrichment head");
         let scope = Scope::Artifact(artifact());
         let committed = Snapshot::committed(1).unwrap().value();
         let (mut parent, child, edge) = enrichment_seed(committed);

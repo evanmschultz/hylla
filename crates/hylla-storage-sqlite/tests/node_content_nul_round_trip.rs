@@ -172,7 +172,12 @@ async fn assert_contained_pair_round_trips(
 
     let a = ArtifactRef::new("github.com/hylla-io/nul-round-trip", "main").expect("artifact");
     let scope = Scope::Artifact(a.clone());
-    let snapshot = Snapshot::committed(3).expect("committed snapshot").value();
+    let committed = Snapshot::committed(3).expect("committed snapshot");
+    storage
+        .advance_artifact_latest_version(&a, committed)
+        .await
+        .expect("seed authoritative committed enrichment head");
+    let snapshot = committed.value();
 
     let parent = node_with_content(&a, &format!("{prefix}_file"), parent_content, snapshot);
     let child = node_with_content(&a, &format!("{prefix}_tier2"), child_content, snapshot);

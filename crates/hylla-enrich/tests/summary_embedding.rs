@@ -34,6 +34,16 @@ struct RealStore(SqliteStorage);
 impl EnrichmentStore for RealStore {
     type Error = StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, Self::Error> {
+        Storage::summary_replacement_due(&self.0, scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         Storage::get_node(&self.0, scope, id).await
     }
@@ -249,6 +259,19 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         })
         .await
         .expect("setup: seed the graph");
+    world
+        .storage
+        .upsert_artifact(
+            &world.artifact,
+            &hylla_storage::ArtifactMeta {
+                display_name: "summary embedding fixture".into(),
+                latest_version: Snapshot::committed(1).expect("setup: committed artifact head"),
+                split_label: None,
+                structural_only: false,
+            },
+        )
+        .await
+        .expect("setup: publish artifact head");
     world.seed_content_vector(&unit).await;
 
     let store = RealStore(world.storage.clone());
@@ -275,9 +298,29 @@ async fn submitted_summary_lands_beside_the_content_vector() {
         "`area_sum` must hold its content vector and its summary vector side by side"
     );
 
-    // A re-review REPLACES the summary vector in place. Counting the rows is
-    // the assertion: a second open row per facet is corrupt history, and the
-    // facet set alone cannot see it.
+    let saved = world
+        .storage
+        .get_node(&world.scope(), &unit.core.id)
+        .await
+        .expect("unit after first summary");
+    let vector_rows = || {
+        world.conn()
+            .prepare("SELECT facet, version_start, version_end, embedding FROM node_embeddings WHERE node_id = ?1 ORDER BY facet, version_start")
+            .expect("prepare vector history")
+            .query_map([unit.core.id.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })
+            .expect("query vector history")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read vector history")
+    };
+    let before_vectors = vector_rows();
+    // A fresh read cannot authorize an overwrite without a stale transition.
     let outcomes = submit_summaries(
         &store,
         &policy,
@@ -287,8 +330,30 @@ async fn submitted_summary_lands_beside_the_content_vector() {
     )
     .await;
     assert!(
-        matches!(outcomes.as_slice(), [SubmitOutcome::Accepted { .. }]),
-        "the re-review must be accepted: {outcomes:?}"
+        matches!(
+            outcomes.as_slice(),
+            [SubmitOutcome::Rejected {
+                error: hylla_enrich::HandlerError::Store(StorageError::CasDrift {
+                    cause: hylla_storage::CasDriftCause::MalformedIntent,
+                    ..
+                }),
+                ..
+            }]
+        ),
+        "a fresh overwrite must be refused: {outcomes:?}"
+    );
+    assert_eq!(
+        world
+            .storage
+            .get_node(&world.scope(), &unit.core.id)
+            .await
+            .expect("unit after refusal"),
+        saved
+    );
+    assert_eq!(
+        vector_rows(),
+        before_vectors,
+        "refusal changes no vector bytes or windows"
     );
     assert_eq!(world.facets(&unit.core.id), both());
     assert_eq!(

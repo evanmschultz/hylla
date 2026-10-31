@@ -190,6 +190,9 @@ pub(crate) fn reject_unpublished_committed_state(
                  SELECT MAX(snapshot) FROM snapshot_versions
                   WHERE artifact_id = ?1 AND branch = ?2
                     AND (snapshot < ?3 OR snapshot % ?3 = 0)
+                 UNION ALL
+                 SELECT MAX(snapshot) FROM summary_snapshot_sources
+                  WHERE artifact_id = ?1 AND branch = ?2
              )",
     )?;
     let mut rows = stmt.query((

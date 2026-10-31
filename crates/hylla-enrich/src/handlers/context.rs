@@ -56,6 +56,15 @@ pub trait EnrichmentStore: Send + Sync {
     /// Streams every edge matching `q`, cursor-drained.
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>>;
 
+    /// Whether this version owes a summary replacement at the selected context.
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error>;
+
     /// The sole atomic write primitive.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error>;
 }
@@ -73,6 +82,12 @@ pub enum HandlerError<E>
 where
     E: std::error::Error + Send + Sync + 'static,
 {
+    /// A range cannot identify one consistent summary grounding snapshot.
+    #[error("enrichment grounding requires an exact snapshot")]
+    ExactSnapshotRequired,
+    /// Retained prose cannot ground a parent while replacement is pending.
+    #[error("summary replacement is pending; refresh grounding after publication")]
+    SummaryReplacementPending,
     /// The underlying store adapter failed.
     #[error("store error: {0}")]
     Store(E),
@@ -296,6 +311,28 @@ fn child_status(
     })
 }
 
+async fn require_fresh_child<S: EnrichmentStore>(
+    store: &S,
+    policy: &dyn EligibilityPolicy,
+    node: &Node,
+    at: Snapshot,
+) -> Result<(), HandlerError<S::Error>> {
+    if !matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_))
+        && store
+            .summary_replacement_due(
+                &node.core.scope,
+                &node.core.id,
+                node.version.version_start,
+                at,
+            )
+            .await
+            .map_err(HandlerError::Store)?
+    {
+        return Err(HandlerError::SummaryReplacementPending);
+    }
+    Ok(())
+}
+
 /// Resolves each id in `children` to its full [`ChildStatus`], one
 /// `get_node` per id — `hylla_storage::Storage` has no batch-by-ids read
 /// (only single `get_node` plus unbounded streams), so this is the smallest
@@ -312,6 +349,8 @@ pub async fn resolve_children<S: EnrichmentStore>(
             .get_node(scope, id)
             .await
             .map_err(HandlerError::Store)?;
+        // HEAD has no temporal ceiling: every recorded invalidation applies.
+        require_fresh_child(store, policy, &node, Snapshot::new(i64::MAX)).await?;
         out.push(child_status(policy, node)?);
     }
     Ok(out)
@@ -331,9 +370,13 @@ pub async fn resolve_children_at<S: EnrichmentStore>(
     children: &[NodeId],
     at: SnapshotPredicate,
 ) -> Result<Vec<ChildStatus>, HandlerError<S::Error>> {
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     let mut out = Vec::with_capacity(children.len());
     for id in children {
         let node = read_node_at(store, scope, id, at).await?;
+        require_fresh_child(store, policy, &node, snapshot).await?;
         out.push(child_status(policy, node)?);
     }
     Ok(out)
@@ -488,6 +531,9 @@ pub async fn enrichment_context<S: EnrichmentStore>(
     node_id: &NodeId,
     at: SnapshotPredicate,
 ) -> Result<EnrichmentContext, HandlerError<S::Error>> {
+    if !matches!(at, SnapshotPredicate::At(_)) {
+        return Err(HandlerError::ExactSnapshotRequired);
+    }
     let node = read_node_at(store, scope, node_id, at).await?;
     enrichment_context_from_pinned_target(store, policy, scope, node, at).await
 }
@@ -507,6 +553,9 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     node: Node,
     at: SnapshotPredicate,
 ) -> Result<EnrichmentContext, HandlerError<S::Error>> {
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     // Classify the pinned target IMMEDIATELY, before any child query: a
     // bookkeeping row is refused without spending an edge scan on it, and the
     // verdict every later field reports is the one read at the same pin.
@@ -522,6 +571,7 @@ pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
     let mut pieces = Vec::new();
     for id in &deps.contains {
         let child = read_node_at(store, scope, id, at).await?;
+        require_fresh_child(store, policy, &child, snapshot).await?;
         let status = child_status(policy, child.clone())?;
         if let (Some(ordinal), Eligibility::Ineligible(_)) =
             (deps.piece_ordinals.get(id), status.eligibility)
@@ -568,6 +618,16 @@ mod tests {
     #[async_trait]
     impl EnrichmentStore for SqliteStorage {
         type Error = hylla_storage_sqlite::SqliteError;
+
+        async fn summary_replacement_due(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            version: Snapshot,
+            at: Snapshot,
+        ) -> Result<bool, Self::Error> {
+            SqliteStorage::summary_replacement_due(self, scope, id, version, at).await
+        }
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
             SqliteStorage::get_node(self, scope, id).await
@@ -626,6 +686,16 @@ mod tests {
     #[async_trait]
     impl EnrichmentStore for ReadRecorder {
         type Error = hylla_storage_sqlite::SqliteError;
+
+        async fn summary_replacement_due(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            version: Snapshot,
+            at: Snapshot,
+        ) -> Result<bool, Self::Error> {
+            SqliteStorage::summary_replacement_due(&self.inner, scope, id, version, at).await
+        }
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
             SqliteStorage::get_node(&self.inner, scope, id).await

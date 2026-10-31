@@ -226,6 +226,16 @@ pub(crate) struct StorageAdapter<'a>(pub(crate) &'a dyn hylla_storage::Storage);
 impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
     type Error = hylla_storage::StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        self.0.summary_replacement_due(scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
         self.0.get_node(scope, id).await
     }
@@ -2744,6 +2754,234 @@ mod tests {
             !rendered.contains(&hidden.core.id.to_string()),
             "{rendered}"
         );
+    }
+
+    async fn replacement_repro_server() -> (
+        tempfile::TempDir,
+        HyllaServer,
+        Arc<SqliteStorage>,
+        ModelNode,
+        ModelNode,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(
+            SqliteStorage::open_local(dir.path().join("pending-child.db"))
+                .await
+                .unwrap(),
+        );
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = artifact();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut parent = node(&artifact, "parent", "file.Source");
+        let mut child = node(&artifact, "child", "code.Function");
+        for (target, text) in [(&mut parent, "parent S1"), (&mut child, "child S1")] {
+            target.enrichment = Some(hylla_model::Enrichment {
+                algo_provenance: "test".into(),
+                algo_version: "1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: hylla_model::EnrichmentStatus::Enriched,
+                summary: text.into(),
+            });
+        }
+        for (base, candidate, nodes, invalidations, token) in [
+            (None, c1, vec![parent.clone(), child.clone()], vec![], 'a'),
+            (
+                Some(c1),
+                c2,
+                vec![node_at(&artifact, "changed-dependency", "code.Function", 2)],
+                vec![parent.clone(), child.clone()],
+                'b',
+            ),
+        ] {
+            let request_digest =
+                hylla_storage::IngestDigest::new(token.to_string().repeat(64)).unwrap();
+            let mapping = hylla_storage::SnapshotVersion {
+                snapshot: candidate,
+                version: None,
+                label: None,
+                git_hash: Some(format!("{:040x}", candidate.value())),
+            };
+            storage
+                .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                    artifact: artifact.clone(),
+                    expected_base: base,
+                    expected_mutation_epoch: storage
+                        .artifact_mutation_epoch(&artifact)
+                        .await
+                        .unwrap(),
+                    candidate,
+                    publication_mapping: Some(mapping.clone()),
+                    request_digest: request_digest.clone(),
+                    write_digest: request_digest.clone(),
+                    changes: ChangeSet {
+                        scope: Scope::Artifact(artifact.clone()),
+                        evict_file_paths: vec![],
+                        nodes,
+                        edges: if base.is_none() {
+                            vec![contains_edge(&artifact, "parent", "child")]
+                        } else {
+                            vec![]
+                        },
+                    },
+                    embeddings: vec![],
+                    retained_summary_invalidations: invalidations
+                        .into_iter()
+                        .map(|target| hylla_storage::RetainedSummaryInvalidation {
+                            node_id: target.core.id.clone(),
+                            expected_version_start: c1,
+                            expected_content_fingerprint: target.core.content_fingerprint(),
+                        })
+                        .collect(),
+                    payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                    receipt_seed: vec![1],
+                })
+                .await
+                .unwrap();
+            storage
+                .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                    artifact: artifact.clone(),
+                    candidate,
+                    publication_mapping: Some(mapping),
+                    request_digest,
+                    payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                    result_receipt: vec![1],
+                    split_label: None,
+                    structural_only: false,
+                })
+                .await
+                .unwrap();
+        }
+        assert!(
+            storage
+                .summary_replacement_due(&child.core.scope, &child.core.id, c1, c2)
+                .await
+                .unwrap()
+        );
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        (dir, server, storage, parent, child)
+    }
+
+    fn replacement_repro_submission(target: &ModelNode, summary: &str) -> SubmitSummaryParams {
+        let artifact = artifact();
+        SubmitSummaryParams {
+            caller_id: None,
+            node_id: None,
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            items: vec![SummarySubmissionParam {
+                node_id: target.core.id.to_string(),
+                summary: summary.into(),
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_repro_context_does_not_serve_pending_child_as_fresh() {
+        let (_dir, server, storage, parent, child) = replacement_repro_server().await;
+        let before = storage
+            .get_node(&parent.core.scope, &parent.core.id)
+            .await
+            .unwrap();
+        let pending = server
+            .run_enrichment_context(ctx_params(
+                parent.core.id.to_string(),
+                &artifact(),
+                "@LATEST",
+            ))
+            .await;
+        if let Ok(context) = pending {
+            assert_eq!(context.children.len(), 1);
+            assert!(
+                context.children[0].summary.is_none()
+                    && context.children[0].enrichment_status.is_none(),
+                "retained child S1 must not be offered as complete grounding while its replacement is due"
+            );
+        }
+        assert_eq!(
+            storage
+                .get_node(&parent.core.scope, &parent.core.id)
+                .await
+                .unwrap(),
+            before
+        );
+        let fresh = server
+            .run_submit_summary(replacement_repro_submission(&child, "fresh child S2"))
+            .await
+            .unwrap();
+        assert!(fresh.outcomes[0].accepted, "{fresh:?}");
+        let context = server
+            .run_enrichment_context(ctx_params(
+                parent.core.id.to_string(),
+                &artifact(),
+                "@LATEST",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            context.children[0].summary.as_deref(),
+            Some("fresh child S2")
+        );
+    }
+
+    #[tokio::test]
+    async fn replacement_repro_submit_refuses_pending_child_then_accepts_fresh() {
+        let (_dir, server, storage, parent, child) = replacement_repro_server().await;
+        let before = storage
+            .get_node(&parent.core.scope, &parent.core.id)
+            .await
+            .unwrap();
+        let head = storage
+            .get_artifact(&artifact())
+            .await
+            .unwrap()
+            .latest_version;
+        let pending = server
+            .run_submit_summary(replacement_repro_submission(
+                &parent,
+                "parent grounded on stale S1",
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !pending.outcomes[0].accepted,
+            "pending child replacement must block parent submit: {pending:?}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&parent.core.scope, &parent.core.id)
+                .await
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            head
+        );
+        let fresh = server
+            .run_submit_summary(replacement_repro_submission(&child, "fresh child S2"))
+            .await
+            .unwrap();
+        assert!(fresh.outcomes[0].accepted, "{fresh:?}");
+        let accepted = server
+            .run_submit_summary(replacement_repro_submission(
+                &parent,
+                "parent grounded on fresh S2",
+            ))
+            .await
+            .unwrap();
+        assert!(accepted.outcomes[0].accepted, "{accepted:?}");
     }
 
     #[tokio::test]

@@ -1340,6 +1340,13 @@ impl EnrichmentFixture {
     async fn seed(store: &dyn Storage, kid_segments: &[&str]) -> Self {
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
+        store
+            .advance_artifact_latest_version(
+                &artifact,
+                Snapshot::committed(1).expect("committed enrichment head"),
+            )
+            .await
+            .expect("seed authoritative committed enrichment head");
         let version = Snapshot::new(1);
         let mut parent = make_node(&artifact, "parent", 1);
         parent.core.content = Some("parent body".to_string());
@@ -1493,20 +1500,38 @@ where
         "the rejected submit wrote nothing"
     );
 
-    // A FRESH-read retry at the next pass lands.
-    let pass_two = contract_enrichment(2, "re-reviewed parent summary");
-    store
+    // Fresh anchors do not authorize replacing an accepted summary.
+    let before = head;
+    let err = store
         .apply_cas(
-            fixture.submit(pass_two.clone()),
-            fixture.expectation(Some(contract_enrichment(1, "grounded parent summary"))),
+            fixture.submit(contract_enrichment(2, "re-reviewed parent summary")),
+            fixture.expectation(before.enrichment.clone()),
         )
         .await
-        .expect("fresh-read re-review lands");
+        .expect_err("fresh-read overwrite without a stale transition must fail");
+    assert_cas_drift(
+        err,
+        CasDriftCause::MalformedIntent,
+        "fresh-prior summary overwrite",
+    );
     let head = store
         .get_node(&fixture.scope, &fixture.parent.core.id)
         .await
-        .expect("HEAD after re-review");
-    assert_eq!(head.enrichment, Some(pass_two));
+        .expect("HEAD after fresh overwrite reject");
+    assert_eq!(head, before, "the rejected overwrite has zero node effects");
+    let historical = store
+        .nodes(NodeQuery {
+            scope: Some(fixture.scope.clone()),
+            snapshot: Some(SnapshotPredicate::at(fixture.parent.version.version_start)),
+            ..NodeQuery::default()
+        })
+        .map(|row| row.expect("historical node after overwrite reject"))
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        historical.contains(&before),
+        "the first summary remains at its version"
+    );
 }
 
 /// PORT invariant: the target's `content_fingerprint` and EXACT prior enrichment

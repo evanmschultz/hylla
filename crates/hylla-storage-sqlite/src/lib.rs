@@ -304,6 +304,17 @@ pub enum SqliteError {
         id: NodeId,
     },
 
+    /// An incompatible corpus must be rebuilt rather than converted in place.
+    #[error(
+        "corpus schema version {found} is incompatible with supported version {supported}; re-ingest into a fresh corpus"
+    )]
+    SchemaRequiresReingest {
+        /// The file's recorded schema version.
+        found: i64,
+        /// The schema version this build uses.
+        supported: i64,
+    },
+
     /// A retained summary has no recorded completion time for this pin.
     #[error(
         "completion history unavailable in scope {scope:?}: {node_id}, version start {version_start:?}, requested At {requested_at:?}"
@@ -1120,6 +1131,9 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
             }
+            SqliteError::SchemaRequiresReingest { found, supported } => {
+                hylla_storage::StorageError::SchemaRequiresReingest { found, supported }
+            }
             SqliteError::CompletionHistoryUnavailable {
                 scope,
                 node_id,
@@ -1666,6 +1680,37 @@ impl Storage for SqliteStorage {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         SqliteStorage::snapshot_versions(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, StorageError> {
+        SqliteStorage::summary_replacement_due(self, scope, id, version, at)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        SqliteStorage::summary_snapshot_sources(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn snapshot_source_git_hash(
+        &self,
+        r: &ArtifactRef,
+        snapshot: hylla_model::Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        SqliteStorage::snapshot_source_git_hash(self, r, snapshot)
             .await
             .map_err(StorageError::from)
     }

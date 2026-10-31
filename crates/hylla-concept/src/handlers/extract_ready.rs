@@ -476,6 +476,16 @@ struct EnrichAdapter<'a>(&'a dyn Storage);
 impl EnrichmentStore for EnrichAdapter<'_> {
     type Error = StorageError;
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        self.0.summary_replacement_due(scope, id, version, at).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await
     }

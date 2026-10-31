@@ -1536,7 +1536,7 @@ impl SqliteStorage {
                 "SELECT version_start, locator_json,
                             CAST(kind AS BLOB) AS kind,
                             CAST(name AS BLOB) AS name,
-                            CAST(content AS BLOB) AS content,
+                            CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content,
                             enrichment_status,
                             length(trim(json_extract(enrichment_json, '$.summary')))
                      FROM nodes

@@ -137,6 +137,7 @@ macro_rules! nodes_columns {
     review_due INTEGER,
     review_pass INTEGER,
     content TEXT,
+    content_source_version INTEGER,
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
     external_calls_json TEXT,
@@ -382,7 +383,7 @@ macro_rules! ingest_checkpoints_columns {
 /// one table without. A file stamped higher was written by a newer build and
 /// is refused at open, because this build would read it through column
 /// assumptions it predates.
-pub const CORPUS_SCHEMA_VERSION: i64 = 2;
+pub const CORPUS_SCHEMA_VERSION: i64 = 3;
 
 /// The tables version 2 gives a uuid per row, each with its rebuild scratch
 /// name and full shape.
@@ -696,6 +697,9 @@ impl SqliteStorage {
                 read_schema_version(conn)?;
                 conn.execute_batch(SCHEMA_SQL)?;
                 ensure_enrichment_columns(conn)?;
+                if !has_column(conn, "nodes", "content_source_version")? {
+                    conn.execute("ALTER TABLE nodes ADD COLUMN content_source_version INTEGER", [])?;
+                }
                 conn.execute_batch(concat!(
                     "CREATE TABLE IF NOT EXISTS retained_summary_invalidations (",
                     "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",
@@ -704,49 +708,22 @@ impl SqliteStorage {
                     hylla_sqlite::uuid_v4_default!(),
                     ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at))"
                 ))?;
-                let completion_history_exists: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retained_summary_completions')",
-                    [],
-                    |row| row.get(0),
-                )?;
                 conn.execute_batch(concat!(
-                    "CREATE TABLE IF NOT EXISTS retained_summary_history_unknown (",
+                    "CREATE TABLE IF NOT EXISTS summary_replacements_due (",
                     "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",
                     "node_id TEXT NOT NULL, version_start INTEGER NOT NULL, invalidated_at INTEGER NOT NULL, ",
-                    "until_invalidation INTEGER, uuid TEXT NOT NULL UNIQUE ",
+                    "uuid TEXT NOT NULL UNIQUE ", hylla_sqlite::uuid_v4_default!(),
+                    ", PRIMARY KEY(scope_kind, artifact_id, branch, node_id, version_start, invalidated_at));",
+                    "CREATE TABLE IF NOT EXISTS structural_publications (",
+                    "artifact_id TEXT NOT NULL, branch TEXT NOT NULL, snapshot INTEGER NOT NULL, ",
+                    "mapping_required INTEGER NOT NULL CHECK (mapping_required IN (0, 1)), ",
+                    "uuid TEXT NOT NULL UNIQUE ", hylla_sqlite::uuid_v4_default!(),
+                    ", PRIMARY KEY (artifact_id, branch, snapshot));",
+                    "CREATE TABLE IF NOT EXISTS summary_snapshot_sources (",
+                    "artifact_id TEXT NOT NULL, branch TEXT NOT NULL, snapshot INTEGER NOT NULL, ",
+                    "source_snapshot INTEGER NOT NULL, uuid TEXT NOT NULL UNIQUE ",
                     hylla_sqlite::uuid_v4_default!(),
-                    ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at))"
-                ))?;
-                if !completion_history_exists {
-                    // A later invalidation proves a prior completion existed, but not when.
-                    // The last pending cycle alone does not prove a completion.
-                    conn.execute_batch(
-                        "INSERT OR IGNORE INTO retained_summary_history_unknown \
-                         (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, until_invalidation) \
-                         SELECT stale.scope_kind, stale.artifact_id, stale.branch, stale.node_id, \
-                         stale.version_start, stale.invalidated_at, \
-                         (SELECT MIN(next.invalidated_at) FROM retained_summary_invalidations next \
-                          WHERE next.scope_kind=stale.scope_kind AND next.artifact_id=stale.artifact_id \
-                          AND next.branch=stale.branch AND next.node_id=stale.node_id \
-                          AND next.version_start=stale.version_start AND next.invalidated_at>stale.invalidated_at) \
-                         FROM retained_summary_invalidations stale WHERE EXISTS \
-                         (SELECT 1 FROM retained_summary_invalidations next \
-                          WHERE next.scope_kind=stale.scope_kind AND next.artifact_id=stale.artifact_id \
-                          AND next.branch=stale.branch AND next.node_id=stale.node_id \
-                          AND next.version_start=stale.version_start AND next.invalidated_at>stale.invalidated_at) \
-                         OR EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=stale.scope_kind \
-                          AND n.artifact_id=stale.artifact_id AND n.branch=stale.branch \
-                          AND n.node_id=stale.node_id AND n.version_start=stale.version_start \
-                          AND n.enrichment_json IS NOT NULL)",
-                    )?;
-                }
-                conn.execute_batch(concat!(
-                    "CREATE TABLE IF NOT EXISTS retained_summary_completions (",
-                    "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",
-                    "node_id TEXT NOT NULL, version_start INTEGER NOT NULL, completed_at INTEGER NOT NULL, ",
-                    "enrichment_json TEXT NOT NULL, uuid TEXT NOT NULL UNIQUE ",
-                    hylla_sqlite::uuid_v4_default!(),
-                    ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, completed_at))"
+                    ", PRIMARY KEY (artifact_id, branch, snapshot), CHECK (snapshot > source_snapshot))"
                 ))?;
                 ensure_snapshot_version_scheme_column(conn)?;
                 ensure_ingest_checkpoint_publication_columns(conn)?;
@@ -926,6 +903,12 @@ fn read_schema_version(conn: &Connection) -> Result<i64, SqliteError> {
     let found: i64 = conn.query_row("PRAGMA user_version", (), |row| row.get(0))?;
     if found > CORPUS_SCHEMA_VERSION {
         return Err(SqliteError::SchemaTooNew {
+            found,
+            supported: CORPUS_SCHEMA_VERSION,
+        });
+    }
+    if found == 2 && CORPUS_SCHEMA_VERSION > 2 {
+        return Err(SqliteError::SchemaRequiresReingest {
             found,
             supported: CORPUS_SCHEMA_VERSION,
         });
@@ -3345,6 +3328,37 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_version_two_file_requires_reingest_before_any_schema_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        rusqlite::Connection::open(&path)
+            .expect("plain open")
+            .execute_batch("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('kept'); PRAGMA user_version = 2")
+            .expect("seed incompatible file");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        let error = storage
+            .ensure_schema()
+            .await
+            .expect_err("re-ingest required");
+        assert!(
+            matches!(error, SqliteError::SchemaRequiresReingest { found: 2, supported }
+            if supported == CORPUS_SCHEMA_VERSION)
+        );
+        let message = error.to_string();
+        assert!(message.contains("2") && message.contains(&CORPUS_SCHEMA_VERSION.to_string()));
+        assert!(message.contains("re-ingest"));
+        assert_eq!(scalar(&storage, "PRAGMA user_version").await, 2);
+        assert_eq!(
+            scalar(&storage, "SELECT count(*) FROM sqlite_master").await,
+            1
+        );
+        assert_eq!(
+            scalar(&storage, "SELECT count(*) FROM sentinel WHERE value='kept'").await,
+            1
+        );
+    }
+
     /// A fresh file is stamped at the current version on its first open.
     #[tokio::test]
     async fn a_fresh_file_is_stamped_at_the_current_version() {
@@ -3523,7 +3537,10 @@ mod tests {
             .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("dim"))
             .expect("configure");
         storage.ensure_schema().await.expect("upgrade");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
 
         let conn = rusqlite::Connection::open(&path).expect("plain open");
@@ -3614,7 +3631,10 @@ mod tests {
 
         let storage = SqliteStorage::open_local(&path).await.expect("reopen");
         storage.ensure_schema().await.expect("next open completes");
-        assert_eq!(storage.schema_version().await.expect("version"), 2);
+        assert_eq!(
+            storage.schema_version().await.expect("version"),
+            CORPUS_SCHEMA_VERSION
+        );
         drop(storage);
         let (tables, rows) =
             every_row_has_its_own_uuid(&rusqlite::Connection::open(&path).expect("plain open"));

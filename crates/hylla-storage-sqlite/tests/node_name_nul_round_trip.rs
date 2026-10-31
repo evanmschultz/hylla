@@ -246,7 +246,12 @@ async fn assert_cas_graft_preserves_name(db_name: &str, segment: &str, name: &st
 
     let a = ArtifactRef::new("github.com/hylla-io/nul-name-round-trip", "main").expect("artifact");
     let scope = Scope::Artifact(a.clone());
-    let snapshot = Snapshot::committed(3).expect("committed snapshot").value();
+    let committed = Snapshot::committed(3).expect("committed snapshot");
+    storage
+        .advance_artifact_latest_version(&a, committed)
+        .await
+        .expect("seed authoritative committed enrichment head");
+    let snapshot = committed.value();
     let node = node_named(&a, segment, "code.CallExpression", name, snapshot, true);
 
     storage

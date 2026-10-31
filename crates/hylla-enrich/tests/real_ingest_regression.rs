@@ -119,6 +119,16 @@ impl Storage for SharedSqlite {
         .await
     }
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, hylla_storage::StorageError> {
+        <SqliteStorage as Storage>::summary_replacement_due(&self.0, scope, id, version, at).await
+    }
+
     async fn get_node(
         &self,
         scope: &Scope,
@@ -205,6 +215,16 @@ struct RealStore(SharedSqlite);
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for RealStore {
     type Error = hylla_storage::StorageError;
+
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: hylla_model::Snapshot,
+        at: hylla_model::Snapshot,
+    ) -> Result<bool, Self::Error> {
+        self.0.summary_replacement_due(scope, id, version, at).await
+    }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
         self.0.get_node(scope, id).await
@@ -412,7 +432,11 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
     let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .build_file(
+            &artifact,
+            Snapshot::committed(1).expect("committed fixture snapshot"),
+            &parsed,
+        )
         .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(
@@ -427,6 +451,18 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         edges: build.edges,
     };
     shared.apply(cs).await.expect("apply the real build output");
+    shared
+        .upsert_artifact(
+            &artifact,
+            &hylla_storage::ArtifactMeta {
+                display_name: "real ingest fixture".into(),
+                latest_version: Snapshot::committed(1).expect("committed fixture head"),
+                split_label: None,
+                structural_only: false,
+            },
+        )
+        .await
+        .expect("publish the real build artifact head");
 
     // `shared` is the SAME store the real build output above just landed
     // in — driving the enrichment handlers over this store means every

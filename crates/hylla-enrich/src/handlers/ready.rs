@@ -80,6 +80,9 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     scope: &Scope,
     at: SnapshotPredicate,
 ) -> Result<AuthorizationReadySnapshot, HandlerError<S::Error>> {
+    let SnapshotPredicate::At(snapshot) = at else {
+        return Err(HandlerError::ExactSnapshotRequired);
+    };
     let mut node_stream = store.nodes(NodeQuery {
         scope: Some(scope.clone()),
         snapshot: Some(at),
@@ -99,7 +102,16 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
             continue;
         }
         let ineligible = matches!(policy.classify(&node.core)?, Eligibility::Ineligible(_));
-        let enriched = node.enrichment.is_some();
+        let replacement_due = store
+            .summary_replacement_due(
+                &node.core.scope,
+                &node.core.id,
+                node.version.version_start,
+                snapshot,
+            )
+            .await
+            .map_err(HandlerError::Store)?;
+        let enriched = node.enrichment.is_some() && !replacement_due;
         // Retained (never dropped from `cores`): a satisfied node must keep its
         // graph position so the plan's SCC/level derivation stays identical,
         // but must never be DISPATCHED. Dropping it here instead would rewrite
@@ -262,6 +274,200 @@ mod tests {
     /// here read AS OF band 1 unless they explicitly span bands).
     fn pin1() -> SnapshotPredicate {
         SnapshotPredicate::at(Snapshot::committed(1).unwrap())
+    }
+
+    fn upgrade_gap_nonexact_predicates() -> [SnapshotPredicate; 5] {
+        let c1 = Snapshot::committed(1).unwrap();
+        [
+            SnapshotPredicate::Before(Snapshot::committed(2).unwrap()),
+            SnapshotPredicate::AtOrBefore(c1),
+            SnapshotPredicate::After(c1),
+            SnapshotPredicate::AtOrAfter(c1),
+            SnapshotPredicate::ClosedAfter(c1),
+        ]
+    }
+
+    async fn upgrade_gap_leaf() -> (SqliteStorage, Scope, Node) {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut leaf = node(&artifact, "leaf", "code.Function", 1);
+        leaf.core.content = Some("pub fn leaf() {}".into());
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                scope.clone(),
+                vec![leaf.clone()],
+            ))
+            .await
+            .unwrap();
+        (storage, scope, leaf)
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_leaf_context_requires_exact_snapshot() {
+        use crate::handlers::context::enrichment_context;
+        let (storage, scope, leaf) = upgrade_gap_leaf().await;
+        let policy = fixture_policy();
+        let accepted = enrichment_context(&storage, &policy, &scope, &leaf.core.id, pin1())
+            .await
+            .unwrap();
+        assert_eq!(accepted.own_content, leaf.core.content);
+        for at in upgrade_gap_nonexact_predicates() {
+            assert!(
+                matches!(
+                    enrichment_context(&storage, &policy, &scope, &leaf.core.id, at).await,
+                    Err(HandlerError::ExactSnapshotRequired)
+                ),
+                "predicate {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_pinned_leaf_context_requires_exact_snapshot() {
+        use crate::handlers::context::enrichment_context_from_pinned_target;
+        let (storage, scope, leaf) = upgrade_gap_leaf().await;
+        let policy = fixture_policy();
+        let accepted =
+            enrichment_context_from_pinned_target(&storage, &policy, &scope, leaf.clone(), pin1())
+                .await
+                .unwrap();
+        assert_eq!(accepted.own_content, leaf.core.content);
+        for at in upgrade_gap_nonexact_predicates() {
+            assert!(
+                matches!(
+                    enrichment_context_from_pinned_target(
+                        &storage,
+                        &policy,
+                        &scope,
+                        leaf.clone(),
+                        at,
+                    )
+                    .await,
+                    Err(HandlerError::ExactSnapshotRequired)
+                ),
+                "predicate {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_empty_children_require_exact_snapshot() {
+        use crate::handlers::context::resolve_children_at;
+        let storage = store().await;
+        let scope = Scope::Artifact(test_artifact());
+        let policy = fixture_policy();
+        assert!(
+            resolve_children_at(&storage, &policy, &scope, &[], pin1())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        for at in upgrade_gap_nonexact_predicates() {
+            assert!(
+                matches!(
+                    resolve_children_at(&storage, &policy, &scope, &[], at).await,
+                    Err(HandlerError::ExactSnapshotRequired)
+                ),
+                "predicate {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_empty_ready_snapshot_requires_exact_snapshot() {
+        let storage = store().await;
+        let scope = Scope::Artifact(test_artifact());
+        let policy = fixture_policy();
+        assert!(
+            enrichment_ready_snapshot(&storage, &policy, &scope, pin1())
+                .await
+                .unwrap()
+                .candidates
+                .is_empty()
+        );
+        for at in upgrade_gap_nonexact_predicates() {
+            assert!(
+                matches!(
+                    enrichment_ready_snapshot(&storage, &policy, &scope, at).await,
+                    Err(HandlerError::ExactSnapshotRequired)
+                ),
+                "predicate {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_empty_ready_requires_exact_snapshot() {
+        let storage = store().await;
+        let scope = Scope::Artifact(test_artifact());
+        let policy = fixture_policy();
+        assert!(
+            enrichment_ready(&storage, &policy, &scope, pin1())
+                .await
+                .unwrap()
+                .units
+                .is_empty()
+        );
+        for at in upgrade_gap_nonexact_predicates() {
+            assert!(
+                matches!(
+                    enrichment_ready(&storage, &policy, &scope, at).await,
+                    Err(HandlerError::ExactSnapshotRequired)
+                ),
+                "predicate {at:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upgrade_gap_ordinary_history_reads_keep_inequality_semantics() {
+        use futures::TryStreamExt;
+        let (storage, scope, first) = upgrade_gap_leaf().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut second = first.clone();
+        second.version = SnapshotWindow::open(c2);
+        second.core.content = Some("pub fn leaf() { changed(); }".into());
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                scope.clone(),
+                vec![second.clone()],
+            ))
+            .await
+            .unwrap();
+        for (predicate, mut expected) in [
+            (SnapshotPredicate::Before(c2), vec![c1]),
+            (SnapshotPredicate::AtOrBefore(c2), vec![c1, c2]),
+            (SnapshotPredicate::After(c1), vec![c2]),
+            (SnapshotPredicate::AtOrAfter(c1), vec![c1, c2]),
+            (SnapshotPredicate::ClosedAfter(c1), vec![c1]),
+        ] {
+            let rows: Vec<Node> = storage
+                .nodes(hylla_model::NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(predicate),
+                    ..Default::default()
+                })
+                .try_collect()
+                .await
+                .unwrap();
+            let mut actual: Vec<_> = rows.iter().map(|row| row.version.version_start).collect();
+            actual.sort();
+            expected.sort();
+            assert_eq!(actual, expected, "predicate {predicate:?}");
+            for row in rows {
+                assert_eq!(row.core.id, first.core.id);
+                assert_eq!(
+                    row.core.content,
+                    if row.version.version_start == c1 {
+                        first.core.content.clone()
+                    } else {
+                        second.core.content.clone()
+                    }
+                );
+            }
+        }
     }
 
     fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
@@ -473,6 +679,17 @@ mod tests {
     #[async_trait::async_trait]
     impl EnrichmentStore for RecorderStore {
         type Error = RecorderError;
+
+        async fn summary_replacement_due(
+            &self,
+            _scope: &Scope,
+            _id: &NodeId,
+            _version: Snapshot,
+            _at: Snapshot,
+        ) -> Result<bool, Self::Error> {
+            // This read-count fixture has no mutation or replacement state.
+            Ok(false)
+        }
 
         async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, Self::Error> {
             unreachable!("ready snapshot never point-reads nodes")

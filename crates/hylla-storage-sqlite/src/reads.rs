@@ -49,59 +49,11 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
-     CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
+     CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
 
-fn historical_enrichment_projection(projection: &str, at: Option<Snapshot>) -> String {
-    let Some(at) = at else {
-        return projection.to_owned();
-    };
-    // One membership gate keeps ordinary rows out of both history lookups.
-    // An integer in this text-or-NULL column carries the typed refusal's snapshot.
-    let unavailable = format!(
-        "EXISTS (SELECT 1 FROM retained_summary_history_unknown missing \
-         WHERE missing.scope_kind=nodes.scope_kind AND missing.artifact_id=nodes.artifact_id \
-         AND missing.branch=nodes.branch AND missing.node_id=nodes.node_id \
-         AND missing.version_start=nodes.version_start AND missing.invalidated_at<={0} \
-         AND (missing.until_invalidation IS NULL OR missing.until_invalidation>{0}) \
-         AND NOT EXISTS (SELECT 1 FROM retained_summary_invalidations later \
-          WHERE later.scope_kind=missing.scope_kind AND later.artifact_id=missing.artifact_id \
-          AND later.branch=missing.branch AND later.node_id=missing.node_id \
-          AND later.version_start=missing.version_start AND later.invalidated_at>missing.invalidated_at \
-          AND later.invalidated_at<={0}) \
-         AND NOT EXISTS (SELECT 1 FROM retained_summary_completions done \
-          WHERE done.scope_kind=missing.scope_kind AND done.artifact_id=missing.artifact_id \
-          AND done.branch=missing.branch AND done.node_id=missing.node_id \
-          AND done.version_start=missing.version_start AND done.completed_at>=missing.invalidated_at \
-          AND done.completed_at<={0}))",
-        at.value()
-    );
-    let historical = format!(
-        "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations \
-         UNION SELECT node_id FROM retained_summary_history_unknown) \
-         THEN CASE WHEN {unavailable} THEN {0} \
-         WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
-         WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-         AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-         AND stale.version_start=nodes.version_start AND stale.invalidated_at <= {0}) \
-         THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
-         WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
-         AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
-         AND done.version_start=nodes.version_start AND done.completed_at <= {0} \
-         AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
-         FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
-         AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
-         AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
-         AND stale.invalidated_at <= {0}) ORDER BY done.completed_at DESC LIMIT 1) \
-         ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
-         WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-         AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-         AND stale.version_start=nodes.version_start AND stale.invalidated_at > {0} \
-         ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
-         ELSE enrichment_json END AS enrichment_json",
-        at.value()
-    );
-    projection.replace("enrichment_json", &historical)
+fn historical_enrichment_projection(projection: &str, _at: Option<Snapshot>) -> String {
+    projection.to_owned()
 }
 
 /// The stored form of a node's external calls: NULL for none, so a node
@@ -1952,14 +1904,6 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
-    if let rusqlite::types::ValueRef::Integer(requested_at) = row.get_ref(9)? {
-        return Err(SqliteError::CompletionHistoryUnavailable {
-            scope,
-            node_id: id,
-            version_start: Snapshot::new(version_start),
-            requested_at: Snapshot::new(requested_at),
-        });
-    }
     let locator = locator_json
         .map(|json| serde_json::from_str::<Locator>(&json))
         .transpose()?;
@@ -3536,9 +3480,76 @@ mod tests {
         assert!(steps < 1_000_000, "bulk node drain used {steps} VM steps");
     }
 
+    async fn bulk_publish_summary(storage: &SqliteStorage, prior: &Node, enrichment: &Enrichment) {
+        let mut completed = prior.clone();
+        completed.enrichment = Some(enrichment.clone());
+        storage
+            .apply_enrichment_submit(
+                make_changeset(prior.core.scope.clone(), vec![completed]),
+                hylla_storage::CasExpectation {
+                    node_id: prior.core.id.clone(),
+                    expected_version_start: prior.version.version_start,
+                    intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                        expected_content_fingerprint: prior.core.content_fingerprint(),
+                        expected_prior_enrichment: prior.enrichment.clone(),
+                        children: Default::default(),
+                    },
+                },
+                vec![0.8, 0.1, 0.2],
+            )
+            .await
+            .expect("publish summary and vector");
+    }
+
+    async fn bulk_publish_candidate(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+        base: Option<Snapshot>,
+        candidate: Snapshot,
+        nodes: Vec<Node>,
+        invalidations: Vec<hylla_storage::RetainedSummaryInvalidation>,
+    ) {
+        let digest = hylla_storage::IngestDigest::new(format!("{:064x}", candidate.value()))
+            .expect("digest");
+        storage
+            .apply_ingest_candidate(hylla_storage::IngestCandidateApply {
+                artifact: artifact.clone(),
+                expected_base: base,
+                expected_mutation_epoch: storage.artifact_mutation_epoch(artifact).await.unwrap(),
+                candidate,
+                publication_mapping: None,
+                request_digest: digest.clone(),
+                write_digest: digest.clone(),
+                changes: make_changeset(Scope::Artifact(artifact.clone()), nodes),
+                retained_summary_invalidations: invalidations,
+                embeddings: vec![],
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed: vec![1],
+            })
+            .await
+            .expect("apply candidate");
+        storage
+            .finalize_ingest_candidate(hylla_storage::IngestFinalize {
+                artifact: artifact.clone(),
+                candidate,
+                publication_mapping: None,
+                request_digest: digest,
+                payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt: vec![1],
+                split_label: None,
+                structural_only: false,
+            })
+            .await
+            .expect("finalize candidate");
+    }
+
     async fn sparse_invalidation_bulk_node_drain(target: Option<usize>, other_scope: bool) {
         let storage = store().await;
-        let artifact = artifact();
+        let artifact = if other_scope {
+            ArtifactRef::new("fixture@partition", "main").unwrap()
+        } else {
+            artifact()
+        };
         let scope = Scope::Artifact(artifact.clone());
         let at = Snapshot::committed(1).expect("pin");
         let ordinary = Enrichment {
@@ -3546,7 +3557,7 @@ mod tests {
             algo_version: "1".into(),
             review_due: false,
             last_reviewed_at: None,
-            review_pass: 3,
+            review_pass: 1,
             status: hylla_model::EnrichmentStatus::Enriched,
             summary: "ordinary summary".into(),
         };
@@ -3554,105 +3565,187 @@ mod tests {
             summary: "historical dependency context".into(),
             ..ordinary.clone()
         };
+        let successor = Enrichment {
+            summary: "replacement dependency context".into(),
+            review_pass: historical.review_pass + 1,
+            ..historical.clone()
+        };
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
         let nodes: Vec<_> = (0..8192)
             .map(|n| {
                 let mut node = make_node(&artifact, &format!("receipt-{n:05}"), at.value());
-                node.enrichment = Some(ordinary.clone());
+                node.core.content = Some(format!("receipt content {n}"));
+                node.enrichment = None;
                 node
             })
             .collect();
         let ids: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
-        let invalidated_id = target.map_or_else(
-            || NodeIdBuilder::new(&artifact).segment("unrelated").build(),
-            |index| ids[index].clone(),
+        let mut initial = nodes.clone();
+        if target.is_none() {
+            let mut unrelated = make_node(&artifact, "unrelated", at.value());
+            unrelated.enrichment = None;
+            initial.push(unrelated);
+        }
+        bulk_publish_candidate(&storage, &artifact, None, at, initial, vec![]).await;
+        for node in &nodes {
+            let enrichment =
+                if !other_scope && target.is_some_and(|index| ids[index] == node.core.id) {
+                    &historical
+                } else {
+                    &ordinary
+                };
+            bulk_publish_summary(&storage, node, enrichment).await;
+        }
+        let mutation_artifact = if other_scope {
+            let foreign = ArtifactRef::new("fixture", "partition@main").unwrap();
+            assert_ne!(foreign, artifact);
+            assert_eq!(foreign.to_string(), artifact.to_string());
+            foreign
+        } else {
+            artifact.clone()
+        };
+        let mut replaced = target.map_or_else(
+            || make_node(&mutation_artifact, "unrelated", at.value()),
+            |index| nodes[index].clone(),
         );
-        let restored_id = if other_scope || target.is_none() {
-            None
-        } else {
-            Some(invalidated_id.clone())
-        };
-        storage
-            .apply(make_changeset(scope.clone(), nodes))
-            .await
-            .expect("fixture");
-        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
-        let invalidation_artifact = if other_scope {
-            "other-artifact".to_owned()
-        } else {
-            artifact_id.to_owned()
-        };
-        let scope_kind = scope_kind.to_owned();
-        let branch = branch.to_owned();
-        let prior_json = serde_json::to_string(&historical).expect("historical enrichment");
+        replaced.core.scope = Scope::Artifact(mutation_artifact.clone());
+        replaced.enrichment = None;
+        if other_scope {
+            let index = target.expect("foreign scope must share a requested identity");
+            assert_eq!(replaced.core.id, ids[index]);
+            assert_eq!(
+                replaced.core.id,
+                NodeIdBuilder::new(&mutation_artifact)
+                    .segment(format!("receipt-{index:05}"))
+                    .build()
+            );
+        }
+        if other_scope || target.is_none() {
+            if other_scope {
+                bulk_publish_candidate(
+                    &storage,
+                    &mutation_artifact,
+                    None,
+                    at,
+                    vec![replaced.clone()],
+                    vec![],
+                )
+                .await;
+            }
+            bulk_publish_summary(&storage, &replaced, &historical).await;
+        }
+        replaced.enrichment = Some(historical.clone());
         let invalidated_at = Snapshot::committed(2).expect("invalidation");
-        storage
-            .conn
-            .with_conn(move |conn| {
-                conn.execute(
-                    "INSERT INTO retained_summary_invalidations \
-                     (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, prior_enrichment_json) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![
-                        scope_kind, invalidation_artifact, branch, invalidated_id.as_str(),
-                        at.value(), invalidated_at.value(), prior_json,
-                    ],
-                )?;
-                Ok(())
-            })
-            .await
-            .expect("one invalidation");
-        let mut read = node_keyset_read(
-            &NodeQuery {
-                scope: Some(scope),
-                snapshot: Some(SnapshotPredicate::At(at)),
-                ..Default::default()
-            },
-            NODE_COLUMNS,
-        );
-        read.clauses
-            .push("node_id IN (SELECT value FROM json_each(?))".into());
-        read.params
-            .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
-        let expected_ids: std::collections::BTreeSet<_> = ids.into_iter().collect();
-        let (actual_ids, steps) = storage
-            .conn
-            .with_read(move |conn| {
-                let mut after = None;
-                let mut actual_ids = std::collections::BTreeSet::new();
-                let mut steps = 0;
-                loop {
-                    let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
-                    let mut statement = conn.prepare(&sql)?;
-                    let key_start = statement.column_count() - read.keys.len();
-                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
-                    let mut chunk = 0;
-                    while let Some(row) = rows.next()? {
-                        let node = row_to_node(row)?;
-                        let expected = if restored_id.as_ref() == Some(&node.core.id) {
-                            &historical
-                        } else {
-                            &ordinary
-                        };
-                        assert_eq!(node.enrichment.as_ref(), Some(expected), "{}", node.core.id);
-                        assert!(actual_ids.insert(node.core.id), "duplicate node");
-                        after = Some(vec![row.get::<_, Value>(key_start)?]);
-                        chunk += 1;
+        bulk_publish_candidate(
+            &storage,
+            &mutation_artifact,
+            Some(at),
+            invalidated_at,
+            vec![],
+            vec![hylla_storage::RetainedSummaryInvalidation {
+                node_id: replaced.core.id.clone(),
+                expected_version_start: at,
+                expected_content_fingerprint: replaced.core.content_fingerprint(),
+            }],
+        )
+        .await;
+        let selected_id = (!other_scope && target.is_some()).then(|| replaced.core.id.clone());
+        let mut published = false;
+        for (selected, publish) in [
+            (invalidated_at, false),
+            (at, true),
+            (invalidated_at, false),
+            (Snapshot::committed(3).unwrap(), false),
+        ] {
+            if publish {
+                bulk_publish_summary(&storage, &replaced, &successor).await;
+                published = true;
+            }
+            let expected_target = if selected.band() == 3 {
+                successor.clone()
+            } else {
+                historical.clone()
+            };
+            let ordinary = ordinary.clone();
+            let artifact = artifact.clone();
+            let selected_id = selected_id.clone();
+            let mut read = node_keyset_read(
+                &NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(SnapshotPredicate::At(selected)),
+                    ..Default::default()
+                },
+                NODE_COLUMNS,
+            );
+            read.clauses
+                .push("node_id IN (SELECT value FROM json_each(?))".into());
+            read.params
+                .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
+            let expected_ids: std::collections::BTreeSet<_> = ids.iter().cloned().collect();
+            let (actual_ids, steps) = storage
+                .conn
+                .with_read(move |conn| {
+                    let mut after = None;
+                    let mut actual_ids = std::collections::BTreeSet::new();
+                    let mut steps = 0;
+                    loop {
+                        let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                        let mut statement = conn.prepare(&sql)?;
+                        let key_start = statement.column_count() - read.keys.len();
+                        let mut rows =
+                            statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        let mut chunk = 0;
+                        while let Some(row) = rows.next()? {
+                            let node = row_to_node(row)?;
+                            let matching = selected_id.as_ref() == Some(&node.core.id);
+                            let expected = if matching {
+                                &expected_target
+                            } else {
+                                &ordinary
+                            };
+                            assert_eq!(node.core.scope, Scope::Artifact(artifact.clone()));
+                            assert_eq!(
+                                node.enrichment.as_ref(),
+                                Some(expected),
+                                "{}",
+                                node.core.id
+                            );
+                            let replacement_selected = matching && selected.band() == 3;
+                            assert_eq!(
+                                node.version.version_start,
+                                if replacement_selected { selected } else { at }
+                            );
+                            assert_eq!(
+                                node.version.version_end,
+                                if matching && published && !replacement_selected {
+                                    Some(Snapshot::committed(3).unwrap())
+                                } else {
+                                    None
+                                }
+                            );
+                            assert!(actual_ids.insert(node.core.id), "duplicate node");
+                            after = Some(vec![row.get::<_, Value>(key_start)?]);
+                            chunk += 1;
+                        }
+                        drop(rows);
+                        steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                        if chunk < 256 {
+                            break;
+                        }
                     }
-                    drop(rows);
-                    steps += statement.get_status(rusqlite::StatementStatus::VmStep);
-                    if chunk < 256 {
-                        break;
-                    }
-                }
-                Ok((actual_ids, steps))
-            })
-            .await
-            .expect("drain");
-        assert_eq!(actual_ids, expected_ids);
-        assert!(
-            steps < 1_000_000,
-            "sparse invalidation bulk node drain used {steps} VM steps"
-        );
+                    Ok((actual_ids, steps))
+                })
+                .await
+                .expect("drain");
+            assert_eq!(actual_ids, expected_ids);
+            assert!(
+                steps < 1_000_000,
+                "sparse invalidation bulk node drain used {steps} VM steps at {selected:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -3884,50 +3977,9 @@ mod tests {
             let id_tail = id_sql
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
-            let unavailable = "EXISTS \
-                (SELECT 1 FROM retained_summary_history_unknown missing \
-                 WHERE missing.scope_kind=nodes.scope_kind AND missing.artifact_id=nodes.artifact_id \
-                 AND missing.branch=nodes.branch AND missing.node_id=nodes.node_id \
-                 AND missing.version_start=nodes.version_start AND missing.invalidated_at<=7 \
-                 AND (missing.until_invalidation IS NULL OR missing.until_invalidation>7) \
-                 AND NOT EXISTS (SELECT 1 FROM retained_summary_invalidations later \
-                  WHERE later.scope_kind=missing.scope_kind AND later.artifact_id=missing.artifact_id \
-                  AND later.branch=missing.branch AND later.node_id=missing.node_id \
-                  AND later.version_start=missing.version_start AND later.invalidated_at>missing.invalidated_at \
-                  AND later.invalidated_at<=7) \
-                 AND NOT EXISTS (SELECT 1 FROM retained_summary_completions done \
-                  WHERE done.scope_kind=missing.scope_kind AND done.artifact_id=missing.artifact_id \
-                  AND done.branch=missing.branch AND done.node_id=missing.node_id \
-                  AND done.version_start=missing.version_start AND done.completed_at>=missing.invalidated_at \
-                  AND done.completed_at<=7))";
-            let historical = format!(
-                "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations \
-                 UNION SELECT node_id FROM retained_summary_history_unknown) \
-                 THEN CASE WHEN {unavailable} THEN 7 \
-                 WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
-                 WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-                 AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-                 AND stale.version_start=nodes.version_start AND stale.invalidated_at <= 7) \
-                 THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
-                 WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
-                 AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
-                 AND done.version_start=nodes.version_start AND done.completed_at <= 7 \
-                 AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
-                 FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
-                 AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
-                 AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
-                 AND stale.invalidated_at <= 7) ORDER BY done.completed_at DESC LIMIT 1) \
-                 ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
-                 WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-                 AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-                 AND stale.version_start=nodes.version_start AND stale.invalidated_at > 7 \
-                 ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
-                 ELSE enrichment_json END AS enrichment_json"
-            );
-            let expected_projection = NODE_COLUMNS.replace("enrichment_json", &historical);
             let row_tail = row_sql
-                .strip_prefix(&format!("SELECT {expected_projection}, {keys} FROM nodes"))
-                .expect("the row read selects full rows with enrichment at the requested snapshot");
+                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
+                .expect("the row read selects the immutable version row at the requested snapshot");
             assert_eq!(
                 id_tail, row_tail,
                 "the id read must carry the row read's predicates and ordering verbatim"

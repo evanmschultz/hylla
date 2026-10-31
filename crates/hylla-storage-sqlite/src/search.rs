@@ -293,11 +293,21 @@ fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Valu
     #[allow(clippy::cast_possible_wrap)]
     let fetch_limit = limit as i64 + 1;
     // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
+    // Expand only the source identity's windows before the selected-row lookup;
+    // a correlated rowid IN lets temporal indexes scan unrelated selected nodes.
     let sql = format!(
         "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
              FROM nodes_fts
-             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
-             WHERE {}
+             CROSS JOIN nodes source ON source.rowid = nodes_fts.rowid
+             CROSS JOIN nodes candidate
+               ON candidate.scope_kind = source.scope_kind
+              AND candidate.artifact_id = source.artifact_id
+              AND candidate.branch = source.branch
+              AND candidate.node_id = source.node_id
+              AND (candidate.rowid = source.rowid
+                   OR candidate.content_source_version = source.version_start)
+             CROSS JOIN nodes n ON n.rowid = candidate.rowid
+             WHERE source.content_source_version IS NULL AND {}
              ORDER BY relevance DESC, n.rowid ASC
              LIMIT ? OFFSET ?",
         clauses.join(" AND ")
@@ -697,11 +707,130 @@ mod tests {
                     assert!(
                         plan.iter()
                             .any(|step| step == "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"),
-                        "node lookup must use FTS rowid: {plan:?}"
+                        "selected node n must use a candidate rowid seek, not just source: {plan:?}"
                     );
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn reference_search_work_does_not_scale_with_unmatched_nodes() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut source = make_node(&artifact, "target", c1.value());
+        source.core.content = Some("uniqueneedle".into());
+        let expected_id = source.core.id.clone();
+        let source_id = expected_id.as_str().to_owned();
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![source],
+            ))
+            .await
+            .expect("seed indexed source");
+        let query = SearchQuery {
+            query: "uniqueneedle".into(),
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+        let (sql, params) = search_sql(&query, 0, DEFAULT_SEARCH_LIMIT as usize);
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "INSERT INTO nodes (
+                         scope_kind, artifact_id, branch, node_id, kind, name,
+                         version_start, content_source_version, veracity
+                     ) SELECT scope_kind, artifact_id, branch, node_id, kind,
+                              'selected reference', ?1, version_start, 0.75
+                       FROM nodes WHERE node_id = ?2 AND version_start = ?3",
+                    rusqlite::params![c2.value(), source_id, c1.value()],
+                )?;
+                conn.execute(
+                    "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2 AND version_start = ?3",
+                    rusqlite::params![c2.value(), source_id, c1.value()],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed selected reference");
+        let before_port = hylla_storage::Storage::search(&storage, query.clone())
+            .await
+            .expect("search port before noise");
+        assert!(before_port.next_cursor.is_none());
+        assert_eq!(before_port.items.len(), 1);
+        assert_eq!(before_port.items[0].id, expected_id);
+        assert_eq!(before_port.items[0].name.as_str(), "selected reference");
+        assert_eq!(
+            before_port.items[0]
+                .veracity
+                .map(hylla_model::Veracity::get),
+            Some(0.75)
+        );
+        assert!(before_port.items[0].score > 0.0);
+        let measured_id = expected_id.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let measure = |conn: &Connection| -> Result<_, SqliteError> {
+                    let mut statement = conn.prepare(&sql)?;
+                    let hits = {
+                        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        let mut hits = Vec::new();
+                        while let Some(row) = rows.next()? {
+                            hits.push(row_to_hit(row)?);
+                        }
+                        hits
+                    };
+                    Ok((hits, statement.get_status(rusqlite::StatementStatus::VmStep)))
+                };
+                let (before, before_steps) = measure(conn)?;
+                assert_eq!(before.len(), 1);
+                assert_eq!(before[0].id, measured_id);
+                assert_eq!(before[0].name.as_str(), "selected reference");
+                assert_eq!(before[0].veracity.map(hylla_model::Veracity::get), Some(0.75));
+                // Unmatched open nodes share the selected row's scope so a
+                // temporal-index scan cannot hide behind scope selectivity.
+                conn.execute(
+                    "WITH RECURSIVE noise(i) AS (
+                         VALUES(1) UNION ALL SELECT i + 1 FROM noise WHERE i < 4096
+                     ) INSERT INTO nodes (
+                         scope_kind, artifact_id, branch, node_id, kind, name, version_start
+                     ) SELECT n.scope_kind, n.artifact_id, n.branch,
+                              n.node_id || '/noise' || noise.i, n.kind, 'unmatched', ?1
+                       FROM nodes n CROSS JOIN noise
+                       WHERE n.node_id = ?2 AND n.version_start = ?1",
+                    rusqlite::params![c2.value(), measured_id.as_str()],
+                )?;
+                let (after, after_steps) = measure(conn)?;
+                assert_eq!(after.len(), 1);
+                assert_eq!(after[0].id, measured_id);
+                assert_eq!(after[0].name.as_str(), "selected reference");
+                assert_eq!(after[0].veracity.map(hylla_model::Veracity::get), Some(0.75));
+                assert!(after[0].score > 0.0, "reference keeps its source's FTS rank");
+                assert!(
+                    after_steps <= before_steps + 1000,
+                    "unmatched nodes must not drive selected-row work: {before_steps} -> {after_steps}"
+                );
+                Ok(())
+            })
+            .await
+            .expect("reference search work control");
+        let after_port = hylla_storage::Storage::search(&storage, query)
+            .await
+            .expect("search port after noise");
+        assert!(after_port.next_cursor.is_none());
+        assert_eq!(after_port.items.len(), 1);
+        assert_eq!(after_port.items[0].id, expected_id);
+        assert_eq!(after_port.items[0].name.as_str(), "selected reference");
+        assert_eq!(
+            after_port.items[0].veracity.map(hylla_model::Veracity::get),
+            Some(0.75)
+        );
+        assert!(after_port.items[0].score > 0.0);
     }
 
     /// The acceptance test this unit exists for: PROVE the
