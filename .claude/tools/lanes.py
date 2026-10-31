@@ -4737,7 +4737,7 @@ def legacy_sim_owned(device, root):
 
 
 def simulator_schema(state, weight=1, root=None, runner=None):
-    # Strict old readers must refuse rather than admit against incomplete occupancy.
+    # Incompatible old readers intentionally refuse rather than misaccount simulator occupancy.
     if "schema" not in state:
         import devices
         listed = devices.list_devices(runner)
@@ -4802,9 +4802,6 @@ def sim_reserve(job, keeper, root, runner=None):
         if slots > state["settings"]["slots"]:
             raise LaneError(f"simulator {job}: no queue slot; retry through lanes.py run {job}")
         if "schema" not in state:
-            if state["holders"] or state["waiters"]:
-                raise LaneError("simulator accounting needs an idle queue schema upgrade; "
-                                "declare queue --simulator-weight before launching")
             simulator_schema(state, root=root, runner=runner)
         state["simulators"].append({"job": job, "pid": keeper,
                                     "identity": list(ident), "udid": None, "booting": True})
@@ -5180,7 +5177,9 @@ def show_queue(root=None, changes=None, out=_say):
         if weight_change:
             if type(weight) is not int or weight <= 0:
                 raise LaneError("simulator_weight must be a positive integer")
-            if state["holders"] or state["waiters"] or state.get("simulators"):
+            default_migration = "schema" not in state and weight == 1
+            if (state["holders"] or state["waiters"] or state.get("simulators")) \
+                    and not default_migration:
                 raise LaneError("simulator_weight can change only while the queue is idle")
             simulator_schema(state, weight, root=root)
             state["simulator_weight"] = weight
