@@ -1,0 +1,224 @@
+"""Red anchor for a bound launch whose grandchild closes the run lease.
+
+Signals stay mocked. Private stop files and finite bounds own fixture lifetime.
+"""
+
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+import lanes
+import lanetest
+import queued_external_ownership_test as external_fixture
+
+
+FORKER = r"""
+#include <stdio.h>
+#include <unistd.h>
+static int ready(const char *path) {
+    FILE *file = fopen(path, "w");
+    if (!file) return 3;
+    fprintf(file, "%d", getpid());
+    return fclose(file) == 0 ? 0 : 3;
+}
+static int barrier(const char *path) {
+    for (int n = 0; n < 3000; ++n) {
+        if (access(path, F_OK) == 0) return 0;
+        usleep(20000);
+    }
+    return 4;
+}
+int main(int argc, char **argv) {
+    if (argc != 5) return 2;
+    pid_t child = fork();
+    if (child < 0) return 5;
+    if (child == 0) {
+        long limit = sysconf(_SC_OPEN_MAX);
+        if (limit < 0) return 6;
+        for (long fd = 3; fd < limit; ++fd) close((int)fd);
+        if (ready(argv[2])) return 3;
+        return barrier(argv[4]);
+    }
+    if (ready(argv[1])) return 3;
+    return barrier(argv[3]);
+}
+"""
+
+COMMAND = """
+import json, pathlib, subprocess, sys, time
+import lanes
+exe, sleeper, root = sys.argv[1:]
+root = pathlib.Path(root)
+parent = lanes.launch_slot_child(
+    [exe, str(root / 'parent'), str(root / 'grandchild'),
+     str(root / 'parent-go'), str(root / 'owned-stop')],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+detached = subprocess.Popen(
+    [sleeper, str(root / 'detached'), str(root / 'stop')], close_fds=True,
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+(root / 'launched').write_text(json.dumps([parent.pid, detached.pid]))
+deadline = time.monotonic() + 30
+while not (root / 'command-go').exists():
+    if time.monotonic() >= deadline:
+        sys.exit(5)
+    time.sleep(.02)
+if parent.wait(timeout=65) != 0:
+    sys.exit(6)
+"""
+
+RUNNER = """
+import json, os, pathlib, signal, sys
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+import lanes
+root, exe, sleeper, command = sys.argv[2:]
+os.environ['PYTHONPATH'] = sys.argv[1]
+lanes.queue_cwd = lambda *a, **k: root
+lanes.run_set = lambda *a, **k: 'workspace'
+lanes.pdfium_env = lambda *a, **k: {}
+def no_signal(pid, sig):
+    if sig == 0:
+        if lanes.lanetest.identity(pid) is None:
+            raise ProcessLookupError(pid)
+        return
+    target = int(pathlib.Path(root, 'grandchild').read_text())
+    if pid != target or sig != signal.SIGTERM:
+        raise AssertionError(('unexpected signal', pid, sig))
+    pathlib.Path(root, 'signals').write_text(json.dumps([pid, int(sig)]))
+    pathlib.Path(root, 'owned-stop').touch()
+with mock.patch.object(os, 'kill', side_effect=no_signal), \\
+     mock.patch.object(os, 'killpg', side_effect=AssertionError('no group signals')):
+    sys.exit(lanes.queued_run('external-owner',
+        [sys.executable, '-B', '-c', command, exe, sleeper, root],
+        root=root, load=lambda: (0, 0, 0), sample_s=.02))
+"""
+
+
+class QueuedDescendantOwnershipTest(unittest.TestCase):
+    setUp = external_fixture.QueuedExternalOwnershipTest.setUp
+    wait_for = external_fixture.QueuedExternalOwnershipTest.wait_for
+
+    def test_bound_parent_exit_stops_closed_fd_grandchild(self):
+        self.enterContext(mock.patch.object(os, 'killpg',
+                                           side_effect=AssertionError('no group signals')))
+        external = self.box / 'external'
+        external.mkdir()
+        exe, sleeper = external / 'forker', external / 'sleeper'
+        for path, source in ((exe, FORKER), (sleeper, external_fixture.SLEEPER)):
+            subprocess.run(['cc', '-x', 'c', '-', '-o', str(path)], input=source,
+                           text=True, capture_output=True, check=True)
+        bystander = subprocess.Popen([str(sleeper), str(self.root / 'bystander'),
+                                      str(self.root / 'stop')], close_fds=True)
+        wrapper = None
+        pids = []
+        try:
+            self.wait_for((self.root / 'bystander').exists, 'bystander ready')
+            wrapper = subprocess.Popen(
+                [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
+                 str(self.root), str(exe), str(sleeper), COMMAND],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.wait_for(lambda: all((self.root / name).exists() for name in
+                                     ('launched', 'parent', 'grandchild', 'detached')),
+                          'bound parent, closed-fd grandchild and detached control ready')
+            parent, detached = json.loads((self.root / 'launched').read_text())
+            grandchild = int((self.root / 'grandchild').read_text())
+            pids = [parent, grandchild, detached]
+            self.assertEqual(int((self.root / 'parent').read_text()), parent)
+            self.assertEqual(int((self.root / 'detached').read_text()), detached)
+            identities = {pid: lanetest.identity(pid) for pid in [*pids, bystander.pid]}
+            self.assertTrue(all(identities.values()), identities)
+            self.assertEqual(lanetest.executable(grandchild), str(exe))
+            with lanes.queue_state(str(self.root)) as state:
+                holder, = state['holders']
+                holder = dict(holder)
+            self.assertEqual(holder['pid'], wrapper.pid)
+            record = lanetest.read_bound_command(str(self.root), holder)
+            self.assertEqual(record['children'], [
+                {'job': 'external-owner', 'slot': holder['slot'], 'token': holder['token'],
+                 'pid': parent, 'identity': list(identities[parent]), 'exe': str(exe)}])
+            lock = str(self.root / f".hylla-run-slot-{holder['slot']}.lock")
+            holders = lanetest.lease_holders(lock)
+            self.assertIn(parent, holders)
+            self.assertIn(record['pid'], holders)
+            for pid in (grandchild, detached, bystander.pid):
+                self.assertNotIn(pid, holders)
+            (self.root / 'parent-go').touch()
+            self.wait_for(lambda: lanetest.identity(parent) is None, 'bound parent exited')
+            self.assertEqual(lanetest.identity(grandchild), identities[grandchild],
+                             'grandchild must outlive its bound parent before queue cleanup')
+            (self.root / 'command-go').touch()
+            stdout, stderr = wrapper.communicate(timeout=30)
+            self.assertEqual(wrapper.returncode, 0, (stdout, stderr))
+            self.assertIsNone(lanetest.identity(record['pid']))
+            for pid in (detached, bystander.pid):
+                self.assertEqual(lanetest.identity(pid), identities[pid],
+                                 'unbound control must remain untouched')
+            self.assertTrue(all(call.args[1] == 0 for call in self.signals.call_args_list))
+            # Desired ownership behaviour, not a claim that today's lease selector can do it.
+            self.assertIsNone(
+                lanetest.identity(grandchild),
+                'queue returned success but left the bound launch grandchild alive after '
+                'its parent exited and it closed inherited FDs; descendant ownership is missing')
+            self.assertEqual(json.loads((self.root / 'signals').read_text()),
+                             [grandchild, int(signal.SIGTERM)])
+        finally:
+            for name in ('parent-go', 'command-go', 'owned-stop', 'stop'):
+                (self.root / name).touch()
+            if wrapper is not None:
+                wrapper.communicate(timeout=90)
+            self.assertEqual(bystander.wait(timeout=65), 0)
+            # Read ready files even when a setup assertion fails before the launch list is read.
+            for name in ('parent', 'grandchild', 'detached'):
+                path = self.root / name
+                if path.exists():
+                    pids.append(int(path.read_text()))
+            for pid in set(pids):
+                self.wait_for(lambda pid=pid: lanetest.identity(pid) is None,
+                              f'fixture {pid} exited through private barrier')
+
+    def test_unbound_app_stable_detached_and_stale_token_controls_stay_untouched(self):
+        parent, lane_app, stable, detached = range(2147482800, 2147482804)
+        paths = {
+            parent: '/external/forker',
+            lane_app: '/synthetic/Hylla Test slot1.app/Contents/MacOS/Hylla',
+            stable: '/synthetic/Hylla.app/Contents/MacOS/Hylla',
+            detached: '/external/sleeper',
+        }
+        identities = {pid: ('Thu Jan  1 00:00:00 1970', exe)
+                      for pid, exe in paths.items()}
+        holder = {'job': 'external-owner', 'slot': 0, 'token': 'current-run',
+                  'pid': 2147482804, 'identity': ['wrapper-start', '/wrapper']}
+        command = {key: holder[key] for key in ('job', 'slot', 'token')}
+        command.update(pid=2147482805, identity=['command-start', '/command'], children=[
+            {'job': 'external-owner', 'slot': 0, 'token': 'stale-run',
+             'pid': parent, 'identity': list(identities[parent]), 'exe': paths[parent]}])
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        Path(lanes.slot_command_path(str(self.root), 0)).write_text(json.dumps(command))
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        report = {'kept': [], 'failed': [], 'killed': []}
+        with mock.patch.object(lanetest, 'lease_holders', return_value=[parent, lane_app, stable]), \
+             mock.patch.object(lanetest, 'identity', side_effect=identities.get), \
+             mock.patch.object(lanetest, 'executable', side_effect=paths.get) as executable, \
+             mock.patch.object(lanes, '_run_gone', return_value=True), \
+             mock.patch.object(os, 'killpg') as groups:
+            self.assertEqual(lanetest.stop_lease_leftovers('external-owner', lock,
+                                                         str(self.root), report), 0)
+        self.assertEqual(report['failed'], [])
+        self.assertEqual(report['killed'], [])
+        for pid in (parent, lane_app, stable):
+            self.assertTrue(any(f'pid {pid} ' in label for label, _ in report['kept']))
+        self.assertEqual(len(report['kept']), 3)
+        self.assertNotIn(mock.call(detached), executable.call_args_list)
+        self.signals.assert_not_called()
+        groups.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
