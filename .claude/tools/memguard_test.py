@@ -517,6 +517,15 @@ class ReadsHoldNoLock(QueueCase):
 
 
 class GuardsFileRefuses(QueueCase):
+    # `lanes.main` takes no sleep, and a queue this suite minted has no deadline, so a wrong refusal
+    # or a wrong catch of the reader's failure would wait for ever. Far past one look's work: only a
+    # run that was never going to be admitted meets it, and fails at its assertion.
+    RUN_DEADLINE_S = 30.0
+
+    def setUp(self):
+        super().setUp()
+        lanes.show_queue(self.root, {"wait_s": self.RUN_DEADLINE_S}, out=noop)
+
     def run_cli(self):
         """`lanes.py run` of a command that leaves a mark; the memory reader must not be reached."""
         marker = os.path.join(self.box, "started")
@@ -808,6 +817,49 @@ class QueueCommand(QueueCase):
                 self.assertEqual(self.guards_bytes(), guards, "the guards file moved")
                 self.assertEqual(self.state_bytes(), state, "the queue state moved")
                 self.assertEqual(set(os.listdir(self.root)), listing, "a temporary file stayed")
+
+    def assertRefusalLeavesBothFiles(self, flags):
+        def guards():
+            return self.guards_bytes() if os.path.exists(self.guards_path) else None
+        before, state, listing = guards(), self.state_bytes(), set(os.listdir(self.root))
+        got = self.queue(*flags)
+        self.assertNotEqual(exit_code(got), 0, got.text)
+        self.assertEqual(guards(), before, "the guards file moved")
+        self.assertEqual(self.state_bytes(), state, "the queue state moved")
+        self.assertEqual(set(os.listdir(self.root)), listing, "a temporary file stayed")
+
+    def test_good_guard_flags_beside_a_refused_sibling_write_neither_file(self):
+        """The refused flag is the sibling here, so the guard values all pass their own check; the
+        last step shows those same flags land alone. With no file, all four, since fewer refuse for
+        their own reason. Catches: the guards written before a sibling's check, which declares
+        limits on a command that said it failed."""
+        for declared in (DECLARED, None):
+            guard_flags = ([["--load1-limit=55"], self.all_flags()] if declared
+                           else [self.all_flags()])
+            for flags in guard_flags:
+                for sibling in ("--slots=0", "--slots=-1", "--slots=abc", "--load-limit=0",
+                                "--wait-s=0", "--poll-s=0", "--simulator-weight=0",
+                                "--budget-capacity=0"):
+                    with self.subTest(file=declared is not None, flags=flags, sibling=sibling):
+                        self.set_guards(declared)
+                        self.assertRefusalLeavesBothFiles([*flags, sibling])
+        self.set_guards(None)
+        got = self.queue(*self.all_flags())
+        self.assertEqual(exit_code(got), 0, got.text)
+        with open(self.guards_path) as fh:
+            self.assertEqual(json.load(fh), self.WANTED)
+
+    def test_good_guard_flags_beside_a_sibling_a_busy_queue_refuses_write_neither_file(self):
+        """Each sibling's value is good and only the holder and waiter refuse it, a later check than
+        a bad value's. Guards alone may change on a busy queue, and these may not ride along.
+        Catches: the guards written between the value checks and the idle checks."""
+        self.busy_queue()
+        for declared in (DECLARED, None):
+            for sibling in ("--wait-s=5", "--poll-s=1", "--budget-capacity=4",
+                            "--simulator-weight=2"):
+                with self.subTest(file=declared is not None, sibling=sibling):
+                    self.set_guards(declared)
+                    self.assertRefusalLeavesBothFiles([*self.all_flags(), sibling])
 
     def test_zero_is_a_good_pressure_maximum_here_too(self):
         """Catches: one positive-number rule applied to all four."""
@@ -1506,9 +1558,10 @@ class UnreadableGuardsAtTheWatch(WatchCase):
 class HookRoute(WatchCase):
     """`keep-parked --pid` parks first and only then watches the owner. Driven through `main` as
     focus_test drives it. Its polls run at their real pace, since nothing else bounds a parking
-    loop's reads: this class alone spends seconds of real time."""
+    loop's reads: this class alone spends seconds of real time. The sleeps are counted, so a loop
+    whose owner check or stop never comes fails at the case's assertion and never hangs the gate."""
 
-    def keep_parked(self, footprints, owner_polls):
+    def keep_parked(self, footprints, owner_polls, polls=200):
         reads, reader = self.footprint_reader(footprints)
         parking_over = [False]
         stops = []
@@ -1516,13 +1569,21 @@ class HookRoute(WatchCase):
         world.owner_checks_left = owner_polls
         world.before_signal = lambda: stops.append((not parking_over[0], OWNER in world.ident))
         real = focus.watch_parked
+        slept = []
+
+        def paced(seconds):
+            slept.append(seconds)
+            if len(slept) >= polls:
+                raise PollsRanOut(f"still parking after {len(slept)} sleeps")
+            time.sleep(seconds)
 
         def parked(*args, **kwargs):
             try:
-                return real(*args, **kwargs)
+                return real(*args, **{**kwargs, "sleep": paced})
             finally:
                 parking_over[0] = True
-        with reader, mock.patch.object(focus, "watch_parked", side_effect=parked), \
+        with reader, self.fast_polls(polls=polls), \
+                mock.patch.object(focus, "watch_parked", side_effect=parked), \
                 mock.patch.object(focus, "_own_session"), mock.patch.object(signal, "signal"):
             got = attempt(lambda: focus.main(["keep-parked", "--pid", str(APP), "--owner",
                                               str(OWNER)]))
@@ -1772,6 +1833,24 @@ class JobWatch(WatchCase):
                             f"{number} not repeated: {said['first']}")
         self.assertFalse(number_in(said["second"], LIMIT + 1),
                          f"repeated twice: {said['second']}")
+
+    def test_a_dry_run_release_leaves_the_stop_for_the_real_release_to_repeat(self):
+        """A dry run asks what a release would do and changes nothing, so it says the stop and the
+        real release says it again. Catches: the told mark written on a dry run too, which spends
+        the one repeat on a command that did nothing."""
+        said = {}
+
+        def agent():
+            report = lanetest.release(self.job, self.root, dry_run=True)
+            said["dry"] = lanetest.format_release(report, dry_run=True)
+            said["told"] = [record.get("told") for _name, record
+                            in lanetest.read_stops(self.root)[0]]
+            said["real"] = self.agent_release()
+        got = self.job_watch([LIMIT + 1], at_owner_end=agent)
+        self.assertStopFired(got)
+        self.assertTrue(number_in(said["dry"], LIMIT + 1), f"not said: {said['dry']}")
+        self.assertEqual(said["told"], [False], "a dry run marked the stop told")
+        self.assertTrue(number_in(said["real"], LIMIT + 1), f"not repeated: {said['real']}")
 
     def test_the_record_survives_the_release_that_deleted_the_test_dir(self):
         """Hours later the queue command is still where a person asks. Catches: a record removed

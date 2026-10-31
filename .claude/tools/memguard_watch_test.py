@@ -94,7 +94,7 @@ class ParkedWatch(base.HookRoute):
 
     def parked(self, footprints, polls=400, argv=None):
         argv = argv or ["keep-parked", "--pid", str(APP), "--owner", str(OWNER)]
-        _reads, reader = self.footprint_reader(footprints)
+        reads, reader = self.footprint_reader(footprints)
         real = focus.watch_parked
         slept = []
 
@@ -105,9 +105,47 @@ class ParkedWatch(base.HookRoute):
 
         def fast(alive, served):
             return real(alive, served, poll_s=0, alive_s=0, sleep=sleep)
-        with reader, mock.patch.object(focus, "watch_parked", side_effect=fast), \
+        # The watch after parking has its own loop and real sleep, so it takes the bound too.
+        with reader, self.fast_polls(polls=polls), \
+                mock.patch.object(focus, "watch_parked", side_effect=fast), \
                 mock.patch.object(focus, "_own_session"), mock.patch.object(signal, "signal"):
-            return base.attempt(lambda: focus.main(argv))
+            got = base.attempt(lambda: focus.main(argv))
+        got.reads = reads
+        return got
+
+    def test_an_unlisted_pid_never_has_its_footprint_read(self):
+        """Ruled: a footprint is read only for a pid verified as a test app. On this route the guard
+        arms with nothing verified, and its stop's fresh look refuses such a pid anyway, so no
+        signal would show the read: only the reader's calls can. The said line shows the guard did
+        poll, and the listed control shows the reader is reached. Catches: the footprint read ahead
+        of the arming check in `MemoryGuard.poll`; an arming that lets an unlisted pid through."""
+        self.declare_hook()
+        for bundle in (None, "app.hylla", "app.hylla.dev", "app.hylla.test"):
+            with self.subTest(bundle=bundle):
+                self.world = base.World(bundle=bundle)
+                self.world.owner_checks_left = 3
+                got = self.parked([LIMIT + 1])
+                self.assertEqual(got.reads, [], got.text)
+                self.assertIn("memory limit not checked", got.text)
+                self.assertEqual(self.world.signals, [], got.text)
+
+        self.world = base.World()
+        self.world.owner_checks_left = 3
+        got = self.parked([LIMIT - 1])
+        self.assertEqual(set(got.reads), {APP}, got.text)
+
+    def test_a_listing_that_fails_never_has_the_footprint_read(self):
+        """A failed listing verifies nothing, so it reads as unlisted here. Catches: the arming
+        check's failure taken as a pass, which reads a pid nobody has named."""
+        self.declare_hook()
+        failure = OSError(errno.EAGAIN, "fixture: lsappinfo did not spawn")
+        self.world = AppListFails(lambda _n: failure)
+        self.world.owner_checks_left = 3
+        got = self.parked([LIMIT + 1])
+        self.assertEqual(self.world.unbounded, [], got.text)
+        self.assertEqual(got.reads, [], got.text)
+        self.assertIn("memory limit not checked", got.text)
+        self.assertEqual(self.world.signals, [], got.text)
 
     def test_a_failed_spawn_in_the_sweep_is_said_the_next_sweep_works_and_the_owner_end_quits(self):
         """Three alive checks: the first sweep fails after the first, the next sweep works after the
@@ -430,7 +468,7 @@ class SpawnFails(base.WatchCase):
                         OSError()):
             with self.subTest(failure=repr(failure)):
                 self.world = base.World()
-                calls = []
+                calls, slept = [], []
 
                 def runner(_argv, failure=failure):
                     calls.append(1)
@@ -438,8 +476,11 @@ class SpawnFails(base.WatchCase):
                         raise failure
                     return listing
 
+                # Counts sleeps, not listings: a watch that stops asking lists nothing more, and
+                # would spin here for ever under a count of listings.
                 def sleep(_seconds):
-                    if len(calls) > 20:
+                    slept.append(1)
+                    if len(slept) >= 20:
                         raise base.PollsRanOut("still polling")
                 got = base.attempt(lambda: focus.quit_with_owner(
                     APP, lambda: True, runner=runner, sleep=sleep,
@@ -493,6 +534,30 @@ class StopsFolderUnlistable(base.QueueCase):
         self.assertIn("not read", report["notes"][0])
 
 
+class StopRecordsCorrupt(base.QueueCase):
+    def test_a_bad_record_is_said_and_the_queue_command_still_exits_zero(self):
+        """The queue command is how a person gets out of the pressure these guards report, and
+        `stop_lines` catches only OSError, so `read_stops` must take a bad file on itself. The good
+        record beside it is still printed. Catches: `read_stops`' catch per file narrowed, which
+        lets a ValueError end the command; a JSON non-object reaching `record.get`; and a bad record
+        dropped in silence."""
+        lanetest.write_stop(self.root, "good.json", {
+            "job": "memjob", "pid": APP, "bundle": base.BUNDLE, "footprint_bytes": LIMIT + 1,
+            "limit_bytes": LIMIT, "at": "2026-10-31T09:00:00Z", "outcome": "fixture: stopped",
+            "testdir": None, "told": False})
+        path = os.path.join(self.root, lanetest.STOPS_DIR, "broken.json")
+        for label, raw in (("not json", b"{"), ("a JSON non-object", b"[1, 2]"),
+                           ("not utf-8", b"\xff\xfe")):
+            with self.subTest(file=label):
+                with open(path, "wb") as fh:
+                    fh.write(raw)
+                got = base.attempt(lambda: lanes.main(["queue"]))
+                self.assertEqual(base.exit_code(got), 0, got.text)
+                self.assertIn(path, got.text)
+                self.assertIn("unreadable", got.text)
+                self.assertTrue(base.number_in(got.text, LIMIT + 1), got.text)
+
+
 class HolderLookups(base.QueueCase):
     def test_a_failed_read_is_said_each_look_and_the_holders_once_a_minute(self):
         """A look every 20 s, the read failing on five of them: minutes 0 and 1 name the holders.
@@ -512,8 +577,12 @@ class HolderLookups(base.QueueCase):
                 raise OSError("fixture: sysctl failed")
             return (0, 90)
 
+        # This queue has no deadline and this sleep takes no time, so an admission that never comes
+        # would spin for ever without the bound.
         def sleep(_seconds):
             looks[0] += 1
+            if looks[0] >= 50:
+                raise base.EnoughLooks(f"no admission after {looks[0]} looks: {notes}")
         with mock.patch.object(lanes, "read_memory_levels", side_effect=read), \
                 mock.patch.object(lanes, "_holder_said", wraps=lanes._holder_said) as said:
             code = lanes.queued_run(
