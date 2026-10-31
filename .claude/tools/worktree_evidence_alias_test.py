@@ -3,8 +3,10 @@
 Orch runs these cases because fixture setup writes git state.
 """
 import json
+import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -88,6 +90,143 @@ class PlatformAliasEvidence(unittest.TestCase):
         self.preserve(self.alias_lane, self.alias_scratch)
         self.verify_transfer(run)
         self.assertEqual(list(self.scratch.glob("hylla-evidence-lane-*")), [self.destination])
+
+    def boundary_case(self, kind, *, fault=True):
+        empty = kind == "empty-recheck"
+        late = kind.startswith("late-")
+        run = None if empty else self.run_dir('{"status":"failed","failedTests":["case"]}')
+        source, scratch = self.alias_lane, self.scratch
+        operand = self.alias_lane
+        if kind == "ancestor":
+            operand = Path("/var")
+        elif kind == "late-scratch-alias":
+            source, scratch = self.lane, self.alias_scratch
+            operand = self.alias_scratch
+        elif kind in ("late-source-identity", "late-scratch-identity"):
+            source = self.lane
+            operand = self.lane if kind == "late-source-identity" else self.scratch
+        use_lstat = kind.endswith("-identity")
+        real_stat, real_lstat = os.stat, os.lstat
+        real_fsync, real_fstat = os.fsync, os.fstat
+        scratch_stat = self.scratch.stat()
+        scratch_identity = (scratch_stat.st_dev, scratch_stat.st_ino)
+        counts = {"before": 0, "after": 0, "eligible": 0, "faults": 0, "syncs": 0}
+        armed = False
+
+        def snapshot():
+            paths = [self.lane, *sorted(self.lane.rglob("*"))]
+            return {str(p.relative_to(self.lane)): (
+                wt._evidence_stat(p), p.read_bytes() if p.is_file() else None)
+                for p in paths}
+
+        before = snapshot()
+
+        def sync(fd):
+            nonlocal armed
+            result = real_fsync(fd)
+            info = real_fstat(fd)
+            if (info.st_dev, info.st_ino) == scratch_identity:
+                counts["syncs"] += 1
+                armed = True
+            return result
+
+        def observe(path, *args, **kwargs):
+            real = real_lstat if use_lstat else real_stat
+            info = real(path, *args, **kwargs)
+            if (not isinstance(path, (str, bytes, os.PathLike))
+                    or os.fsdecode(path) != str(operand)
+                    or args or kwargs.get("dir_fd") is not None
+                    or kwargs.get("follow_symlinks", True) is not True):
+                return info
+            phase = "after" if armed else "before"
+            counts[phase] += 1
+            selected = armed if late else not armed
+            if empty:
+                selected = counts["before"] == 2
+            elif kind == "late-scratch-identity":
+                # The canonical-root walk precedes the independent final root comparison.
+                selected = armed and counts["after"] == 2
+            if selected:
+                counts["eligible"] += 1
+                if fault:
+                    counts["faults"] += 1
+                    # Only this operand's identity changes; the shared OS ancestor stays real.
+                    fields = {name: getattr(info, name) for name in dir(info)
+                              if name.startswith("st_")}
+                    fields["st_ino"] += 1
+                    return SimpleNamespace(**fields)
+            return info
+
+        boundary = "lstat" if use_lstat else "stat"
+        message = ("source changed during transfer" if use_lstat
+                   else "platform alias identity mismatch")
+        with patch.object(os, boundary, side_effect=observe), \
+                patch.object(os, "fsync", side_effect=sync):
+            if fault:
+                with self.assertRaisesRegex(wt.WorktreeError, message):
+                    self.preserve(source, scratch)
+            else:
+                self.preserve(source, scratch)
+        self.assertEqual(snapshot(), before)
+        self.assert_lane_locked()
+        self.assertGreater(counts["before"], 0, counts)
+        self.assertGreater(counts["eligible"], 0, counts)
+        self.assertEqual(counts["faults"], 1 if fault else 0, counts)
+        self.assertEqual(counts["syncs"], 1 if late or not (fault or empty) else 0, counts)
+        if late:
+            self.assertGreater(counts["after"], 0, counts)
+        elif fault or empty:
+            self.assertEqual(counts["after"], 0, counts)
+        if kind == "late-scratch-identity":
+            self.assertEqual(counts["after"], 2, counts)
+        if empty:
+            self.assertEqual(counts["before"], 2, counts)
+        if late or (not fault and not empty):
+            self.verify_transfer(run)
+        else:
+            self.assertFalse(self.destination.exists())
+
+    def test_ancestor_samefile_false_refuses_before_destination(self):
+        self.boundary_case("ancestor")
+
+    def test_original_samefile_false_refuses_before_destination(self):
+        self.boundary_case("original")
+
+    def test_initial_stat_boundary_real_transfer_control(self):
+        self.boundary_case("original", fault=False)
+
+    def test_ancestor_stat_boundary_real_transfer_control(self):
+        self.boundary_case("ancestor", fault=False)
+
+    def test_late_source_alias_samefile_false_refuses(self):
+        self.boundary_case("late-source-alias")
+
+    def test_late_scratch_alias_samefile_false_refuses(self):
+        self.boundary_case("late-scratch-alias")
+
+    def test_late_source_alias_real_transfer_control(self):
+        self.boundary_case("late-source-alias", fault=False)
+
+    def test_late_scratch_alias_real_transfer_control(self):
+        self.boundary_case("late-scratch-alias", fault=False)
+
+    def test_late_canonical_source_lstat_change_refuses(self):
+        self.boundary_case("late-source-identity")
+
+    def test_late_canonical_scratch_lstat_change_refuses(self):
+        self.boundary_case("late-scratch-identity")
+
+    def test_late_canonical_source_real_transfer_control(self):
+        self.boundary_case("late-source-identity", fault=False)
+
+    def test_late_canonical_scratch_real_transfer_control(self):
+        self.boundary_case("late-scratch-identity", fault=False)
+
+    def test_true_empty_evidence_alias_recheck_false_refuses(self):
+        self.boundary_case("empty-recheck")
+
+    def test_true_empty_evidence_alias_recheck_control(self):
+        self.boundary_case("empty-recheck", fault=False)
 
     def test_actual_source_symlink_refuses_even_same_target(self):
         link = self.base / "source-redirect"
