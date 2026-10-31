@@ -288,6 +288,10 @@ pub struct BoardSearchReport {
     /// Keyword index hits read, across every page drained.
     #[serde(default)]
     pub keyword_hits_read: usize,
+    /// Commit completed after admission within the budget. The committed
+    /// result remains authoritative; this is the overrun in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_overrun_ms: Option<u128>,
 }
 
 /// One page of a board search.
@@ -305,6 +309,65 @@ pub struct BoardSearchPage {
     pub next_cursor: Option<String>,
     /// What was left out and why.
     pub report: BoardSearchReport,
+}
+
+/// One absolute budget shared by setup, ranking and publication admission.
+#[derive(Clone, Copy)]
+pub(crate) struct SearchDeadline {
+    start: std::time::Instant,
+    end: std::time::Instant,
+    budget_ms: u64,
+}
+
+impl SearchDeadline {
+    pub(crate) fn new(start: std::time::Instant, budget_ms: u64) -> Result<Self, WorkError> {
+        let end = start
+            .checked_add(std::time::Duration::from_millis(budget_ms))
+            .ok_or(WorkError::SearchDeadlineOutOfRange { budget_ms })?;
+        Ok(Self {
+            start,
+            end,
+            budget_ms,
+        })
+    }
+
+    pub(crate) fn end(self) -> std::time::Instant {
+        self.end
+    }
+
+    pub(crate) fn expired(self) -> bool {
+        std::time::Instant::now() >= self.end
+    }
+
+    pub(crate) fn error(self) -> WorkError {
+        WorkError::SearchDeadlineExceeded {
+            budget_ms: self.budget_ms,
+            elapsed_ms: self.start.elapsed().as_millis(),
+        }
+    }
+
+    pub(crate) fn overrun_ms(self) -> Option<u128> {
+        std::time::Instant::now()
+            .checked_duration_since(self.end)
+            .map(|d| d.as_millis())
+    }
+
+    pub(crate) async fn run<T, E: From<WorkError>>(
+        self,
+        future: impl std::future::Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        if self.expired() {
+            return Err(self.error().into());
+        }
+        let result = tokio::time::timeout_at(tokio::time::Instant::from_std(self.end), future)
+            .await
+            .map_err(|_| E::from(self.error()))?;
+        // A CPU-bound poll may finish without yielding to the timer.
+        if self.expired() {
+            return Err(self.error().into());
+        }
+        result
+    }
 }
 
 const CURSOR_PREFIX: &str = "board-search";
@@ -727,6 +790,48 @@ impl WorkGraph {
         vectors: Option<&BoardVectors>,
         settings: Option<&SettingsDb>,
     ) -> Result<BoardSearchPage, WorkError> {
+        self.search_board_before(req, vectors, settings, None).await
+    }
+
+    pub(crate) async fn search_board_before(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+        deadline: Option<SearchDeadline>,
+    ) -> Result<BoardSearchPage, WorkError> {
+        let staged = self.stage_search_board(req, vectors, settings);
+        let (mut page, writes) = match deadline {
+            Some(deadline) => deadline.run(staged).await?,
+            None => staged.await?,
+        };
+        if !writes.is_empty() {
+            let vectors = vectors.ok_or(WorkError::VectorSearchUnavailable)?;
+            // Never time out a blocking write by dropping its future. The
+            // adapter checks expiry at lock acquisition, then owns completion.
+            let saved = vectors.save(&self.scope, writes, deadline).await?;
+            page.report.changed_while_embedding = saved.changed;
+            page.report
+                .changed_while_embedding
+                .sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            if saved.saved {
+                page.report.publication_overrun_ms = deadline.and_then(SearchDeadline::overrun_ms);
+            }
+        } else if let Some(deadline) = deadline {
+            if deadline.expired() {
+                return Err(deadline.error());
+            }
+        }
+        Ok(page)
+    }
+
+    async fn stage_search_board(
+        &self,
+        req: &BoardSearch,
+        vectors: Option<&BoardVectors>,
+        settings: Option<&SettingsDb>,
+    ) -> Result<(BoardSearchPage, Vec<EmbeddingWrite>), WorkError> {
+        let mut writes = Vec::new();
         let offset = match &req.after {
             Some(raw) => Some(parse_cursor(raw)?),
             None => None,
@@ -767,7 +872,7 @@ impl WorkGraph {
                     .await?,
             ),
             (Some(BoardQuery::Vector(text)), Some(vectors)) => Some(
-                self.vector(&head, &board, vectors, text, &mut report)
+                self.vector(&head, &board, vectors, text, &mut report, &mut writes)
                     .await?,
             ),
             (Some(BoardQuery::Mixed { text, weights }), Some(vectors)) => {
@@ -775,7 +880,7 @@ impl WorkGraph {
                     .keyword(&head, &board, text, req.every_word, &mut report)
                     .await?;
                 let vector = self
-                    .vector(&head, &board, vectors, text, &mut report)
+                    .vector(&head, &board, vectors, text, &mut report, &mut writes)
                     .await?;
                 Some(fuse(&board, keyword, vector, weights)?)
             }
@@ -822,14 +927,17 @@ impl WorkGraph {
             .take(end.saturating_sub(offset))
             .collect();
         let truncated = end < matched;
-        Ok(BoardSearchPage {
-            at: head.at(),
-            cards,
-            matched,
-            truncated,
-            next_cursor: truncated.then(|| cursor(head.at(), end)),
-            report,
-        })
+        Ok((
+            BoardSearchPage {
+                at: head.at(),
+                cards,
+                matched,
+                truncated,
+                next_cursor: truncated.then(|| cursor(head.at(), end)),
+                report,
+            },
+            writes,
+        ))
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the
@@ -924,6 +1032,7 @@ impl WorkGraph {
         vectors: &BoardVectors,
         text: &str,
         report: &mut BoardSearchReport,
+        writes: &mut Vec<EmbeddingWrite>,
     ) -> Result<Ranked, WorkError> {
         let store = vectors.graph().storage().as_ref();
         let query = match vectors.embedder().embed(&[text]).await?.pop() {
@@ -976,7 +1085,7 @@ impl WorkGraph {
         if !missing.is_empty() {
             let texts: Vec<&str> = missing.iter().map(|(_, t)| *t).collect();
             let outcomes = vectors.embedder().embed(&texts).await?;
-            let mut writes = Vec::with_capacity(outcomes.len());
+            writes.reserve(outcomes.len());
             let mut in_hand: Vec<(NodeId, f32)> = Vec::new();
             for ((id, _), outcome) in missing.iter().zip(outcomes) {
                 let row = head.row_of(id)?;
@@ -999,27 +1108,9 @@ impl WorkGraph {
                     },
                 });
             }
-            let saved = vectors.save(&self.scope, writes).await?;
-            if saved.saved {
-                // A node that changed under the search is scored by the text
-                // the search read, as the board it returns shows it, never by
-                // whatever vector its new text has.
-                let changed: HashSet<&NodeId> = saved.changed.iter().collect();
-                scored = scan()
-                    .await?
-                    .into_iter()
-                    .filter(|h| !changed.contains(&h.id))
-                    .map(|h| (h.id, h.score))
-                    .collect();
-                scored.extend(in_hand.into_iter().filter(|(id, _)| changed.contains(id)));
-            } else {
-                // Another writer holds work.db: the vectors just made are
-                // scored as they are, and saved by a later search.
-                scored.extend(in_hand);
-            }
-            let mut changed = saved.changed;
-            changed.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            report.changed_while_embedding = changed;
+            // Rank the pinned text before publication. A later concurrent
+            // edit must not replace this search's score with its new vector.
+            scored.extend(in_hand);
         }
 
         let mut ranked = Ranked::default();

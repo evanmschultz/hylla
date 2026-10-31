@@ -1366,6 +1366,23 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// The whole-search budget expired before publication was admitted.
+    #[error(
+        "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
+    )]
+    SearchDeadlineExceeded {
+        /// Declared whole-search budget.
+        budget_ms: u64,
+        /// Time since the operation entered, including setup.
+        elapsed_ms: u128,
+    },
+    /// The declared duration cannot be represented by the host clock.
+    #[error("search_deadline_ms budget {budget_ms}ms exceeds the host clock range")]
+    SearchDeadlineOutOfRange {
+        /// The refused declaration.
+        budget_ms: u64,
+    },
+
     /// Recipient selection must be rebuilt at the requested pin.
     #[error(
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"

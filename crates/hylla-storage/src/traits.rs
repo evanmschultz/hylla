@@ -3153,6 +3153,20 @@ pub trait VectorIndex: Send + Sync {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, StorageError>;
+
+    /// Admits an atomic batch only if `deadline` has not passed after the
+    /// adapter acquires its actual write lock. `None` means no writes were
+    /// admitted. Once admitted, callers must await the authoritative outcome,
+    /// even if the commit finishes after the deadline.
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        let _ = (scope, writes, deadline); // Unsupported adapters must not publish unguarded.
+        Err(StorageError::EmbeddingDeadlineUnsupported)
+    }
 }
 
 #[cfg(test)]

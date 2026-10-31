@@ -333,6 +333,10 @@ pub enum IngestDigestError {
 /// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
 #[derive(Debug, Error)]
 pub enum StorageError {
+    /// The adapter cannot gate embedding publication at its write lock.
+    #[error("deadline-gated embedding publication is not supported by this storage adapter")]
+    EmbeddingDeadlineUnsupported,
+
     /// A compact Work read cannot decode the stored node content.
     #[error("work node {id} has corrupt content: {reason}")]
     WorkNodeCorrupt {

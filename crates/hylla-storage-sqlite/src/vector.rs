@@ -1378,6 +1378,17 @@ impl VectorIndex for SqliteStorage {
             .await
             .map_err(StorageError::from)
     }
+
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
+            .await
+            .map_err(StorageError::from)
+    }
 }
 
 impl SqliteStorage {
@@ -1399,8 +1410,19 @@ impl SqliteStorage {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, None)
+            .await
+            .map(|report| report.expect("an unbounded batch is always admitted"))
+    }
+
+    async fn apply_embedding_outcomes_admitting(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<EmbeddingApplyReport>, SqliteError> {
         if writes.is_empty() {
-            return Ok(EmbeddingApplyReport::default());
+            return Ok(Some(EmbeddingApplyReport::default()));
         }
 
         let this = self.clone();
@@ -1409,7 +1431,15 @@ impl SqliteStorage {
             .with_conn(move |conn| {
                 // Validation reads the schema, so it runs in the same operation.
                 this.prevalidate_embedding_outcomes(conn, &writes)?;
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // BEGIN IMMEDIATE may wait on another connection. Only the
+                // actual write-lock holder can admit publication safely.
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let artifact = match &scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -1422,7 +1452,7 @@ impl SqliteStorage {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
                 tx.commit()?;
-                Ok(report)
+                Ok(Some(report))
             })
             .await
     }

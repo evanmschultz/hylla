@@ -13,7 +13,6 @@ use hylla_config::Cascade;
 use hylla_ingest::ContentRuntimeError;
 use hylla_llm::{BoundedEmbedder, EmbedOutcome, GuardConfig, TokenCounter, guard_embed};
 use hylla_model::{NodeId, Scope};
-use hylla_search::SearchError;
 use hylla_storage::{CasDriftCause, EmbeddingWrite, StorageError};
 
 use crate::{WorkError, WorkGraph};
@@ -216,26 +215,54 @@ impl BoardVectors {
         &self,
         scope: &Scope,
         mut writes: Vec<EmbeddingWrite>,
+        deadline: Option<crate::search::SearchDeadline>,
     ) -> Result<Saved, WorkError> {
         let mut changed = Vec::new();
-        let trying = match self.graph.trying_vectors(self.embedder.dim()).await {
+        let opening = self.graph.trying_vectors(self.embedder.dim());
+        let trying = match match deadline {
+            Some(deadline) => deadline.run(opening).await,
+            None => opening.await,
+        } {
             Ok(trying) => Some(trying),
             // Storage handed in whole has no file to try apart from.
             Err(WorkError::VectorsNeedAFile) => None,
-            Err(e) if e.is_lock_contention() => return Ok(Saved::held(changed)),
+            Err(e) if e.is_lock_contention() => {
+                if let Some(deadline) = deadline {
+                    if deadline.expired() {
+                        return Err(deadline.error());
+                    }
+                }
+                return Ok(Saved::held(changed));
+            }
             Err(e) => return Err(e),
         };
         let store = trying.as_ref().unwrap_or(&self.graph).storage().as_ref();
+        let index = store.vector().ok_or(WorkError::VectorIndexAbsent)?;
         // Each refusal takes one write out, so this ends within `writes`.
         while !writes.is_empty() {
-            match hylla_search::vector::apply_embedding_outcomes(store, scope, writes.clone()).await
-            {
+            let outcome = match deadline {
+                Some(deadline) => {
+                    if deadline.expired() {
+                        return Err(deadline.error());
+                    }
+                    match index
+                        .apply_embedding_outcomes_before(scope, writes.clone(), deadline.end())
+                        .await
+                    {
+                        Ok(Some(report)) => Ok(report),
+                        Ok(None) => return Err(deadline.error()),
+                        Err(error) => Err(error),
+                    }
+                }
+                None => index.apply_embedding_outcomes(scope, writes.clone()).await,
+            };
+            match outcome {
                 Ok(_) => break,
-                Err(SearchError::Storage(StorageError::CasDrift {
+                Err(StorageError::CasDrift {
                     id,
                     cause: cause @ (CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent),
                     detail,
-                })) => {
+                }) => {
                     let Some(at) = writes.iter().position(|w| w.node_id == id) else {
                         // Not one of these writes: nothing this search can
                         // set aside explains it.
@@ -247,14 +274,25 @@ impl BoardVectors {
                     };
                     changed.push(writes.remove(at).node_id);
                 }
-                Err(SearchError::Storage(e)) => {
+                Err(e) => {
                     let e = WorkError::Storage(e);
                     if e.is_lock_contention() {
+                        if let Some(deadline) = deadline {
+                            if deadline.expired() {
+                                return Err(deadline.error());
+                            }
+                        }
                         return Ok(Saved::held(changed));
                     }
                     return Err(e);
                 }
-                Err(e) => return Err(e.into()),
+            }
+        }
+        if writes.is_empty() {
+            if let Some(deadline) = deadline {
+                if deadline.expired() {
+                    return Err(deadline.error());
+                }
             }
         }
         Ok(Saved {
