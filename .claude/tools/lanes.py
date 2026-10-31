@@ -4965,6 +4965,33 @@ def _sim_reconcile_locked(root, runner=None, job=None):
                         "explicit recovery requires declared ownership verification")
 
 
+def validate_queue_state(state, path):
+    """Keep read-only ownership checks on the same contract as queue writers."""
+    legacy = {"settings", "holders", "waiters"}
+    current = legacy | {"schema", "simulators", "simulator_weight"}
+    if isinstance(state, dict) and set(state) == current:
+        validate_simulators(state)
+    if not isinstance(state, dict) or set(state) not in (legacy, current) \
+            or not isinstance(state["settings"], dict) \
+            or not isinstance(state["holders"], list) or not isinstance(state["waiters"], list):
+        raise LaneError(f"invalid run queue state in {path}")
+    queue_settings(state["settings"])
+    for kind in ("holders", "waiters"):
+        for entry in state[kind]:
+            fields = {"pid", "identity", "job", "token"} | ({"slot"} if kind == "holders" else set())
+            if not isinstance(entry, dict) or set(entry) != fields \
+                    or type(entry["pid"]) is not int or entry["pid"] <= 0 \
+                    or not isinstance(entry["identity"], list) or len(entry["identity"]) != 2 \
+                    or not all(isinstance(v, str) and v for v in entry["identity"]) \
+                    or not isinstance(entry["job"], str) \
+                    or not isinstance(entry["token"], str) or not entry["token"]:
+                raise LaneError(f"invalid run queue {kind} entry in {path}")
+            lanetest.check_stored_job(entry["job"])
+            if kind == "holders" and (type(entry["slot"]) is not int
+                                       or entry["slot"] < 0):
+                raise LaneError(f"invalid run queue slot in {path}")
+
+
 @contextlib.contextmanager
 def queue_state(root):
     # One stable inode guards the state even when a writer replaces the JSON file.
@@ -4979,29 +5006,7 @@ def queue_state(root):
             write_queue_policy(root, {"priorities": {}, "no_deadline": True})
         except (ValueError, OSError) as e:
             raise LaneError(f"cannot read run queue {path}: {e}") from None
-        legacy = {"settings", "holders", "waiters"}
-        current = legacy | {"schema", "simulators", "simulator_weight"}
-        if isinstance(state, dict) and set(state) == current:
-            validate_simulators(state)
-        if not isinstance(state, dict) or set(state) not in (legacy, current) \
-                or not isinstance(state["settings"], dict) \
-                or not isinstance(state["holders"], list) or not isinstance(state["waiters"], list):
-            raise LaneError(f"invalid run queue state in {path}")
-        queue_settings(state["settings"])
-        for kind in ("holders", "waiters"):
-            for entry in state[kind]:
-                fields = {"pid", "identity", "job", "token"} | ({"slot"} if kind == "holders" else set())
-                if not isinstance(entry, dict) or set(entry) != fields \
-                        or type(entry["pid"]) is not int or entry["pid"] <= 0 \
-                        or not isinstance(entry["identity"], list) or len(entry["identity"]) != 2 \
-                        or not all(isinstance(v, str) and v for v in entry["identity"]) \
-                        or not isinstance(entry["job"], str) \
-                        or not isinstance(entry["token"], str) or not entry["token"]:
-                    raise LaneError(f"invalid run queue {kind} entry in {path}")
-                lanetest.check_stored_job(entry["job"])
-                if kind == "holders" and (type(entry["slot"]) is not int
-                                           or entry["slot"] < 0):
-                    raise LaneError(f"invalid run queue slot in {path}")
+        validate_queue_state(state, path)
         yield state
         # A crash must leave either complete version, never a half-written queue.
         with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-queue-",

@@ -364,9 +364,13 @@ impl AuditDb {
                             });
                         }
                         ToolCallLifecycle::Pending => {
-                            return Err(AuditError::CorruptRow(format!(
-                                "pending tool call ({run_id}, {seq}) compare-and-set changed zero rows"
-                            )));
+                            return Err(AuditError::corrupt_run(
+                                &run_id,
+                                format!(
+                                    "has pending tool call {seq}, whose compare-and-set changed \
+                                     zero rows"
+                                ),
+                            ));
                         }
                     }
                 }
@@ -376,7 +380,7 @@ impl AuditDb {
                 });
             }
             let record = read_tool_call(tx, &run_id, seq)?
-                .ok_or_else(|| AuditError::CorruptRow("updated tool call disappeared".into()))?;
+                .ok_or_else(|| AuditError::corrupt("updated tool call disappeared"))?;
             Ok(LifecycleToolCall {
                 record,
                 lifecycle: ToolCallLifecycle::Finished,
@@ -481,7 +485,7 @@ impl AuditDb {
             let mut closed = Vec::new();
             for run_id in open {
                 let run = read_run(tx, &run_id)?
-                    .ok_or_else(|| AuditError::CorruptRow(format!("run {run_id} disappeared")))?;
+                    .ok_or_else(|| AuditError::corrupt_run(&run_id, "disappeared"))?;
                 if classify_run(&run)? != RunLifecycle::Running {
                     continue;
                 }
@@ -507,9 +511,10 @@ impl AuditDb {
                     ],
                 )?;
                 if changed != 1 {
-                    return Err(AuditError::CorruptRow(format!(
-                        "running run {run_id} changed {changed} rows on close"
-                    )));
+                    return Err(AuditError::corrupt_run(
+                        &run_id,
+                        format!("is running but changed {changed} rows on close"),
+                    ));
                 }
                 closed.push(run_id);
             }
@@ -554,9 +559,10 @@ impl AuditDb {
                 params![run_id, detail],
             )?;
             if changed != 1 {
-                return Err(AuditError::CorruptRow(format!(
-                    "run {run_id} changed {changed} rows recording its failure detail"
-                )));
+                return Err(AuditError::corrupt_run(
+                    &run_id,
+                    format!("changed {changed} rows recording its failure detail"),
+                ));
             }
             Ok(())
         })
@@ -667,7 +673,7 @@ impl AuditDb {
             )?;
             if already > 0 {
                 let stored_run = read_run(tx, &run.run_id)?
-                    .ok_or_else(|| AuditError::CorruptRow("counted run disappeared".into()))?;
+                    .ok_or_else(|| AuditError::corrupt("counted run disappeared"))?;
                 if classify_run(&stored_run)? == RunLifecycle::Running {
                     return Err(AuditError::PromoteContainsPendingState {
                         run_id: run.run_id.clone(),
@@ -1317,10 +1323,10 @@ fn classify_run(run: &RunMeta) -> Result<RunLifecycle, AuditError> {
         || run.outcome == RUNNING_OUTCOME
         || run.transcript_xxh64.trim().is_empty()
     {
-        return Err(AuditError::CorruptRow(format!(
-            "run {} has mixed running/terminal columns",
-            run.run_id
-        )));
+        return Err(AuditError::corrupt_run(
+            &run.run_id,
+            "has mixed running/terminal columns",
+        ));
     }
     Ok(RunLifecycle::Finished)
 }
@@ -1339,7 +1345,7 @@ fn classify_tool_call(call: &ToolCallRecord) -> Result<ToolCallLifecycle, AuditE
         return Ok(ToolCallLifecycle::Finished);
     }
     if call.result_digest.trim().is_empty() || call.result_bytes < 0 {
-        return Err(AuditError::CorruptRow(format!(
+        return Err(AuditError::corrupt(format!(
             "tool call seq {} has mixed pending/terminal columns",
             call.seq
         )));
@@ -1487,7 +1493,7 @@ fn pending_call_count_in_tx(conn: &Connection, run_id: &str) -> Result<u64, Audi
         if classify_tool_call(record)? == ToolCallLifecycle::Pending {
             pending = pending
                 .checked_add(1)
-                .ok_or_else(|| AuditError::CorruptRow("pending-call count overflow".into()))?;
+                .ok_or_else(|| AuditError::corrupt("pending-call count overflow"))?;
         }
     }
     Ok(pending)
@@ -1672,7 +1678,7 @@ fn scalar_text(conn: &Connection, sql: &str, param: &str) -> Result<String, Audi
     conn.query_row(sql, [param], |row| row.get(0))
         .optional()
         .seal()?
-        .ok_or_else(|| AuditError::CorruptRow("scalar TEXT query returned no row".into()))
+        .ok_or_else(|| AuditError::corrupt("scalar TEXT query returned no row"))
 }
 
 /// Cursor-drained list read honoring SPEC INV-003. `base_sql` MUST end after
@@ -2370,8 +2376,31 @@ mod tests {
             .promote(&run("malformed", None, "a", 1), &[malformed], &[])
             .await
             .expect_err("non-orphan empty-digest tuple fails closed");
-        assert!(matches!(err, AuditError::CorruptRow(_)));
+        // A call's row names no run of its own, so its words carry none.
+        assert!(
+            matches!(&err, AuditError::CorruptRow { run_id: None, .. }),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "stored audit row failed to reconstruct a valid value: \
+             tool call seq 0 has mixed pending/terminal columns"
+        );
         assert!(db.run("malformed").await.expect("query").is_none());
+
+        // A result of zero bytes is a real result: with its digest it is Finished, never
+        // taken for a malformed row.
+        let mut empty_result = call(0);
+        empty_result.result_bytes = 0;
+        db.promote(&run("empty-result", None, "a", 1), &[empty_result], &[])
+            .await
+            .expect("a zero-byte result is promotable");
+        let stored = db
+            .tool_call_lifecycles("empty-result", None)
+            .await
+            .expect("query empty result");
+        assert_eq!(stored.items.len(), 1);
+        assert_eq!(stored.items[0].lifecycle, ToolCallLifecycle::Finished);
     }
 
     /// Both promotion entrypoints reuse the read-side lifecycle classifier
@@ -2397,14 +2426,29 @@ mod tests {
                 .promote(&malformed, &[call(0)], &[])
                 .await
                 .expect_err("strict promotion rejects malformed run");
-            assert!(matches!(strict, AuditError::CorruptRow(_)));
+            // The run is a field, so a caller that names it already can leave it out; the
+            // error's own words still name it, once.
+            assert!(
+                matches!(&strict, AuditError::CorruptRow { run_id: Some(r), .. } if r == id),
+                "{strict:?}"
+            );
+            assert_eq!(
+                strict.to_string(),
+                format!(
+                    "stored audit row failed to reconstruct a valid value: \
+                     run {id} has mixed running/terminal columns"
+                )
+            );
             assert!(db.run(id).await.expect("query strict").is_none());
 
             let idempotent = db
                 .promote_if_absent(&malformed, &[call(0)], &[])
                 .await
                 .expect_err("idempotent promotion rejects malformed run");
-            assert!(matches!(idempotent, AuditError::CorruptRow(_)));
+            assert!(
+                matches!(&idempotent, AuditError::CorruptRow { run_id: Some(r), .. } if r == id),
+                "{idempotent:?}"
+            );
             assert!(db.run(id).await.expect("query idempotent").is_none());
         }
 
