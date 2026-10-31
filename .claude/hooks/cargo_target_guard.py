@@ -1068,7 +1068,16 @@ def _mutation_run(name, args):
                                          or name == "cargo" and _subcommand(args)[0] == "mutants")
 
 
-def _mutation_overrides(args, assigned):
+def _mutation_cargo_overrides(words, assigned, cwd):
+    """Forwarded config files can override destinations even when their names look inline."""
+    for value in _config_values("cargo-mutants", words):
+        why = _config_file_problem(value, cwd, False)
+        if why:
+            return [("--config", None, why)]
+    return argv_overrides(words, assigned)
+
+
+def _mutation_overrides(args, assigned, cwd):
     """Read forwarded cargo words with the same destination checks as direct cargo words."""
     words, i = [], 0
     while i < len(args):
@@ -1084,7 +1093,7 @@ def _mutation_overrides(args, assigned):
                 words.append(value)
                 break
         i += 2 if hit and took else 1
-    return argv_overrides(words, assigned)
+    return _mutation_cargo_overrides(words, assigned, cwd)
 
 
 def _mutation_config(cwd, assigned):
@@ -1112,7 +1121,7 @@ def _mutation_config(cwd, assigned):
             words = config.get(key, [])
             if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
                 return [], f"mutation config {path} {key} is not an array of cargo words"
-            named += argv_overrides(words, assigned)
+            named += _mutation_cargo_overrides(words, assigned, cwd)
     return named, None
 
 
@@ -1122,7 +1131,15 @@ def _mutation_target_problem(source, target, root):
     if os.path.dirname(real) != root or not re.fullmatch(
             r"hylla-gate-lane-[a-z0-9][a-z0-9-]*-mutants", os.path.basename(real)):
         return (f"mutation destination {source}={target!r} must be an isolated target at "
-                f"{root}/hylla-gate-lane-<job>-mutants, never the baseline or a foreign lane.")
+                f"{root}/hylla-gate-lane-<job>-mutants, never the baseline.")
+    baseline = os.environ.get(VAR)
+    if baseline and os.path.isabs(baseline):
+        baseline = os.path.realpath(baseline)
+        if os.path.dirname(baseline) == root and re.fullmatch(
+                r"hylla-gate-lane-[a-z0-9][a-z0-9-]*", os.path.basename(baseline)) \
+                and not baseline.endswith("-mutants") and real != baseline + "-mutants":
+            return (f"mutation destination {source}={target!r} must match the inherited lane "
+                    f"baseline: use {baseline}-mutants, not another lane's target.")
     return None
 
 
@@ -1863,7 +1880,7 @@ def _target_verdict(command, cwd, found):
                        or a.startswith(("--dir=", "--manifest-path="))
                        or a.startswith("-d") and len(a) > 2 for a in args):
                     return "mutation source relocation hides the config; run from its source root"
-                named += _mutation_overrides(args, assigned)
+                named += _mutation_overrides(args, assigned, cwd)
     for source, target, why in named:
         if why:
             return (f"{source} could not be resolved: {why}. A target location must be a literal "
