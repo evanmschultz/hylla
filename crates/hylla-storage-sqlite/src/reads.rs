@@ -52,6 +52,23 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
 
+fn historical_enrichment_projection(projection: &str, at: Option<Snapshot>) -> String {
+    let Some(at) = at else {
+        return projection.to_owned();
+    };
+    let historical = format!(
+        "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
+         THEN COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+         WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+         AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+         AND stale.version_start=nodes.version_start AND stale.invalidated_at > {} \
+         ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) \
+         ELSE enrichment_json END AS enrichment_json",
+        at.value()
+    );
+    projection.replace("enrichment_json", &historical)
+}
+
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
 ///
@@ -782,7 +799,8 @@ impl SqliteStorage {
         clauses.push("node_id = ?".to_owned());
         params.push(Value::Text(id.to_string()));
         let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes WHERE {}",
+            "SELECT {} FROM nodes WHERE {}",
+            historical_enrichment_projection(NODE_COLUMNS, Some(at)),
             clauses.join(" AND ")
         );
         let scope = scope.clone();
@@ -1146,6 +1164,7 @@ const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
 /// NULL is never true and would drop the row just as silently.
 struct KeysetRead {
     projection: &'static str,
+    enrichment_at: Option<Snapshot>,
     table: &'static str,
     clauses: Vec<String>,
     params: Vec<Value>,
@@ -1195,7 +1214,7 @@ impl KeysetRead {
         Ok((
             format!(
                 "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
-                self.projection,
+                historical_enrichment_projection(self.projection, self.enrichment_at),
                 self.table,
                 where_clause(&clauses)
             ),
@@ -1708,6 +1727,10 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
     }
     KeysetRead {
         projection,
+        enrichment_at: match q.snapshot {
+            Some(SnapshotPredicate::At(at)) => Some(at),
+            _ => None,
+        },
         table: "nodes",
         clauses,
         params,
@@ -1728,6 +1751,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
     }
     KeysetRead {
         projection: EDGE_COLUMNS,
+        enrichment_at: None,
         table: "edges",
         clauses,
         params,
@@ -2612,6 +2636,7 @@ mod tests {
     fn bulk_cursor_rejects_malformed_identity_json() {
         let read = KeysetRead {
             projection: NODE_COLUMNS,
+            enrichment_at: None,
             table: "nodes",
             clauses: vec!["node_id IN (SELECT value FROM json_each(?))".into()],
             params: vec![Value::Text("{".into())],
@@ -3468,6 +3493,140 @@ mod tests {
         assert!(steps < 1_000_000, "bulk node drain used {steps} VM steps");
     }
 
+    async fn sparse_invalidation_bulk_node_drain(target: Option<usize>, other_scope: bool) {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let ordinary = Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 3,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "ordinary summary".into(),
+        };
+        let historical = Enrichment {
+            summary: "historical dependency context".into(),
+            ..ordinary.clone()
+        };
+        let nodes: Vec<_> = (0..8192)
+            .map(|n| {
+                let mut node = make_node(&artifact, &format!("receipt-{n:05}"), at.value());
+                node.enrichment = Some(ordinary.clone());
+                node
+            })
+            .collect();
+        let ids: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        let invalidated_id = target.map_or_else(
+            || NodeIdBuilder::new(&artifact).segment("unrelated").build(),
+            |index| ids[index].clone(),
+        );
+        let restored_id = if other_scope || target.is_none() {
+            None
+        } else {
+            Some(invalidated_id.clone())
+        };
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let invalidation_artifact = if other_scope {
+            "other-artifact".to_owned()
+        } else {
+            artifact_id.to_owned()
+        };
+        let scope_kind = scope_kind.to_owned();
+        let branch = branch.to_owned();
+        let prior_json = serde_json::to_string(&historical).expect("historical enrichment");
+        let invalidated_at = Snapshot::committed(2).expect("invalidation");
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "INSERT INTO retained_summary_invalidations \
+                     (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, prior_enrichment_json) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![
+                        scope_kind, invalidation_artifact, branch, invalidated_id.as_str(),
+                        at.value(), invalidated_at.value(), prior_json,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("one invalidation");
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.clauses
+            .push("node_id IN (SELECT value FROM json_each(?))".into());
+        read.params
+            .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
+        let expected_ids: std::collections::BTreeSet<_> = ids.into_iter().collect();
+        let (actual_ids, steps) = storage
+            .conn
+            .with_read(move |conn| {
+                let mut after = None;
+                let mut actual_ids = std::collections::BTreeSet::new();
+                let mut steps = 0;
+                loop {
+                    let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let key_start = statement.column_count() - read.keys.len();
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    let mut chunk = 0;
+                    while let Some(row) = rows.next()? {
+                        let node = row_to_node(row)?;
+                        let expected = if restored_id.as_ref() == Some(&node.core.id) {
+                            &historical
+                        } else {
+                            &ordinary
+                        };
+                        assert_eq!(node.enrichment.as_ref(), Some(expected), "{}", node.core.id);
+                        assert!(actual_ids.insert(node.core.id), "duplicate node");
+                        after = Some(vec![row.get::<_, Value>(key_start)?]);
+                        chunk += 1;
+                    }
+                    drop(rows);
+                    steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                    if chunk < 256 {
+                        break;
+                    }
+                }
+                Ok((actual_ids, steps))
+            })
+            .await
+            .expect("drain");
+        assert_eq!(actual_ids, expected_ids);
+        assert!(
+            steps < 1_000_000,
+            "sparse invalidation bulk node drain used {steps} VM steps"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_node_drain_with_one_unrelated_invalidation() {
+        sparse_invalidation_bulk_node_drain(None, false).await;
+    }
+
+    #[tokio::test]
+    async fn bulk_node_drain_restores_one_matching_historical_summary() {
+        sparse_invalidation_bulk_node_drain(Some(4096), false).await;
+    }
+
+    #[tokio::test]
+    async fn bulk_node_drain_same_id_in_another_scope_does_not_leak_summary() {
+        sparse_invalidation_bulk_node_drain(Some(4096), true).await;
+    }
+
     #[tokio::test]
     async fn board_activity_self_join_materializes_its_edge_relation() {
         let storage = store().await;
@@ -3682,9 +3841,17 @@ mod tests {
             let id_tail = id_sql
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
+            let historical = "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
+                THEN COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+                WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+                AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+                AND stale.version_start=nodes.version_start AND stale.invalidated_at > 7 \
+                ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) \
+                ELSE enrichment_json END AS enrichment_json";
+            let expected_projection = NODE_COLUMNS.replace("enrichment_json", historical);
             let row_tail = row_sql
-                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
-                .expect("the row read selects the full column set");
+                .strip_prefix(&format!("SELECT {expected_projection}, {keys} FROM nodes"))
+                .expect("the row read selects full rows with enrichment at the requested snapshot");
             assert_eq!(
                 id_tail, row_tail,
                 "the id read must carry the row read's predicates and ordering verbatim"

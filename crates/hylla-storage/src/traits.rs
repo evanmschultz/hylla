@@ -1535,6 +1535,17 @@ pub struct IngestCheckpoint {
     pub result_receipt: Option<Vec<u8>>,
 }
 
+/// A retained generation whose summary no longer describes its dependencies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedSummaryInvalidation {
+    /// Path identity within the candidate artifact.
+    pub node_id: NodeId,
+    /// Exact retained generation; invalidation must never reach a replacement.
+    pub expected_version_start: Snapshot,
+    /// Own-content anchor from the planning read.
+    pub expected_content_fingerprint: hylla_model::HashHex,
+}
+
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
@@ -1562,6 +1573,8 @@ pub struct IngestCandidateApply {
     pub write_digest: IngestDigest,
     /// Complete structural graph mutation.
     pub changes: ChangeSet,
+    /// Summary invalidations on generations retained by the structural batch.
+    pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
     pub embeddings: Vec<EmbeddingWrite>,
     /// Opaque receipt encoding version.
@@ -3563,6 +3576,7 @@ mod tests {
                     request_digest: digest.clone(),
                     write_digest: digest.clone(),
                     changes,
+                    retained_summary_invalidations: Vec::new(),
                     embeddings: Vec::new(),
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     receipt_seed: vec![1],

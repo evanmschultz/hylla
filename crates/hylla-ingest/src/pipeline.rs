@@ -2601,9 +2601,8 @@ where
             }
             _ => None,
         };
-        // On the carry-over's own set, so every node owing a new summary also
-        // gets a new generation; before the embedding plan is final and before
-        // the digest, so neither covers a row left open.
+        // Structural retention does not depend on summary completion. Both
+        // retained invalidations and structural writes enter the same digest.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
         let unchanged = match &kept_against {
             Some(base) if base.keeps_vectors_under(&declaration) => {
@@ -2620,6 +2619,19 @@ where
                 crate::report::UnchangedReport::default()
             }
         };
+        let written: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
+        let mut retained_summary_invalidations: Vec<_> = restated
+            .iter()
+            .filter(|id| !written.contains(id))
+            .filter_map(|id| reader.nodes.get(id))
+            .filter(|node| node.enrichment.is_some())
+            .map(|node| hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            })
+            .collect();
+        retained_summary_invalidations.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         drop(restated);
         drop(prior_edges);
         phase.finish(usize::try_from(unchanged.nodes).unwrap_or(usize::MAX));
@@ -2669,6 +2681,7 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
+            retained_summary_invalidations: &retained_summary_invalidations,
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -2871,6 +2884,7 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
+                retained_summary_invalidations,
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
@@ -7480,11 +7494,78 @@ while True:
                 .count()
         );
 
-        // One file changed. Its rows are written, and so are the rows of the
-        // crate root that holds the module above it — a dependant of the
-        // change (DL-217, DL-348 item 3), restated with its whole file — and
-        // the artifact above both. Every row of a file holding no dependant
-        // keeps the window it opened at snapshot 1.
+        // A dependency change invalidates summaries, not the caller's own
+        // structural identity. Only the changed file owes new node windows.
+        let caller = nodes_before
+            .iter()
+            .find(|node| {
+                node.core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|l| l.file_path == "rust/src/lib.rs")
+                    && edges_before.iter().any(|edge| {
+                        edge.from == node.core.id
+                            && edge.relation_kind.as_deref() == Some("calls")
+                            && nodes_before.iter().any(|target| {
+                                target.core.id == edge.to
+                                    && target
+                                        .core
+                                        .locator
+                                        .as_ref()
+                                        .is_some_and(|l| l.file_path == "rust/src/shapes.rs")
+                            })
+                    })
+            })
+            .expect("a real cross-file caller");
+        let call = edges_before
+            .iter()
+            .find(|edge| {
+                edge.from == caller.core.id
+                    && edge.relation_kind.as_deref() == Some("calls")
+                    && nodes_before.iter().any(|target| {
+                        target.core.id == edge.to
+                            && target
+                                .core
+                                .locator
+                                .as_ref()
+                                .is_some_and(|l| l.file_path == "rust/src/shapes.rs")
+                    })
+            })
+            .expect("caller edge");
+        let caller_windows = storage.node_windows(&scope, &caller.core.id).await.unwrap();
+        let target_windows = storage.node_windows(&scope, &call.to).await.unwrap();
+        let call_windows = storage
+            .edge_windows(&scope, &call.from, &call.to, "depends_on", Some("calls"))
+            .await
+            .unwrap();
+        assert_eq!(caller_windows.len(), 1);
+        assert_eq!(target_windows.len(), 1);
+        assert_eq!(call_windows.len(), 1);
+        summarize(
+            &storage,
+            &scope,
+            &caller.core.id,
+            "caller before dependency change",
+        )
+        .await;
+        let unaffected = nodes_before
+            .iter()
+            .find(|node| {
+                node.core.name == "extra"
+                    && node
+                        .core
+                        .locator
+                        .as_ref()
+                        .is_some_and(|l| l.file_path == "rust/src/extra.rs")
+            })
+            .expect("unrelated function");
+        summarize(
+            &storage,
+            &scope,
+            &unaffected.core.id,
+            "unrelated summary stays current",
+        )
+        .await;
         std::fs::write(
             root.join("rust/src/shapes.rs"),
             CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
@@ -7504,9 +7585,7 @@ while True:
         let stray: Vec<&str> = rewritten
             .iter()
             .filter(|n| {
-                !under(n, "rust/src/shapes.rs")
-                    && !under(n, "rust/src/lib.rs")
-                    && n.core.id.as_str() != artifact.to_string()
+                !under(n, "rust/src/shapes.rs") && n.core.id.as_str() != artifact.to_string()
             })
             .map(|n| n.core.id.as_str())
             .collect();
@@ -7530,7 +7609,64 @@ while True:
                 .all(|n| n.version.version_start == Snapshot::committed(1).unwrap()),
             "a file holding no dependant of the change was rewritten"
         );
-        assert_eq!(third.unchanged.files, first.files_ingested - 2, "{third:?}");
+        assert_eq!(third.unchanged.files, first.files_ingested - 1, "{third:?}");
+        assert_eq!(
+            storage.node_windows(&scope, &caller.core.id).await.unwrap(),
+            caller_windows
+        );
+        let target_after = storage.node_windows(&scope, &call.to).await.unwrap();
+        assert_eq!(target_after.len(), 2);
+        assert_eq!(target_after[0].uuid, target_windows[0].uuid);
+        assert_eq!(
+            target_after[0].end.as_ref().unwrap().snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert_ne!(target_after[1].uuid, target_windows[0].uuid);
+        assert!(target_after[1].end.is_none());
+        let calls_after = storage
+            .edge_windows(&scope, &call.from, &call.to, "depends_on", Some("calls"))
+            .await
+            .unwrap();
+        assert_eq!(calls_after.len(), 2);
+        assert_eq!(calls_after[0].uuid, call_windows[0].uuid);
+        assert_eq!(
+            calls_after[0].end.as_ref().unwrap().snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert_ne!(calls_after[1].uuid, call_windows[0].uuid);
+        assert_eq!(
+            calls_after[1].start.snapshot,
+            Snapshot::committed(3).unwrap()
+        );
+        assert!(calls_after[1].end.is_none());
+        assert_eq!(
+            storage
+                .get_node(&scope, &unaffected.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "unrelated summary stays current"
+        );
+        assert!(
+            storage
+                .get_node(&scope, &caller.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &caller.core.id, Snapshot::committed(2).unwrap())
+                .await
+                .unwrap()
+                .enrichment
+                .unwrap()
+                .summary,
+            "caller before dependency change"
+        );
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -7667,14 +7803,9 @@ while True:
         );
     }
 
-    /// `f` and `k` call `g`, each from a file of its own; `lone` calls nothing.
-    /// `g` changes and no byte of `f`, `k` or `lone` does. `f`, summarised,
-    /// and `k`, never summarised, are both dependants of a change: each is
-    /// written again with a new row (DL-217), `f` without the summary it no
-    /// longer earns (DL-348 item 3), so it is offered for one again. `lone`
-    /// and its file are kept.
+    /// Unchanged callers retain identity but must not serve stale completion.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_dependant_of_a_changed_node_is_restated_and_owes_a_new_summary() {
+    async fn a_dependant_of_a_changed_node_is_retained_and_owes_a_new_summary() {
         let dir = TempDir::new().expect("tempdir");
         let root = utf8_root(&dir);
         std::fs::create_dir_all(root.join("rust/src")).expect("src dir");
@@ -7759,18 +7890,19 @@ while True:
             let open = storage.get_node(&scope, &unit(name)).await.expect("open");
             assert_eq!(
                 open.version.version_start,
-                at(2),
-                "`{name}` depends on the changed `g`: it owes a new row"
+                at(1),
+                "`{name}` keeps its unchanged own-content generation"
             );
         }
         let f = storage.get_node(&scope, &unit("f")).await.expect("f");
         assert_eq!(f.enrichment, None, "f's summary described the old g");
-        let history = all_committed_rows(&storage, &scope).await;
-        assert!(
-            history.iter().any(|n| n.core.id == unit("f")
-                && n.version.version_end == Some(at(2))
-                && n.enrichment.is_some()),
-            "the summarised row closed at the change, summary and all"
+        let historical = storage
+            .get_node_at(&scope, &unit("f"), at(1))
+            .await
+            .expect("historical f");
+        assert_eq!(
+            historical.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("f returns g")
         );
         let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
         assert_eq!(

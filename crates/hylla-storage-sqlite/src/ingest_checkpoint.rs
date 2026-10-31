@@ -212,6 +212,7 @@ impl SqliteStorage {
 
                 let batch_version = structural_validation?;
                 vector_validation?;
+                invalidate_retained_summaries(&tx, &request)?;
                 let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
                     &tx,
@@ -601,6 +602,23 @@ impl SqliteStorage {
 
 /// Inverts every durable effect an unpublished candidate's TX1 can produce.
 fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Result<(), SqliteError> {
+    tx.execute(
+        "UPDATE nodes SET enrichment_json=stale.prior_enrichment_json, \
+         enrichment_status=json_extract(stale.prior_enrichment_json, '$.status'), \
+         review_due=json_extract(stale.prior_enrichment_json, '$.review_due'), \
+         review_pass=json_extract(stale.prior_enrichment_json, '$.review_pass') \
+         FROM retained_summary_invalidations stale WHERE stale.scope_kind='artifact' \
+         AND stale.artifact_id=?1 AND stale.branch=?2 AND stale.invalidated_at=?3 \
+         AND nodes.scope_kind=stale.scope_kind AND nodes.artifact_id=stale.artifact_id \
+         AND nodes.branch=stale.branch AND nodes.node_id=stale.node_id \
+         AND nodes.version_start=stale.version_start",
+        scoped,
+    )?;
+    tx.execute(
+        "DELETE FROM retained_summary_invalidations WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND invalidated_at=?3",
+        scoped,
+    )?;
     // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
     // a same-start restatement can leave a row that is both, and the
     // deletion is the correct outcome for it.
@@ -673,6 +691,85 @@ fn embedding_table_in_transaction(tx: &Connection) -> Result<bool, SqliteError> 
     )?;
     let mut rows = stmt.query(())?;
     Ok(rows.next()?.is_some())
+}
+
+fn invalidate_retained_summaries(
+    tx: &rusqlite::Transaction<'_>,
+    request: &IngestCandidateApply,
+) -> Result<(), SqliteError> {
+    let mut seen = std::collections::HashSet::new();
+    for invalidation in &request.retained_summary_invalidations {
+        if !seen.insert(&invalidation.node_id)
+            || request
+                .expected_base
+                .is_none_or(|base| invalidation.expected_version_start > base)
+            || invalidation.expected_version_start >= request.candidate
+            || request
+                .changes
+                .nodes
+                .iter()
+                .any(|node| node.core.id == invalidation.node_id)
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "invalid retained summary target",
+            ));
+        }
+        let stored: (String, String, Option<String>, Option<String>) = tx.query_row(
+            "SELECT kind, name, content, locator_json FROM nodes WHERE scope_kind='artifact' \
+             AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 AND version_end IS NULL",
+            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                invalidation.node_id.as_str(), invalidation.expected_version_start.value()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let locator = stored
+            .3
+            .map(|json| serde_json::from_str::<hylla_model::Locator>(&json))
+            .transpose()?;
+        if hylla_model::content_fingerprint(
+            &stored.0,
+            &stored.1,
+            stored.2.as_deref(),
+            locator.as_ref(),
+        ) != invalidation.expected_content_fingerprint
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "retained summary content anchor drifted",
+            ));
+        }
+        let preserved = tx.execute(
+            "INSERT INTO retained_summary_invalidations \
+             (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, prior_enrichment_json) \
+             SELECT scope_kind, artifact_id, branch, node_id, version_start, ?5, enrichment_json FROM nodes \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
+             AND version_start=?4 AND version_end IS NULL AND enrichment_json IS NOT NULL",
+            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                invalidation.node_id.as_str(), invalidation.expected_version_start.value(), request.candidate.value()],
+        )?;
+        if preserved != 1 {
+            return Err(corrupt(
+                &request.artifact,
+                "retained summary completion drifted",
+            ));
+        }
+        if embedding_table_in_transaction(tx)? {
+            tx.execute(
+                "UPDATE node_embeddings SET version_end=?4 WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND facet='summary' AND version_end IS NULL",
+                rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                    invalidation.node_id.as_str(), request.candidate.value()],
+            )?;
+        }
+        tx.execute(
+            "UPDATE nodes SET enrichment_json=NULL, enrichment_status=NULL, review_due=NULL, review_pass=NULL \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 \
+             AND version_start=?4 AND version_end IS NULL",
+            rusqlite::params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(),
+                invalidation.node_id.as_str(), invalidation.expected_version_start.value()],
+        )?;
+    }
+    Ok(())
 }
 
 fn prevalidate_candidate_request(
@@ -1375,6 +1472,7 @@ mod tests {
                 nodes,
             ),
             embeddings,
+            retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
         }
@@ -1435,7 +1533,7 @@ mod tests {
                     "SELECT version_start, version_end FROM {table}
                      WHERE scope_kind = 'artifact' AND artifact_id = ?1
                        AND branch = ?2 AND node_id = ?3
-                     ORDER BY version_start"
+                     ORDER BY version_start, version_end IS NOT NULL"
                 ),
                 (
                     artifact().artifact_id.as_str(),
@@ -1549,6 +1647,215 @@ mod tests {
             .await
             .expect("second handle");
         (dir, first, second)
+    }
+
+    #[tokio::test]
+    async fn retained_summary_history_restart_replay_and_abandon_are_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retained.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let scope = Scope::Artifact(artifact());
+        let mut node = eligible_node("caller", c1);
+        node.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 3,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "historical dependency context".into(),
+        });
+        let mut summary_vector = embedding_write(&node, vec![0.4, 0.3, 0.2]);
+        summary_vector.facet = EmbeddingFacet::Summary;
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![embedding_write(&node, vec![0.2, 0.3, 0.4]), summary_vector],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let before = storage.node_windows(&scope, &node.core.id).await.unwrap();
+        let mut request = at_epoch(
+            candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d')),
+            2,
+        );
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        storage.conn.execute_batch("CREATE TRIGGER reject_retained_checkpoint BEFORE INSERT ON ingest_checkpoints BEGIN SELECT RAISE(ABORT, 'retained rollback probe'); END;").await.unwrap();
+        let rollback_error = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            rollback_error
+                .to_string()
+                .contains("retained rollback probe"),
+            "{rollback_error}"
+        );
+        assert_eq!(
+            storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        assert_eq!(
+            row_count(&storage, "retained_summary_invalidations").await,
+            0
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER reject_retained_checkpoint")
+            .await
+            .unwrap();
+        storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(
+            storage
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+        assert_eq!(
+            storage
+                .get_node_at(&scope, &node.core.id, c1)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        assert!(
+            storage
+                .get_node_at(&scope, &node.core.id, c2)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+        assert_eq!(
+            storage.node_windows(&scope, &node.core.id).await.unwrap(),
+            before
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", node.core.id.as_str()).await,
+            vec![(c1.value(), None), (c1.value(), Some(c2.value()))]
+        );
+        let historical_page = storage
+            .nodes_page(
+                hylla_model::NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(hylla_model::SnapshotPredicate::At(c1)),
+                    ..Default::default()
+                },
+                NonZeroU32::new(10).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(historical_page.items[0].enrichment, node.enrichment);
+        use futures::TryStreamExt;
+        let historical_stream: Vec<_> = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::At(c1)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(historical_stream[0].enrichment, node.enrichment);
+        let historical_ids: Vec<_> = storage
+            .nodes_by_ids_at(&scope, std::slice::from_ref(&node.core.id), c1)
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(historical_ids[0].enrichment, node.enrichment);
+        drop(storage);
+        let recovered = SqliteStorage::open_local(&path).await.unwrap();
+        recovered.ensure_schema().await.unwrap();
+        assert!(
+            !recovered
+                .apply_ingest_candidate(request)
+                .await
+                .unwrap()
+                .newly_applied
+        );
+        assert_eq!(
+            row_count(&recovered, "retained_summary_invalidations").await,
+            1
+        );
+        recovered
+            .abandon_ingest_candidate(&artifact(), c2)
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered
+                .get_node(&scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        assert_eq!(
+            row_count(&recovered, "retained_summary_invalidations").await,
+            0
+        );
+        let mut published = at_epoch(
+            candidate_request(Some(c1), c2, vec![], vec![], digest('e'), digest('f')),
+            4,
+        );
+        published
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: c1,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        recovered.apply_ingest_candidate(published).await.unwrap();
+        recovered
+            .finalize_ingest_candidate(finalize_request(c2, digest('e'), vec![2]))
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered
+                .get_node_at(&scope, &node.core.id, c1)
+                .await
+                .unwrap()
+                .enrichment,
+            node.enrichment
+        );
+        assert!(
+            recovered
+                .get_node_at(&scope, &node.core.id, c2)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -3465,6 +3772,7 @@ mod tests {
             write_digest: digest('f'),
             changes,
             embeddings,
+            retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
         }
