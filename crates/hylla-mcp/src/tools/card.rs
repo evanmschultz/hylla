@@ -8143,6 +8143,88 @@ mod tests {
         );
     }
 
+    /// A cursor resumes after an id compared as text, so pages only join up if each
+    /// holds the next ids in ascending order, whichever alias an item was sent to.
+    /// Keys run `alias-0 .. alias-11`, so creation order is not id order.
+    #[tokio::test]
+    async fn pending_keeps_ascending_id_order_across_a_cursor_under_two_aliases() {
+        const ITEMS: usize = 12;
+        const LIMIT: u32 = 5;
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut expected = Vec::new();
+        for index in 0..ITEMS {
+            let to = if index % 2 == 0 {
+                "old-reader"
+            } else {
+                "reader"
+            };
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("alias-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, on.clone())],
+                )
+                .await
+                .expect("item");
+            expected.push(item.id.to_string());
+        }
+        let creation_order = expected.clone();
+        expected.sort();
+        assert_ne!(
+            creation_order, expected,
+            "the fixture must not create items in id order"
+        );
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings)
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ));
+        let mut cursor = None;
+        let mut pages = 0;
+        let mut seen = Vec::new();
+        loop {
+            let page = bound
+                .run_board_pending(BoardPendingParams {
+                    limit: Some(LIMIT),
+                    cursor,
+                })
+                .await
+                .expect("page");
+            pages += 1;
+            seen.extend(page.items.into_iter().map(|item| item.item_id));
+            if !page.truncated {
+                break;
+            }
+            cursor = page.next_cursor;
+            assert!(cursor.is_some(), "a truncated page must give a cursor");
+        }
+        assert!(pages >= 3, "{ITEMS} items at {LIMIT} a page took {pages}");
+        assert_eq!(seen, expected, "ascending ids, each once, across the pages");
+    }
+
     #[tokio::test]
     async fn pending_page_hydrates_only_until_eligible_lookahead() {
         let dir = tempfile::tempdir().expect("fixture");
