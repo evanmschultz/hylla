@@ -1499,6 +1499,26 @@ impl SqliteStorage {
         scope: &Scope,
         writes: &[EmbeddingWrite],
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.write_embedding_outcomes_at(tx, scope, writes, None)
+    }
+
+    pub(crate) fn write_summary_embedding_at(
+        &self,
+        tx: &Connection,
+        scope: &Scope,
+        write: &EmbeddingWrite,
+        published_at: Snapshot,
+    ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.write_embedding_outcomes_at(tx, scope, std::slice::from_ref(write), Some(published_at))
+    }
+
+    fn write_embedding_outcomes_at(
+        &self,
+        tx: &Connection,
+        scope: &Scope,
+        writes: &[EmbeddingWrite],
+        summary_publication: Option<Snapshot>,
+    ) -> Result<EmbeddingApplyReport, SqliteError> {
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
@@ -1653,7 +1673,21 @@ impl SqliteStorage {
                         .to_string(),
                 });
             }
-            if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
+            let publication = summary_publication.unwrap_or(write.expected_version_start);
+            if summary_publication.is_some()
+                && (write.facet != EmbeddingFacet::Summary
+                    || !is_embedding_committed_snapshot(publication)
+                    || publication < write.expected_version_start)
+            {
+                return Err(SqliteError::CasDrift {
+                    id: write.node_id.clone(),
+                    cause: CasDriftCause::MalformedIntent,
+                    detail:
+                        "summary publication must be committed and not precede its content anchor"
+                            .to_string(),
+                });
+            }
+            if vector_head.is_some_and(|head| head > publication.value()) {
                 return Err(SqliteError::CasDrift {
                     id: write.node_id.clone(),
                     cause: CasDriftCause::AnchorDrift,
@@ -1665,11 +1699,12 @@ impl SqliteStorage {
 
         let mut report = EmbeddingApplyReport::default();
         for (write, vector_head) in writes.iter().zip(vector_heads) {
+            let publication = summary_publication.unwrap_or(write.expected_version_start);
             match &write.outcome {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < publication.value() => {
                             tx.execute(
                                 "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -1680,7 +1715,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    publication.value(),
                                 ),
                             )?;
                             tx.execute(
@@ -1695,7 +1730,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    publication.value(),
                                 ),
                             )?;
                         }
@@ -1727,7 +1762,7 @@ impl SqliteStorage {
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
                                     stored.as_slice(),
-                                    write.expected_version_start.value(),
+                                    publication.value(),
                                 ),
                             )?;
                         }
@@ -1762,7 +1797,7 @@ impl SqliteStorage {
                 }
                 EmbeddingOutcome::RejectedOverCap => {
                     match vector_head {
-                        Some(prior) if prior < write.expected_version_start.value() => {
+                        Some(prior) if prior < publication.value() => {
                             tx.execute(
                                 "UPDATE node_embeddings SET version_end = ?6
                                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
@@ -1773,7 +1808,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    publication.value(),
                                 ),
                             )?;
                         }
@@ -1789,7 +1824,7 @@ impl SqliteStorage {
                                     branch,
                                     write.node_id.as_str(),
                                     write.facet.as_str(),
-                                    write.expected_version_start.value(),
+                                    publication.value(),
                                 ),
                             )?;
                         }

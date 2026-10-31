@@ -1762,6 +1762,18 @@ mod tests {
             .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
             .await
             .unwrap();
+        let initial_latest: i64 = storage
+            .conn
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT latest_version FROM artifacts WHERE artifact_id=?1 AND branch=?2",
+                    (artifact().artifact_id.as_str(), artifact().branch.as_str()),
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(initial_latest, 1_000_000);
         let before = storage.node_windows(&scope, &node.core.id).await.unwrap();
         let mut request = at_epoch(
             candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d')),
@@ -1992,6 +2004,19 @@ mod tests {
         let vectors_after = summary_rows(&recovered, &node).await;
         assert_eq!(vectors_after.len(), 2);
         assert_eq!(vectors_after[0], vectors_before[0]);
+        assert_eq!(vectors_after[1].1, 2_000_000);
+        let latest_version: i64 = recovered
+            .conn
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT latest_version FROM artifacts WHERE artifact_id=?1 AND branch=?2",
+                    (artifact().artifact_id.as_str(), artifact().branch.as_str()),
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(latest_version, 2_000_000);
         assert!(vectors_after[1].2.is_none());
         assert_ne!(vectors_after[0].0, vectors_after[1].0);
     }
@@ -2106,7 +2131,7 @@ mod tests {
         );
         let vectors = summary_rows(&storage, &node).await;
         assert_eq!(vectors.len(), 1);
-        assert_eq!(vectors[0].1, c1.value());
+        assert_eq!(vectors[0].1, 3_000_000);
         assert!(vectors[0].2.is_none());
         assert_eq!(
             vectors[0].3,
@@ -2148,6 +2173,133 @@ mod tests {
                 .is_none(),
             "completion after C3 must not fill the pending interval that began at C2"
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_retained_summary_completion_keeps_each_pending_interval() {
+        use futures::TryStreamExt;
+
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let scope = Scope::Artifact(artifact());
+        let mut node = eligible_node("repeated-caller", c1);
+        node.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "original context".into(),
+        });
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        for band in 2..=5 {
+            let at = Snapshot::committed(band).unwrap();
+            let base = Snapshot::committed(band - 1).unwrap();
+            let epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            let mut request = at_epoch(
+                candidate_request(Some(base), at, vec![], vec![], digest('a'), digest('b')),
+                epoch,
+            );
+            if band == 2 || band == 4 {
+                request.retained_summary_invalidations.push(
+                    hylla_storage::RetainedSummaryInvalidation {
+                        node_id: node.core.id.clone(),
+                        expected_version_start: c1,
+                        expected_content_fingerprint: node.core.content_fingerprint(),
+                    },
+                );
+            }
+            storage.apply_ingest_candidate(request).await.unwrap();
+            storage
+                .finalize_ingest_candidate(finalize_request(at, digest('a'), vec![band as u8]))
+                .await
+                .unwrap();
+            if band == 3 || band == 5 {
+                let pending = storage.get_node(&scope, &node.core.id).await.unwrap();
+                if band == 3 {
+                    storage.conn.execute_batch(
+                        "CREATE TRIGGER reject_completion_vector BEFORE INSERT ON node_embeddings \
+                         BEGIN SELECT RAISE(ABORT, 'completion rollback probe'); END;",
+                    ).await.unwrap();
+                    let error = submit_retained_summary(&storage, &pending)
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        error.to_string().contains("completion rollback probe"),
+                        "{error:?}"
+                    );
+                    assert_eq!(row_count(&storage, "retained_summary_completions").await, 0);
+                    assert_eq!(
+                        storage.get_node(&scope, &node.core.id).await.unwrap(),
+                        pending
+                    );
+                    assert!(summary_rows(&storage, &node).await.is_empty());
+                    storage
+                        .conn
+                        .execute_batch("DROP TRIGGER reject_completion_vector")
+                        .await
+                        .unwrap();
+                }
+                submit_retained_summary(&storage, &pending).await.unwrap();
+            }
+        }
+        for band in 1..=5 {
+            let at = Snapshot::committed(band).unwrap();
+            let expected = match band {
+                1 => Some("original context"),
+                3 | 5 => Some("fresh dependency context"),
+                _ => None,
+            };
+            let query = hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+                ..Default::default()
+            };
+            let single = storage
+                .get_node_at(&scope, &node.core.id, at)
+                .await
+                .unwrap();
+            let page = storage
+                .nodes_page(query.clone(), NonZeroU32::new(10).unwrap(), None)
+                .await
+                .unwrap();
+            let stream: Vec<_> = storage.nodes(query).try_collect().await.unwrap();
+            let ids: Vec<_> = storage
+                .nodes_by_ids_at(&scope, std::slice::from_ref(&node.core.id), at)
+                .try_collect()
+                .await
+                .unwrap();
+            for actual in [&single, &page.items[0], &stream[0], &ids[0]] {
+                assert_eq!(
+                    actual
+                        .enrichment
+                        .as_ref()
+                        .map(|value| value.summary.as_str()),
+                    expected
+                );
+                assert_eq!(actual.core, node.core);
+                assert_eq!(actual.version, node.version);
+            }
+        }
     }
 
     #[tokio::test]

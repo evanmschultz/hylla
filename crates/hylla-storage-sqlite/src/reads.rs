@@ -58,11 +58,24 @@ fn historical_enrichment_projection(projection: &str, at: Option<Snapshot>) -> S
     };
     let historical = format!(
         "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
-         THEN COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+         THEN CASE WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
          WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
          AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-         AND stale.version_start=nodes.version_start AND stale.invalidated_at > {} \
-         ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) \
+         AND stale.version_start=nodes.version_start AND stale.invalidated_at <= {0}) \
+         THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
+         WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
+         AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
+         AND done.version_start=nodes.version_start AND done.completed_at <= {0} \
+         AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
+         FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
+         AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
+         AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
+         AND stale.invalidated_at <= {0}) ORDER BY done.completed_at DESC LIMIT 1) \
+         ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+         WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+         AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+         AND stale.version_start=nodes.version_start AND stale.invalidated_at > {0} \
+         ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
          ELSE enrichment_json END AS enrichment_json",
         at.value()
     );
@@ -3842,11 +3855,24 @@ mod tests {
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
             let historical = "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
-                THEN COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+                THEN CASE WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
+                WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+                AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+                AND stale.version_start=nodes.version_start AND stale.invalidated_at <= 7) \
+                THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
+                WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
+                AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
+                AND done.version_start=nodes.version_start AND done.completed_at <= 7 \
+                AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
+                FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
+                AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
+                AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
+                AND stale.invalidated_at <= 7) ORDER BY done.completed_at DESC LIMIT 1) \
+                ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
                 WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
                 AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
                 AND stale.version_start=nodes.version_start AND stale.invalidated_at > 7 \
-                ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) \
+                ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
                 ELSE enrichment_json END AS enrichment_json";
             let expected_projection = NODE_COLUMNS.replace("enrichment_json", historical);
             let row_tail = row_sql

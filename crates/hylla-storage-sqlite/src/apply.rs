@@ -311,10 +311,11 @@ impl SqliteStorage {
     /// A summary is ALWAYS embedded (DL-320 item 3), so the summary and its
     /// vector are one decision: a second call could land the text and lose the
     /// vector, and the node would then be permanently unsearchable by its
-    /// summary with nothing left to retry. The vector is anchored on the same
-    /// `version_start` and content fingerprint as the submit itself, which
-    /// EnrichmentSubmit writes IN PLACE, so the summary is visible to the
-    /// facet's own accepted-summary gate within this transaction.
+    /// summary with nothing left to retry. The vector's content anchor remains
+    /// the submit's `version_start` and fingerprint; its publication window starts
+    /// at the committed artifact head so retained content cannot overwrite an
+    /// older dependency context. EnrichmentSubmit writes the summary in place,
+    /// making it visible to the facet's accepted-summary gate in this transaction.
     ///
     /// # Errors
     /// [`SqliteError::CasDrift`] for a non-`EnrichmentSubmit` intent or any
@@ -1062,15 +1063,40 @@ impl SqliteStorage {
             reject_dangling_edges(&tx, scope_kind, artifact_id, branch, anchors.keys())?;
         }
 
+        if matches!(&expect.intent, CasIntent::EnrichmentSubmit { .. }) {
+            // Completion belongs to the published dependency context, not the older content window.
+            tx.execute(
+                "INSERT INTO retained_summary_completions \
+                 (scope_kind, artifact_id, branch, node_id, version_start, completed_at, enrichment_json) \
+                 SELECT n.scope_kind, n.artifact_id, n.branch, n.node_id, n.version_start, \
+                 a.latest_version, n.enrichment_json FROM nodes n JOIN artifacts a \
+                 ON a.artifact_id=n.artifact_id AND a.branch=n.branch \
+                 WHERE n.scope_kind=?1 AND n.artifact_id=?2 AND n.branch=?3 AND n.node_id=?4 \
+                 AND n.version_start=?5 AND n.version_end IS NULL AND EXISTS \
+                 (SELECT 1 FROM retained_summary_invalidations stale WHERE \
+                 stale.scope_kind=n.scope_kind AND stale.artifact_id=n.artifact_id \
+                 AND stale.branch=n.branch AND stale.node_id=n.node_id \
+                 AND stale.version_start=n.version_start) \
+                 ON CONFLICT(scope_kind, artifact_id, branch, node_id, version_start, completed_at) \
+                 DO UPDATE SET enrichment_json=excluded.enrichment_json",
+                rusqlite::params![scope_kind, artifact_id, branch, expect.node_id.as_str(),
+                    expect.expected_version_start.value()],
+            )?;
+        }
+
         // After the submit, never before: the facet's own gate demands an
         // accepted non-empty summary on the open row, and this intent is what
         // puts it there.
         if let Some(write) = summary_vector {
-            self.write_prevalidated_embedding_outcomes(
-                &tx,
-                &cs.scope,
-                std::slice::from_ref(write),
+            // Content identity can predate the dependency context being summarised.
+            // Publish at the committed head, without reopening its closed vectors.
+            let head: Option<i64> = tx.query_row(
+                "SELECT MAX(latest_version) FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
+                (artifact_id, branch),
+                |row| row.get(0),
             )?;
+            let published_at = head.map_or(write.expected_version_start, Snapshot::new);
+            self.write_summary_embedding_at(&tx, &cs.scope, write, published_at)?;
         }
 
         // Structural CAS has two distinct bands. A committed structural
