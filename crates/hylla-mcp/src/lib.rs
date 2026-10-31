@@ -17,6 +17,7 @@ pub mod board_channel;
 pub mod board_columns;
 pub mod error;
 pub mod filter;
+mod input_schema;
 pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
@@ -1265,7 +1266,7 @@ impl HyllaServer {
     /// drift out of sync with each other as sibling `tools::*` modules are
     /// added.
     fn combined_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
-        Self::search_tool_router()
+        let mut router = Self::search_tool_router()
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
@@ -1291,7 +1292,14 @@ impl HyllaServer {
             + Self::terminal_tool_router()
             + Self::card_tool_router()
             + Self::board_search_tool_router()
-            + Self::workflow_run_tool_router()
+            + Self::workflow_run_tool_router();
+        for route in router.map.values_mut() {
+            let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
+                panic!("invalid input schema for tool {}: {error}", route.attr.name)
+            });
+            route.attr.input_schema = std::sync::Arc::new(schema);
+        }
+        router
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -1902,6 +1910,9 @@ fn session_ended(reason: rmcp::service::QuitReason) -> Result<(), ServeStdioErro
         }),
     }
 }
+
+#[cfg(test)]
+mod tests_input_schema;
 
 #[cfg(test)]
 mod tests {
