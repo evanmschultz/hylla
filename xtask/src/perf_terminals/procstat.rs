@@ -374,8 +374,35 @@ mod tests {
         rest: [i64; 14],
     }
 
+    #[repr(C)]
+    struct Timespec {
+        sec: std::ffi::c_long,
+        nsec: std::ffi::c_long,
+    }
+
     unsafe extern "C" {
         fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+        fn clock_gettime(clock: std::ffi::c_int, time: *mut Timespec) -> std::ffi::c_int;
+    }
+
+    fn thread_cpu_ns() -> u64 {
+        const CLOCK_THREAD_CPUTIME_ID: std::ffi::c_int = 16;
+        let mut time = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: the macOS clock id selects this thread; `time` has the SDK's timespec layout.
+        assert_eq!(
+            unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut time) },
+            0
+        );
+        timespec_ns(&time)
+    }
+
+    fn timespec_ns(time: &Timespec) -> u64 {
+        u64::try_from(time.sec).unwrap() * 1_000_000_000 + u64::try_from(time.nsec).unwrap()
+    }
+
+    #[test]
+    fn thread_clock_conversion_keeps_whole_seconds() {
+        assert_eq!(timespec_ns(&Timespec { sec: 2, nsec: 345 }), 2_000_000_345);
     }
 
     /// This process's CPU time from `getrusage`, a second kernel source in plain microseconds:
@@ -389,12 +416,12 @@ mod tests {
         (us(&r.utime) + us(&r.stime)) * 1000
     }
 
-    /// Burns `ns` of this process's CPU, however loaded the machine is.
+    /// Other threads cannot satisfy this thread's CPU budget.
     fn burn(ns: u64) {
-        let start = own_cpu_ns();
+        let start = thread_cpu_ns();
         let cap = Instant::now() + Duration::from_secs(60);
         let mut x = 0u64;
-        while own_cpu_ns() - start < ns {
+        while thread_cpu_ns() - start < ns {
             assert!(
                 Instant::now() < cap,
                 "could not burn {ns} ns of CPU in 60 s"
@@ -405,7 +432,6 @@ mod tests {
         }
     }
 
-    // nextest runs each test in a process of its own, so this process's CPU is the test's.
     fn ratio(read_ns: u64, truth_ns: u64) -> f64 {
         read_ns as f64 / truth_ns as f64
     }
@@ -429,15 +455,23 @@ mod tests {
     fn a_named_thread_shows_its_own_cpu() {
         let (tx, rx) = std::sync::mpsc::channel::<u64>();
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (noise_tx, noise_rx) = std::sync::mpsc::channel::<()>();
         let t = std::thread::Builder::new()
             .name("perf-probe-spin".into())
             .spawn(move || {
-                let t0 = own_cpu_ns();
+                let t0 = thread_cpu_ns();
+                ready_tx.send(()).unwrap();
+                noise_rx.recv().unwrap();
                 burn(200_000_000);
-                tx.send(own_cpu_ns() - t0).unwrap();
+                tx.send(thread_cpu_ns() - t0).unwrap();
                 done_rx.recv().ok();
             })
             .unwrap();
+        ready_rx.recv().unwrap();
+        // CPU used by a different thread inside the measurement window must not enter its truth.
+        burn(400_000_000);
+        noise_tx.send(()).unwrap();
         let truth = rx.recv().unwrap();
         let got = read(std::process::id(), true).unwrap();
         done_tx.send(()).unwrap();
