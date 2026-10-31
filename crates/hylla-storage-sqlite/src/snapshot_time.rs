@@ -68,6 +68,53 @@ impl SqliteStorage {
             .await
     }
 
+    /// Every generation of one edge identity, oldest window first, with the
+    /// UUID that distinguishes otherwise identical restatements.
+    pub async fn edge_windows(
+        &self,
+        scope: &Scope,
+        from: &NodeId,
+        to: &NodeId,
+        edge_family: &str,
+        relation_kind: Option<&str>,
+    ) -> Result<Vec<RowWindowTimes>, SqliteError> {
+        let (scope, from, to) = (scope.clone(), from.clone(), to.clone());
+        let edge_family = edge_family.to_owned();
+        let relation_kind = relation_kind.unwrap_or("").to_owned();
+        self.conn
+            .with_read(move |conn| {
+                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+                let mut stmt = conn.prepare(
+                    "SELECT uuid, version_start, version_end FROM edges
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+                     ORDER BY version_start",
+                )?;
+                let mut rows = stmt.query((
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    from.as_str(),
+                    to.as_str(),
+                    edge_family.as_str(),
+                    relation_kind.as_str(),
+                ))?;
+                let mut windows = Vec::new();
+                while let Some(row) = rows.next()? {
+                    windows.push(dated_window(
+                        conn,
+                        VersionedRowKind::Edge,
+                        scope.clone(),
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                    )?);
+                }
+                Ok(windows)
+            })
+            .await
+    }
+
     /// The node, edge or embedding version row carrying `uuid`, with its
     /// window dated through its snapshots; `None` when no row carries it.
     ///
