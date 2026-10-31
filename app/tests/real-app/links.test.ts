@@ -1614,6 +1614,15 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       }
     }
     await wd.setSize(before.width, before.height);
+    await wd.until("the visual tour's original viewport restored", async () =>
+      (await wd.run<boolean>(
+        "return innerWidth === arguments[0] && innerHeight === arguments[1];",
+        before.width,
+        before.height,
+      ))
+        ? true
+        : null,
+    );
   }
 
   /** AppKit's virtual key for Tab. */
@@ -1723,10 +1732,6 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           LINK,
         );
       expect(await focusLink()).toBe(true);
-      const scrolled = await wd.run<number>(
-        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
-        LINK,
-      );
 
       // T7: Space on the focused link asks first; no code is drawn.
       await key(" ", KVK_SPACE);
@@ -1805,7 +1810,25 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
       // T6: Space on the focused link: one preview, focus on the code, the
       // page not scrolled; Space closes it, focus back on the link.
+      let beforeLayout: string | null = null;
+      await wd.until(
+        "the window and sidebar settled after the visual tour",
+        async () => {
+          const now = await wd.run<string>(`
+          const b = document.querySelector('[data-testid="kanban-card-body"]');
+          const r = b.getBoundingClientRect();
+          return JSON.stringify([innerWidth,innerHeight,r.left,r.top,r.width,r.height,b.scrollHeight]);
+        `);
+          const settled = now === beforeLayout;
+          beforeLayout = now;
+          return settled ? true : null;
+        },
+      );
       expect(await focusLink()).toBe(true);
+      const scrolled = await wd.run<number>(
+        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
+        LINK,
+      );
       await key(" ", KVK_SPACE);
       await wd.until("focus on the code", async () =>
         (await focusIs()) === "Lines 540 to 585 of attachment.rs, highlighted"
