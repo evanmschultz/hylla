@@ -16,6 +16,22 @@ use thiserror::Error;
 /// `ModelUnavailable` to the user) instead of string-matching a message.
 #[derive(Debug, Error)]
 pub enum LlmError {
+    /// Caller-owned admission refused before any HTTP request.
+    #[error("{0}")]
+    EmbeddingAdmission(crate::embedding_report::EmbeddingHookError),
+
+    /// An observer failed; retain accounting and any original request error.
+    #[error("embedding observer failed: {error}; request report: {report:?}")]
+    EmbeddingObserver {
+        /// Typed callback failure without caller-provided secret text.
+        error: crate::embedding_report::EmbeddingHookError,
+        /// The report the callback could not record.
+        report: Box<crate::embedding_report::EmbeddingRequestReport>,
+        /// The original request failure, if the request itself failed too.
+        #[source]
+        source: Option<Box<LlmError>>,
+    },
+
     /// The transport (HTTP request/response) failed outright — network error,
     /// connection refused, DNS failure, TLS failure. NOT timeouts: those get
     /// [`LlmError::Timeout`] so callers (and tests) can tell "the declared
