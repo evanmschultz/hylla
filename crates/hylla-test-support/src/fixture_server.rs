@@ -1211,9 +1211,22 @@ mod tests {
         reads: Vec<Result<&'static [u8], std::io::ErrorKind>>,
     ) -> (std::io::Result<()>, super::CancellationProbe, usize, usize) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("owned listener");
-        listener.set_nonblocking(true).expect("nonblocking accept");
         let _peer = TcpStream::connect(listener.local_addr().expect("owned address"))
             .expect("established accept control");
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::sync_channel(1);
+        let accept_listener = listener.try_clone().expect("owned accept handle");
+        let accept_worker = std::thread::spawn(move || {
+            accepted_tx
+                .send(accept_listener.accept())
+                .expect("report established socket");
+        });
+        let mut accepted = Some(
+            accepted_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("bounded established socket")
+                .expect("accept established control"),
+        );
+        accept_worker.join().expect("accept control joined");
         let (arrived_tx, arrived) = futures::channel::oneshot::channel();
         let (pending_tx, pending) = futures::channel::oneshot::channel();
         let (disconnected_tx, disconnected) = futures::channel::oneshot::channel();
@@ -1227,12 +1240,17 @@ mod tests {
             arrived_tx,
             pending_tx,
             disconnected_tx,
-            |listener| {
+            |_| {
                 accepts += 1;
                 if let Some(kind) = accept_errors.next() {
                     Err(std::io::Error::from(kind))
                 } else {
-                    listener.accept()
+                    accepted.take().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::BrokenPipe,
+                            "accept script exhausted",
+                        )
+                    })
                 }
             },
             |_, buffer| {
