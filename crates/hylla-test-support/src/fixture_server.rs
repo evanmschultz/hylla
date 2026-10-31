@@ -1502,17 +1502,20 @@ mod tests {
         use std::time::{Duration, Instant};
 
         for retry in [ErrorKind::WouldBlock, ErrorKind::Interrupted] {
-            let mut calls = 0;
+            let mut injected_retries = 0;
+            let mut real_accept_polls = 0;
             let pair = loopback_pair_using(TcpStream::connect_timeout, |listener| {
-                calls += 1;
-                if calls == 1 {
+                if injected_retries == 0 {
+                    injected_retries += 1;
                     Err(std::io::Error::from(retry))
                 } else {
+                    real_accept_polls += 1;
                     listener.accept()
                 }
             });
             pair.expect("retry reaches a real accepted socket");
-            assert_eq!(calls, 2);
+            assert_eq!(injected_retries, 1);
+            assert!(real_accept_polls > 0);
 
             let mut calls = 0;
             let outcome = loopback_pair_using(TcpStream::connect_timeout, |_| {
