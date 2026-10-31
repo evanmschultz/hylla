@@ -1405,10 +1405,12 @@ class FakeXcode:
     """simctl, xcode-select, lsappinfo and open for sim_run. The viewer it "opens" is a real
     `sleep`, so `lanetest.record` can read its identity and `release` has a process to stop."""
 
-    def __init__(self, dev, running=(), devices=()):
+    def __init__(self, dev, running=(), devices=(), device_namespace=None):
         self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
-        # udid -> {name, udid, state}: what `simctl list devices --json` reports.
-        self.devices = {d["udid"]: dict(d) for d in devices}
+        # Providers for one simulator service share identities, including deleted-device history.
+        self.device_namespace = (device_namespace if device_namespace is not None else
+                                 {"devices": {d["udid"]: dict(d) for d in devices}, "serial": 0})
+        self.devices = self.device_namespace["devices"]
         # The recorded runtimes plus "rt", the runtime the slot and viewer cases boot.
         rt = {"identifier": "rt", "name": "rt", "isAvailable": True,
               "supportedDeviceTypes": [_devtype("iPhone 17")]}
@@ -1419,7 +1421,11 @@ class FakeXcode:
         if argv == ["xcode-select", "-p"]:
             return (0, self.dev + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "create"]:
-            udid = f"UDID-SIM-{len(creates(self))}"
+            while True:
+                self.device_namespace["serial"] += 1
+                udid = f"UDID-SIM-{self.device_namespace['serial']}"
+                if udid not in self.devices:
+                    break
             self.devices[udid] = {"name": argv[3], "udid": udid, "state": "Shutdown"}
             return (0, udid + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "boot"]:
@@ -1971,19 +1977,28 @@ def sim_viewer_is_opt_in_reused_and_closed():
     # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simshow")
+    # Three simulators coexist while this fixture checks that they share one viewer.
+    lanes.show_queue(root, {"slots": 3}, out=lambda _: None)
     fake = FakeXcode(dev)
+
+    def launch(job, runner, show):
+        try:
+            return run_sim(job, root, runner, show=show)
+        except lanes.LaneError as error:
+            raise lanes.LaneError(f"viewer fixture launch {job}: {error}") from error
+
     try:
-        _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
+        _, _, _, verdict, viewer = launch("headless", fake, show=False)
         if viewer is not None or fake.opens() or any(c == ["lsappinfo", "find", f"bundleid={HUB_ID}"]
                                                      for c in fake.calls):
             fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
         if lanes.focus.failed(verdict):
             fail(f"control: the fake front failed the watch: {verdict}")
 
-        _, _, _, _, first = run_sim("shown", root, fake, show=True)
+        _, _, _, _, first = launch("shown", fake, show=True)
         # Another job: one job boots one simulator at a time
         # (`sim_second_boot_for_a_job_is_refused_and_release_deletes_it`).
-        _, _, _, _, second = run_sim("shown-again", root, fake, show=True)
+        _, _, _, _, second = launch("shown-again", fake, show=True)
         opens = fake.opens()
         if len(opens) != 1:
             fail(f"two --show runs opened {len(opens)} viewers (the pile-up): {opens}")
@@ -2001,9 +2016,17 @@ def sim_viewer_is_opt_in_reused_and_closed():
             fail(f"release left open the viewer this lane opened: {rep}")
 
         theirs = subprocess.Popen(["/bin/sleep", "300"])
-        found = FakeXcode(dev, running=[theirs.pid])
+        found = FakeXcode(dev, running=[theirs.pid], device_namespace=fake.device_namespace)
         try:
-            _, _, _, _, got = run_sim("reuser", root, found, show=True)
+            prior_udids = set(fake.devices)
+            code, probe_udid, error = found(["xcrun", "simctl", "create",
+                                            "identity-control", "iPhone 17", "rt"])
+            if code or probe_udid.strip() in prior_udids:
+                fail("viewer fixture's second device provider reused an existing UDID: "
+                     f"{probe_udid.strip()!r} {error}")
+                return
+            found(["xcrun", "simctl", "delete", probe_udid.strip()])
+            _, _, _, _, got = launch("reuser", found, show=True)
             if found.opens() or got != (theirs.pid, False):
                 fail(f"a running viewer was not reused as-is: {got} {found.opens()}")
             lanetest.release("reuser", root, sim_runner=sims, lsof=unheld)
