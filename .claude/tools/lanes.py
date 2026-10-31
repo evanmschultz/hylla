@@ -283,6 +283,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -4554,6 +4555,274 @@ def asks_over(asks, unreadable, limit, phrase):
     return None
 
 
+# Only these reviewed executable bytes have a known, literal filesystem policy.
+STRYKER_CONFIG_SHA256 = "c12398aa18dc3ccf92561fd5ffb7089735f3e113bcf455179f15eb7c16733408"
+STRYKER_CHANGED_SHA256 = "d98d25c0c663754710b2bf9c54492c21ca9d0e04ef8b4a3432683f90a133ea55"
+
+
+def _stryker_options(args, cwd):
+    fix = "use the reviewed app/stryker.config.mjs or JSON config plus supported CLI options"
+    overrides, config, i = {}, None, 0
+    values = {"--tempDirName": "tempDirName", "--mutate": "mutate",
+              "--concurrency": "concurrency", "-c": "concurrency",
+              "--htmlReporter.fileName": "htmlReporter.fileName",
+              "--jsonReporter.fileName": "jsonReporter.fileName",
+              "--incrementalFile": "incrementalFile"}
+    while i < len(args):
+        word = args[i]
+        flag, eq, value = word.partition("=")
+        if flag == "--inPlace" and not eq:
+            overrides["inPlace"] = True
+        elif flag == "--incremental" and not eq:
+            if args[i + 1:i + 2] == ["false"]:
+                i += 1
+            else:
+                raise LaneError(f"Stryker: only --incremental false is supported; {fix}")
+        elif flag in values:
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if not value or value.startswith("--"):
+                raise LaneError(f"Stryker: missing CLI value for {flag}; {fix}")
+            overrides[values[flag]] = value
+        elif not word.startswith("-") and config is None:
+            config = word
+        else:
+            raise LaneError(f"Stryker: unsupported CLI argument {word!r}; {fix}")
+        i += 1
+    if config is None:
+        # Installed Stryker 10 config-file-formats.ts orders prefix, suffix, extension.
+        for prefix in ("", "."):
+            for suffix in (".conf", ".config"):
+                for extension in ("json", "js", "mjs", "cjs"):
+                    candidate = os.path.join(cwd, f"{prefix}stryker{suffix}.{extension}")
+                    try:
+                        os.stat(candidate)
+                    except FileNotFoundError:
+                        if os.path.lexists(candidate):
+                            raise LaneError(f"Stryker: dangling config {candidate}; {fix}")
+                    else:
+                        config = candidate
+                        break
+                if config is not None:
+                    break
+            if config is not None:
+                break
+    options = {"inPlace": False, "tempDirName": ".stryker-tmp"}
+    if config is not None:
+        path = os.path.join(cwd, config)
+        with open(path, "rb") as source:
+            content = source.read()
+        if path.lower().endswith(".json"):
+            declared = json.loads(content)
+            if not isinstance(declared, dict):
+                raise LaneError(f"Stryker: config {path} must be a JSON object")
+            options.update(declared)
+        elif os.path.basename(path) == "stryker.config.mjs" \
+                and hashlib.sha256(content).hexdigest() == STRYKER_CONFIG_SHA256:
+            # Concurrency reads the environment; inPlace and tempDirName are literals.
+            options.update(inPlace=True, tempDirName=".stryker/tmp")
+        else:
+            raise LaneError(f"Stryker: unreviewed executable config {path}; {fix}; "
+                            "the queue never evaluates JavaScript config")
+    options.update(overrides)
+    if type(options["inPlace"]) is not bool or not isinstance(options["tempDirName"], str) \
+            or not options["tempDirName"] or "\x00" in options["tempDirName"]:
+        raise LaneError("Stryker: unknown or invalid inPlace/tempDirName configuration")
+    return options
+
+
+def _stryker_device(cwd, temp):
+    path = os.path.join(cwd, temp)
+    try:
+        current = os.stat(cwd)
+        if not stat.S_ISDIR(current.st_mode):
+            raise LaneError(f"Stryker: process cwd is not a directory: {cwd}")
+        ancestor = path
+        while True:
+            try:
+                metadata = os.stat(ancestor)
+            except FileNotFoundError:
+                # lstat distinguishes a missing component from a dangling symlink.
+                try:
+                    os.lstat(ancestor)
+                except FileNotFoundError:
+                    parent = os.path.dirname(ancestor)
+                    if parent == ancestor:
+                        raise LaneError(f"Stryker: no known directory ancestor for temp {path}")
+                    ancestor = parent
+                    continue
+                raise LaneError(f"Stryker: dangling temp directory ancestor {ancestor} for {path}")
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise LaneError(f"Stryker: temp {path} has a non-directory ancestor {ancestor}")
+            if metadata.st_dev != current.st_dev:
+                raise LaneError(f"Stryker: inPlace temp {path} (ancestor {ancestor}) and cwd "
+                                f"{cwd} are on different devices; rename would fail EXDEV; "
+                                "set --tempDirName to a directory on the cwd device")
+            return
+    except OSError as error:
+        raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
+
+
+def stryker_refusal(command, cwd):
+    """Check effective launch policy without executing config, scripts or filesystem writes."""
+    guard = _hook("cargo_target_guard")
+    def names_launch(argv):
+        return any(_tool_of(word) == "stryker" or word in ("mutate", "mutate:changed")
+                   or os.path.basename(word) == "mutate-changed.mjs" for word in argv)
+
+    text = shlex.join(command)
+    launches = []
+    probe = guard.Analysis()
+    probe.visitor = lambda argv: launches.append(argv) or False
+    try:
+        guard._analyze(text, guard._assignments(text), probe, 0)
+    except guard.Undecidable:
+        # An unreadable launch must not become permission to run it.
+        if re.search(r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved") from None
+        return
+    if not any(names_launch(argv) for argv in launches):
+        if probe.undecidable and re.search(
+                r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+        return
+    if probe.undecidable or probe.defines or probe.stdin_shell:
+        raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    def analyze(text, directory, depth=0):
+        if depth > 12:
+            raise LaneError("Stryker: recursive command wrapper cannot be resolved")
+        tokens = guard.lex(text)
+        # Only a literal builtin false followed by one simple command is known not to launch.
+        # Budget inspection still reads the original command, including this dead branch.
+        if all(isinstance(t, str) and t in ("&&", ";")
+               or isinstance(t, guard.Word) and guard._plain(t) and not t.subs for t in tokens):
+            parts, operators, part = [], [], []
+            for token in tokens:
+                if isinstance(token, str):
+                    parts.append(part)
+                    operators.append(token)
+                    part = []
+                else:
+                    part.append(token)
+            parts.append(part)
+            for i in range(len(operators)):
+                if operators[i] == "&&" and len(parts[i]) == 1 \
+                        and guard._keyword(parts[i][0], "false") \
+                        and (i + 1 == len(operators) or operators[i + 1] == ";"):
+                    parts[i + 1] = []
+                    operators[i] = ";"
+            text = " ".join(shlex.join([word.text for word in part])
+                            + (" " + operators[i] if i < len(operators) else "")
+                            for i, part in enumerate(parts))
+        found = guard.Analysis()
+        location = directory
+        relevant = bool(re.search(
+            r"(?<![\w-])(?:stryker|mutate|mutate-changed\.mjs)(?![\w-])", text, re.I))
+        if not relevant:
+            return
+
+        def visit(argv):
+            nonlocal location, relevant
+            base, args = os.path.basename(argv[0]), argv[1:]
+            if guard.UNKNOWN in " ".join(argv):
+                raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+            if base == "cd":
+                # The existing lexer defines the shell grammar; only a linear && chain has
+                # one unambiguous cwd for every visited command.
+                if any(isinstance(t, str) and t != "&&" for t in guard.lex(text)) \
+                        or len(args) != 1 or args[0].startswith("-"):
+                    raise LaneError("Stryker: cannot resolve shell cd; use a plain cd path && command")
+                location = os.path.join(location, args[0])
+                return True
+            if base in guard.SHELLS:
+                if len(args) != 2 or args[0] != "-c":
+                    raise LaneError("Stryker: unreadable shell wrapper; use plain shell -c or CLI")
+                analyze(args[1], location, depth + 1)
+                return True
+            if base == "env":
+                rest, opts, unknown = guard._split_wrapper(base, args)
+                if unknown or any(f in ("-S", "--split-string") for f, _ in opts):
+                    raise LaneError("Stryker: unreadable env wrapper")
+                target = location
+                for flag, value in opts:
+                    if flag in ("-C", "--chdir"):
+                        target = os.path.join(target, value)
+                analyze(shlex.join(rest), target, depth + 1)
+                return True
+            if base == "pnpm":
+                target, words = location, list(args)
+                while words and (words[0] in ("--dir", "-C")
+                                 or words[0].startswith("--dir=")):
+                    option = words.pop(0)
+                    value = option.split("=", 1)[1] if "=" in option else words.pop(0)
+                    target = os.path.join(target, value)
+                if words[:1] in (["exec"], ["run"]):
+                    words.pop(0)
+                if words and words[0] in ("mutate", "mutate:changed"):
+                    relevant = True
+                    with open(os.path.join(target, "package.json"), encoding="utf-8") as source:
+                        package = json.load(source)
+                    name, extra = words[0], words[1:]
+                    scripts = package.get("scripts", {})
+                    if any(scripts.get(prefix + name) for prefix in ("pre", "post")):
+                        raise LaneError("Stryker: mutation lifecycle wrappers are not supported")
+                    script = scripts.get(name)
+                    if not isinstance(script, str):
+                        raise LaneError(f"Stryker: cannot resolve package script {name}")
+                    if extra[:1] == ["--"]:
+                        extra = extra[1:]
+                    analyze(script + " " + shlex.join(extra), target, depth + 1)
+                    return True
+                if words and _tool_of(words[0]) == "stryker":
+                    analyze(shlex.join(words), target, depth + 1)
+                    return True
+                if relevant:
+                    raise LaneError("Stryker: unknown pnpm wrapper; use repo config + CLI")
+            if base in ("npx", "pnpx") and args and _tool_of(args[0]) == "stryker":
+                analyze(shlex.join(args), location, depth + 1)
+                return True
+            if base == "node" and args and args[0].endswith("mutate-changed.mjs"):
+                relevant = True
+                path = os.path.join(location, args[0])
+                with open(path, "rb") as source:
+                    digest = hashlib.sha256(source.read()).hexdigest()
+                if digest != STRYKER_CHANGED_SHA256:
+                    raise LaneError("Stryker: unreviewed mutate:changed wrapper; use repo config + CLI")
+                extra = args[1:]
+                if extra[:1] == ["--"]:
+                    extra = extra[1:]
+                analyze(shlex.join(["stryker", "run", *extra]),
+                        os.path.dirname(os.path.dirname(path)), depth + 1)
+                return True
+            start = 1 if base == "node" and args and _tool_of(args[0]) == "stryker" else 0
+            tool = argv[start]
+            if _tool_of(tool) == "stryker":
+                relevant = True
+                words = argv[start + 1:]
+                if words[:1] != ["run"]:
+                    raise LaneError("Stryker: only the run command is supported by the launch guard")
+                options = _stryker_options(words[1:], location)
+                if options["inPlace"]:
+                    _stryker_device(location, options["tempDirName"])
+                return True
+            if relevant and base not in guard.WRAPPERS \
+                    and base not in ("export", "cd", "false", "unset"):
+                raise LaneError(f"Stryker: unknown command wrapper {base!r}; use repo config + CLI")
+            return False
+
+        found.visitor = visit
+        guard._analyze(text, guard._assignments(text), found, depth)
+        if relevant and (found.undecidable or found.defines or found.stdin_shell):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    try:
+        analyze(shlex.join(command), cwd)
+    except (OSError, ValueError, IndexError, guard.Undecidable) as error:
+        raise LaneError(f"Stryker: cannot resolve effective config/cwd/CLI: {error}") from None
+
+
 def boots_simulator(command):
     """Whether the command boots a simulator: `xcrun simctl boot`, or `simctl bootstatus -b`,
     found where cargo_target_guard's shell reader finds commands (`bash -c` included). A command it
@@ -5258,6 +5527,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     why, invocations = cargo_refusal(command, cwd, env, root)
     if why:
         raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
+    # Budget errors keep their precedence without touching queue state before Stryker safety.
+    all_cores = cores or os.cpu_count() or 1
+    asks, unreadable = budget_asks(command, invocations, all_cores)
+    capacity = budget_capacity(root, cores)
+    why = asks_over(asks, unreadable, capacity,
+                    f"the most any run's budget can be, {capacity} (budget capacity)")
+    if why:
+        raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):
         capacity = budget_capacity(root, cores)
