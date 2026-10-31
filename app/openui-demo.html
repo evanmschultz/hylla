@@ -8,6 +8,94 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <title>Hylla — OpenUI layout DEMO</title>
+    <script>
+      // DEMO only. A failed boot draws an alert instead of a blank page. In a
+      // frame it also reports to the page around it and takes that page's
+      // clicks: a cross-origin frame is closed to WebDriver.
+      (() => {
+        const framed = window.parent !== window;
+        const post = (kind, detail) => {
+          if (framed) window.parent.postMessage({ demoProbe: kind, detail }, "*");
+        };
+        const status = () => {
+          const internals = window.__TAURI_INTERNALS__;
+          const invoke = internals
+            ? Object.getOwnPropertyDescriptor(internals, "invoke")
+            : null;
+          return {
+            href: location.href,
+            ready: !!document.querySelector("[data-demo-ready]"),
+            label:
+              document.querySelector("[data-demo-label]")?.textContent ?? null,
+            alerts: [...document.querySelectorAll('[role="alert"]')].map(
+              (e) => e.textContent,
+            ),
+            invokeWritable: invoke ? (invoke.writable ?? null) : null,
+            unanswered: window.__demoUnknown ?? null,
+            dialogOpen: !!document.querySelector('[role="dialog"]'),
+            menuOpen: !!document.querySelector('[role="menu"]'),
+            notice:
+              [...document.querySelectorAll('[role="status"]')]
+                .map((e) => e.textContent)
+                .find((t) => /not in this demo/i.test(t ?? "")) ?? null,
+            themeClass: document.documentElement.className,
+            pickerOpen: !!document.querySelector(
+              'section[aria-label="Projects and branches"]',
+            ),
+            text: document.body?.innerText.slice(0, 400) ?? "",
+          };
+        };
+        const fail = (detail) => {
+          post("error", detail);
+          const show = () => {
+            const alert = document.createElement("p");
+            alert.setAttribute("role", "alert");
+            alert.style.cssText =
+              "position:fixed;inset:auto 0 0 0;z-index:2147483647;margin:0;padding:1rem;font:14px system-ui;color:CanvasText;background:Canvas;white-space:pre-wrap";
+            alert.textContent = `DEMO failed to start or hit an error:\n${detail}`;
+            document.body.append(alert);
+          };
+          if (document.body) show();
+          else addEventListener("DOMContentLoaded", show);
+        };
+        addEventListener(
+          "error",
+          (e) => {
+            // The browser's note that a layout took two passes; nothing failed.
+            if (/^ResizeObserver loop/.test(e.message ?? "")) return;
+            const from = e.target?.src ?? e.target?.href;
+            fail(from ? `could not load ${from}` : `${e.message} @ ${e.filename}:${e.lineno}`);
+          },
+          true,
+        );
+        addEventListener("unhandledrejection", (e) =>
+          fail(String(e.reason?.stack ?? e.reason)),
+        );
+        addEventListener("message", (e) => {
+          if (e.source !== window.parent || !e.data?.demoAsk) return;
+          const { demoAsk, selector, text } = e.data;
+          if (demoAsk === "click") {
+            const el = selector
+              ? [...document.querySelectorAll(selector)].find(
+                  (n) => !text || n.textContent.trim() === text,
+                )
+              : [...document.querySelectorAll("*")].find(
+                  (n) =>
+                    n.children.length === 0 && n.textContent.trim() === text,
+                );
+            if (!el) return post("click", { found: false, selector, text });
+            for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+              const make = type.startsWith("pointer") ? PointerEvent : MouseEvent;
+              el.dispatchEvent(new make(type, { bubbles: true, button: 0 }));
+            }
+            el.click();
+            post("click", { found: true, selector, text });
+          }
+          post("status", status());
+        });
+        post("boot", { href: location.href });
+      })();
+    </script>
   </head>
 
   <body>

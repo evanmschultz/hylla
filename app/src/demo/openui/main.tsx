@@ -15,7 +15,7 @@ import { readScene } from "./scene";
  */
 
 const scene = readScene(window.location.search);
-installDemoIpc(scene.shot.selection, scene.shot.cardOpen ?? false);
+installDemoIpc(scene.shot.selection);
 
 const root = document.documentElement;
 const TYPE: Record<string, Record<string, string>> = {

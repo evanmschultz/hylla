@@ -152,26 +152,55 @@ const meta = (id: string, name: string, root: string): SpaceMeta => ({
   updatedAt: 1,
 });
 
+const HYLLA = "/Users/demo/code/hylla";
 const MOBILE = "/Users/demo/code/hylla/mobile";
+const BAGE = "/Users/demo/code/hylla/bage";
 const BOOK = "/Users/demo/books/little-fox";
 
 /** What each project owns: its own Spaces, terminals and tabs. */
 export const WORLDS: Record<string, ProjectWorld> = {
+  hylla: {
+    spaces: [meta("sp-graph", "Graph", HYLLA), meta("sp-gate", "Gate", HYLLA)],
+    activeSpace: "sp-graph",
+    boardTab: 31,
+    tabs: [
+      board(31, "sp-graph"),
+      terminal(32, "sp-graph", "Demo planner", HYLLA),
+      terminal(33, "sp-graph", "Demo builder", HYLLA),
+      {
+        id: 34,
+        spaceId: "sp-graph",
+        kind: "markdown",
+        title: "overview.md",
+        path: `${HYLLA}/docs/overview.md`,
+      },
+      terminal(35, "sp-gate", "Demo gate", HYLLA),
+    ],
+  },
+  bage: {
+    spaces: [meta("sp-storage", "Storage", BAGE)],
+    activeSpace: "sp-storage",
+    boardTab: 41,
+    tabs: [
+      board(41, "sp-storage"),
+      terminal(42, "sp-storage", "Demo tests", BAGE),
+    ],
+  },
   "hylla-mobile": {
     spaces: [meta("sp-obp", "O-B-P", MOBILE), meta("sp-rvl", "R-V-L", MOBILE)],
     activeSpace: "sp-obp",
     boardTab: 1,
     tabs: [
       board(1, "sp-obp"),
-      terminal(2, "sp-obp", "Orch", MOBILE),
-      terminal(3, "sp-obp", "B-oai1", MOBILE),
-      terminal(4, "sp-obp", "B-oai2", MOBILE),
-      terminal(5, "sp-obp", "B-ki1", MOBILE),
+      terminal(2, "sp-obp", "Demo lead", MOBILE),
+      terminal(3, "sp-obp", "Demo builder 1", MOBILE),
+      terminal(4, "sp-obp", "Demo builder 2", MOBILE),
+      terminal(5, "sp-obp", "Demo builder 3", MOBILE),
       picture(6, "sp-obp", "drawer-picker-open.png"),
       picture(7, "sp-obp", "drawer-picker-closed-with-a-long-name.png"),
-      terminal(8, "sp-rvl", "P-oai1", MOBILE),
-      terminal(9, "sp-rvl", "R-oai1", MOBILE),
-      terminal(10, "sp-rvl", "V-oai1", MOBILE),
+      terminal(8, "sp-rvl", "Demo planner", MOBILE),
+      terminal(9, "sp-rvl", "Demo researcher", MOBILE),
+      terminal(10, "sp-rvl", "Demo checker", MOBILE),
     ],
   },
   book: {
@@ -196,31 +225,118 @@ export const WORLDS: Record<string, ProjectWorld> = {
 
 export type DemoEntry = { name: string; kind: "file" | "dir" };
 
-export const FILES: Record<string, DemoEntry[]> = {
-  [MOBILE]: [
-    { name: "src", kind: "dir" },
-    { name: "ios", kind: "dir" },
-    { name: "attachments", kind: "dir" },
-    { name: "README.md", kind: "file" },
-    { name: "package.json", kind: "file" },
+/**
+ * Each branch's files, by path from its project's root. Folders come from
+ * these paths, so no folder can open empty, and two branches of one project
+ * sharing a root still read differently.
+ */
+const BRANCH_FILES: Record<string, string[]> = {
+  "hylla@main": [
+    "crates/graph/Cargo.toml",
+    "crates/graph/src/lib.rs",
+    "app/package.json",
+    "app/src/main.tsx",
+    "docs/overview.md",
+    "Cargo.toml",
+    "README.md",
+    "CHANGELOG.md",
   ],
-  [`${MOBILE}/src`]: [
-    { name: "drawer", kind: "dir" },
-    { name: "PhoneNav.tsx", kind: "file" },
-    { name: "ProjectPicker.tsx", kind: "file" },
-    { name: "main.tsx", kind: "file" },
+  "hylla@work/navigation": [
+    "crates/graph/Cargo.toml",
+    "crates/graph/src/lib.rs",
+    "app/package.json",
+    "app/src/main.tsx",
+    "app/src/ProjectPicker.tsx",
+    "docs/overview.md",
+    "Cargo.toml",
+    "README.md",
+    "navigation-notes.md",
   ],
-  [BOOK]: [
-    { name: "chapters", kind: "dir" },
-    { name: "art", kind: "dir" },
-    { name: "outline.md", kind: "file" },
+  "hylla-mobile@main": [
+    "src/PhoneNav.tsx",
+    "src/main.tsx",
+    "ios/Info.plist",
+    "attachments/drawer-picker-closed.png",
+    "package.json",
+    "README.md",
+    "CHANGELOG.md",
+  ],
+  "hylla-mobile@work/drawer": [
+    "src/drawer/DrawerHead.tsx",
+    "src/PhoneNav.tsx",
+    "src/ProjectPicker.tsx",
+    "src/main.tsx",
+    "ios/Info.plist",
+    "attachments/drawer-picker-open.png",
+    "attachments/drawer-picker-closed-with-a-long-name.png",
+    "package.json",
+    "README.md",
+    "drawer-notes.md",
+  ],
+  "bage@main": [
+    "src/lib.rs",
+    "src/store/mod.rs",
+    "tests/round_trip.rs",
+    "Cargo.toml",
+    "README.md",
+  ],
+  "book@main": [
+    "chapters/chapter-01.md",
+    "chapters/chapter-02.md",
+    "art/fox.png",
+    "outline.md",
   ],
 };
 
-export const CHANGED: Record<string, string[]> = {
-  [MOBILE]: ["src/ProjectPicker.tsx", "src/PhoneNav.tsx"],
-  [BOOK]: ["chapters/chapter-02.md"],
+const BRANCH_CHANGES: Record<string, string[]> = {
+  "hylla@main": ["crates/graph/src/lib.rs", "docs/overview.md"],
+  "hylla@work/navigation": ["app/src/ProjectPicker.tsx", "navigation-notes.md"],
+  "hylla-mobile@main": ["src/main.tsx", "CHANGELOG.md"],
+  "hylla-mobile@work/drawer": ["src/ProjectPicker.tsx", "src/PhoneNav.tsx"],
+  "bage@main": ["src/store/mod.rs"],
+  "book@main": ["chapters/chapter-02.md"],
 };
+
+/** What `branchId` holds directly in folder `dir`; nothing for what is no folder of it. */
+export function filesOf(branchId: string, dir: string): DemoEntry[] {
+  const root = projectOf(branchId).root;
+  const path = dir.replace(/\/+$/, "");
+  if (path !== root && !path.startsWith(`${root}/`)) return [];
+  const below = path === root ? "" : `${path.slice(root.length + 1)}/`;
+  const found = new Map<string, DemoEntry["kind"]>();
+  for (const file of BRANCH_FILES[branchId] ?? []) {
+    if (!file.startsWith(below)) continue;
+    const [name, ...deeper] = file.slice(below.length).split("/");
+    found.set(name, deeper.length > 0 ? "dir" : "file");
+  }
+  return [...found].map(([name, kind]) => ({ name, kind }));
+}
+
+/** The paths from its root that `branchId` has changed. */
+export function changedOf(branchId: string): string[] {
+  return BRANCH_CHANGES[branchId] ?? [];
+}
+
+/**
+ * The branch a repository root answers for: the selected one when it is that
+ * root's, else that project's first.
+ */
+export function branchAt(root: string, selected: string): string | null {
+  if (projectOf(selected).root === root) return selected;
+  const walk = (nodes: TreeNode[]): string | null => {
+    for (const n of nodes) {
+      if (n.kind !== "project") continue;
+      if (n.root === root) {
+        const own = n.children.find((c) => c.kind === "branch");
+        if (own) return own.id;
+      }
+      const below = walk(n.children);
+      if (below) return below;
+    }
+    return null;
+  };
+  return walk(TREE);
+}
 
 /* -------------------------------------------------------- boards */
 
@@ -237,7 +353,7 @@ const card = (
   branch: null,
   body: "",
   version: `v-${id}`,
-  author: "orch",
+  author: "demo",
   created_seq: position + 1,
   topped_seq: position + 1,
   updated_seq: position + 1,
@@ -260,16 +376,20 @@ export const LINKED_CARD = {
   id: "hylla.work@hylla/card/spaces-copy",
   title: "Spaces menu copy",
   project: "Hylla",
+  /** The branch following a link to this card lands on. */
+  home: "hylla@main",
 };
 
 const MOBILE_CARD = "hylla.work@hylla-mobile/card/drawer-copy";
 
+const NAMES_LINKED_CARD = `Use the same words as [${LINKED_CARD.project} › ${LINKED_CARD.title}](./ref/x) on the Hylla board.`;
+
 /**
- * Hylla's card as the mobile board knows it while the linking card is open:
- * in a hidden column, so the board draws none of Hylla's cards (no merged
- * board), and known only so today's Links row names its project and title.
+ * Hylla's card as the mobile board knows it while links are allowed: in a
+ * hidden column, so the board draws none of Hylla's cards (no merged board),
+ * and known only so today's Links row names its project and title.
  */
-export const LINKED_CARD_SEEN = {
+const LINKED_CARD_SEEN = {
   column: {
     name: "other-project",
     label: "On Hylla’s board",
@@ -286,6 +406,34 @@ export const LINKED_CARD_SEEN = {
 };
 
 export const BOARDS: Record<string, KanbanBoard> = {
+  hylla: {
+    columns: COLUMNS,
+    runs: [],
+    cards: [],
+    person: "developer",
+    recipients_default: ["orch"],
+    free_cards: [
+      card(LINKED_CARD.id, LINKED_CARD.title, "ready", 0, {
+        body: "Demo card: the words the Spaces menu and the drawer picker share.",
+      }),
+      card("h/2", "Graph view keyboard order", "ready", 1),
+      card("h/3", "Demo summary queue wording", "running", 2),
+      card("h/4", "Q: demo sample size", "waiting_on_human", 3),
+      card("h/5", "Demo gate colours", "done", 4),
+    ],
+  },
+  bage: {
+    columns: COLUMNS,
+    runs: [],
+    cards: [],
+    person: "developer",
+    recipients_default: ["orch"],
+    free_cards: [
+      card("g/1", "Demo round trip fixture", "ready", 0),
+      card("g/2", "Demo store error words", "running", 1),
+      card("g/3", "Demo release tag notes", "done", 2),
+    ],
+  },
   "hylla-mobile": {
     columns: COLUMNS,
     runs: [],
@@ -294,15 +442,15 @@ export const BOARDS: Record<string, KanbanBoard> = {
     recipients_default: ["orch"],
     free_cards: [
       card(MOBILE_CARD, "Drawer picker wording", "ready", 0, {
-        body: `Use the same words as [${LINKED_CARD.project} › ${LINKED_CARD.title}](./ref/x) on the Hylla board.`,
-        links: [{ key: "x", target: { kind: "card", id: LINKED_CARD.id } }],
+        // No links on the card, so its words stay and nothing follows them.
+        body: `${NAMES_LINKED_CARD} Links to other projects’ cards are off here, so this only names it.`,
       }),
       card("m/2", "Nested picker keyboard order", "ready", 1),
       card("m/3", "Branch rows: contrast", "ready", 2),
       card("m/4", "Drawer keeps bottom bar", "running", 3),
       card("m/5", "Selected path in drawer header", "running", 4),
       card("m/6", "Long project names wrap", "running", 5),
-      card("m/7", "Q: picker placement", "waiting_on_human", 6),
+      card("m/7", "Demo question: picker placement", "waiting_on_human", 6),
       card("m/8", "Phone safe areas", "done", 7),
       card("m/9", "Terminal names in the drawer", "done", 8),
     ],
@@ -321,16 +469,49 @@ export const BOARDS: Record<string, KanbanBoard> = {
   },
 };
 
-export const LINKED_CARD_ON_MOBILE = MOBILE_CARD;
+/** A project's board as its link setting draws it. */
+export function boardOf(projectId: string, linksAllowed: boolean): KanbanBoard {
+  const board = BOARDS[projectId];
+  if (!board) throw new Error(`DEMO: no board for ${projectId}`);
+  if (!linksAllowed || projectId !== "hylla-mobile") return board;
+  return {
+    ...board,
+    columns: [...board.columns, LINKED_CARD_SEEN.column],
+    free_cards: [
+      ...board.free_cards.map((c) =>
+        c.id === MOBILE_CARD
+          ? {
+              ...c,
+              body: NAMES_LINKED_CARD,
+              links: [
+                {
+                  key: "x",
+                  target: { kind: "card" as const, id: LINKED_CARD.id },
+                },
+              ],
+            }
+          : c,
+      ),
+      LINKED_CARD_SEEN.card(),
+    ],
+  };
+}
 
 /* -------------------------------------------------------- applets */
 
 export const STANDALONE_APPLET = {
+  id: "learning-quiz",
   name: "Learning quiz",
   line: "A standalone applet: it belongs to no project.",
   question: "Question 2 of 5 — What does the little fox find first?",
   answers: ["A red mitten", "A paper boat", "A sleeping owl"],
 };
+
+/** What the pin picker offers; only the quiz has a page in this demo. */
+export const DEMO_APPLETS: { id: string; name: string }[] = [
+  STANDALONE_APPLET,
+  { id: "reading-timer", name: "Reading timer" },
+];
 
 /* -------------------------------------------------------- helper chat */
 
@@ -345,22 +526,27 @@ const text = (
 });
 
 export const HELPER_MESSAGES: UIMessage[] = [
+  text(
+    "h0",
+    "assistant",
+    "DEMO. Every line here is fixed text: no model or tool runs, and this window has no box to type in.",
+  ),
   text("h1", "user", "How do I add the quiz applet to this project?"),
   text(
     "h2",
     "assistant",
-    "Open **Applets** in the sidebar and choose **Pin to this project**. Pinning only lists it here. It does not open the project's files to the applet.",
+    "Open **Applets** in the sidebar and choose **Pin Learning quiz**. Pinning only lists it here. It does not open the project's files to the applet.",
   ),
   text("h3", "user", "Let this board link to cards on the Hylla board."),
   text(
     "h4",
     "assistant",
-    "That is a project setting, so I asked first. A settings request is on your board: **Links to other projects' cards** for Hylla mobile. Nothing changes until you say yes.",
+    "That is a project setting. Find **Links to other projects' cards** in this project's board settings. Nothing changes until you switch it.",
   ),
   text("h5", "user", "Make the sidebar text a little bigger."),
   text(
     "h6",
     "assistant",
-    "Done, for you only: sidebar text 13 → 15 px. Say **undo** to put it back.",
+    "DEMO: this is only a line of text, so the sidebar stays as it is. A real helper could offer that change, for you only.",
   ),
 ];

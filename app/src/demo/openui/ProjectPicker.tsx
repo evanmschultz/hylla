@@ -14,6 +14,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useId, useState } from "react";
 import { pathTo, TREE, type TreeNode } from "./fixture";
+import { raiseNotice } from "./notice";
 
 /**
  * DEMO ONLY. One project picker whose list is a tree: projects hold branches
@@ -137,6 +138,7 @@ export function ProjectPicker({
           <div className="mt-1.5 border-t border-border/60 pt-1.5">
             <button
               type="button"
+              onClick={() => raiseNotice("Open a project")}
               className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-label text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
             >
               <HugeiconsIcon icon={PlusSignIcon} size={14} strokeWidth={1.75} />

@@ -61,7 +61,7 @@ await mkdir(out, { recursive: true });
 const server = await createServer({
   root: appDir,
   configFile: path.join(appDir, "vite.config.ts"),
-  server: { port, strictPort: true },
+  server: { port, strictPort: true, forwardConsole: false },
   logLevel: "warn",
 });
 await server.listen();
@@ -106,6 +106,11 @@ try {
     const state = await page.evaluate(() =>
       document.querySelector("[data-demo-label] p")?.textContent?.split(" · ")[2] ?? "",
     );
+    // The sentence no longer fits on the picture's narrow label, so each file
+    // keeps it here. The cross-link click is no act on the demo's own state.
+    const says = await page.evaluate(() =>
+      document.querySelector("[data-demo-label]")?.getAttribute("data-shot-says") ?? "",
+    );
     const file = path.join(out, `rev3-P${point}-${state}-${device}-${orient}-DEMO.png`);
     await page.screenshot({ path: file });
     const unknown = await page.evaluate(() => window.__demoUnknown ?? []);
@@ -114,6 +119,7 @@ try {
       point,
       shot: item.shot,
       state,
+      says,
       device,
       orientation: orient,
       viewport: `${dev.w}x${dev.h}`,

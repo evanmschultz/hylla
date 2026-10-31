@@ -8,13 +8,27 @@ import { NESTED_SELECTION, SIBLING_SELECTION } from "./fixture";
 export type Device = "desktop" | "iphone" | "ipad";
 export type Orient = "landscape" | "portrait" | "compact";
 
+export const PANELS = [
+  "explorer",
+  "source-control",
+  "terminals",
+  "applets",
+] as const;
+
 /** The sidebar panel showing, by its rail id. */
-export type Panel = "explorer" | "source-control" | "terminals" | "applets";
+export type Panel = (typeof PANELS)[number];
+
+export const PANEL_NAME: Record<Panel, string> = {
+  explorer: "Files",
+  "source-control": "Source Control",
+  terminals: "Terminals",
+  applets: "Applets",
+};
 
 export type Shot = {
   point: 1 | 2 | 3 | 4 | 5 | 6 | 7;
   state: string;
-  /** What the picture shows, printed on it under the title. */
+  /** What the shot shows as it starts; the capture's manifest records it. */
   says: string;
   selection: string;
   panel: Panel;
@@ -26,8 +40,6 @@ export type Shot = {
   pinned?: boolean;
   boardSettingsOpen?: boolean;
   linksAllowed?: boolean;
-  /** The capture opens the linking card; the page only says so. */
-  cardOpen?: boolean;
   helperOpen?: boolean;
   appearance?: boolean;
   /** The workspace states the OpenUI intent instead of the Board. */
@@ -112,7 +124,6 @@ const DESKTOP: Record<string, Shot> = {
     selection: NESTED_SELECTION,
     panel: "terminals",
     linksAllowed: true,
-    cardOpen: true,
   },
   "helper-closed": {
     point: 7,
@@ -124,7 +135,7 @@ const DESKTOP: Record<string, Shot> = {
   "helper-open": {
     point: 7,
     state: "helper-open",
-    says: "Current helper window OPEN at bottom right; the workspace stays. Seeded words: help, a settings request, an appearance change; no model or tool ran",
+    says: "Current helper window OPEN at bottom right; the workspace stays. Fixed words: help, where a setting lives, an appearance request; no model or tool ran",
     selection: NESTED_SELECTION,
     panel: "terminals",
     helperOpen: true,
@@ -132,7 +143,7 @@ const DESKTOP: Record<string, Shot> = {
   "appearance-applied": {
     point: 7,
     state: "appearance-applied",
-    says: "Helper closed after the appearance change asked for in it: sidebar text 13 → 15 px, the rest unchanged. Drawn by the demo page: no OpenUI, no tool call",
+    says: "Helper closed; sidebar text drawn at 15 px instead of 13, the rest unchanged. Drawn by the demo page: no OpenUI, no tool call",
     selection: NESTED_SELECTION,
     panel: "explorer",
     appearance: true,
@@ -179,10 +190,25 @@ export type Scene = {
   orient: Orient;
   id: string;
   shot: Shot;
+  /** The URL names a shot, device or orientation, so saved state stays out. */
+  named: boolean;
 };
 
+const ORIENTS: Record<Device, Orient[]> = {
+  desktop: ["landscape"],
+  iphone: ["portrait"],
+  ipad: ["portrait", "compact"],
+};
+
+const DEVICES: Device[] = ["desktop", "iphone", "ipad"];
+
+/**
+ * The first of `allowed` when the URL leaves it out. Empty counts as present,
+ * so a wrong value never turns into a picture nobody asked for.
+ */
 function oneOf<T extends string>(value: string | null, allowed: T[]): T {
-  if (value && (allowed as string[]).includes(value)) return value as T;
+  if (value === null) return allowed[0];
+  if ((allowed as string[]).includes(value)) return value as T;
   throw new Error(
     `DEMO: expected one of ${allowed.join(", ")}, got ${JSON.stringify(value)}`,
   );
@@ -190,15 +216,12 @@ function oneOf<T extends string>(value: string | null, allowed: T[]): T {
 
 export function readScene(search: string): Scene {
   const p = new URLSearchParams(search);
-  const device = oneOf<Device>(p.get("device"), ["desktop", "iphone", "ipad"]);
-  const orient = oneOf<Orient>(p.get("orient"), [
-    "landscape",
-    "portrait",
-    "compact",
-  ]);
+  const device = oneOf<Device>(p.get("device"), DEVICES);
+  const orient = oneOf<Orient>(p.get("orient"), ORIENTS[device]);
   const table = device === "desktop" ? DESKTOP : TOUCH;
   const id = oneOf(p.get("shot"), Object.keys(table));
-  return { device, orient, id, shot: table[id] };
+  const named = ["device", "orient", "shot"].some((k) => p.has(k));
+  return { device, orient, id, shot: table[id], named };
 }
 
 const DEVICE_NAME: Record<Device, string> = {
