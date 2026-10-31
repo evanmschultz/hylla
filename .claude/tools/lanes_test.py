@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import SkipTest
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -6394,6 +6395,218 @@ def interrupted_wrapper_with_a_live_child_is_not_ended():
             os.kill(child[0], 9)
 
 
+@contextlib.contextmanager
+def stryker_queue_case():
+    """Keep queue admission real; stop at the external launcher, before any tool runs."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stryker-fence-")
+    app = os.path.join(base, "app")
+    os.makedirs(app)
+    # These are the actual script definitions, not a second package-runner vocabulary.
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "package.json"),
+                    os.path.join(app, "package.json"))
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "stryker.config.mjs"),
+                    os.path.join(app, "stryker.config.mjs"))
+    os.makedirs(os.path.join(app, "scripts"))
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "scripts", "mutate-changed.mjs"),
+                    os.path.join(app, "scripts", "mutate-changed.mjs"))
+    yield app
+
+
+def stryker_queue_probe(cwd, command, rejected, diagnostic=(), stat_error=None):
+    """A refusal must precede queue access, load reads, admission and external launch."""
+    from unittest.mock import patch
+    root = queue_root()
+    events, notes = [], []
+    real_state, real_stat = lanes.queue_state, os.stat
+    real_popen = lanes.subprocess.Popen
+
+    def state(*args, **kwargs):
+        events.append("queue")
+        return real_state(*args, **kwargs)
+
+    def load():
+        events.append("load")
+        return (0, 0, 0)
+
+    def launch(argv, *args, **kwargs):
+        if argv != command:
+            return real_popen(argv, *args, **kwargs)
+        assert "load" in events, ("launch before load", events)
+        assert any("admitted;" in line for line in notes), ("launch before admission", notes)
+        events.append("launch")
+        # This sentinel is after the real admission, not a replacement guard or queue.
+        raise RuntimeError("stryker external launch boundary")
+
+    def stat(path, *args, **kwargs):
+        if stat_error and os.path.abspath(os.fspath(path)) == stat_error:
+            raise PermissionError(13, "test denies temp directory metadata", stat_error)
+        return real_stat(path, *args, **kwargs)
+
+    with patch.object(lanes, "queue_cwd", return_value=cwd), \
+            patch.object(lanes, "queue_state", side_effect=state), \
+            patch.object(lanetest, "identity", return_value=("stryker-test-owner", "test")), \
+            patch.object(lanes.subprocess, "Popen", side_effect=launch), \
+            patch.object(os, "stat", side_effect=stat):
+        code, error = attempt(lambda: lanes.queued_run(
+            "stryker-temp", command, root=root, load=load, out=notes.append, cores=4,
+            environ={"PATH": os.environ["PATH"]}))
+    if rejected:
+        assert isinstance(error, lanes.LaneError), (command, code, error, events, notes)
+        assert not events, ("refusal came after queue/load/launch", command, events, error)
+        assert "stryker" in str(error).lower(), error
+        for text in diagnostic:
+            assert text.lower() in str(error).lower(), (text, error)
+        assert not any("admitted;" in line for line in notes), notes
+    else:
+        assert type(error) is RuntimeError and str(error) == "stryker external launch boundary", \
+            (command, code, error, events, notes)
+        # Polling and failed-launch cleanup can read the queue after admission.
+        assert events.count("launch") == 1, events
+        assert events.index("queue") < events.index("load") < events.index("launch"), events
+        assert any("admitted;" in line for line in notes), notes
+
+
+def stryker_json(app, temp, in_place=True, folder=None):
+    config = os.path.join(folder or app, "stryker.conf.json")
+    write(config, json.dumps({"inPlace": in_place, "tempDirName": temp, "concurrency": 1,
+                              "incremental": False, "mutate": ["src/example.ts"]}))
+    return config
+
+
+def stryker_supported_repo_config_and_command_forms_reach_launch():
+    reviewed = os.path.join(CHECKOUT, "app", "stryker.config.mjs")
+    # The default is relative to the Stryker process cwd, not the config file's folder.
+    with stryker_queue_case() as app:
+        for command in (
+                ["pnpm", "exec", "stryker", "run", reviewed],
+                ["npx", "stryker", "run", reviewed],
+                ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", reviewed],
+                ["pnpm", "exec", "stryker", "run", reviewed, "--mutate", "src/example.ts",
+                 "--inPlace", "--tempDirName", ".stryker/local/nested", "--concurrency", "1",
+                 "--incremental", "false", "--htmlReporter.fileName", ".stryker/report.html",
+                 "--jsonReporter.fileName", ".stryker/report.json"]):
+            stryker_queue_probe(app, command, rejected=False)
+        for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", ".stryker/local"],
+                        ["pnpm", "--dir", app, "mutate:changed", "--", "--tempDirName",
+                         ".stryker/local"],
+                        ["bash", "-c", f"cd {shlex.quote(app)} && pnpm exec stryker run "
+                         "--tempDirName .stryker/local"]):
+            stryker_queue_probe(os.path.dirname(app), command, rejected=False)
+    # Default config discovery uses the actual repository app and reviewed bytes.
+    stryker_queue_probe(os.path.join(CHECKOUT, "app"), ["pnpm", "mutate"], rejected=False)
+
+
+def stryker_missing_temp_parents_and_same_device_symlink_reach_launch():
+    with stryker_queue_case() as app:
+        os.mkdir(os.path.join(app, "local"))
+        os.symlink(os.path.join(app, "local"), os.path.join(app, "redirect"))
+        for temp in (".stryker/not-created/nested", "redirect/not-created/nested"):
+            config = stryker_json(app, temp)
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config], rejected=False)
+
+
+def stryker_invalid_temp_directory_refuses_before_queue():
+    with stryker_queue_case() as app:
+        write(os.path.join(app, "plain-file"), "not a directory")
+        os.symlink(os.path.join(app, "absent-target"), os.path.join(app, "dangling"))
+        for temp in ("plain-file", "plain-file/nested", "dangling", "dangling/nested"):
+            config = stryker_json(app, temp)
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                rejected=True, diagnostic=(temp,))
+
+
+def stryker_denied_temp_metadata_refuses_before_queue():
+    with stryker_queue_case() as app:
+        denied = os.path.join(app, "denied")
+        os.mkdir(denied)
+        config = stryker_json(app, "denied/nested")
+        stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                            rejected=True, diagnostic=("denied",), stat_error=denied)
+
+
+def stryker_unknown_executable_config_is_never_evaluated():
+    with stryker_queue_case() as app:
+        marker = os.path.join(app, "config-was-evaluated")
+        for extension in ("mjs", "cjs", "js"):
+            config = os.path.join(app, f"dynamic.{extension}")
+            # The syntax is valid in all three forms; evaluation has an observable side effect.
+            write(config, f"process.getBuiltinModule('fs').writeFileSync({json.dumps(marker)}, 'bad');\n"
+                  "throw new Error('dynamic config must not execute');\n")
+            try:
+                stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                    rejected=True, diagnostic=("config", "CLI", "stryker.config.mjs"))
+            finally:
+                assert not os.path.exists(marker), "the queue evaluated unreviewed JavaScript"
+
+
+def stryker_reviewed_config_name_does_not_authorize_changed_bytes():
+    with stryker_queue_case() as app:
+        config = os.path.join(app, "stryker.config.mjs")
+        marker = os.path.join(app, "reviewed-name-was-evaluated")
+        write(config, f"process.getBuiltinModule('fs').writeFileSync({json.dumps(marker)}, 'bad');\n"
+              "export default { inPlace: true, tempDirName: '.stryker/tmp' };\n")
+        try:
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                rejected=True, diagnostic=("config", "CLI"))
+        finally:
+            assert not os.path.exists(marker), "a familiar filename authorized arbitrary JS"
+
+
+def stryker_real_cross_device_temp_and_cli_precedence():
+    with stryker_queue_case() as app:
+        # No mocked st_dev and no writes on the second device. Missing leaves need only the
+        # existing directory ancestor; a root that is not mounted is not a second device.
+        candidates = (os.environ.get(reap.SCRATCH_VAR), "/Volumes/HyllaBuild", "/dev/shm")
+        other = next((p for p in candidates if p and os.path.isdir(p)
+                      and os.stat(p).st_dev != os.stat(app).st_dev), None)
+        if other is None:
+            raise SkipTest("no existing directory on a second device")
+        foreign = os.path.join(other, f"stryker-uncreated-{os.getpid()}", "nested", "tmp")
+        config = stryker_json(app, foreign)
+        forms = (["pnpm", "exec", "stryker", "run", config],
+                 ["npx", "stryker", "run", config],
+                 ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", config])
+        for command in forms:
+            stryker_queue_probe(app, command, rejected=True, diagnostic=(foreign,))
+        # In-place is effective configuration too; a CLI enable overrides JSON false.
+        stryker_json(app, foreign, in_place=False)
+        stryker_queue_probe(app, forms[0], rejected=False)
+        stryker_queue_probe(app, [*forms[0], "--inPlace"], rejected=True, diagnostic=(foreign,))
+        stryker_json(app, foreign)
+        # A CLI temp overrides a rejected config temp, and the reverse must refuse.
+        stryker_queue_probe(app, [*forms[0], "--tempDirName", ".stryker/local/nested"], rejected=False)
+        stryker_json(app, ".stryker/local")
+        stryker_queue_probe(app, [*forms[0], f"--tempDirName={foreign}"],
+                            rejected=True, diagnostic=(foreign,))
+        os.symlink(other, os.path.join(app, "foreign-link"))
+        stryker_json(app, "foreign-link/not-created/nested")
+        stryker_queue_probe(app, forms[0], rejected=True, diagnostic=("foreign-link",))
+        # Relative temps belong to process cwd, even with a config on another device. The
+        # repository config is read only, and this test creates no files on that device.
+        reviewed = os.path.join(CHECKOUT, "app", "stryker.config.mjs")
+        if os.stat(os.path.dirname(reviewed)).st_dev != os.stat(other).st_dev:
+            stryker_queue_probe(other, ["pnpm", "exec", "stryker", "run", reviewed], rejected=False)
+        # The real package commands must not hide the cross-device CLI temp.
+        reviewed_command = ["pnpm", "exec", "stryker", "run", reviewed,
+                            "--inPlace", "--tempDirName", foreign, "--concurrency", "1"]
+        stryker_queue_probe(app, reviewed_command, rejected=True, diagnostic=(foreign,))
+        for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", foreign],
+                        ["pnpm", "--dir", app, "mutate:changed", "--", "--tempDirName", foreign],
+                        ["bash", "-c", f"cd {shlex.quote(app)} && pnpm exec stryker run "
+                         f"{shlex.quote(config)} --tempDirName {shlex.quote(foreign)}"]):
+            stryker_queue_probe(os.path.dirname(app), command, rejected=True,
+                                diagnostic=("temp",))
+
+
+STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
+                 stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
+                 stryker_invalid_temp_directory_refuses_before_queue,
+                 stryker_denied_temp_metadata_refuses_before_queue,
+                 stryker_unknown_executable_config_is_never_evaluated,
+                 stryker_reviewed_config_name_does_not_authorize_changed_bytes,
+                 stryker_real_cross_device_temp_and_cli_precedence)
+
+
 BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
                 budget_refuses_a_value_the_command_raises_itself,
                 budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
@@ -6424,7 +6637,7 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES}
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
@@ -6436,6 +6649,8 @@ def run_named(names):
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 known[name]()
             print(f"PASS {name}")
+        except SkipTest as e:
+            print(f"SKIP {name}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{name} crashed: {type(e).__name__}: {e}")
     for failure in failures:
@@ -6471,12 +6686,14 @@ def main():
         for failure in failures:
             print(failure)
         return 1 if failures else 0
-    for case in QUEUE_CASES + BUDGET_CASES:
+    for case in QUEUE_CASES + BUDGET_CASES + STRYKER_CASES:
         try:
             from unittest.mock import patch
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 case()
             print(f"PASS {case.__name__}")
+        except SkipTest as e:
+            print(f"SKIP {case.__name__}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")
     if sys.argv[1:] == ["--queue-only"]:
