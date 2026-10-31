@@ -1217,6 +1217,35 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_probe_each_observer_drop_stops_the_worker() {
+        for drop_arrived in [true, false] {
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let super::CancellationProbe {
+                arrived,
+                pending,
+                disconnected,
+            } = probe;
+            let start = std::time::Instant::now();
+            let retained = if drop_arrived {
+                drop(arrived);
+                pending
+            } else {
+                drop(pending);
+                arrived
+            };
+            let error = futures::executor::block_on(disconnected)
+                .expect("worker reports observer loss")
+                .expect_err("one dropped observer must stop the worker");
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            worker.join().expect("worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+            drop(retained);
+        }
+    }
+
+    #[test]
     fn cancellation_probe_drop_releases_listener_and_connected_peer() {
         for request in [
             None,
