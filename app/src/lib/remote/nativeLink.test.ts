@@ -15,7 +15,14 @@ import {
   openNativeLink,
   PhoneLinkError,
 } from "@/lib/remote/nativeLink";
-import { FakeNativeLink } from "@/lib/remote/nativeLinkFake.test-support";
+import {
+  ABANDONED,
+  FakeNativeLink,
+  LINK_ID_HEADER,
+  NOT_OPEN,
+  watchLinkIdHeaders,
+} from "@/lib/remote/nativeLinkFake.test-support";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,6 +35,7 @@ beforeEach(() => {
     if (answered === undefined) throw `unexpected IPC command: ${cmd}`;
     return answered;
   });
+  watchLinkIdHeaders();
 });
 
 afterEach(() => {
@@ -36,6 +44,22 @@ afterEach(() => {
 });
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** `link_open` through the real `invoke`, as the webview makes it. */
+async function openRaw(): Promise<string> {
+  const opened = await invoke<{ link_id: string }>("link_open", {
+    path: "/rpc",
+    channel: new Channel<unknown>(() => {}),
+  });
+  return opened.link_id;
+}
+
+/** `link_send` through the real `invoke`, naming `linkId` as a send must. */
+function sendNaming(linkId: string, byte: number): Promise<unknown> {
+  return invoke("link_send", Uint8Array.from([byte]), {
+    headers: { [LINK_ID_HEADER]: linkId },
+  });
+}
 
 function watch(conn: ReturnType<typeof connect>) {
   const events: Array<{ type: string; payload: unknown }> = [];
@@ -84,6 +108,140 @@ describe("native link", () => {
     link.handle("link_close", { linkId: opened.link_id });
     expect(link.closes).toBe(1);
   });
+
+  // The reds below read the fake's record of a send's header, so this proves the
+  // record works: an empty record then means the webview sent none.
+  it("the native stand-in reads a send's link id off the real invoke path", async () => {
+    const id = await openRaw();
+    await invoke("link_send", Uint8Array.from([1]), {
+      headers: new Headers({ "X-Hylla-Link-Id": id }),
+    });
+    await invoke("link_send", Uint8Array.from([2]));
+    expect(link.sendLinkIds).toEqual([id, null]);
+  });
+
+  it("the native stand-in refuses a send naming a replaced link and writes only to the live one", async () => {
+    const replaced = await openRaw();
+    const current = await openRaw();
+    await expect(sendNaming(replaced, 1)).rejects.toEqual(NOT_OPEN);
+    expect(link.sent).toEqual([]);
+    await sendNaming(current, 2);
+    expect(link.sent).toEqual([Uint8Array.from([2])]);
+  });
+
+  it("the native stand-in refuses a send with no live link as not open", async () => {
+    await expect(invoke("link_send", Uint8Array.from([1]))).rejects.toEqual(
+      NOT_OPEN,
+    );
+    const id = await openRaw();
+    link.end({ kind: "error", message: "gone" });
+    await expect(sendNaming(id, 2)).rejects.toEqual(NOT_OPEN);
+    expect(link.sent).toEqual([]);
+  });
+
+  it("the native stand-in's link_abandon returns a held send with the typed failure and ends that link with no close", async () => {
+    const id = await openRaw();
+    link.holdCalls.add("link_send");
+    const stuck = expect(sendNaming(id, 1)).rejects.toEqual(ABANDONED);
+    await settle();
+    expect(link.sent).toEqual([]);
+
+    await invoke("link_abandon", { linkId: id });
+
+    await stuck;
+    expect(link.abandons).toEqual([{ linkId: id, stuck: 1 }]);
+    expect(link.live).toBe(false);
+    expect(link.closes).toBe(0);
+  });
+
+  it("the native stand-in's link_abandon returns a held close the same way", async () => {
+    const id = await openRaw();
+    link.holdCalls.add("link_close");
+    const stuck = expect(invoke("link_close", { linkId: id })).rejects.toEqual(
+      ABANDONED,
+    );
+    await settle();
+
+    await invoke("link_abandon", { linkId: id });
+
+    await stuck;
+    expect(link.closes).toBe(0);
+    expect(link.live).toBe(false);
+  });
+
+  it("the native stand-in's link_abandon naming a stale id leaves the live link and its held send", async () => {
+    const stale = await openRaw();
+    const current = await openRaw();
+    link.holdCalls.add("link_send");
+    let settled = false;
+    const send = sendNaming(current, 1).finally(() => {
+      settled = true;
+    });
+    await settle();
+
+    await invoke("link_abandon", { linkId: stale });
+    await settle();
+
+    expect(link.abandons).toEqual([{ linkId: stale, stuck: 0 }]);
+    expect(settled).toBe(false);
+    expect(link.live).toBe(true);
+    expect(link.liveId).toBe(current);
+    link.releaseHeld();
+    await send;
+    expect(link.sent).toEqual([Uint8Array.from([1])]);
+  });
+
+  it("the native stand-in's link_forget returns a held send with the typed failure", async () => {
+    const id = await openRaw();
+    link.holdCalls.add("link_send");
+    const stuck = expect(sendNaming(id, 1)).rejects.toEqual(ABANDONED);
+    await settle();
+    await invoke("link_forget");
+    await stuck;
+  });
+
+  it("a send names its own link in x-hylla-link-id", async () => {
+    const socket = openNativeLink("/rpc");
+    await settle();
+    socket.send(Uint8Array.from([1]));
+    await settle();
+    expect(
+      link.sendLinkIds,
+      "link_send must name its own link in header x-hylla-link-id",
+    ).toEqual(["0"]);
+    expect(link.sent).toEqual([Uint8Array.from([1])]);
+  });
+
+  // The old socket's frames carry that session's protocol state, so writing them
+  // into the link that replaced it would act on them as the new session's.
+  it("a send from a socket whose link was replaced fails that socket alone and never reaches the live link", async () => {
+    const first = openNativeLink("/rpc");
+    await settle();
+    const firstEnds: unknown[] = [];
+    first.addEventListener("close", (ev) => firstEnds.push(ev));
+    const second = openNativeLink("/rpc");
+    const secondEnds: unknown[] = [];
+    second.addEventListener("close", (ev) => secondEnds.push(ev));
+    await settle();
+
+    first.send(Uint8Array.from([1]));
+    await settle();
+
+    expect(
+      link.sent,
+      "a send naming a replaced link must refuse, not write to the live link",
+    ).toEqual([]);
+    expect(firstEnds).toEqual([
+      { code: LINK_FAILED, reason: "send failed: no link is open" },
+    ]);
+    second.send(Uint8Array.from([2]));
+    await settle();
+    expect(link.sent).toEqual([Uint8Array.from([2])]);
+    expect(secondEnds).toEqual([]);
+    second.close(1000);
+    await settle();
+  });
+
   it("connecting over the native link sends no AUTH frame, reports insecure false, and surfaces a sealed CLOSE as its code and reason", async () => {
     const conn = connect();
     const events = watch(conn);
