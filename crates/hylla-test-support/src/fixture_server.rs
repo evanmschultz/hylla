@@ -1210,23 +1210,10 @@ mod tests {
         accept_errors: &[std::io::ErrorKind],
         reads: Vec<Result<&'static [u8], std::io::ErrorKind>>,
     ) -> (std::io::Result<()>, super::CancellationProbe, usize, usize) {
+        let (_peer, stream) = loopback_pair_with(TcpStream::connect_timeout)
+            .expect("bounded established accept control");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("owned listener");
-        let _peer = TcpStream::connect(listener.local_addr().expect("owned address"))
-            .expect("established accept control");
-        let (accepted_tx, accepted_rx) = std::sync::mpsc::sync_channel(1);
-        let accept_listener = listener.try_clone().expect("owned accept handle");
-        let accept_worker = std::thread::spawn(move || {
-            accepted_tx
-                .send(accept_listener.accept())
-                .expect("report established socket");
-        });
-        let mut accepted = Some(
-            accepted_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("bounded established socket")
-                .expect("accept established control"),
-        );
-        accept_worker.join().expect("accept control joined");
+        let mut accepted = Some((stream, _peer.local_addr().expect("owned peer address")));
         let (arrived_tx, arrived) = futures::channel::oneshot::channel();
         let (pending_tx, pending) = futures::channel::oneshot::channel();
         let (disconnected_tx, disconnected) = futures::channel::oneshot::channel();
@@ -1379,45 +1366,54 @@ mod tests {
         assert_eq!(probe.pending.try_recv(), Ok(Some(())));
     }
 
-    trait AcceptWorkerOwner {
-        fn join(self) -> std::thread::Result<()>;
-    }
+    fn loopback_pair_with(
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+    ) -> std::io::Result<(TcpStream, TcpStream)> {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
 
-    impl AcceptWorkerOwner for std::thread::JoinHandle<()> {
-        fn join(self) -> std::thread::Result<()> {
-            std::thread::JoinHandle::join(self)
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| std::io::Error::new(ErrorKind::TimedOut, "loopback setup deadline"))
+        };
+        // The listening backlog permits a bounded dial without a setup worker.
+        let observer = connect(&listener.local_addr()?, remaining()?)?;
+        loop {
+            remaining()?;
+            match listener.accept() {
+                Ok((peer, _)) => {
+                    peer.set_nonblocking(false)?;
+                    return Ok((observer, peer));
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    std::thread::yield_now();
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
     // This observes the OS boundary only: cancellation_probe never writes bytes for its peer to leave unread.
     fn loopback_close_observation(drain_before_close: bool) -> std::io::Result<usize> {
-        loopback_close_observation_with(drain_before_close, TcpStream::connect_timeout, |worker| {
-            worker
-        })
+        loopback_close_observation_with(drain_before_close, TcpStream::connect_timeout)
     }
 
-    fn loopback_close_observation_with<W: AcceptWorkerOwner>(
+    fn loopback_close_observation_with(
         drain_before_close: bool,
         connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
-        own_worker: impl FnOnce(std::thread::JoinHandle<()>) -> W,
     ) -> std::io::Result<usize> {
         use std::sync::mpsc::sync_channel;
         use std::time::Duration;
 
         let bound = Duration::from_secs(2);
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind owned loopback");
-        let address = listener.local_addr().expect("owned address");
-        let (accepted_tx, accepted_rx) = sync_channel(1);
-        let accept_worker = own_worker(std::thread::spawn(move || {
-            let accepted = listener.accept();
-            accepted_tx.send(accepted).expect("report accepted peer");
-        }));
-        let mut observer = connect(&address, bound).expect("connect owned peer");
-        let (mut peer, _) = accepted_rx
-            .recv_timeout(bound)
-            .expect("bounded accept result")
-            .expect("accept established connection");
-        accept_worker.join().expect("accept worker joined");
+        let (mut observer, mut peer) = loopback_pair_with(connect)?;
         observer
             .set_read_timeout(Some(bound))
             .expect("bounded observation");
@@ -1426,32 +1422,41 @@ mod tests {
             .expect("bounded send");
         peer.set_read_timeout(Some(bound))
             .expect("bounded peer peek");
-        let (unread_tx, unread_rx) = sync_channel(1);
-        let (close_tx, close_rx) = sync_channel(1);
-        let worker = std::thread::spawn(move || {
-            let mut byte = [0_u8; 1];
-            assert_eq!(peer.peek(&mut byte).expect("peek queued byte"), 1);
-            assert_eq!(byte, *b"x");
-            unread_tx.send(byte).expect("report unread receive byte");
-            close_rx
-                .recv_timeout(bound)
-                .expect("permission to close peer");
-            if drain_before_close {
-                peer.read_exact(&mut byte)
-                    .expect("control drains receive byte");
+        std::thread::scope(|scope| {
+            let (unread_tx, unread_rx) = sync_channel(1);
+            // This sender must drop before scope joins on every foreground exit.
+            let (close_tx, close_rx) = sync_channel(1);
+            let worker = scope.spawn(move || {
+                let mut byte = [0_u8; 1];
+                assert_eq!(peer.peek(&mut byte).expect("peek queued byte"), 1);
                 assert_eq!(byte, *b"x");
-            }
-            drop(peer);
+                if unread_tx.send(byte).is_err() {
+                    return;
+                }
+                match close_rx.recv_timeout(bound) {
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("permission to close peer timed out");
+                    }
+                }
+                if drain_before_close {
+                    peer.read_exact(&mut byte)
+                        .expect("control drains receive byte");
+                    assert_eq!(byte, *b"x");
+                }
+                drop(peer);
+            });
+            observer.write_all(b"x").expect("send one receive byte");
+            assert_eq!(
+                unread_rx
+                    .recv_timeout(bound)
+                    .expect("peer proved unread data"),
+                *b"x"
+            );
+            close_tx.send(()).expect("release ordinary peer close");
+            worker.join().expect("peer closed and worker joined");
         });
-        observer.write_all(b"x").expect("send one receive byte");
-        assert_eq!(
-            unread_rx
-                .recv_timeout(bound)
-                .expect("peer proved unread data"),
-            *b"x"
-        );
-        close_tx.send(()).expect("release ordinary peer close");
-        worker.join().expect("peer closed and worker joined");
         let outcome = observer.read(&mut [0_u8; 1]);
         match &outcome {
             Ok(0) => eprintln!("loopback close drain_before_close={drain_before_close}: EOF"),
@@ -1465,132 +1470,51 @@ mod tests {
         outcome
     }
 
-    struct TrackedAcceptWorker {
-        worker: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
-        ownership: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    impl AcceptWorkerOwner for TrackedAcceptWorker {
-        fn join(self) -> std::thread::Result<()> {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            let mut owned = self.worker.lock().expect("owned worker");
-            let worker = owned.as_ref().expect("join once");
-            while !worker.is_finished() && std::time::Instant::now() < deadline {
-                std::thread::park_timeout(std::time::Duration::from_millis(1));
-            }
-            assert!(
-                worker.is_finished(),
-                "accept worker did not finish within join bound"
-            );
-            let worker = owned.take().expect("join once");
-            drop(owned);
-            let result = worker.join();
-            self.ownership.store(1, Ordering::SeqCst);
-            result
-        }
-    }
-
-    impl Drop for TrackedAcceptWorker {
-        fn drop(&mut self) {
-            // The test keeps the real handle so observing a detach cannot leak the worker.
-            let _ = self
-                .ownership
-                .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst);
-        }
-    }
-
     #[test]
-    fn loopback_setup_permission_denied_joins_accept_worker_before_failure_escapes() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::{Arc, Mutex};
-        use std::time::{Duration, Instant};
+    fn loopback_setup_permission_denied_releases_resources_before_failure_escapes() {
+        use std::io::ErrorKind;
+        use std::time::Duration;
 
-        let bound = Duration::from_secs(2);
         for inject_failure in [false, true] {
-            let worker = Arc::new(Mutex::new(None));
-            let ownership = Arc::new(AtomicUsize::new(0));
-            let mut rescue_socket = None;
+            let mut established_socket = None;
+            let mut setup_address = None;
             let mut injected = None;
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                loopback_close_observation_with(
-                    true,
-                    |address, limit| {
-                        let socket = TcpStream::connect_timeout(address, limit)?;
-                        if inject_failure {
-                            // A queued real connection makes rescue independent of a second dial.
-                            rescue_socket = Some(socket);
-                            let error = std::io::Error::new(
-                                std::io::ErrorKind::PermissionDenied,
-                                "injected loopback setup failure",
-                            );
-                            injected = Some(error.kind());
-                            Err(error)
-                        } else {
-                            Ok(socket)
-                        }
-                    },
-                    |handle| {
-                        *worker.lock().expect("rescue ownership") = Some(handle);
-                        TrackedAcceptWorker {
-                            worker: Arc::clone(&worker),
-                            ownership: Arc::clone(&ownership),
-                        }
-                    },
-                )
-            }));
-            let ownership_at_escape = ownership.load(Ordering::SeqCst);
-            let rescue_was_established = rescue_socket.is_some();
-            let failure = outcome.as_ref().err().and_then(|payload| {
-                payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-            });
-            let permission_denied_escaped = failure.is_some_and(|message| {
-                message.contains("PermissionDenied")
-                    && message.contains("injected loopback setup failure")
-            });
-
-            let rescue = worker.lock().expect("rescue handle").take();
-            if let Some(handle) = rescue {
-                let deadline = Instant::now() + bound;
-                while !handle.is_finished() && Instant::now() < deadline {
-                    std::thread::park_timeout(Duration::from_millis(1));
+            let outcome = loopback_close_observation_with(true, |address, limit| {
+                setup_address = Some(*address);
+                assert!(!limit.is_zero() && limit <= Duration::from_secs(2));
+                let socket = TcpStream::connect_timeout(address, limit)?;
+                if inject_failure {
+                    socket
+                        .set_read_timeout(Some(limit))
+                        .expect("bound queued connection before setup failure");
+                    established_socket = Some(socket);
+                    let error = std::io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "injected loopback setup failure",
+                    );
+                    injected = Some(error.kind());
+                    Err(error)
+                } else {
+                    Ok(socket)
                 }
-                assert!(
-                    handle.is_finished(),
-                    "accept worker did not finish within rescue bound"
-                );
-                // Receiver teardown may panic the sender; either exit still permits safe joining.
-                let _ = handle.join();
-            }
-            drop(rescue_socket);
-
+            });
+            let address = setup_address.expect("connector ran against a real listener");
             if inject_failure {
-                assert_eq!(injected, Some(std::io::ErrorKind::PermissionDenied));
-                assert!(
-                    rescue_was_established,
-                    "rescue connection precedes injected failure"
-                );
-                assert!(
-                    permission_denied_escaped,
-                    "the injected setup failure must escape"
-                );
-                assert_eq!(
-                    ownership_at_escape, 1,
-                    "setup failure escaped after accept worker ownership was detached, not joined"
-                );
+                let listener = std::net::TcpListener::bind(address)
+                    .expect("setup listener released before failure escaped");
+                assert_eq!(injected, Some(ErrorKind::PermissionDenied));
+                let error = outcome.expect_err("injected setup failure must escape");
+                assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                assert_eq!(error.to_string(), "injected loopback setup failure");
+                let mut socket = established_socket.expect("real connection preceded failure");
+                match socket.read(&mut [0_u8; 1]) {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+                    other => panic!("setup connection outlived failure: {other:?}"),
+                }
+                drop(listener);
             } else {
-                assert_eq!(
-                    outcome
-                        .expect("normal setup does not panic")
-                        .expect("EOF control"),
-                    0
-                );
-                assert_eq!(
-                    ownership_at_escape, 1,
-                    "normal path joins the accept worker"
-                );
+                assert_eq!(outcome.expect("real accepted and drained EOF control"), 0);
                 assert_eq!(injected, None);
             }
         }
