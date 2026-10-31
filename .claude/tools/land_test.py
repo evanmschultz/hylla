@@ -332,14 +332,17 @@ def live_owner_failures() -> list[str]:
 
 
 def hook_rebuild_failures() -> list[str]:
-    """The full commit+merge path must not start graphify's rebuild of a lane it is deleting.
+    """Landing committed work must not start a lane's post-commit writer or main's merge rebuild.
 
-    The hook's writer runs OUTSIDE the lane, so `settle` cannot see it: only the skip variable on
-    the commit keeps the folder from coming back.
+    The writer runs outside the lane, so settling the lane cannot stop a rebuild from a new commit.
     """
     bad = []
     with tempfile.TemporaryDirectory(dir=BOX) as tmp:
         repo, _, lane, branch = make_lane(Path(tmp), "hook", merged=False)
+        git("add", "-A", cwd=lane)
+        committed = git("commit", "-q", "-m", "feat(x): intended hook work", cwd=lane)
+        if committed.returncode:
+            return [f"control: fixture commit failed: {committed.stderr}"]
         writer = Path(tmp) / "writer.py"
         writer.write_text(WRITER)
         hook = Path(git("rev-parse", "--git-common-dir", cwd=repo).stdout.strip())
@@ -379,6 +382,10 @@ def landed_graph_failures(graphify: str, name: str) -> list[str]:
     with tempfile.TemporaryDirectory(dir=BOX) as tmp:
         repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
         (lane / "src" / "landed.rs").write_text("pub fn landed_here() -> u32 { 3 }\n")
+        git("add", "-A", cwd=lane)
+        committed = git("commit", "-q", "-m", "feat(x): intended graph work", cwd=lane)
+        if committed.returncode:
+            return [f"control: fixture commit failed: {committed.stderr}"]
         lanegraph.GRAPHIFY = graphify
         try:
             rc = land_main(name, "-m", "feat(x): land with a graph")
@@ -415,6 +422,11 @@ def main_graph_failures() -> list[str]:
             with tempfile.TemporaryDirectory(dir=BOX) as tmp:
                 repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
                 (lane / "src" / "more.rs").write_text("pub fn more() {}\n")
+                git("add", "-A", cwd=lane)
+                committed = git("commit", "-q", "-m", "feat(x): intended graph failure work", cwd=lane)
+                if committed.returncode:
+                    bad.append(f"control: fixture commit failed: {committed.stderr}")
+                    continue
                 lanegraph.GRAPHIFY = fake
                 if land_main(name, "-m", "feat(x): land it") == 0:
                     bad.append(f"a landing whose graph rebuild ran {fake} reported success")
@@ -950,6 +962,130 @@ def discard_race_failures() -> list[str]:
             bad.append("--discard reported success over a commit that landed after its check")
         if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo).stdout.strip() != late[0]:
             bad.append("--discard deleted a branch holding a commit its archive tag lacks")
+    return bad
+
+
+def dirty_landing_failures() -> list[str]:
+    """Dirty input must not turn a landing request into authority to commit it."""
+    import worktrees
+
+    bad = []
+    cases = ("untracked", "unstaged", "staged", "partial", "rename")
+    for case in cases:
+        for check_only in (True, False):
+            label = f"dirty {case} {'--check' if check_only else '-m'}"
+            with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+                root = Path(tmp)
+                repo, _, lane, branch = make_lane(root, "dirty", merged=False)
+
+                def checked_git(*args, cwd=lane):
+                    done = git(*args, cwd=cwd)
+                    if done.returncode:
+                        raise AssertionError(f"{label}: fixture git {args!r}: {done.stderr}")
+                    return done.stdout
+
+                original = " original -> file .txt"
+                (lane / original).write_bytes(b"committed original\n")
+                checked_git("add", "-A")
+                checked_git("commit", "-q", "-m", "feat(x): committed control")
+                checked_git("worktree", "lock", "--reason",
+                            worktrees.lock_reason("dirty", os.getpid()), str(lane), cwd=repo)
+                worktrees.record_mint(str(repo), "dirty", "card-dirty")
+                if case == "untracked":
+                    paths = [f" untracked -> file {n} .txt" for n in range(6)]
+                    for path in paths:
+                        (lane / path).write_bytes(b"untracked bytes\x00\xff\n")
+                elif case == "rename":
+                    renamed = " renamed -> file .txt"
+                    checked_git("mv", "--", original, renamed)
+                    paths = [original, renamed]
+                else:
+                    paths = [original]
+                    (lane / original).write_bytes(b"first edit\x00\xff\n")
+                    if case in ("staged", "partial"):
+                        checked_git("add", "--", original)
+                    if case == "partial":
+                        (lane / original).write_bytes(b"second edit\x00\xfe\n")
+
+                hook_log = root / "hooks-called"
+                common = Path(checked_git("rev-parse", "--git-common-dir", cwd=repo).strip())
+                if not common.is_absolute():
+                    common = repo / common
+                for hook_name in ("pre-commit", "post-commit", "post-merge"):
+                    hook = common / "hooks" / hook_name
+                    hook.write_text(f"#!{sys.executable}\n"
+                                    "from pathlib import Path\n"
+                                    f"with Path({str(hook_log)!r}).open('a') as log:\n"
+                                    f"    log.write({hook_name!r} + '\\n')\n")
+                    hook.chmod(0o755)
+
+                def raw_git(cwd, *args):
+                    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                                          env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+                    if done.returncode:
+                        raise AssertionError(f"{label}: snapshot {args!r}: {done.stderr!r}")
+                    return done.stdout
+
+                index = Path(checked_git("rev-parse", "--git-path", "index").strip())
+                if not index.is_absolute():
+                    index = lane / index
+
+                def snapshot():
+                    files = {}
+                    for name, checkout in (("main", repo), ("lane", lane)):
+                        if checkout.exists():
+                            files[name] = {
+                                str(p.relative_to(checkout)): p.read_bytes()
+                                for p in checkout.rglob("*")
+                                if p.is_file() and ".git" not in p.relative_to(checkout).parts
+                            }
+                    return {
+                        "files": files,
+                        "index": index.read_bytes() if index.exists() else None,
+                        "main index": (common / "index").read_bytes(),
+                        "lane HEAD": ((index.parent / "HEAD").read_bytes()
+                                      if (index.parent / "HEAD").exists() else None),
+                        "refs": raw_git(repo, "show-ref"),
+                        "main HEAD": raw_git(repo, "rev-parse", "HEAD"),
+                        "registration and lock": raw_git(repo, "worktree", "list", "--porcelain", "-z"),
+                        "config": (common / "config").read_bytes(),
+                        "hooks": hook_log.read_bytes() if hook_log.exists() else None,
+                    }
+
+                calls = []
+                real_run = land.run
+
+                def recording_run(args, cwd, env=None):
+                    calls.append(tuple(args))
+                    return real_run(args, cwd, env)
+
+                with patched_env({"GIT_OPTIONAL_LOCKS": "0"}):
+                    before = snapshot()
+                    observed_paths = land.landing_dirty_paths(lane)
+                    if observed_paths != set(paths):
+                        bad.append(f"{label}: exact dirty paths differ: "
+                                   f"expected {set(paths)!r}, got {observed_paths!r}")
+                    land.run = recording_run
+                    try:
+                        args = ("--check",) if check_only else ("-m", "feat(x): refuse dirty input")
+                        rc, out, err = land_capture("dirty", *args)
+                    finally:
+                        land.run = real_run
+                    after = snapshot()
+                if rc != 1 or "REFUSE:" not in out + err:
+                    bad.append(f"{label}: expected explicit refusal, got {rc}: {out!r} {err!r}")
+                for path in paths:
+                    if path not in out + err:
+                        bad.append(f"{label}: refusal did not name exact path {path!r}: {out!r} {err!r}")
+                for key in before:
+                    if before[key] != after[key]:
+                        bad.append(f"{label}: changed {key} before refusing")
+                forbidden = {"add", "commit", "merge", "update-ref", "branch"}
+                for call in calls:
+                    if (len(call) > 1 and call[0] == "git" and
+                            (call[1] in forbidden or call[1:3] == ("worktree", "remove") or
+                             call[1:3] == ("worktree", "unlock"))):
+                        bad.append(f"{label}: attempted mutation before refusal: {call!r}")
     return bad
 
 
@@ -1844,7 +1980,11 @@ def gate_prune_failures() -> list[str]:
                     or "sys.exit(" not in err.split("re-run by hand", 1)[-1]:
                 bad.append(f"a reap whose prune failed returned {rc} and said {err.strip()!r}")
         with tempfile.TemporaryDirectory(dir=BOX) as tmp:
-            repo = make_lane(Path(tmp), "landed", merged=False)[0]
+            repo, _, lane, _ = make_lane(Path(tmp), "landed", merged=False)
+            git("add", "-A", cwd=lane)
+            committed = git("commit", "-q", "-m", "feat(x): intended prune work", cwd=lane)
+            if committed.returncode:
+                return bad + [f"control: fixture commit failed: {committed.stderr}"]
             rc, _, err = land_capture("landed", "-m", "feat(x): two")
             if rc == 0 or "re-run by hand" not in err:
                 bad.append(f"a land whose prune failed returned {rc} and said {err.strip()!r}")
@@ -2315,7 +2455,7 @@ def handover_cli_payload(lane, owner, target):
         with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
             state = json.load(source)
     except FileNotFoundError:
-        state = {"settings": {}, "holders": [], "waiters": []}
+        state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
     snapshot = land._claim_snapshot(
         lane, {"job": "cli-handback", "owner": {"pid": owner}}, selected, root, state)
     now = time.time()
@@ -2562,12 +2702,151 @@ def handover_cli_emission_failures() -> list[str]:
     return bad
 
 
+def handover_queue_schema_failures() -> list[str]:
+    """Current queue declarations must not bypass occupancy or ownership checks."""
+    import copy
+    import laneclaim
+    import lanes
+    import worktrees
+
+    bad = []
+    legacy = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
+    idle = {**legacy, "schema": 2, "simulators": [], "simulator_weight": 1}
+    identity = lanetest.identity(os.getpid())
+    assert identity is not None, "fixture caller identity unavailable"
+    simulator = {"job": "cli-handback", "pid": os.getpid(),
+                 "identity": list(identity), "udid": "fixture-simulator", "booting": False}
+    cases = [("legacy-idle", legacy, True, True),
+             ("schema2-idle", idle, True, True),
+             ("schema2-declared-weight", {**idle, "simulator_weight": 7}, True, True),
+             ("other-job-simulator", {**idle, "simulators": [
+                 {**simulator, "job": "other-job"}]}, True, True)]
+    for name, row in (("booted", simulator),
+                      ("booting", {**simulator, "udid": None, "booting": True})):
+        cases.append((name, {**idle, "simulators": [row]}, True, False))
+    for kind in ("holders", "waiters"):
+        row = {"job": "cli-handback", "pid": os.getpid(),
+               "identity": list(identity), "token": "fixture-token"}
+        if kind == "holders":
+            row["slot"] = 0
+        cases.append((kind, {**idle, kind: [row]}, True, False))
+    for key, value in (("schema", 3), ("schema", True),
+                       ("simulator_weight", 0), ("simulator_weight", True),
+                       ("simulators", None), ("simulators", {}), ("unknown", []),
+                       ("settings", {}), ("holders", None), ("waiters", {})):
+        cases.append((f"invalid-{key}-{value!r}", {**idle, key: value}, False, False))
+    for key in ("schema", "simulators", "simulator_weight"):
+        cases.append(("missing-" + key,
+                      {k: v for k, v in idle.items() if k != key}, False, False))
+    for key, value in (("pid", True), ("identity", ["unknown"]),
+                       ("job", "../escape"), ("booting", "false"), ("udid", ""),
+                       ("unknown", True)):
+        cases.append(("invalid-simulator-" + key,
+                      {**idle, "simulators": [{**simulator, key: value}]}, False, False))
+    cases.append(("duplicate-simulator", {**idle, "simulators": [simulator, simulator]},
+                  False, False))
+
+    queue = Path(SCRATCH) / lanes.QUEUE_STATE
+    queue_lock = Path(SCRATCH) / lanes.QUEUE_LOCK
+    previous = queue.read_bytes() if queue.exists() else None
+    queue_lock.touch(exist_ok=True)
+    queue_lock_inode = queue_lock.stat().st_ino
+    try:
+        for name, state, valid, accepted in cases:
+            # The queue reader is the producer contract, not a second test-only validator.
+            with tempfile.TemporaryDirectory(dir=BOX) as check_root:
+                check_path = Path(check_root) / lanes.QUEUE_STATE
+                check_path.write_text(json.dumps(copy.deepcopy(state)))
+                try:
+                    with lanes.queue_state(check_root):
+                        pass
+                except (lanes.LaneError, lanetest.LaneTestError):
+                    if valid:
+                        bad.append(f"{name}: fixture rejected by real queue validator")
+                        continue
+                else:
+                    if not valid:
+                        bad.append(f"{name}: malformed fixture accepted by real queue validator")
+                        continue
+            for route in ("emission", "transfer"):
+                with handover_cli_fixture() as (repo, lane, branch, owner, lock, original, head):
+                    # Emit the transfer control before installing the tested queue state.
+                    queue.write_text(json.dumps(legacy))
+                    payload = handover_cli_payload(lane, owner, os.getpid())
+                    if route == "emission":
+                        own_reason = worktrees.lock_reason("cli-handback", os.getpid())
+                        lock.write_text(own_reason + "\n")
+                        original = lock.read_bytes()
+                    claim_path = lock.parent / "cooperative-claim.json"
+                    claim_path.write_text(payload)
+                    retained = lock.parent / "handover-other-attempt"
+                    sentinel = b"another attempt owns these bytes\n"
+                    retained.write_bytes(sentinel)
+                    queue.write_text(json.dumps(state))
+                    queue_bytes = queue.read_bytes()
+                    before = git("worktree", "list", "--porcelain", cwd=repo).stdout
+                    if route == "emission":
+                        args = ("--emit-claim", "--no-more-writes", "--claim-until",
+                                str(time.time() + 300))
+                    else:
+                        args = ("--transfer-claim", str(claim_path))
+                    selected = os.getppid() if route == "emission" else os.getpid()
+                    rc, out, err = land_capture(
+                        "cli-handback", *args, "--select-orchestrator", str(selected))
+                    label = f"{name}/{route}"
+                    if accepted:
+                        if rc != 0:
+                            bad.append(f"{label}: valid queue refused: rc={rc} {err!r}")
+                        elif route == "emission":
+                            emitted = laneclaim.parse(out)
+                            if (emitted["owner"] != land._claim_identity(os.getpid()) or
+                                    emitted["target"] != land._claim_identity(selected) or
+                                    emitted["head"] != head):
+                                bad.append(f"{label}: emitted incorrect identity or HEAD")
+                        elif "ok cooperative lane ownership transferred" not in out:
+                            bad.append(f"{label}: missing transfer confirmation: {out!r}")
+                    elif rc == 0 or not err.strip() or (route == "emission" and out.strip()):
+                        bad.append(f"{label}: expected loud refusal: {rc} {out!r} {err!r}")
+                    expected = ((worktrees.lock_reason("cli-handback", os.getpid()) + "\n").encode()
+                                if accepted and rc == 0 and route == "transfer" else original)
+                    if lock.read_bytes() != expected:
+                        bad.append(f"{label}: changed exact ownership lock bytes unexpectedly")
+                    if accepted and rc == 0 and land.owner_refusal(lane):
+                        bad.append(f"{label}: selected owner cannot use lane")
+                    if not accepted and route == "transfer" and not land.owner_refusal(lane):
+                        bad.append(f"{label}: refusal lost foreign-owner protection")
+                    if route == "emission" and git(
+                            "worktree", "list", "--porcelain", cwd=repo).stdout != before:
+                        bad.append(f"{label}: emission changed worktree ownership")
+                    if (not lane.is_dir() or
+                            git("rev-parse", branch, cwd=repo).stdout.strip() != head):
+                        bad.append(f"{label}: changed branch or reaped lane")
+                    if retained.read_bytes() != sentinel or [
+                            p for p in lock.parent.glob("handover-*") if p != retained]:
+                        bad.append(f"{label}: touched another attempt or left a temporary")
+                    if queue.read_bytes() != queue_bytes or queue_lock.stat().st_ino != queue_lock_inode:
+                        bad.append(f"{label}: changed queue state or replaced admission lock")
+    finally:
+        if previous is None:
+            queue.unlink(missing_ok=True)
+        else:
+            queue.write_bytes(previous)
+    return bad
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--dirty-landing"]:
+        failures = dirty_landing_failures() + committed_lane_failures()
+        for failure in failures:
+            print(failure)
+        print(f"dirty landing: 10 refusal cases + committed controls; {len(failures)} failure(s)")
+        return int(bool(failures))
     handover_selectors = {
         "--handover-cli-transfer": handover_cli_transfer_failures,
         "--handover-cli-tempfailure": handover_cli_tempfailure_failures,
         "--handover-cli-emission": handover_cli_emission_failures,
         "--handover-cli-races": handover_cli_race_failures,
+        "--handover-queue-schema": handover_queue_schema_failures,
     }
     if len(sys.argv) == 2 and sys.argv[1] in handover_selectors:
         failures = handover_selectors[sys.argv[1]]()
@@ -2621,6 +2900,7 @@ def main() -> int:
     failures.extend(foreign_reap_failures())
     failures.extend(discard_failures())
     failures.extend(discard_race_failures())
+    failures.extend(dirty_landing_failures())
     failures.extend(committed_lane_failures())
     failures.extend(recover_failures())
     failures.extend(writer_listing_failures())
@@ -2636,6 +2916,7 @@ def main() -> int:
     failures.extend(handover_cli_tempfailure_failures())
     failures.extend(handover_cli_emission_failures())
     failures.extend(handover_cli_race_failures())
+    failures.extend(handover_queue_schema_failures())
 
     for line in failures:
         print(line)
