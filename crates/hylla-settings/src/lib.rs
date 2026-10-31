@@ -51,6 +51,7 @@ mod event_log;
 mod file_trust;
 mod gate;
 mod granularity;
+mod handwriting;
 mod harness;
 mod labels;
 mod lagom_assets;
@@ -133,6 +134,7 @@ pub use event_log::EventRow;
 pub use file_trust::{FileDecision, FileTrust};
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
+pub use handwriting::{HANDWRITING_KEY, Handwriting, shipped_handwriting};
 pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
     SEED_HARNESS_PROFILES, shipped_harness_profiles,

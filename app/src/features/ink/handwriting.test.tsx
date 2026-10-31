@@ -185,6 +185,26 @@ describe("the handwriting ability", () => {
 });
 
 describe("the handwriting button", () => {
+  it("shows an availability failure as an alert without inserting text", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    mockIPC((cmd) => {
+      if (cmd === INK_AVAILABLE) {
+        throw new Error("The handwriting service is unavailable.");
+      }
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    const target = host();
+    render(<HandwritingButton target={target} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "The handwriting service is unavailable.",
+    );
+    expect(target.inserted).toEqual([]);
+    expect(target.files).toEqual([]);
+    expect(screen.queryByRole("button", { name: /write by hand/i })).toBeNull();
+  });
+
   it("is not shown where the ability is not available", async () => {
     phoneBuild();
     onDevice("iPhone");

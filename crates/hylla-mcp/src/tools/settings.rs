@@ -362,6 +362,28 @@ pub struct AttachmentLimitsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct AttachmentLimitsGetParams {}
 
+/// The start state of the ink pad's per-use keep switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandwritingDto {
+    pub keep_ink: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HandwritingGetOutput {
+    pub found: bool,
+    pub handwriting: Option<HandwritingDto>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HandwritingSetOutput {
+    pub handwriting: HandwritingDto,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandwritingGetParams {}
+
 /// Wire shape of `board.sync`: how an open board view, the desktop's or the
 /// phone's, keeps up with the board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -554,6 +576,36 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_attachment_limits_get")?;
         self.run_attachment_limits_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    #[tool(
+        name = "hylla_settings_handwriting_set",
+        description = "Orch-only: declares input.handwriting, the keep_ink start state of the iPad ink pad's per-use Keep handwriting switch."
+    )]
+    async fn hylla_settings_handwriting_set_tool(
+        &self,
+        Parameters(params): Parameters<HandwritingDto>,
+    ) -> Result<Json<HandwritingSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_handwriting_set")?;
+        self.run_handwriting_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    #[tool(
+        name = "hylla_settings_handwriting_get",
+        description = "Orch-only: reads input.handwriting, the iPad ink pad's declared keep_ink start state; absence is reported, never replaced with a default."
+    )]
+    async fn hylla_settings_handwriting_get_tool(
+        &self,
+        Parameters(_params): Parameters<HandwritingGetParams>,
+    ) -> Result<Json<HandwritingGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_handwriting_get")?;
+        self.run_handwriting_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -766,6 +818,42 @@ impl HyllaServer {
         Ok(AttachmentLimitsGetOutput {
             found: limits.is_some(),
             limits,
+        })
+    }
+
+    async fn run_handwriting_set(
+        &self,
+        params: HandwritingDto,
+    ) -> Result<HandwritingSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        db.handwriting_set(&hylla_settings::Handwriting {
+            keep_ink: params.keep_ink,
+        })
+        .await?;
+        let stored = db.handwriting().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::HANDWRITING_KEY
+            ))
+        })?;
+        Ok(HandwritingSetOutput {
+            handwriting: HandwritingDto {
+                keep_ink: stored.keep_ink,
+            },
+        })
+    }
+
+    async fn run_handwriting_get(&self) -> Result<HandwritingGetOutput, SettingsModelToolError> {
+        let handwriting = self
+            .settings_db()?
+            .handwriting()
+            .await?
+            .map(|value| HandwritingDto {
+                keep_ink: value.keep_ink,
+            });
+        Ok(HandwritingGetOutput {
+            found: handwriting.is_some(),
+            handwriting,
         })
     }
 
@@ -1276,6 +1364,44 @@ mod tests {
                 "{name} is served"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn handwriting_tools_round_trip_the_declared_start_state() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_handwriting_get().await.unwrap().handwriting,
+            None
+        );
+        let declared = HandwritingDto { keep_ink: true };
+        assert_eq!(
+            server
+                .run_handwriting_set(declared)
+                .await
+                .unwrap()
+                .handwriting,
+            declared
+        );
+        assert_eq!(
+            server.run_handwriting_get().await.unwrap().handwriting,
+            Some(declared)
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in [
+            "hylla_settings_handwriting_get",
+            "hylla_settings_handwriting_set",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool.name.as_ref() == name),
+                "{name}"
+            );
+        }
+        assert!(crate::tools::settings_request::needs_approval(
+            "hylla_settings_handwriting_set"
+        ));
+        assert!(!crate::tools::settings_request::needs_approval(
+            "hylla_settings_handwriting_get"
+        ));
     }
 
     /// The picker's window round-trips through a real settings.db into the

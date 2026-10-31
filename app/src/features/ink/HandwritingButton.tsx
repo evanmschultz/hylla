@@ -29,9 +29,11 @@ export function HandwritingButton({ target, keepInk }: Props) {
     handwriting.available().then(
       (yes) => live && setOffered(yes),
       (e: unknown) => {
-        // A device that cannot say is a device that does not offer it, but a
-        // developer reading the console learns why.
-        console.error("hylla: handwriting availability check failed", e);
+        if (live) {
+          setRefused(
+            `Handwriting is unavailable: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
       },
     );
     return () => {
@@ -39,7 +41,7 @@ export function HandwritingButton({ target, keepInk }: Props) {
     };
   }, []);
 
-  if (!offered) return null;
+  if (!offered && refused === null) return null;
 
   const write = async () => {
     setRefused(null);
@@ -59,17 +61,19 @@ export function HandwritingButton({ target, keepInk }: Props) {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="touch"
-        disabled={busy}
-        onClick={() => void write()}
-        data-ability="handwriting"
-      >
-        <HugeiconsIcon icon={Pen01Icon} strokeWidth={2} aria-hidden="true" />
-        Write by hand
-      </Button>
+      {offered && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="touch"
+          disabled={busy}
+          onClick={() => void write()}
+          data-ability="handwriting"
+        >
+          <HugeiconsIcon icon={Pen01Icon} strokeWidth={2} aria-hidden="true" />
+          Write by hand
+        </Button>
+      )}
       {refused !== null && (
         <Alert variant="destructive" data-tone="error">
           <AlertTitle>Hylla could not read the handwriting</AlertTitle>

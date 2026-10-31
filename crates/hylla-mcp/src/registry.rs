@@ -329,6 +329,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_settings_handwriting_set",
+        summary: "Orch-only: declares input.handwriting, the iPad ink pad's per-use keep_ink start state.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_handwriting_get",
+        summary: "Orch-only: reads input.handwriting without replacing an absent declaration.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_settings_board_sync_set",
         summary: "Orch-only: declares board.sync, how an open board view (desktop or phone) \
                   keeps up: mark_poll_ms, how often it asks whether the board moved (> 0), and \
