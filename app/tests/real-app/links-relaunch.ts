@@ -173,6 +173,14 @@ export async function pickCard(wd: WebDriver, title: string): Promise<void> {
   );
 }
 
+/** The words of each picked link the comment box shows marked, in order. */
+export function shownLinks(wd: WebDriver): Promise<string[]> {
+  return wd.run<string[]>(
+    `return [...document.querySelectorAll(arguments[0] + " [data-link-shown]")].map((m) => m.textContent);`,
+    FORM,
+  );
+}
+
 /** The links kept on this device for `host`'s drafts, as `[key, card id]`. */
 export function keptLinks(
   wd: WebDriver,

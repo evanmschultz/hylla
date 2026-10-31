@@ -1,4 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, test } from "./protocol-capture";
 
 /**
  * The browser tier's own corpus carries concept groups.
@@ -18,10 +20,10 @@ import { expect, test } from "@playwright/test";
  * WHAT THE SEEDED GROUPS DO NOT REPRESENT: a real group is an embeddings
  * prefilter plus an LLM pairwise verdict. These verdicts are declared by hand
  * in `fixtures/e2e-seed-concepts.json`, whose `honesty` field says so. Nothing
- * here evidences extraction quality. Nor is the declared summary served: the
- * graph carries no summary predicate on a concept node, so `summary` on the
- * wire is the slug (`crates/hylla-search/src/analytics/concept_group.rs`).
- * Nothing below asserts it, and a surface must not present it as a summary.
+ * here evidences extraction quality. The declared summary IS served: mint
+ * writes it into the concept node, and `summary` on the wire is read from there
+ * (`crates/hylla-search/src/analytics/concept_group.rs`), asserted below
+ * against the declaration file itself.
  *
  * NOT A COMMUNITY. A concept group's members may share no edges at all —
  * `stock-shortfall`'s three members call none of one another, which is asserted
@@ -40,6 +42,25 @@ interface ConceptGroupWire {
   slug: string;
   summary: string;
   members: string[];
+}
+
+/** The declared summary per slug, read from the file the devserver seeds from. */
+function declaredSummaries(): Map<string, string> {
+  const declared = JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dirname,
+        "../../../fixtures/e2e-seed-concepts.json",
+      ),
+      "utf8",
+    ),
+  ) as { concepts: { name: string; summary: string }[] };
+  return new Map(
+    declared.concepts.map((c) => [
+      c.name.toLowerCase().replace(/\s+/g, "-"),
+      c.summary,
+    ]),
+  );
 }
 
 /** The two fields this spec reads off `hylla_fe_api::GraphViewEdge`. */
@@ -73,6 +94,13 @@ test.describe("concept groups in the seeded corpus", () => {
       "proportional-reduction",
       "stock-shortfall",
     ]);
+
+    // Each group carries the summary its declaration minted, never its slug.
+    const declared = declaredSummaries();
+    expect([...declared.keys()].sort()).toEqual([...bySlug.keys()].sort());
+    for (const [slug, summary] of declared) {
+      expect(bySlug.get(slug)?.summary, `${slug}'s summary`).toBe(summary);
+    }
 
     // Membership spans files — the cross-file property a concept group exists for.
     const money = bySlug.get("money-in-minor-units") as ConceptGroupWire;

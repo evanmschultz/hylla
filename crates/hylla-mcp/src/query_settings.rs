@@ -8,7 +8,7 @@
 //!
 //! **DECLARED DEFAULTS, MEASURED BUT NOT TUNED.** `hylla-bench`'s golden harness
 //! measures the leg weights and hop decay against judged queries (DL-374 item 4,
-//! `docs/evidence/benchmarks/golden-fusion/`). On its one 40-query set, the point
+//! `docs/reference/benchmarks/golden-fusion/`). On its one 40-query set, the point
 //! chosen on either half scored below them on the other half; a set that small
 //! cannot tune them.
 
@@ -327,7 +327,7 @@ mod tests {
     /// describing values no install runs.
     #[test]
     fn the_golden_benchmark_measures_exactly_the_shipped_defaults() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(hylla_config::source_root::test_package_dir_str())
             .join("../hylla-bench/tests/fixtures/golden/openrouter.json");
         let decl: Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read the golden declaration"))

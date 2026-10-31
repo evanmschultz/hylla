@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="6" skipped="0" failures="4" errors="0" uuid="a5982a9e-c94f-4086-a4a8-5fbdbe2eab5f" timestamp="2026-10-23T10:22:39.916-07:00" time="4.006">
+    <testsuite name="junit-probe::probe" tests="6" skipped="0" errors="0" failures="4">
+        <testcase name="passes" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.916-07:00" time="0.009"/>
+        <testcase name="fails_on_a_typed_bound_expiry" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.916-07:00" time="0.009">
+            <failure message="thread &apos;fails_on_a_typed_bound_expiry&apos; (594949009) panicked at tests/probe.rs:13:5" type="test failure with exit code 101">thread &apos;fails_on_a_typed_bound_expiry&apos; (594949009) panicked at tests/probe.rs:13:5:
+HYLLA_FIXTURE_BOUND_EXPIRED: real-app: POST /window/rect: no answer within 30000 ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test fails_on_a_typed_bound_expiry ... FAILED
+
+failures:
+
+failures:
+    fails_on_a_typed_bound_expiry
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;fails_on_a_typed_bound_expiry&apos; (594949009) panicked at tests/probe.rs:13:5:
+HYLLA_FIXTURE_BOUND_EXPIRED: real-app: POST /window/rect: no answer within 30000 ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="fails_on_a_wrong_value" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.916-07:00" time="0.010">
+            <failure message="thread &apos;fails_on_a_wrong_value&apos; (594949012) panicked at tests/probe.rs:8:5" type="test failure with exit code 101">thread &apos;fails_on_a_wrong_value&apos; (594949012) panicked at tests/probe.rs:8:5:
+assertion `left == right` failed: the project changed with no moment to offer the folder again
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test fails_on_a_wrong_value ... FAILED
+
+failures:
+
+failures:
+    fails_on_a_wrong_value
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;fails_on_a_wrong_value&apos; (594949012) panicked at tests/probe.rs:8:5:
+assertion `left == right` failed: the project changed with no moment to offer the folder again
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="ignored_fails" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.916-07:00" time="0.010">
+            <failure message="thread &apos;ignored_fails&apos; (594949011) panicked at tests/probe.rs:28:5" type="test failure with exit code 101">thread &apos;ignored_fails&apos; (594949011) panicked at tests/probe.rs:28:5:
+vitest exited exit status: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test ignored_fails ... FAILED
+
+failures:
+
+failures:
+    ignored_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;ignored_fails&apos; (594949011) panicked at tests/probe.rs:28:5:
+vitest exited exit status: 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="ignored_passes" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.926-07:00" time="0.008"/>
+        <testcase name="runs_past_the_slow_timeout" classname="junit-probe::probe" timestamp="2026-10-23T10:22:39.916-07:00" time="4.005">
+            <failure type="test timeout"/>
+            <system-out>
+running 1 test
+</system-out>
+            <system-err></system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

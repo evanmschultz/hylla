@@ -36,6 +36,9 @@ pub const LSP_IMPORTS_PROVENANCE: &str = "lsp.definition@0.1.0";
 /// The import pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum ImportEdgeError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// A node of a served language could not be classified, so whether it is a
     /// unit is unknown.
     #[error("classify units for go-to-definition: {0}")]
@@ -339,6 +342,13 @@ pub async fn build(
     let mut unresolved: Vec<UnresolvedImport> = Vec::new();
     for answer in answers {
         let (found, stayed) = answer.output.map_err(|e| {
+            if let Some(missing) = e.missing_executable(
+                &answer.language,
+                &answer.command,
+                answer.install_hint.as_deref(),
+            ) {
+                return ImportEdgeError::MissingExecutable(missing);
+            }
             e.not_ready(
                 &answer.language,
                 &answer.command,

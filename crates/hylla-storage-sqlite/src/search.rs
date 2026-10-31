@@ -4,7 +4,7 @@
 //! **Why FTS5, and why triggers instead of touching `crate::apply`:** the
 //! bundled SQLite is compiled with `-DSQLITE_ENABLE_FTS5` (verified
 //! live below, per this unit's acceptance criteria — see
-//! [`fts5_virtual_table_creation_and_match_query_syntax_works_live`]), so a
+//! `fts5_virtual_table_creation_and_match_query_syntax_works_live`), so a
 //! `CREATE VIRTUAL TABLE ... USING fts5(...)` index is available with no
 //! extra dependency. Rather than hand-writing a second insert call inside
 //! [`crate::apply`] (out of this unit's file scope, and a second write path
@@ -79,7 +79,7 @@ use crate::{SqliteError, SqliteStorage, scope_columns};
 /// The FTS5 virtual table + sync triggers, run once by
 /// [`SqliteStorage::ensure_search_schema`]. Depends on `nodes` already
 /// existing (created by [`SqliteStorage::ensure_schema`] in `crate::schema`),
-/// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
+/// so callers must run that first — [`crate::SqliteStorage`]'s `impl Storage` wires
 /// the order.
 ///
 /// External content (`content='nodes'`): content is stored once, in `nodes`
@@ -237,50 +237,8 @@ impl SqliteStorage {
             None => 0,
         };
 
-        let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
-        let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
-
-        // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
-        // typed time-travel with the SAME comparator + working-band exclusion
-        // the node/edge reads apply. Pushed right after the MATCH operand so the
-        // positional param order stays MATCH → snapshot → scope → kind → limit.
-        push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
-
-        if let Some(scope) = &q.scope {
-            let (scope_kind, artifact_id, branch) = scope_columns(scope);
-            clauses.push("n.scope_kind = ?".to_string());
-            params.push(Value::Text(scope_kind.to_string()));
-            clauses.push("n.artifact_id = ?".to_string());
-            params.push(Value::Text(artifact_id.to_string()));
-            clauses.push("n.branch = ?".to_string());
-            params.push(Value::Text(branch.to_string()));
-        }
-
-        if let Some(kind) = &q.kind {
-            // Strict exact-match filter, not a ranking boost — a
-            // kind-filtered query must only ever return that exact kind (see
-            // this module's doc comment for the bake-off bug this fixes).
-            clauses.push("n.kind = ?".to_string());
-            params.push(Value::Text(kind.to_string()));
-        }
-
-        // Fetch one more than the default limit so a real "more rows exist"
-        // check never depends on a second COUNT(*) round trip — same
-        // over-fetch pattern `reads.rs`'s `nodes_page` uses.
-        let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
-        let sql = format!(
-            "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
-             FROM nodes_fts
-             JOIN nodes n ON n.rowid = nodes_fts.rowid
-             WHERE {}
-             ORDER BY relevance DESC
-             LIMIT ? OFFSET ?",
-            clauses.join(" AND ")
-        );
-        params.push(Value::Integer(fetch_limit));
-        #[allow(clippy::cast_possible_wrap)]
-        params.push(Value::Integer(offset as i64));
-
+        let limit = page_rows(&q);
+        let (sql, params) = search_sql(&q, offset, limit);
         self.conn
             .with_read(move |conn| {
                 let mut stmt = conn.prepare(&sql)?;
@@ -289,10 +247,65 @@ impl SqliteStorage {
                 while let Some(row) = rows.next()? {
                     items.push(row_to_hit(row)?);
                 }
-                Ok(build_search_page(items, offset))
+                Ok(build_search_page(items, offset, limit))
             })
             .await
     }
+}
+
+/// The page size `q` asks for, or [`DEFAULT_SEARCH_LIMIT`].
+fn page_rows(q: &SearchQuery) -> usize {
+    q.page_rows
+        .map_or(DEFAULT_SEARCH_LIMIT, std::num::NonZeroU32::get) as usize
+}
+
+fn search_sql(q: &SearchQuery, offset: usize, limit: usize) -> (String, Vec<Value>) {
+    let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
+    let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
+
+    // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
+    // typed time-travel with the SAME comparator + working-band exclusion
+    // the node/edge reads apply. Pushed right after the MATCH operand so the
+    // positional param order stays MATCH → snapshot → scope → kind → limit.
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("n.scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("n.artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("n.branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    if let Some(kind) = &q.kind {
+        // Strict exact-match filter, not a ranking boost — a
+        // kind-filtered query must only ever return that exact kind (see
+        // this module's doc comment for the bake-off bug this fixes).
+        clauses.push("n.kind = ?".to_string());
+        params.push(Value::Text(kind.to_string()));
+    }
+
+    // Fetch one more than the page size so a real "more rows exist"
+    // check never depends on a second COUNT(*) round trip — same
+    // over-fetch pattern `reads.rs`'s `nodes_page` uses.
+    #[allow(clippy::cast_possible_wrap)]
+    let fetch_limit = limit as i64 + 1;
+    // FTS must drive the join so temporal indexes cannot repeat MATCH for each node.
+    let sql = format!(
+        "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
+             FROM nodes_fts
+             CROSS JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE {}
+             ORDER BY relevance DESC, n.rowid ASC
+             LIMIT ? OFFSET ?",
+        clauses.join(" AND ")
+    );
+    params.push(Value::Integer(fetch_limit));
+    #[allow(clippy::cast_possible_wrap)]
+    params.push(Value::Integer(offset as i64));
+    (sql, params)
 }
 
 /// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (SPEC
@@ -525,13 +538,12 @@ fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, SqliteErro
         .ok_or_else(|| SqliteError::CorruptRow(format!("malformed search cursor: {raw:?}")))
 }
 
-/// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
+/// Turns an over-fetched (`limit + 1`) batch into a
 /// `Page<SearchHit>`, resuming from `offset` (0 on the first page) —
 /// mirrors `crate::page::build_page`'s truncation logic, kept separate
 /// because that helper's `resume_key` closure is typed over
 /// `crate::cursor::ResumeKey`, which has no offset-based search variant.
-fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit> {
-    let limit = DEFAULT_SEARCH_LIMIT as usize;
+fn build_search_page(mut items: Vec<SearchHit>, offset: usize, limit: usize) -> Page<SearchHit> {
     if items.len() > limit {
         items.truncate(limit);
         let next_offset = offset + limit;
@@ -542,7 +554,7 @@ fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit
     }
 }
 
-/// Reconstructs a hit's [`Veracity`] from the stored `nodes.veracity` column.
+/// Reconstructs a hit's [`hylla_model::Veracity`] from the stored `nodes.veracity` column.
 ///
 /// The column is `REAL` and the store is a file on disk, so the write path's
 /// range check is not this read's evidence. A value outside the domain is a
@@ -635,6 +647,61 @@ mod tests {
             .await
             .expect("ensure_search_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn search_plan_drives_fts_before_node_filters_at_every_pin() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let pin = Snapshot::new(Snapshot::SCALE * 3);
+        let predicates = [
+            None,
+            Some(SnapshotPredicate::At(pin)),
+            Some(SnapshotPredicate::At(Snapshot::new(pin.value() + 1))),
+            Some(SnapshotPredicate::Before(pin)),
+            Some(SnapshotPredicate::AtOrBefore(pin)),
+            Some(SnapshotPredicate::After(pin)),
+            Some(SnapshotPredicate::AtOrAfter(pin)),
+            Some(SnapshotPredicate::ClosedAfter(pin)),
+        ];
+        for snapshot in predicates {
+            for scoped in [false, true] {
+                for kind in [None, Some("work.card".into())] {
+                    let query = SearchQuery {
+                        query: "wave wind".into(),
+                        scope: scoped.then(|| Scope::Artifact(artifact.clone())),
+                        snapshot,
+                        kind,
+                        ..SearchQuery::default()
+                    };
+                    let (sql, params) = search_sql(&query, 20, DEFAULT_SEARCH_LIMIT as usize);
+                    let plan: Vec<String> = storage
+                        .conn
+                        .with_read(move |conn| {
+                            let mut statement =
+                                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                            let rows = statement
+                                .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                                    row.get::<_, String>(3)
+                                })?;
+                            rows.collect::<Result<Vec<_>, _>>()
+                                .map_err(SqliteError::from)
+                        })
+                        .await
+                        .expect("query plan");
+                    assert!(
+                        plan.first()
+                            .is_some_and(|step| step.starts_with("SCAN nodes_fts VIRTUAL TABLE")),
+                        "FTS must drive snapshot={snapshot:?} scoped={scoped}: {plan:?}"
+                    );
+                    assert!(
+                        plan.iter()
+                            .any(|step| step == "SEARCH n USING INTEGER PRIMARY KEY (rowid=?)"),
+                        "node lookup must use FTS rowid: {plan:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The acceptance test this unit exists for: PROVE the
@@ -887,6 +954,76 @@ mod tests {
             "matching more rows than DEFAULT_SEARCH_LIMIT must report truncated, never silently"
         );
         assert!(page.next_cursor.is_some());
+    }
+
+    /// A draining caller asks for a wide page so the whole match is read in
+    /// one statement; the page still reports truncation past its own size.
+    #[tokio::test]
+    async fn search_honours_a_declared_page_size_and_still_reports_truncation() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let total = (DEFAULT_SEARCH_LIMIT as usize) * 3;
+        let nodes = (0..total)
+            .map(|i| {
+                let mut n = make_node(&artifact, &format!("wideprobe{i}"), 1);
+                n.core.name = "widepageterm".into();
+                n
+            })
+            .collect();
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("apply the wide-page fixture");
+
+        let query = |rows: u32, after| SearchQuery {
+            query: "widepageterm".to_string(),
+            scope: Some(scope.clone()),
+            after,
+            page_rows: std::num::NonZeroU32::new(rows),
+            ..Default::default()
+        };
+        let whole = storage
+            .search(query(u32::try_from(total).expect("fits"), None))
+            .await
+            .expect("whole-match page");
+        assert_eq!(whole.items.len(), total);
+        assert!(!whole.truncated, "a page as wide as the match is complete");
+
+        let first = storage
+            .search(query(u32::try_from(total - 1).expect("fits"), None))
+            .await
+            .expect("one-short page");
+        assert_eq!(first.items.len(), total - 1);
+        assert!(
+            first.truncated,
+            "one row past the declared size is reported"
+        );
+        let rest = storage
+            .search(query(
+                u32::try_from(total - 1).expect("fits"),
+                first.next_cursor,
+            ))
+            .await
+            .expect("resumed page");
+        assert_eq!(rest.items.len(), 1);
+        assert!(!rest.truncated);
+
+        // Every score ties here, so only a stable order keeps pages disjoint.
+        let mut seen: Vec<_> = first
+            .items
+            .iter()
+            .chain(&rest.items)
+            .map(|h| h.id.clone())
+            .collect();
+        let mut expected: Vec<_> = whole.items.iter().map(|h| h.id.clone()).collect();
+        seen.sort();
+        expected.sort();
+        assert_eq!(
+            seen, expected,
+            "paged rows must be exactly the whole match, none repeated or lost"
+        );
     }
 
     /// The bake-off bug this unit fixes: a multi-word natural-language query

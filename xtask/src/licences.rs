@@ -1442,7 +1442,7 @@ mod tests {
     /// Every Tauri app in the repository is a shipped binary whose crates the page must name.
     #[test]
     fn every_tauri_app_in_the_repository_is_walked() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let root = Path::new(crate::test_package_dir()).parent().unwrap();
         let mut found = BTreeSet::new();
         for entry in std::fs::read_dir(root).unwrap() {
             let dir = entry.unwrap().path();
@@ -2036,7 +2036,7 @@ mod tests {
     /// rewrapped, with a holder line, and several licences in one file.
     #[test]
     fn real_licence_files_are_read_for_every_licence_they_hold_and_no_other() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("licence-texts");
+        let dir = Path::new(crate::test_package_dir()).join("licence-texts");
         let mut texts = Texts::default();
         let standard = Standard::load(&dir, &mut texts).unwrap();
         let bodies: BTreeMap<String, String> = standard
@@ -2150,7 +2150,7 @@ mod tests {
     /// MIT, and leaves only Apache-2.0 and LGPL-2.1-or-later to the standard texts.
     #[test]
     fn a_root_authors_file_ships_as_attribution_and_its_licence_text_counts() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("licence-texts");
+        let dir = Path::new(crate::test_package_dir()).join("licence-texts");
         let mut texts = Texts::default();
         let standard = Standard::load(&dir, &mut texts).unwrap();
         let mit_terms: String = texts.bodies[&standard.ids["MIT"]]
@@ -2494,7 +2494,7 @@ mod tests {
     /// gets the real terms of its licence.
     #[test]
     fn the_committed_standard_texts_are_the_licences_they_are_named_for() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("licence-texts");
+        let dir = Path::new(crate::test_package_dir()).join("licence-texts");
         let mut texts = Texts::default();
         let standard = Standard::load(&dir, &mut texts).unwrap();
         let first_line = |id: &str| {
@@ -2643,7 +2643,7 @@ mod tests {
     /// declares, and the page is told which of them are blanks the licence keeps as published.
     #[test]
     fn every_angle_span_a_standard_text_shows_is_declared_and_its_blanks_reach_the_page() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("licence-texts");
+        let dir = Path::new(crate::test_package_dir()).join("licence-texts");
         let mut texts = Texts::default();
         let standard = Standard::load(&dir, &mut texts).unwrap();
         let ncsa = standard.ids["NCSA"].clone();
@@ -2727,7 +2727,7 @@ mod tests {
     /// section is part of the published licence, so it stays whole, sample notice and all.
     #[test]
     fn standard_texts_leave_out_holder_lines_and_keep_how_to_apply_whole() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("licence-texts");
+        let dir = Path::new(crate::test_package_dir()).join("licence-texts");
         let mut texts = Texts::default();
         let standard = Standard::load(&dir, &mut texts).unwrap();
         let body = |spdx: &str| texts.bodies[&standard.ids[spdx]].as_str();

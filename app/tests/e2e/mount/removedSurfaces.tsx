@@ -34,7 +34,10 @@ export function mountGraphOff(): void {
   createRoot(host("graph-host", { right: "0" })).render(<GraphPage />);
 }
 
-/** A tab whose shell never started, and one showing the computer's 2. */
+/**
+ * A tab whose shell never started, which must not be listed, and one showing
+ * the computer's 2.
+ */
 const TABS = [
   {
     id: 1,

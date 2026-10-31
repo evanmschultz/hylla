@@ -96,7 +96,9 @@ def alive(pid):
     except (PermissionError, OverflowError, ValueError):
         return True
     # A zombie answers kill(0) but owns nothing; an unreadable state keeps.
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    import lanetest  # lanetest imports this module's callers; read on use
+    stat = subprocess.run([lanetest.PS, "-o", "stat=", "-p", str(pid)], capture_output=True,
+                          text=True)
     return not stat.stdout.strip().startswith("Z")
 
 
@@ -125,7 +127,8 @@ def parse_sim(name):
 
 
 def list_devices(runner=None):
-    """[{name, udid, state, runtime, available}] from simctl; raises when the listing is unusable."""
+    """[{name, udid, state, runtime, available, type}] from simctl, `type` its device type
+    identifier ("" when simctl gives none); raises when the listing is unusable."""
     code, out, err = _run(["xcrun", "simctl", "list", "devices", "--json"], runner)
     if code != 0:
         raise DeviceError(f"simctl list devices: {(err or out).strip()}")
@@ -133,14 +136,23 @@ def list_devices(runner=None):
         data = json.loads(out)["devices"]
     except (ValueError, KeyError, TypeError) as e:
         raise DeviceError(f"simctl list devices: unparseable JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise DeviceError("simctl list devices: devices is not an object")
     devices = []
+    seen = set()
     for runtime, entries in sorted(data.items()):
         if not isinstance(entries, list):
             raise DeviceError(f"simctl list devices: runtime {runtime!r} is not a list")
         for d in entries:
+            if not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k]
+                                                for k in ("name", "udid", "state")) \
+                    or d["udid"] in seen:
+                raise DeviceError("simctl list devices: invalid or duplicate device identity/state")
+            seen.add(d["udid"])
             devices.append({"name": d.get("name", ""), "udid": d.get("udid", ""),
                             "state": d.get("state", ""), "runtime": runtime,
-                            "available": bool(d.get("isAvailable", True))})
+                            "available": bool(d.get("isAvailable", True)),
+                            "type": d.get("deviceTypeIdentifier", "")})
     return devices
 
 
@@ -169,10 +181,14 @@ def sim_create(job, device_type, runtime, boot=False, runner=None, pid=None):
     if not udid:
         raise DeviceError(f"simctl create {name}: printed no udid")
     if boot:
-        code, out, err = _run(["xcrun", "simctl", "boot", udid], runner)
-        if code != 0:
-            _delete_device(udid, runner)
-            raise DeviceError(f"simctl boot {udid}: {(err or out).strip()}; device deleted")
+        # `boot` returns while about 250 of the device's processes still start; `bootstatus`
+        # returns once it has finished, so a caller holding the boot slot holds it through that.
+        for argv in (["xcrun", "simctl", "boot", udid], ["xcrun", "simctl", "bootstatus", udid]):
+            code, out, err = _run(argv, runner)
+            if code != 0:
+                _delete_device(udid, runner)
+                raise DeviceError(f"simctl {argv[2]} {udid}: {(err or out).strip()}; "
+                                  "device deleted")
     return udid
 
 
@@ -184,9 +200,26 @@ def _delete_device(udid, runner=None):
         raise DeviceError(f"simctl delete {udid}: {(err or out).strip()}")
 
 
-def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=None):
-    """Delete every `cas-sim-*` device whose owning job is gone. Returns a report."""
-    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
+def sim_delete_owned(device, root=None):
+    """Current queues require mint evidence; only legacy queues permit name-only cleanup."""
+    import lanes
+    import lanetest
+    import reap
+    try:
+        root = reap._root(root)
+        with lanes.queue_state(root) as state:
+            accounted = "simulators" in state
+        parsed = parse_sim(device["name"])
+        return not accounted or (parsed is not None and lanes.sim_owned(parsed[0], device, root))
+    except (lanes.LaneError, lanetest.LaneTestError, reap.ReapError, OSError) as error:
+        raise DeviceError(f"queue ownership unreadable: {error}") from None
+
+
+def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=None, root=None):
+    """Delete every `cas-sim-*` device whose owning job is gone. Returns a report; its `udids`
+    are the devices deleted."""
+    report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run,
+              "udids": []}
     for d in list_devices(runner) if devices is None else devices:
         label = f"{d['name']} ({d['udid']}) [{d['state']}]"
         if only_job is None:
@@ -201,6 +234,13 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
                 action, why = ("keep", f"job {only_job}'s owner pid {parsed[1]} still runs")
             else:
                 action, why = ("reap", f"released by its own job {only_job}")
+        if action == "reap":
+            try:
+                if not sim_delete_owned(d, root):
+                    action, why = "keep", "no bound mint UDID ownership; refusing deletion"
+            except DeviceError as error:
+                report["failed"].append((label, str(error)))
+                continue
         if action == "keep":
             if d["state"].lower() == "booted" and parse_sim(d["name"]) is None:
                 report["notes"].append(f"booted and not this tool's: {label} — the developer's "
@@ -209,6 +249,7 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
             continue
         if dry_run:
             report["deleted"].append((label, why))
+            report["udids"].append(d["udid"])
             continue
         try:
             _delete_device(d["udid"], runner)
@@ -216,6 +257,7 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
             report["failed"].append((label, str(e)))
             continue
         report["deleted"].append((label, why))
+        report["udids"].append(d["udid"])
     return report
 
 
@@ -236,7 +278,8 @@ _UDID_ARG = re.compile(r"--udid[ =](?P<udid>[0-9A-Fa-f-]{8,})")
 
 def list_companions(runner=None):
     """[{pid, udid}] for every live idb_companion; udid is "" when its argv names none."""
-    code, out, err = _run(["ps", "-Ao", "pid=,args="], runner)
+    import lanetest  # lanetest imports this module's callers; read on use
+    code, out, err = _run([lanetest.PS, "-Ao", "pid=,args="], runner)
     if code != 0:
         raise DeviceError(f"ps: {(err or out).strip()}")
     found = []
@@ -271,15 +314,25 @@ def _terminate(pid):
         raise DeviceError(f"kill {pid}: {e}") from None
 
 
-def companion_sweep(dry_run=False, runner=None, companions=None, devices=None, kill=_terminate):
+def companion_sweep(dry_run=False, runner=None, companions=None, devices=None, kill=_terminate,
+                    only_udids=None):
     """Stop every idb_companion bound to a simulator that no longer exists. Returns a report.
+
+    `only_udids` limits it to those simulators' companions: a release answers for the devices it
+    deleted, and a dry run counts them gone though they still exist.
 
     The device list is read AFTER the process list: a simulator created in between then reads as
     existing, so the race keeps a companion and never reaps a live one.
     """
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run}
     found = list_companions(runner) if companions is None else companions
+    if only_udids is not None:
+        found = [c for c in found if c["udid"] in only_udids]
+        if not found:
+            return report
     udids = {d["udid"] for d in (list_devices(runner) if devices is None else devices)}
+    if only_udids is not None and dry_run:
+        udids -= set(only_udids)
     for c in found:
         label = f"{_COMPANION} pid {c['pid']} ({c['udid'] or 'no udid'})"
         action, why = companion_verdict(c, udids)
@@ -464,7 +517,18 @@ def main(argv):
                 return 2
         if "device_type" not in kw or "runtime" not in kw:
             raise DeviceError("sim create needs --device-type and --runtime; refusing")
-        print(sim_create(job, **kw))
+        if not kw.get("boot"):
+            print(sim_create(job, **kw))
+            return 0
+        # One simulator boots at a time on this host (`lanes.sim_boot_slot`); a second waits and
+        # says so.
+        import lanes
+        try:
+            with lanes.sim_boot_slot(check_job(job), wait_s=lanes.SIM_BOOT_WAIT_S,
+                                     poll_s=lanes.SIM_BOOT_POLL_S):
+                print(sim_create(job, **kw))
+        except lanes.LaneError as e:
+            raise DeviceError(str(e)) from None
         return 0
     if argv[:2] == ["sim", "release"] and len(argv) == 3:
         code = _print("sim", sim_sweep(only_job=check_job(argv[2])))

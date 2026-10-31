@@ -132,6 +132,21 @@ async fn the_request_is_on_the_board_and_nothing_applies_until_approved() {
     let w = world().await;
     let changes = asked_change(&w.settings, "probe.on", serde_json::json!(true)).await;
     let question = ask(&w, "q1", changes).await;
+    let pending_pin = w.work.high_water().await.expect("pending pin");
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let pending: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope.clone(), pending_pin),
+    )
+    .await
+    .expect("pending discovery");
+    assert_eq!(pending, vec![question.id.clone()]);
+    assert_eq!(w.work.reader_payload_row_count(), Some(before));
     let read = w.work.node(&question.id).await.expect("read back");
     let Some(SettingsApproval::Request {
         reason,
@@ -170,6 +185,29 @@ async fn the_request_is_on_the_board_and_nothing_applies_until_approved() {
             .value,
         true
     );
+    let answered_pin = w.work.high_water().await.expect("answered pin");
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let answered: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope.clone(), answered_pin),
+    )
+    .await
+    .expect("answered discovery");
+    assert!(answered.is_empty(), "a pinned answer excludes its request");
+    let historical: Vec<_> = futures::TryStreamExt::try_collect(
+        w.work
+            .storage()
+            .work_pending_request_ids(scope, pending_pin),
+    )
+    .await
+    .expect("historical pending discovery");
+    assert_eq!(
+        historical,
+        vec![question.id.clone()],
+        "a later answer does not enter the old pin"
+    );
+    assert_eq!(w.work.reader_payload_row_count(), Some(before));
     assert_eq!(decided.answer.body, "Approved. 1 change applied.");
     assert_eq!(decided.answer.to, vec!["orchestrator".to_owned()]);
     assert!(matches!(
@@ -635,6 +673,28 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
         .expect("first versions");
     let mut order = head.board_order(&created).expect("order");
     ahead.reorder(&head, &mut order).expect("reorder");
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let facts = w
+        .work
+        .storage()
+        .work_card_facts(&scope, head.at())
+        .await
+        .expect("compact card facts");
+    let mut compact = w
+        .work
+        .board_order_at(head.at())
+        .await
+        .expect("compact order");
+    ahead
+        .reorder_from_facts(&facts, &mut compact)
+        .expect("compact decision moves");
+    assert_eq!(
+        compact, order,
+        "pending decision ordering matches the broad view"
+    );
     assert_eq!(
         order.columns.get(&done).cloned().unwrap_or_default(),
         vec![
@@ -1428,6 +1488,242 @@ async fn a_recorded_pick_survives_a_restart_and_no_pick_reaches_the_asker_and_th
             .expect("the unpicked answer")
             .to,
         vec!["orch".to_owned(), "planner".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn decision_ahead_reports_corrupt_recipient_removal_history() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, NodeQuery, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::settings_request::DecisionsAhead;
+
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".into(), "builder".into()],
+        })
+        .await
+        .expect("defaults");
+    let (card, question) = ask_on_the_board(&w, "corrupt-removal").await;
+    let developer = who("developer");
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let both = board
+        .set_recipients(&card, &developer, vec!["planner".into(), "builder".into()])
+        .await
+        .expect("both recipients");
+    board
+        .set_recipients(&both, &developer, vec!["planner".into()])
+        .await
+        .expect("remove builder");
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &developer,
+        SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("decision with declared recipients");
+    let accepted_head = w.work.head().await.expect("accepted head");
+    let accepted = DecisionsAhead::read(&w.work, &accepted_head, &w.settings)
+        .await
+        .expect("valid removal history");
+    assert_eq!(
+        accepted.on_question(&question.id).expect("decision").to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").expect("scope"));
+    let rows: Vec<_> = w
+        .work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec!["work.comment".into()],
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("history rows");
+    let mut removed: Vec<_> = rows
+        .into_iter()
+        .filter(|row| {
+            let payload: serde_json::Value =
+                serde_json::from_str(row.core.content.as_deref().expect("history content"))
+                    .expect("valid history JSON");
+            payload["change"]["removed"] == serde_json::json!(["builder"])
+        })
+        .collect();
+    assert_eq!(removed.len(), 1, "one actual recipient-removal record");
+    let mut row = removed.pop().expect("removal row");
+    let corrupt_id = row.core.id.clone();
+    let pin =
+        Snapshot::committed(w.work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("next pin");
+    row.core.content = Some("not a payload".into());
+    row.version = SnapshotWindow::open(pin);
+    w.work
+        .storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("malformed removal history");
+    let head = w.work.head_at(pin).await.expect("pinned raw head");
+    let result = DecisionsAhead::read(&w.work, &head, &w.settings).await;
+    assert!(
+        matches!(&result, Err(WorkError::Corrupt { id, .. }) if *id == corrupt_id),
+        "the settings-answer consumer must name the corrupt removal row: {result:?}"
+    );
+    let accepted_again = DecisionsAhead::read(&w.work, &accepted_head, &w.settings)
+        .await
+        .expect("accepted historical pin remains readable");
+    assert_eq!(
+        accepted_again
+            .on_question(&question.id)
+            .expect("decision")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+}
+
+/// A default removed from the card must not receive the decision's answer.
+#[tokio::test]
+async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "builder".to_owned()],
+        })
+        .await
+        .expect("declare the defaults");
+    let (card, question) = ask_on_the_board(&w, "off").await;
+    let developer = who("developer");
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let both = board
+        .set_recipients(
+            &w.work.node(&card.id).await.expect("card"),
+            &developer,
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("both");
+    board
+        .set_recipients(&both, &developer, vec!["planner".to_owned()])
+        .await
+        .expect("builder taken off");
+    let recorded = hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &developer,
+        SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded with no pick");
+    let head = w.work.head().await.expect("head");
+    let ahead = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("ahead");
+    assert_eq!(
+        ahead.on_question(&question.id).expect("ahead").to,
+        vec!["orch".to_owned(), "planner".to_owned()],
+        "builder hears nothing more from this card"
+    );
+    let scope = hylla_model::Scope::Artifact(hylla_model::ArtifactRef {
+        artifact_id: "hylla.work".into(),
+        branch: "main".into(),
+    });
+    let before = w.work.reader_payload_row_count().expect("observer");
+    let removed = w
+        .work
+        .storage()
+        .work_recipient_removals(&scope, &card.id, head.at())
+        .await
+        .expect("compact removal history");
+    assert_eq!(removed, vec![vec!["builder".to_owned()]]);
+    assert_eq!(
+        w.work.reader_payload_row_count(),
+        Some(before),
+        "removal projection maps no discussion payloads"
+    );
+    let rejoined = board
+        .set_recipients(
+            &w.work.node(&card.id).await.expect("current card"),
+            &developer,
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("builder rejoins after pin");
+    let pinned = hylla_work::settings_request::DecisionsAhead::read(&w.work, &head, &w.settings)
+        .await
+        .expect("old pinned recipient evidence");
+    assert_eq!(
+        pinned
+            .on_question(&question.id)
+            .expect("pinned decision")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()],
+        "a recipient change after the head cannot change its fallback recipients"
+    );
+    board
+        .set_recipients(&rejoined, &developer, vec!["planner".to_owned()])
+        .await
+        .expect("builder taken off again");
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &developer)
+        .await
+        .expect("finish");
+    assert_eq!(
+        w.work
+            .node(&recorded.answer_id)
+            .await
+            .expect("the answer")
+            .to,
+        vec!["orch".to_owned(), "planner".to_owned()]
+    );
+}
+
+/// `declared_recipients` leaves out exactly the names in `off`, by current
+/// name, and keeps whoever asked even when they are among them.
+#[tokio::test]
+async fn declared_recipients_leave_out_exactly_the_names_taken_off() {
+    let w = world().await;
+    w.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec![
+                "planner".to_owned(),
+                "builder".to_owned(),
+                "reviewer".to_owned(),
+            ],
+        })
+        .await
+        .expect("declare the defaults");
+    let declared = |asker: Option<&'static str>, off: Vec<&'static str>| {
+        let settings = w.settings.clone();
+        async move {
+            let off: Vec<String> = off.into_iter().map(str::to_owned).collect();
+            hylla_work::settings_request::declared_recipients(&settings, "developer", asker, &off)
+                .await
+                .expect("declared")
+        }
+    };
+    assert_eq!(
+        declared(None, vec![]).await,
+        ["planner", "builder", "reviewer"]
+    );
+    assert_eq!(
+        declared(None, vec!["builder"]).await,
+        ["planner", "reviewer"]
+    );
+    assert_eq!(
+        declared(Some("builder"), vec!["builder"]).await,
+        ["builder", "planner", "reviewer"],
+        "whoever asked is answered, though the card took them off as a default"
     );
 }
 

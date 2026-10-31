@@ -216,6 +216,54 @@ impl Scene {
     }
 }
 
+/// A reply that names no one goes to whoever asked and the defaults, less a
+/// default taken off its card (DL-694 item 1), as the composer starts.
+#[tokio::test]
+async fn an_unpicked_reply_leaves_out_a_default_taken_off_its_card() {
+    let s = scene().await;
+    s.settings
+        .board_recipients_set(&hylla_settings::BoardRecipients {
+            default: vec!["planner".to_owned(), "builder".to_owned()],
+        })
+        .await
+        .expect("recipients");
+    let (card, question) = s.board_question("off").await;
+    let node = s
+        .work
+        .node(&crate::parse_node_id(&card).expect("id"))
+        .await
+        .expect("the card");
+    let board = hylla_work::Board::new(&s.work, &s.settings);
+    let node = board
+        .set_recipients(
+            &node,
+            s.runner.developer(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("builder added");
+    board
+        .set_recipients(&node, s.runner.developer(), vec!["planner".to_owned()])
+        .await
+        .expect("builder taken off");
+    let answered = s
+        .runner
+        .answer(&card, &question, "Yes.")
+        .await
+        .expect("an unpicked reply");
+    let answers = s.answers(&card).await;
+    let mine = answers
+        .iter()
+        .find(|a| a.id == answered.answer_id)
+        .expect("the answer");
+    assert_eq!(
+        mine.to,
+        vec!["planner".to_owned()],
+        "builder hears nothing more here"
+    );
+    s.runner.caught_up().await;
+}
+
 /// An answer's file link attaches the file to the answer, pinned, and
 /// records it trusted: the person picked it. The board shows
 /// the answer's link.

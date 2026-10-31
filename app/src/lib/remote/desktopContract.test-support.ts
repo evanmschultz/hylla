@@ -3,11 +3,13 @@
  * a desktop owes it. `FakeDesktop` is held to them in `desktopContract.test.ts`
  * and the real desktop's `/rpc` in `desktopContract.desktop-link.test.ts`, so
  * the fake can only answer what the desktop answers to these calls: the event
- * listener bookkeeping, listing and attaching a desktop terminal, the phone's
- * own terminal from open through resize, write, reattach and close, a terminal
- * that is gone, the launch directory, push registration, and an undeclared
- * command. A value the desktop chooses (an id, a pid, a connection number, how
- * many bytes a shell printed) is held to its type, never its value.
+ * listener bookkeeping, listing and attaching a desktop terminal, a terminal
+ * the phone starts, which is the desktop's like any other, from open through
+ * attach, resize, write and close, a terminal that is gone, the launch
+ * directory, push registration, the person's drafts where none is kept and
+ * one saved, overtaken and removed, and an undeclared command. A value the desktop
+ * chooses (an id, a pid, a connection number) is held to its type, never its
+ * value.
  */
 
 import { dialDesktop } from "@/mobile/desktopLink";
@@ -24,7 +26,7 @@ const NO_LISTENER = 987_654;
 const PUSH_TOKEN =
   "A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90";
 
-/** The phone's own terminal: the size it opens at, and the size it moves to. */
+/** A terminal the phone starts: the size it opens at, and the size it moves to. */
 const OPENED = { cols: 80, rows: 24 };
 const RESIZED = { cols: 100, rows: 30 };
 
@@ -115,42 +117,52 @@ export async function runContract(
       blocks: false,
       shell: "/bin/sh",
       replayRingBytes: 65_536,
-      onData: new Channel(),
-      onExit: new Channel(),
+      device: "contract phone",
     }),
   );
-  contract.open = "ok" in opened ? { ok: Number.isInteger(opened.ok) } : opened;
-  const own = "ok" in opened ? Number(opened.ok) : GONE_PTY;
+  contract.open = integers(opened, ["id", "shellPid"]);
+  const started =
+    "ok" in opened && opened.ok !== null && typeof opened.ok === "object"
+      ? Number((opened.ok as { id: unknown }).id)
+      : GONE_PTY;
+  // Typed into only once this link attaches it, as every terminal is. The
+  // id is the desktop's to choose; only where it appears is the contract.
+  const unattached = await outcome(
+    rpc.invoke("pty_write", new Uint8Array([0x61]), {
+      headers: { "x-pty-id": String(started) },
+    }),
+  );
+  contract.writeUnattached =
+    "err" in unattached
+      ? {
+          err: unattached.err
+            .split(`terminal ${started} `)
+            .join("terminal <started> "),
+        }
+      : unattached;
+  contract.attachStarted = integers(
+    await outcome(
+      rpc.invoke("remote_pty_attach", {
+        id: started,
+        device: "contract phone",
+        onData: new Channel(),
+      }),
+    ),
+    ["connection"],
+  );
   contract.resize = await outcome(
-    rpc.invoke("pty_resize", { id: own, ...RESIZED }),
+    rpc.invoke("pty_resize", { id: started, ...RESIZED }),
   );
   contract.write = await outcome(
     rpc.invoke("pty_write", new Uint8Array([0x61]), {
-      headers: { "x-pty-id": String(own) },
+      headers: { "x-pty-id": String(started) },
     }),
   );
-  contract.reattach = integers(
-    await outcome(
-      rpc.invoke("remote_pty_reattach", {
-        id: own,
-        onData: new Channel(),
-        onExit: new Channel(),
-      }),
-    ),
-    ["replayBytes"],
-  );
-  contract.close = await outcome(rpc.invoke("pty_close", { id: own }));
+  contract.close = await outcome(rpc.invoke("pty_close", { id: started }));
 
   contract.writeGone = await outcome(
     rpc.invoke("pty_write", new Uint8Array([0x61]), {
       headers: { "x-pty-id": String(GONE_PTY) },
-    }),
-  );
-  contract.reattachGone = await outcome(
-    rpc.invoke("remote_pty_reattach", {
-      id: GONE_PTY,
-      onData: new Channel(),
-      onExit: new Channel(),
     }),
   );
   contract.closeGone = await outcome(rpc.invoke("pty_close", { id: GONE_PTY }));
@@ -162,9 +174,111 @@ export async function runContract(
       topic: "io.hylla.mobile.dev",
     }),
   );
+  // The person's drafts: none kept for a card, and removing none is no
+  // refusal (DL-738).
+  contract.draftNone = await outcome(
+    rpc.invoke("hylla_draft_get", { request: { card_id: NO_CARD } }),
+  );
+  contract.draftClearNone = await outcome(
+    rpc.invoke("hylla_draft_clear", {
+      request: { card_id: NO_CARD, base: NO_VERSION },
+    }),
+  );
+  // A draft for no one on a card both desktops have: saved, a second first
+  // save is stale and carries the first one's text, a save over the version
+  // read lands, and a removal over the older version is stale too.
+  const save = (text: string, base?: string) =>
+    outcome(
+      rpc.invoke("hylla_draft_save", {
+        request: {
+          card_id: DRAFT_CARD,
+          text,
+          to: [],
+          ...(base === undefined ? {} : { base }),
+        },
+      }),
+    );
+  const first = await save("Begun here");
+  const firstVersion = versionOf(first);
+  contract.draftSaved = drafted(first);
+  contract.draftSecondFirst = drafted(await save("Begun elsewhere"));
+  const further = await save("Written further", firstVersion);
+  contract.draftFurther = drafted(further);
+  contract.draftClearOlder = drafted(
+    await outcome(
+      rpc.invoke("hylla_draft_clear", {
+        request: { card_id: DRAFT_CARD, base: firstVersion ?? NO_VERSION },
+      }),
+    ),
+  );
+  contract.draftClear = await outcome(
+    rpc.invoke("hylla_draft_clear", {
+      request: {
+        card_id: DRAFT_CARD,
+        base: versionOf(further) ?? NO_VERSION,
+      },
+    }),
+  );
+  contract.draftGone = await outcome(
+    rpc.invoke("hylla_draft_get", { request: { card_id: DRAFT_CARD } }),
+  );
   contract.undeclared = await outcome(rpc.invoke("secrets_get", {}));
   return contract;
 }
+
+/** A card neither desktop has, and a draft version none of them made. */
+const NO_CARD = "hylla.work@main/card/contract-no-such-card";
+const NO_VERSION = "00000000-0000-4000-8000-000000000000";
+
+/** A card both desktops have, in a column the board shows. */
+export const DRAFT_CARD = "hylla.work@main/card/contract-draft";
+
+type Answered = {
+  draft?: Record<string, unknown>;
+  current?: Record<string, unknown>;
+};
+
+/** The version a draft answer carries, saved or current. */
+function versionOf(o: Outcome): string | undefined {
+  if (!("ok" in o) || o.ok === null || typeof o.ok !== "object")
+    return undefined;
+  const a = o.ok as Answered;
+  const v = (a.draft ?? a.current)?.version;
+  return typeof v === "string" ? v : undefined;
+}
+
+/**
+ * `o` with the draft's version and time held to their type: each desktop
+ * chooses its own.
+ */
+function drafted(o: Outcome): Outcome {
+  if (!("ok" in o) || o.ok === null || typeof o.ok !== "object") return o;
+  const shape = (d: Record<string, unknown> | undefined) =>
+    d === undefined
+      ? undefined
+      : {
+          ...d,
+          version: typeof d.version === "string",
+          at: typeof d.at === "string",
+        };
+  const a = o.ok as Answered & Record<string, unknown>;
+  return {
+    ok: {
+      ...a,
+      ...(a.draft === undefined ? {} : { draft: shape(a.draft) }),
+      ...(a.current === undefined ? {} : { current: shape(a.current) }),
+    },
+  };
+}
+
+/** A draft on {@link DRAFT_CARD} as both desktops answer it, for no one. */
+const DRAFT = (text: string) => ({
+  card_id: DRAFT_CARD,
+  text,
+  to: [],
+  version: true,
+  at: true,
+});
 
 /** What every desktop owes {@link runContract}, word for word. */
 export const CONTRACT: Record<string, Outcome> = {
@@ -183,28 +297,34 @@ export const CONTRACT: Record<string, Outcome> = {
   attach: {
     ok: { cols: 80, rows: 24, typingWaitLimitMs: 10_000, connection: true },
   },
-  open: { ok: true },
+  open: { ok: { id: true, shellPid: true } },
+  writeUnattached: {
+    err: "pty_write: terminal <started> is not attached on this link; a phone reaches a terminal by attaching it",
+  },
+  attachStarted: {
+    ok: { ...OPENED, typingWaitLimitMs: 10_000, connection: true },
+  },
   resize: { ok: null },
   write: { ok: null },
-  reattach: {
-    ok: {
-      ...RESIZED,
-      replayed: "full",
-      replayBytes: true,
-      exited: null,
-      lost: null,
-    },
-  },
   close: { ok: null },
   writeGone: {
     err: `pty-gone: pty_write: terminal ${GONE_PTY} is gone; the desktop no longer has it`,
   },
-  reattachGone: {
-    err: `pty-gone: remote_pty_reattach: terminal ${GONE_PTY} is gone; the desktop no longer has it`,
-  },
   closeGone: { ok: null },
   launchDir: { ok: "/work" },
   pushRegister: { ok: null },
+  draftNone: { ok: null },
+  draftClearNone: { ok: { outcome: "cleared" } },
+  draftSaved: { ok: { outcome: "saved", draft: DRAFT("Begun here") } },
+  draftSecondFirst: {
+    ok: { outcome: "stale", current: DRAFT("Begun here") },
+  },
+  draftFurther: { ok: { outcome: "saved", draft: DRAFT("Written further") } },
+  draftClearOlder: {
+    ok: { outcome: "stale", current: DRAFT("Written further") },
+  },
+  draftClear: { ok: { outcome: "cleared" } },
+  draftGone: { ok: null },
   undeclared: {
     err: '"secrets_get" is not declared in Settings > Pairing > What the phone may start',
   },

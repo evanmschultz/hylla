@@ -192,6 +192,99 @@ describe("the folder a terminal tab's shell is in", () => {
   });
 });
 
+// F7: a desktop tab restored onto a running shell, or given one a phone
+// started, is bound only when first shown. Until then it is still that
+// terminal: it carries the service's name, the name the phone shows, and the
+// folder the service reports, never a name of its own that changes later.
+describe("a tab whose shell is not yet bound", () => {
+  const restored = {
+    id: 7,
+    kind: "terminal",
+    title: "Terminal 3",
+    paneTree: { kind: "leaf", id: 70, pty: 3 },
+    activeLeafId: 70,
+  } as unknown as Tab;
+
+  it("is named as the service names its terminal", async () => {
+    const titles: (string | undefined)[] = [];
+    function Named() {
+      useTerminalNameSync(
+        [restored],
+        (titleOf) => titles.push(titleOf(restored as never)),
+        () => {},
+      );
+      return null;
+    }
+    render(<Named />);
+    await waitFor(() => expect(titles).toContain("hylla · zsh 3"));
+  });
+
+  it("is in the folder the service reports", async () => {
+    const seen: { now: ShellFolders | null } = { now: null };
+    function Folders() {
+      seen.now = useShellFolders(1);
+      return null;
+    }
+    render(<Folders />);
+    await waitFor(() => expect(seen.now?.latest).toBe("/Users/me/hylla"));
+    expect(seen.now?.folderOf(restored as never)).toBe("/Users/me/hylla");
+  });
+});
+
+// DL-685 items 3-4: a split opens a second terminal in the tab, and moves the
+// focus to it. The tab was the first terminal's, under that terminal's name,
+// and a paired phone lists it so; a tab that took the new pane's name would
+// give that one terminal two names, the old one on the phone.
+describe("a tab split into two terminals", () => {
+  const split = {
+    id: 8,
+    kind: "terminal",
+    title: "Terminal 3",
+    paneTree: {
+      kind: "split",
+      id: 80,
+      dir: "row",
+      children: [
+        { kind: "leaf", id: 81, pty: 3 },
+        { kind: "leaf", id: 82, pty: 5 },
+      ],
+    },
+    // The split put the focus on the new pane.
+    activeLeafId: 82,
+  } as unknown as Tab;
+
+  it("keeps the name of the terminal it was opened with", async () => {
+    const titles: (string | undefined)[] = [];
+    function Named() {
+      useTerminalNameSync(
+        [split],
+        (titleOf) => titles.push(titleOf(split as never)),
+        () => {},
+      );
+      return null;
+    }
+    render(<Named />);
+    await waitFor(() => expect(titles).toContain("hylla · zsh 3"));
+    expect(titles).not.toContain("gone 5");
+  });
+
+  it("renames the terminal it is named by, wherever the focus is", async () => {
+    const tabs = { current: [split] };
+    function Rename() {
+      const rename = useRenameTerminalTab(tabs, vi.fn());
+      return (
+        <button type="button" onClick={() => rename(8, "api")}>
+          rename
+        </button>
+      );
+    }
+    render(<Rename />);
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(desktop.renames).toHaveLength(1));
+    expect(desktop.renames).toEqual([{ id: 3, name: "api" }]);
+  });
+});
+
 describe("a name a tab kept on its own", () => {
   it("is handed to the terminal service once, and the tab lets go of it", async () => {
     const updateTab = vi.fn();

@@ -104,6 +104,31 @@ function phone() {
   return { tabs, mirrors, home, mirror9, open };
 }
 
+// DL-661: a tab the desktop keeps with its shell ended is still that tab, and
+// its number is never handed out again. A push about it opens it, ended,
+// never "restarted": no shell is listed for it, so no pid can match.
+describe("opening a tapped terminal the desktop keeps ended", () => {
+  it("opens its tab with no shell named, rather than calling it restarted", async () => {
+    sessions = [
+      {
+        id: 11,
+        shell_pid: 0,
+        cols: 0,
+        rows: 0,
+        kept: { name: "api", why: "restart" },
+      },
+    ];
+    const attached: [number, number][] = [];
+    const out = await openLinkedTerminal(11, 1100, {
+      tabs: [],
+      list: listDesktopSessions,
+      show: () => {},
+      attach: (sessionId, shellPid) => attached.push([sessionId, shellPid]),
+    });
+    expect([out, attached]).toEqual(["attached", [[11, 0]]]);
+  });
+});
+
 describe("opening a tapped desktop terminal", () => {
   it("shows the tab already mirroring it", async () => {
     desktop([

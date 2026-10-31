@@ -76,7 +76,7 @@ pub enum SearchError {
     #[error("this storage adapter has no vector index")]
     VectorUnavailable,
 
-    /// [`analytics::shortest_path_bounded`] would need to visit more than
+    /// [`analytics::shortest_path::shortest_path_bounded`] would need to visit more than
     /// `node_budget` distinct nodes to keep searching (NO SILENT CAPS: an
     /// unbounded frontier BFS trades an OOM for this loud, reported
     /// truncation instead).
@@ -86,7 +86,7 @@ pub enum SearchError {
         node_budget: u32,
     },
 
-    /// [`analytics::shortest_path_bounded`] still had unexplored frontier
+    /// [`analytics::shortest_path::shortest_path_bounded`] still had unexplored frontier
     /// nodes after `max_depth` BFS rounds — see
     /// [`SearchError::NodeBudgetExceeded`]'s doc for the same no-silent-caps
     /// rationale applied to search depth instead of breadth.
@@ -115,5 +115,13 @@ pub enum SearchError {
     UnsupportedKeywordInput {
         /// The refused input.
         input: &'static str,
+    },
+
+    /// A concept sense node holds no grounded summary. Mint refuses a blank one at the candidate
+    /// gate and again in storage, so this is bad data, never a state a group may show.
+    #[error("concept `{concept_id}` has no grounded summary")]
+    ConceptWithoutSummary {
+        /// The concept sense node whose summary is blank or absent.
+        concept_id: hylla_model::NodeId,
     },
 }

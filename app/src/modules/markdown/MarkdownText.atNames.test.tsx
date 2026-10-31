@@ -1,81 +1,93 @@
 // @vitest-environment jsdom
 
+import type { KanbanLink } from "@/lib/hylla";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { AtNamesContext, MarkdownText } from "./MarkdownText";
+import { LinksContext, MarkdownText } from "./MarkdownText";
 
 /**
- * An at-sign name in card text is shown bold and tinted when that name is on
- * the card, and as plain text when it is not (DL-644 item 5, C5.5). It is
- * worked out as the text is drawn, from whoever is on the card then, and it
- * is never a link: it sends nothing and opens nothing.
+ * A mention is a person link the item holds (DL-681 items 1-2): drawn bold
+ * and tinted, never a link, with its key kept as the anchor of where it is.
+ * Nothing is read out of the text: an `@` typed there is only words, a name
+ * on the card included, an email address included.
  */
 
 afterEach(cleanup);
 
-const ON_CARD = (name: string) => name === "orchestrator";
+const PLANNER: KanbanLink = {
+  key: "r1",
+  target: { kind: "person", id: "u-planner", name: "planner" },
+};
 
-function shown(
-  text: string,
-  onCard: ((name: string) => boolean) | null = ON_CARD,
-) {
+function shown(text: string, links: readonly KanbanLink[] | null) {
+  const body = (
+    <MarkdownText untrusted headingUnder={2} text={`${text}\n\nThe end.`} />
+  );
   return render(
-    <AtNamesContext.Provider value={onCard}>
-      <MarkdownText untrusted headingUnder={2} text={`${text}\n\nThe end.`} />
-    </AtNamesContext.Provider>,
+    links === null ? (
+      body
+    ) : (
+      <LinksContext.Provider value={{ links, opener: () => null }}>
+        {body}
+      </LinksContext.Provider>
+    ),
   );
 }
 
-/** The names drawn as on the card, in order. */
+/** The mentions drawn, in order. */
 function marked(root: HTMLElement): string[] {
   return [...root.querySelectorAll<HTMLElement>("[data-at-name]")].map(
     (el) => el.textContent ?? "",
   );
 }
 
-describe("an at-sign name in card text", () => {
-  it("on the card is bold and tinted with no underline, and never a link", async () => {
-    const { container } = shown("Ask @orchestrator, and @planner too.");
+describe("a mention in card text", () => {
+  it("is the item's person link: bold and tinted, never a link, keyed", async () => {
+    const { container } = shown("Ask [@planner](./ref/r1) today.", [PLANNER]);
     await screen.findByText("The end.");
-    expect(marked(container)).toEqual(["@orchestrator"]);
+    expect(marked(container)).toEqual(["@planner"]);
     const tag = container.querySelector<HTMLElement>("[data-at-name]");
     expect(tag?.tagName).toBe("STRONG");
+    expect(tag?.dataset.atName).toBe("planner");
+    expect(tag?.dataset.refKey).toBe("r1");
     expect(tag?.className).toContain("bg-accent");
     expect(tag?.className).not.toContain("underline");
     expect(
       container.querySelectorAll("a, button, [role=link], [tabindex]"),
     ).toHaveLength(0);
-    // The name not on the card is still there, as words.
-    expect(container.textContent).toContain("@planner too.");
   });
 
-  it("ends before a full stop, so the sentence's own stop stays text", async () => {
-    const { container } = shown("Thanks @orchestrator.");
-    await screen.findByText("The end.");
-    expect(marked(container)).toEqual(["@orchestrator"]);
-    expect(container.textContent).toContain("@orchestrator.");
-  });
-
-  it("is not read inside code, a link's words, or an email address", async () => {
+  it("is never read out of typed text: an @name, known or not, is words", async () => {
     const { container } = shown(
-      "`@orchestrator` and [@orchestrator](https://example.com) and dev@orchestrator.io",
+      "Ask @planner and @orchestrator, mail evan@example.com.",
+      [PLANNER],
     );
     await screen.findByText("The end.");
     expect(marked(container)).toEqual([]);
+    expect(container.textContent).toContain(
+      "Ask @planner and @orchestrator, mail evan@example.com.",
+    );
   });
 
-  it("cannot be forged by raw HTML: a typed `<hylla-at>` marks nothing", async () => {
+  it("is only a link the item holds: a ref to a key it lacks is words", async () => {
+    const { container } = shown("Ask [@planner](./ref/r9).", [PLANNER]);
+    await screen.findByText("The end.");
+    expect(marked(container)).toEqual([]);
+    expect(container.textContent).toContain("Ask @planner.");
+  });
+
+  it("cannot be forged by raw HTML", async () => {
     const { container } = shown(
-      'Look <hylla-at data-name="orchestrator">here</hylla-at> now.',
+      'Look <strong data-at-name="planner">here</strong> and <hylla-at data-name="planner">x</hylla-at>.',
+      [PLANNER],
     );
     await screen.findByText("The end.");
     expect(container.querySelector("hylla-at, [data-at-name]")).toBeNull();
   });
 
-  it("with no card around it, marks nothing", async () => {
-    const { container } = shown("Ask @orchestrator.", null);
+  it("with no item around it, marks nothing", async () => {
+    const { container } = shown("Ask [@planner](./ref/r1).", null);
     await screen.findByText("The end.");
     expect(marked(container)).toEqual([]);
-    expect(container.textContent).toContain("Ask @orchestrator.");
   });
 });

@@ -34,6 +34,11 @@ type Props = {
   onCd: (path: string) => void;
   /** Named in the breadcrumb's place while the active tab has no cwd. */
   fallbackLabel?: string | null;
+  /**
+   * False for a tab that has no folder, such as Welcome: a folder line there
+   * would only say it has none.
+   */
+  showsFolder?: boolean;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
   onOpenMini: () => void;
   /** Only rendered when the AI panel is open and a key is loaded. */
@@ -68,6 +73,7 @@ export function StatusBar({
   home,
   onCd,
   fallbackLabel,
+  showsFolder = true,
   onWorkspaceChange,
   onOpenMini,
   hasComposer,
@@ -145,13 +151,15 @@ export function StatusBar({
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-card/60 pl-3 pr-4 text-small">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
-        <CwdBreadcrumb
-          cwd={cwd}
-          filePath={filePath}
-          home={home}
-          onCd={onCd}
-          fallbackLabel={fallbackLabel}
-        />
+        {showsFolder ? (
+          <CwdBreadcrumb
+            cwd={cwd}
+            filePath={filePath}
+            home={home}
+            onCd={onCd}
+            fallbackLabel={fallbackLabel}
+          />
+        ) : null}
         <LspStatusPill filePath={filePath ?? null} />
         <DiagnosticsBadge filePath={filePath ?? null} />
         {privateActive ? (

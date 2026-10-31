@@ -9,7 +9,7 @@
 //!
 //! A drive that returns an ERROR may still have ended the run: once the engine has logged
 //! `run_started`, an error is a run failure it logs as terminal, and the agents it spawned are
-//! spent. Whether a failing drive got that far is the drive's OWN account ([`RunStart`]), never a
+//! spent. Whether a failing drive got that far is the drive's OWN account ([`RunStart`](hylla_workflow::RunStart)), never a
 //! read of the shared log: a drive refused before it started — a stale seed, a gate another drive
 //! answered first — must not audit a run that drive left waiting, and event ids minted by
 //! processes with different clocks do not sort in the order the drives ran.

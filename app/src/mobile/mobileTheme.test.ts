@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGACY_LOCAL_KEYS, LOCAL_KEYS } from "@/lib/storageNames";
 import { FIRST_RUN_MODE } from "@/modules/theme/fastPath";
+import { getDefaultTheme } from "@/modules/theme/themes";
 import { THEME_SWAP_ATTR } from "@/modules/theme/withoutTransitions";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +25,12 @@ function fakeStorage() {
     removeItem: (k: string) => void map.delete(k),
     clear: () => map.clear(),
   });
+}
+
+/** `#rrggbb` as the DOM reads an inline colour back. */
+function rgbOf(hex: string): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`;
 }
 
 function systemPrefers(dark: boolean) {
@@ -304,13 +311,32 @@ describe("the mobile.html boot paint", () => {
         expect(painted).toBe(
           resolveMobileMode(stored ?? FIRST_RUN_MODE, systemDark),
         );
+        // The default theme's own background, which the launch screen shows:
+        // no white frame between the launch screen and the app.
         expect(document.documentElement.style.backgroundColor).toBe(
-          painted === "dark" ? "rgb(10, 10, 10)" : "rgb(255, 255, 255)",
+          rgbOf(
+            getDefaultTheme().variants[painted as "dark" | "light"]?.colors
+              ?.background ?? "the default theme has no such mode",
+          ),
         );
         // `paintStoredTheme` sets this for React's frame; the boot script owns
         // every frame before it, and the meta declares both modes, so leaving
         // it here hands the device appearance the native chrome.
         expect(document.documentElement.style.colorScheme).toBe(painted);
+      });
+
+      // The stylesheet loads before the bundle runs, and `body` paints
+      // `bg-background` from it. Without the default theme's value here, that
+      // frame is the stylesheet's own default (white, or near black): the
+      // wrong-colour "Opening Hylla…" page over the launch colour.
+      it(`gives body the launch colour before the bundle: stored=${stored} systemDark=${systemDark}`, () => {
+        if (stored) window.localStorage.setItem(MODE_KEY, stored);
+        systemPrefers(systemDark);
+
+        const painted = bootPaint() as "dark" | "light";
+        expect(
+          document.documentElement.style.getPropertyValue("--background"),
+        ).toBe(getDefaultTheme().variants[painted]?.colors?.background);
       });
     }
   }

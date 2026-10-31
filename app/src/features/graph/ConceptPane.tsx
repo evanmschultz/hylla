@@ -9,11 +9,9 @@
  * reserved (SPEC §4.20.1). The pane's own footer says so in plain words,
  * because a reader who assumes "linked together" reads every row wrong.
  *
- * THE WIRE `summary` IS THE SLUG, NOT A SUMMARY. No summary predicate is
- * persisted on a concept node, so `ConceptGroup.summary` re-reports
- * `ConceptGroup.slug` (that field's own rustdoc says so). Presenting it as a
- * description would fabricate grounding, so this pane reads the SLUG and
- * renders it as a label; the raw slug rides the row's `title`.
+ * THE ROW IS LABELLED FROM THE SLUG. `ConceptGroup.summary` is the concept's
+ * grounded summary, a sentence; this pane does not show it yet. It renders the
+ * SLUG as a label, and the raw slug rides the row's `title`.
  *
  * WHERE IT SITS, and why that is not a free choice. Three prior attempts died
  * on occlusion: one covered the search pane and four HUD counter rows, one

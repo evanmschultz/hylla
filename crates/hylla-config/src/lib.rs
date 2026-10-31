@@ -43,6 +43,7 @@ pub mod rows;
 pub mod sessions_env;
 pub mod shipped;
 pub mod skip_list;
+pub mod source_root;
 pub mod split_size;
 pub mod storage_write;
 pub mod terminal_identity;
@@ -1212,7 +1213,7 @@ mod env_lock_scan_tests {
     }
 
     fn scan_crate() -> Vec<Site> {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let dir = std::path::Path::new(crate::source_root::test_package_dir_str()).join("src");
         let mut sites = Vec::new();
         let mut files = 0usize;
         for entry in std::fs::read_dir(&dir).expect("src is readable") {

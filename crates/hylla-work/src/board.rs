@@ -7,7 +7,8 @@
 //! (DL-574 item 4). The person's own changes are sent to the declared default
 //! recipients; an agent's are recorded and sent to no one. A card in a column
 //! whose cards are the person's alone is sent nowhere until it leaves, and its
-//! leaving sends the whole card (DL-574 item 3).
+//! leaving sends the whole card (DL-574 item 3) to the people it names and no
+//! one else; a card naming no one cannot leave (DL-720).
 //!
 //! Columns, card kinds, colours and entry labels are the user's declarations
 //! in `settings.db`; a change naming one the board lacks is refused with the
@@ -16,7 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::NodeId;
-use hylla_settings::{BoardColumnDecl, BoardTags, SettingsDb, SettingsError, shown_column};
+use hylla_settings::{
+    BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
+};
 
 use crate::head::BoardOrder;
 use crate::{
@@ -75,6 +78,46 @@ pub enum BoardControlError {
         /// The thread line recording the change it approved.
         used_by: NodeId,
     },
+    /// A card leaving the person's own column goes only to the people it
+    /// names (DL-720), so one that names no one stays where it is.
+    #[error(
+        "“{title}” goes to no one yet, so it stays in {column}. Pick who gets it first, then send it. Nothing was sent"
+    )]
+    NoRecipients {
+        /// The card's title.
+        title: String,
+        /// The column it stays in, as the board shows it.
+        column: String,
+    },
+    /// A card's title and text are its maker's words, and the words of an
+    /// editor the card names; no one else rewrites them.
+    #[error(
+        "Only {maker}, who made this card, {}can change its title or text. Add a comment instead. Nothing was changed",
+        named_editors(editors)
+    )]
+    NotTheAuthor {
+        /// Who made the card, by the name it goes by now.
+        maker: String,
+        /// Who else the card names to edit it, by current name.
+        editors: Vec<String>,
+    },
+    /// Who may edit a card is its author's to say, and the person's own
+    /// cards are the person's alone to edit.
+    #[error("{reason}. Nothing was changed")]
+    EditorsRefused {
+        /// Why, in the board's words.
+        reason: String,
+    },
+}
+
+/// The editors a refusal names after the maker: none, or "or a and b, whom
+/// it names to edit it, ".
+fn named_editors(editors: &[String]) -> String {
+    if editors.is_empty() {
+        String::new()
+    } else {
+        format!("or {}, whom it names to edit it, ", spoken_list(editors))
+    }
 }
 
 impl From<WorkError> for BoardControlError {
@@ -87,6 +130,28 @@ impl From<SettingsError> for BoardControlError {
     fn from(e: SettingsError) -> Self {
         Self::Settings(Box::new(e))
     }
+}
+
+/// Each name a recipients change in `thread` removed that the card, going to
+/// `to` now, no longer goes to, by current name, once each. The card's own
+/// list wins for it (DL-694 item 1): whatever falls back on the declared
+/// defaults leaves these out on this card, and on no other.
+#[must_use]
+pub fn taken_off(to: &[String], thread: &[WorkNode], names: &BoardNames) -> Vec<String> {
+    let mut off: Vec<String> = Vec::new();
+    for entry in thread {
+        let Some(BoardChange::Recipients { removed, .. }) = &entry.change else {
+            continue;
+        };
+        for name in removed {
+            let current = names.current(name);
+            if !to.iter().any(|t| names.current(t) == current) && !off.iter().any(|o| o == current)
+            {
+                off.push(current.to_owned());
+            }
+        }
+    }
+    off
 }
 
 /// The declared columns, read once for one change.
@@ -247,6 +312,26 @@ fn ordinal(position: usize) -> usize {
     position.saturating_add(1)
 }
 
+/// Names as a sentence says them: "a", "a and b", "a, b and c".
+fn spoken_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// A move's card state and whether it wrote a column change or an order.
+#[derive(Debug)]
+pub struct MoveOutcome {
+    /// The card version after the operation.
+    pub card: WorkNode,
+    /// Who requested this operation, not necessarily the card version's writer.
+    pub actor: Author,
+    /// False when the card was already where requested and nothing was written.
+    pub changed: bool,
+}
+
 /// The board in one work graph and one `settings.db`.
 pub struct Board<'a> {
     work: &'a WorkGraph,
@@ -277,19 +362,89 @@ impl<'a> Board<'a> {
         Ok(self.work.history(id).await?)
     }
 
-    /// Who a change by `by` is sent to: the declared default recipients when
-    /// the person made it, no one when an agent did (DL-574 item 4), and no
-    /// one at all while the card is the person's alone.
-    async fn recipients(&self, by: &Author, sent: bool) -> Result<Vec<String>, SettingsError> {
+    /// Who a change by `by` on `card` is sent to: the declared default
+    /// recipients when the person made it, less any `card` took off (DL-694
+    /// item 1), no one when an agent did (DL-574 item 4), and no one at all
+    /// while the card is the person's alone. A draft the person sent went to
+    /// the people picked and no one else (DL-720 item 1), so its later
+    /// changes go to those it names now, never to a default.
+    async fn recipients(
+        &self,
+        by: &Author,
+        sent: bool,
+        card: &WorkNode,
+    ) -> Result<Vec<String>, BoardControlError> {
         if !by.is_developer() || !sent {
             return Ok(Vec::new());
         }
-        Ok(self
+        let names = self.settings.board_names().await?;
+        if self.work.sent_from_private(&card.id).await? {
+            let mut own: Vec<String> = Vec::new();
+            for name in &card.to {
+                let name = names.current(name).to_owned();
+                if !own.contains(&name) {
+                    own.push(name);
+                }
+            }
+            return Ok(own);
+        }
+        let defaults = self
             .settings
             .board_recipients()
             .await?
             .map(|r| r.default)
-            .unwrap_or_default())
+            .unwrap_or_default();
+        let off = self.work.taken_off(card, &names).await?;
+        Ok(defaults
+            .into_iter()
+            .filter(|n| !off.iter().any(|o| o == names.current(n)))
+            .collect())
+    }
+
+    /// Who made `card`, and whether `by` is them. One name is one writer
+    /// unless both carry ids, read without minting one, that differ: a name
+    /// taken over by a new session after the maker's ended is someone else.
+    async fn maker_of(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        names: &hylla_settings::BoardNames,
+    ) -> Result<(Author, bool), BoardControlError> {
+        let maker = self.work.maker(&card.id).await?;
+        let same_name = names.current(maker.as_str()) == names.current(by.as_str());
+        let by_id = by.id().or_else(|| names.id_of(by.as_str()));
+        let same_id = match (maker.id(), by_id) {
+            (Some(made), Some(now)) => made == now,
+            _ => true,
+        };
+        let is_maker = same_name && same_id;
+        Ok((maker, is_maker))
+    }
+
+    /// Refuses `by` unless they may change `card`'s title and text: its
+    /// maker, or an editor it names. The person's own cards name no editor,
+    /// so only the person changes them.
+    async fn check_writer(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
+        let names = self.settings.board_names().await?;
+        let (maker, is_maker) = self.maker_of(card, by, &names).await?;
+        if is_maker {
+            return Ok(());
+        }
+        let editors: Vec<String> = card
+            .editors
+            .iter()
+            .map(|e| names.current(e).to_owned())
+            .collect();
+        let named = !maker.is_developer()
+            && !by.is_developer()
+            && editors.iter().any(|e| e == names.current(by.as_str()));
+        if named {
+            return Ok(());
+        }
+        Err(BoardControlError::NotTheAuthor {
+            maker: names.current(maker.as_str()).to_owned(),
+            editors,
+        })
     }
 
     async fn write(
@@ -327,10 +482,15 @@ impl<'a> Board<'a> {
     /// changes column arrives on top, and one that stays where it is changes
     /// nothing. A card put back where it already is writes nothing either.
     ///
+    /// A card leaving the person's own column for one that is not is sent to
+    /// the people it names and no one else (DL-720).
+    ///
     /// # Errors
     /// [`SettingsError::UnknownBoardDeclaration`] for an undeclared column,
-    /// [`WorkError::NotABoardCard`] for a run's card, [`WorkError::Drift`]
-    /// when the card or an order changed since it was read; storage failure.
+    /// [`BoardControlError::NoRecipients`] for a card leaving the person's
+    /// own column that names no one, [`WorkError::NotABoardCard`] for a run's
+    /// card, [`WorkError::Drift`] when the card or an order changed since it
+    /// was read; storage failure.
     pub async fn place(
         &self,
         card: &WorkNode,
@@ -338,6 +498,25 @@ impl<'a> Board<'a> {
         column: &str,
         position: Option<usize>,
     ) -> Result<WorkNode, BoardControlError> {
+        Ok(self.place_outcome(card, by, column, position).await?.card)
+    }
+
+    /// Moves a card without confusing an unchanged card version with a no-op.
+    ///
+    /// # Errors
+    /// The same declaration, drift and storage errors as [`Self::place`].
+    pub async fn place_outcome(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        column: &str,
+        position: Option<usize>,
+    ) -> Result<MoveOutcome, BoardControlError> {
+        let outcome = |card, changed| MoveOutcome {
+            card,
+            actor: by.clone(),
+            changed,
+        };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
         columns.get(column)?;
@@ -351,15 +530,15 @@ impl<'a> Board<'a> {
         let mut orders = Vec::new();
         if from == column {
             let Some(position) = position else {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             };
             if card.archived {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             }
             let now = shown_in(column);
             let next = placed(&now, &card.id, position);
             if next == now {
-                return Ok(self.work.node(&card.id).await?);
+                return Ok(outcome(self.work.current(card).await?, false));
             }
             let at = next
                 .iter()
@@ -382,11 +561,12 @@ impl<'a> Board<'a> {
                     column: column.to_owned(),
                     position: at,
                 },
-                to: self.recipients(by, !private).await?,
+                to: self.recipients(by, !private, card).await?,
             };
-            return self
+            let card = self
                 .write(card, CardChange::default(), orders, line, &columns)
-                .await;
+                .await?;
+            return Ok(outcome(card, true));
         }
         // The card leaves its place in the column it is leaving.
         if let Some(list) = head.order_node(&from)?
@@ -414,6 +594,27 @@ impl<'a> Board<'a> {
         let (was_private, now_private) = (columns.is_private(&from), columns.is_private(column));
         let revealed = was_private && !now_private;
         let concealed = !was_private && now_private;
+        // Leaving the person's own column sends the card to whom it names and
+        // no one else (DL-720 item 1); naming no one, it stays (item 2).
+        let named = if revealed {
+            let names = self.settings.board_names().await?;
+            let mut own: Vec<String> = Vec::new();
+            for name in &card.to {
+                let name = names.current(name).to_owned();
+                if !own.contains(&name) {
+                    own.push(name);
+                }
+            }
+            if own.is_empty() {
+                return Err(BoardControlError::NoRecipients {
+                    title: card.title.clone().unwrap_or_default(),
+                    column: columns.shown(&from),
+                });
+            }
+            Some(own)
+        } else {
+            None
+        };
         let mut body = format!(
             "Moved from {} to {}.",
             columns.shown(&from),
@@ -433,14 +634,23 @@ impl<'a> Board<'a> {
                 concealed,
             },
             // Leaving the person's own column sends the card; entering one
-            // sends this line; moving among them sends nothing.
-            to: self.recipients(by, !(was_private && now_private)).await?,
+            // sends this line; moving among them sends nothing. An agent's
+            // change is sent to no one (DL-574 item 4).
+            to: match named {
+                Some(own) if by.is_developer() => own,
+                Some(_) => Vec::new(),
+                None => {
+                    self.recipients(by, !(was_private && now_private), card)
+                        .await?
+                }
+            },
         };
         let change = CardChange {
             column: Some(column.to_owned()),
             ..CardChange::default()
         };
-        self.write(card, change, orders, line, &columns).await
+        let card = self.write(card, change, orders, line, &columns).await?;
+        Ok(outcome(card, true))
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as
@@ -468,7 +678,9 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change,
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let card_change = CardChange {
             pinned: Some(pinned),
@@ -506,7 +718,9 @@ impl<'a> Board<'a> {
             author: by.clone(),
             body,
             change,
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let card_change = CardChange {
             archived: Some(archived),
@@ -554,16 +768,19 @@ impl<'a> Board<'a> {
                 from: None,
                 to: parent.cloned(),
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         Ok(self.work.reparent_card(card, parent, line).await?)
     }
 
-    /// Changes `card`'s title, its text, or both. The card's earlier text
-    /// stays in its history, and the thread line says what changed. Giving
-    /// what the card already holds writes nothing.
+    /// Changes `card`'s title, its text, or both. Only who made the card may.
+    /// The card's earlier text stays in its history, and the thread line says
+    /// what changed. Giving what the card already holds writes nothing.
     ///
     /// # Errors
+    /// [`BoardControlError::NotTheAuthor`] for anyone but the card's maker,
     /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
     /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
     /// [`WorkError::Drift`], or storage failure.
@@ -596,6 +813,7 @@ impl<'a> Board<'a> {
         limits: &WorkLimits,
     ) -> Result<WorkNode, BoardControlError> {
         let column = Self::column_of(card)?.to_owned();
+        self.check_writer(card, by).await?;
         let title = title.filter(|t| card.title.as_deref() != Some(t.as_str()));
         let body = body.filter(|b| *b != card.body);
         if let Some(title) = &title {
@@ -628,7 +846,9 @@ impl<'a> Board<'a> {
                 title: title.is_some(),
                 body: body.is_some(),
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let change = CardChange {
             title,
@@ -642,6 +862,169 @@ impl<'a> Board<'a> {
                 .change_card_with_links(card, change, line, &columns.declared()?, links)
                 .await?),
         }
+    }
+
+    /// Changes who `card` itself goes to, to `to`, each a current name the
+    /// caller has checked (DL-681 item 6). A thread line names who made the
+    /// change and each name added and removed (DL-688 item 3).
+    ///
+    /// The line never goes to whom it adds: the card itself, now addressed to
+    /// them, is their one notice (DL-688 item 1). One added back who already
+    /// received the card is told by the line instead, since the card is
+    /// theirs already. Nor does it go to whom it removes, who hear nothing
+    /// more (DL-688 item 2). Giving the names the card already goes to
+    /// writes nothing.
+    ///
+    /// # Errors
+    /// [`WorkError::NotABoardCard`], [`WorkError::BadRecipient`],
+    /// [`WorkError::Drift`], or storage failure.
+    pub async fn set_recipients(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        to: Vec<String>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        let names = self.settings.board_names().await?;
+        let current = |name: &String| names.current(name).to_owned();
+        let mut next: Vec<String> = Vec::new();
+        for name in to.iter().map(current) {
+            if !next.contains(&name) {
+                next.push(name);
+            }
+        }
+        let was: Vec<String> = card.to.iter().map(current).collect();
+        let added: Vec<String> = next.iter().filter(|n| !was.contains(n)).cloned().collect();
+        let removed: Vec<String> = was.iter().filter(|n| !next.contains(n)).cloned().collect();
+        if added.is_empty() && removed.is_empty() {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let private = columns.is_private(&column);
+        let mut line_to: Vec<String> = self
+            .recipients(by, !private, card)
+            .await?
+            .into_iter()
+            .filter(|n| {
+                let n = names.current(n);
+                !added.iter().any(|a| a == n) && !removed.iter().any(|r| r == n)
+            })
+            .collect();
+        if !private {
+            let receipts = self
+                .work
+                .receipts_of(std::slice::from_ref(&card.id))
+                .await?;
+            let received = |name: &str| {
+                receipts.get(&card.id).is_some_and(|list| {
+                    list.iter().any(|r| {
+                        names.current(&r.to) == name && r.stage == crate::ReceiptStage::Received
+                    })
+                })
+            };
+            for name in &added {
+                if received(name) && !line_to.contains(name) {
+                    line_to.push(name.clone());
+                }
+            }
+        }
+        let mut said = Vec::new();
+        if !added.is_empty() {
+            said.push(format!("Added {}.", spoken_list(&added)));
+        }
+        if !removed.is_empty() {
+            said.push(format!("Removed {}.", spoken_list(&removed)));
+        }
+        let line = ChangeLine {
+            author: by.clone(),
+            body: said.join(" "),
+            change: BoardChange::Recipients { added, removed },
+            to: line_to,
+        };
+        let change = CardChange {
+            to: Some(next),
+            ..CardChange::default()
+        };
+        self.write(card, change, Vec::new(), line, &columns).await
+    }
+
+    /// Changes who besides its author may edit `card`'s title and text, to
+    /// `editors`, each a name. Only the author names them, never an editor,
+    /// and the person's own cards name none: nobody but the person edits
+    /// those. A thread line names each name added and removed. Giving the
+    /// names the card already names writes nothing.
+    ///
+    /// # Errors
+    /// [`BoardControlError::EditorsRefused`] for anyone but the author, for
+    /// the person's own card, or for naming the author or the person;
+    /// [`WorkError::NotABoardCard`], [`WorkError::BadRecipient`] for a name
+    /// a reader could not tell apart, [`WorkError::Drift`], or storage
+    /// failure.
+    pub async fn set_editors(
+        &self,
+        card: &WorkNode,
+        by: &Author,
+        editors: Vec<String>,
+    ) -> Result<WorkNode, BoardControlError> {
+        let column = Self::column_of(card)?.to_owned();
+        let names = self.settings.board_names().await?;
+        let (maker, is_maker) = self.maker_of(card, by, &names).await?;
+        let maker_name = names.current(maker.as_str()).to_owned();
+        if maker.is_developer() {
+            return Err(BoardControlError::EditorsRefused {
+                reason: "Nobody but the person edits the person's own cards, so this card names no editor".to_owned(),
+            });
+        }
+        if !is_maker {
+            return Err(BoardControlError::EditorsRefused {
+                reason: format!("Only {maker_name}, who made this card, names who may edit it"),
+            });
+        }
+        let current = |name: &String| names.current(name).to_owned();
+        let mut next: Vec<String> = Vec::new();
+        for name in editors.iter().map(current) {
+            if !next.contains(&name) {
+                next.push(name);
+            }
+        }
+        crate::check_recipients(&next)?;
+        if let Some(own) = next
+            .iter()
+            .find(|n| **n == maker_name || n.as_str() == names.current(crate::DEVELOPER))
+        {
+            return Err(BoardControlError::EditorsRefused {
+                reason: format!(
+                    "{own} is not named as an editor: the author edits its own card, and the person edits only the person's own"
+                ),
+            });
+        }
+        let was: Vec<String> = card.editors.iter().map(current).collect();
+        let added: Vec<String> = next.iter().filter(|n| !was.contains(n)).cloned().collect();
+        let removed: Vec<String> = was.iter().filter(|n| !next.contains(n)).cloned().collect();
+        if added.is_empty() && removed.is_empty() {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        let columns = board_columns(self.settings).await?;
+        let mut said = Vec::new();
+        if !added.is_empty() {
+            said.push(format!("{} may edit it now.", spoken_list(&added)));
+        }
+        if !removed.is_empty() {
+            said.push(format!("{} may no longer edit it.", spoken_list(&removed)));
+        }
+        let line = ChangeLine {
+            author: by.clone(),
+            body: said.join(" "),
+            change: BoardChange::Editors { added, removed },
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
+        };
+        let change = CardChange {
+            editors: Some(next),
+            ..CardChange::default()
+        };
+        self.write(card, change, Vec::new(), line, &columns).await
     }
 
     /// Sets `card`'s kind, its colour, or both; `Some(None)` clears one. A
@@ -696,7 +1079,9 @@ impl<'a> Board<'a> {
                 kind: after_kind,
                 colour: after_colour,
             },
-            to: self.recipients(by, !columns.is_private(&column)).await?,
+            to: self
+                .recipients(by, !columns.is_private(&column), card)
+                .await?,
         };
         let change = CardChange {
             card_kind: kind,

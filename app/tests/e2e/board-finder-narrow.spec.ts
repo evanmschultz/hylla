@@ -1,6 +1,7 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { judgePage } from "./a11y-scan";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 
 /**
  * Search, sort and filters stay whole in a narrow board panel (Rule Zero;
@@ -76,6 +77,20 @@ const LINE = {
   searchFailed: "Search failed.",
   meaningOff: "Meaning off.",
 } as const;
+
+/**
+ * A wide face, set where the person's own interface font is set
+ * (`--ui-font-family`, which Settings › General writes). Verdana on macOS,
+ * DejaVu Sans on Linux: in either, the line's words are wider than the
+ * narrowest panel's line, so they must break between words to stay whole.
+ */
+const WIDE_FONT = 'Verdana, "DejaVu Sans", sans-serif';
+
+/** The interface fonts judged: the app's own, and a wide one. */
+const FONTS = [null, WIDE_FONT] as const;
+
+const fontSaid = (font: string | null): string =>
+  font === null ? "app font" : "wide font";
 
 interface Look {
   zoom: number;
@@ -221,9 +236,9 @@ async function cuts(root: Locator, left: number, right: number) {
 }
 
 /**
- * What the line under the count draws outside its own box, or on more lines
- * than it keeps: it holds its height whatever it says, so anything past it
- * would lie over what follows.
+ * What the line under the count draws outside its own box, on more lines than
+ * its width needs, or broken inside a word: it holds its height whatever it
+ * says, so anything past it would lie over what follows.
  */
 async function lineSpills(panel: Locator): Promise<string[]> {
   const line = panel.getByTestId("kanban-search-line");
@@ -232,15 +247,35 @@ async function lineSpills(panel: Locator): Promise<string[]> {
     const SLACK = 0.5;
     const box = el.getBoundingClientRect();
     const out: string[] = [];
+    const ink = document.createElement("canvas").getContext("2d");
+    if (ink === null) throw new Error("no 2d canvas to measure words with");
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let t = walk.nextNode(); t !== null; t = walk.nextNode()) {
-      const words = (t.textContent ?? "").trim();
-      if (words === "") continue;
+      const text = t.textContent ?? "";
+      const words = text.trim();
+      if (words === "" || t.parentElement === null) continue;
       const range = document.createRange();
       range.selectNodeContents(t);
       const rects = [...range.getClientRects()].filter((r) => r.width > 0);
-      if (new Set(rects.map((r) => Math.round(r.top))).size > 1)
-        out.push(`"${words}" takes more than one line`);
+      // Words that fit the line's width keep one line. Words wider than it,
+      // in a wide font, break between words, never inside one.
+      const lines = new Set(rects.map((r) => Math.round(r.top))).size;
+      if (lines > 1) {
+        ink.font = getComputedStyle(t.parentElement).font;
+        const need = ink.measureText(words).width;
+        if (need <= box.width + SLACK)
+          out.push(
+            `"${words}" takes ${lines} lines, though it fits one: ${Math.ceil(need)}px in ${Math.floor(box.width)}px`,
+          );
+      }
+      for (const m of text.matchAll(/\S+/g)) {
+        const word = document.createRange();
+        word.setStart(t, m.index);
+        word.setEnd(t, m.index + m[0].length);
+        const parts = [...word.getClientRects()].filter((r) => r.width > 0);
+        if (new Set(parts.map((r) => Math.round(r.top))).size > 1)
+          out.push(`"${m[0]}" in "${words}" breaks inside the word`);
+      }
       for (const r of rects)
         if (
           r.top < box.top - SLACK ||
@@ -287,22 +322,94 @@ function looks(): { width: number; look: Look }[] {
 const said = (width: number, look: Look): string =>
   `${width}px panel, zoom ${look.zoom}, text ${look.text * 100}%`;
 
-/** Mounts the finder alone; returns its panel. */
-async function mountFinder(page: Page, state: object): Promise<Locator> {
+/**
+ * Mounts the finder alone, in `font` as the person's interface font when one
+ * is given; returns its panel.
+ */
+async function mountFinder(
+  page: Page,
+  state: object,
+  font: string | null = null,
+): Promise<Locator> {
   await page.goto(KANBAN_URL, { waitUntil: "load" });
+  if (font !== null)
+    await page.evaluate((face) => {
+      document.documentElement.style.setProperty("--ui-font-family", face);
+    }, font);
   await page.addScriptTag({
     type: "module",
     content: `import { mountBoardFinder } from "/tests/e2e/mount/boardFinder.tsx"; mountBoardFinder(${JSON.stringify(state)});`,
   });
   const panel = page.getByTestId("finder-panel");
-  await expect(panel.getByTestId("kanban-search")).toBeVisible({
-    timeout: 30_000,
-  });
+  try {
+    await expect(panel.getByTestId("kanban-search")).toBeVisible({
+      timeout: 30_000,
+    });
+  } catch (error) {
+    console.error("finder mount failure", {
+      state,
+      observed: await page
+        .evaluate(() => {
+          const host = document.querySelector('[data-testid="finder-panel"]');
+          return {
+            url: location.href,
+            ready: document.readyState,
+            elapsed: performance.now(),
+            host:
+              host === null
+                ? null
+                : {
+                    connected: host.isConnected,
+                    children: host.childElementCount,
+                    textLength: host.textContent?.length,
+                    display: getComputedStyle(host).display,
+                    visibility: getComputedStyle(host).visibility,
+                  },
+            noticesInstalled: typeof window.setFinderNotices === "function",
+            scripts: [...document.scripts].map((script) => ({
+              src: script.src,
+              type: script.type,
+            })),
+          };
+        })
+        .catch(() => "page diagnostic unavailable"),
+    });
+    throw error;
+  }
   // Its options in their one fold (DL-557), opened to be judged.
   await panel.getByTestId("kanban-filters-toggle").click();
   await expect(panel.getByTestId("kanban-search-mode")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return panel;
+}
+
+/**
+ * How wide the line's widest words are on one line in the panel's font, the
+ * failures in bold as the line draws them. A wide-font case whose words fit
+ * the line anyway proves nothing about words wider than it.
+ */
+async function widestLineWords(panel: Locator): Promise<number> {
+  return panel.evaluate(
+    (p, words) => {
+      let widest = 0;
+      for (const [said, bold] of words) {
+        const probe = document.createElement("span");
+        probe.className = `text-body whitespace-nowrap ${bold ? "font-bold" : ""}`;
+        probe.style.position = "absolute";
+        probe.textContent = said;
+        p.append(probe);
+        widest = Math.max(widest, probe.getBoundingClientRect().width);
+        probe.remove();
+      }
+      return widest;
+    },
+    [
+      [LINE.gettingReady, false],
+      [LINE.meaningOff, false],
+      [LINE.meaningFailed, true],
+      [LINE.searchFailed, true],
+    ] as [string, boolean][],
+  );
 }
 
 /** The panel's content box: its edges less the board's side gutter. */
@@ -365,34 +472,59 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       },
     ];
     const found: string[] = [];
-    for (const state of states) {
-      const panel = await mountFinder(page, { ...state, width: WIDTHS[0] });
-      const finder = panel.getByTestId("kanban-finder");
-      await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
-      // A failed search says so on its line, the rest under Details.
-      if (state.error !== null)
-        await expect(panel.getByTestId("kanban-search-error")).toHaveText(
-          LINE.searchFailed,
+    for (const font of FONTS)
+      for (const state of states) {
+        const panel = await mountFinder(
+          page,
+          { ...state, width: WIDTHS[0] },
+          font,
         );
-      for (const { width, look } of looks()) {
-        await setLook(page, look);
-        await panel.evaluate((p, w) => {
-          p.style.width = `${w}px`;
-        }, width);
-        const [left, right] = await contentEdges(panel);
-        for (const cut of [
-          ...(await cuts(finder, left, right)),
-          ...(await lineSpills(panel)),
-        ])
-          found.push(`${state.key}, ${said(width, look)}: ${cut}`);
-        if (look.zoom === 1 && look.text === 1 && [120, 240].includes(width))
-          await panel.screenshot({
-            path: testInfo.outputPath(
-              `finder-narrow-${state.key}-${width}-${project}.png`,
-            ),
-          });
+        const finder = panel.getByTestId("kanban-finder");
+        await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
+        // A failed search says so on its line, the rest under Details.
+        if (state.error !== null)
+          await expect(panel.getByTestId("kanban-search-error")).toHaveText(
+            LINE.searchFailed,
+          );
+        if (font !== null) {
+          const [left, right] = await contentEdges(panel);
+          expect(
+            await widestLineWords(panel),
+            "the wide font makes the line's words wider than the narrowest line",
+          ).toBeGreaterThan(right - left);
+        }
+        for (const { width, look } of looks()) {
+          await setLook(page, look);
+          await panel.evaluate((p, w) => {
+            p.style.width = `${w}px`;
+          }, width);
+          const [left, right] = await contentEdges(panel);
+          for (const cut of [
+            ...(await cuts(finder, left, right)),
+            ...(await lineSpills(panel)),
+          ])
+            found.push(
+              `${state.key}, ${fontSaid(font)}, ${said(width, look)}: ${cut}`,
+            );
+          if (
+            look.zoom === 1 &&
+            look.text === 1 &&
+            [120, 240].includes(width)
+          ) {
+            const shot = `${state.key}-${font === null ? "" : "wide-"}${width}-${project}.png`;
+            await panel.screenshot({
+              path: testInfo.outputPath(`finder-narrow-${shot}`),
+            });
+            // The line lies below the panel's first screen when every
+            // filter is on, so it is seen on its own too.
+            const line = panel.getByTestId("kanban-search-line");
+            if ((await line.count()) > 0)
+              await line.screenshot({
+                path: testInfo.outputPath(`finder-narrow-line-${shot}`),
+              });
+          }
+        }
       }
-    }
     expect(found, "cut, hidden or past the panel").toEqual([]);
     expect(errors, "browser errors").toEqual([]);
   });
@@ -409,15 +541,33 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         "Search by meaning is getting ready. Search by words until it is.";
       // The narrowest and a narrow board panel, and the whole width this
       // project's screen gives the board: a phone's at the phone project.
-      for (const width of [WIDTHS[0], WIDTHS[2], viewport]) {
-        const panel = await mountFinder(page, {
-          width,
-          filter: { ...NO_FILTER, text: "bird watching" },
-          sort: "best",
-          mode: "vector",
-          error: null,
-          gettingReady: READY,
-        });
+      // The narrowest again in a wide font, whose words need two lines.
+      const cases: [number, string | null][] = [
+        [WIDTHS[0], null],
+        [WIDTHS[2], null],
+        [viewport, null],
+        [WIDTHS[0], WIDE_FONT],
+      ];
+      for (const [width, font] of cases) {
+        const panel = await mountFinder(
+          page,
+          {
+            width,
+            filter: { ...NO_FILTER, text: "bird watching" },
+            sort: "best",
+            mode: "vector",
+            error: null,
+            gettingReady: READY,
+          },
+          font,
+        );
+        if (font !== null) {
+          const [left, right] = await contentEdges(panel);
+          expect(
+            await widestLineWords(panel),
+            "the wide font makes the line's words wider than the narrowest line",
+          ).toBeGreaterThan(right - left);
+        }
         // Folded, as the person left it: what is seen first is the box.
         await panel.getByTestId("kanban-filters-toggle").click();
         const notice = panel.getByTestId("kanban-search-status");
@@ -470,7 +620,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         if (width === WIDTHS[0])
           await panel.screenshot({
             path: testInfo.outputPath(
-              `finder-getting-ready-${width}-${scheme}-${project}.png`,
+              `finder-getting-ready-${font === null ? "" : "wide-"}${width}-${scheme}-${project}.png`,
             ),
           });
         // Mounted alone over the live board, which is not what is judged:
@@ -499,8 +649,8 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
   test("no control and no card moves when meaning search's news comes or goes", async ({
     page,
   }, testInfo) => {
-    // Six mounts, each walked through every notice and a retyping.
-    test.setTimeout(120_000);
+    // Eight mounts, each walked through every notice and a retyping.
+    test.setTimeout(160_000);
     const project = testInfo.project.name;
     const errors = collectBrowserErrors(page);
     const viewport = page.viewportSize()?.width ?? 1280;
@@ -537,18 +687,37 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
       }
       return out;
     };
-    // The narrowest panel, a narrow one, and the whole width.
-    for (const width of [WIDTHS[0], WIDTHS[2], viewport])
+    // The narrowest panel, a narrow one, and the whole width; and the
+    // narrowest in a wide font, whose words need two lines.
+    const cases: [number, string | null][] = [
+      [WIDTHS[0], null],
+      [WIDTHS[2], null],
+      [viewport, null],
+      [WIDTHS[0], WIDE_FONT],
+    ];
+    for (const [width, font] of cases)
       for (const folded of [true, false]) {
         // No notice at first: where the card sits then is where it sits
         // with nothing to say, so any gap a notice leaves shows against it.
-        const panel = await mountFinder(page, {
-          width,
-          filter: { ...NO_FILTER, text: "bird watching", waiting: true },
-          sort: "best",
-          mode: "vector",
-          error: null,
-        });
+        const panel = await mountFinder(
+          page,
+          {
+            width,
+            filter: { ...NO_FILTER, text: "bird watching", waiting: true },
+            sort: "best",
+            mode: "vector",
+            error: null,
+          },
+          font,
+        );
+        const at = `${width}px, ${fontSaid(font)}`;
+        if (font !== null) {
+          const [left, right] = await contentEdges(panel);
+          expect(
+            await widestLineWords(panel),
+            "the wide font makes the line's words wider than the narrowest line",
+          ).toBeGreaterThan(right - left);
+        }
         if (folded) await panel.getByTestId("kanban-filters-toggle").click();
         const set = (next: object) =>
           page.evaluate((n) => window.setFinderNotices?.(n), next);
@@ -563,14 +732,12 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         const below = await card();
         /** Every control and the card below are where they were. */
         const still = async (step: string) => {
-          expect(await places(panel), `${step}, ${width}px`).toEqual(before);
-          expect(await card(), `the card below, ${step}, ${width}px`).toBe(
-            below,
-          );
+          expect(await places(panel), `${step}, ${at}`).toEqual(before);
+          expect(await card(), `the card below, ${step}, ${at}`).toBe(below);
         };
         /** The line's words whole, and nothing over the card below. */
         const whole = async (step: string) => {
-          expect(await lineSpills(panel), `${step}, ${width}px`).toEqual([]);
+          expect(await lineSpills(panel), `${step}, ${at}`).toEqual([]);
           const covered = await panel
             .getByTestId("finder-follower")
             .evaluate((c) => {
@@ -604,7 +771,9 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         await whole("failed");
         if (!folded && [WIDTHS[0], viewport].includes(width))
           await panel.screenshot({
-            path: testInfo.outputPath(`finder-no-jump-${width}-${project}.png`),
+            path: testInfo.outputPath(
+              `finder-no-jump-${font === null ? "" : "wide-"}${width}-${project}.png`,
+            ),
           });
         await set({ gettingReady: READY, meaningFailed: null });
         await still("trying again");

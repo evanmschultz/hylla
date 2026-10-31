@@ -15,6 +15,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import devices as dv  # noqa: E402
+import lanetest  # noqa: E402
 
 checks = []
 
@@ -148,11 +149,17 @@ _, err = attempt(lambda: dv.list_devices(absent))
 check("an absent simctl raises rather than reporting an empty fleet",
       isinstance(err, dv.DeviceError), repr(err))
 
+DUO = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
 good = Fake({("xcrun", "simctl", "list"): (0, json.dumps(
-    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True}]}}), "")})
-check("a well-formed listing is parsed into one device",
+    {"devices": {"iOS 27.0": [{"name": "A", "udid": "U-A", "state": "Booted", "isAvailable": True},
+                              {"name": "B", "udid": "U-B", "state": "Booted", "isAvailable": True,
+                               "deviceTypeIdentifier": DUO}]}}), "")})
+check("a well-formed listing is parsed, each device with its type (empty when simctl gives none)",
       dv.list_devices(good) == [{"name": "A", "udid": "U-A", "state": "Booted",
-                                 "runtime": "iOS 27.0", "available": True}], str(dv.list_devices(good)))
+                                 "runtime": "iOS 27.0", "available": True, "type": ""},
+                                {"name": "B", "udid": "U-B", "state": "Booted",
+                                 "runtime": "iOS 27.0", "available": True, "type": DUO}],
+      str(dv.list_devices(good)))
 
 mk = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
            ("xcrun", "simctl", "boot"): (1, "", "boot failed")})
@@ -160,6 +167,31 @@ _, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", boot=True, 
 check("a device that fails to boot is deleted rather than left behind",
       isinstance(err, dv.DeviceError) and mk.issued("xcrun", "simctl", "delete"),
       f"{err!r} {mk.calls}")
+
+# A bare `simctl boot` returns while about 250 of the device's processes still start, so the boot
+# slot was freed into that tail. The create waits on `bootstatus` before it returns.
+ok = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
+           ("xcrun", "simctl", "boot"): (0, "", ""),
+           ("xcrun", "simctl", "bootstatus"): (0, "Device already booted\n", "")})
+udid, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", boot=True, runner=ok))
+check("a booted device is returned only after bootstatus says it finished booting",
+      err is None and udid == "U-NEW"
+      and [c[:4] for c in ok.calls if c[:2] == ["xcrun", "simctl"]][-2:]
+      == [["xcrun", "simctl", "boot", "U-NEW"], ["xcrun", "simctl", "bootstatus", "U-NEW"]],
+      f"{err!r} {ok.calls}")
+slow = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", ""),
+             ("xcrun", "simctl", "boot"): (0, "", ""),
+             ("xcrun", "simctl", "bootstatus"): (127, "", "timed out"),
+             ("xcrun", "simctl", "shutdown"): (0, "", ""),
+             ("xcrun", "simctl", "delete"): (0, "", "")})
+_, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", boot=True, runner=slow))
+check("a device that never finishes booting is deleted and the create fails loud",
+      isinstance(err, dv.DeviceError) and "bootstatus" in str(err)
+      and slow.issued("xcrun", "simctl", "delete"), f"{err!r} {slow.calls}")
+plain = Fake({("xcrun", "simctl", "create"): (0, "U-NEW\n", "")})
+udid, err = attempt(lambda: dv.sim_create("j", "iPhone 17", "iOS 27.0", runner=plain))
+check("control: a create with no boot waits on nothing",
+      err is None and not plain.issued("xcrun", "simctl", "bootstatus"), f"{err!r}")
 
 # ------------------------------------------------------ act container refusal
 
@@ -243,7 +275,7 @@ PS = ("  501 /opt/homebrew/bin/idb_companion --udid " + GONE + " --grpc-domain-s
       "  506 /bin/zsh -c idb_companion --udid " + GONE + "\n")
 COMP_DEVICES = [dev(OWN_PHONE,"AAAA1111-0000-4000-8000-000000000001", "Booted"),
                 dev("cas-sim-phone-ui-111", "BBBB2222-0000-4000-8000-000000000002", "Booted")]
-found = dv.list_companions(Fake({("ps", "-Ao"): (0, PS, "")}))
+found = dv.list_companions(Fake({(lanetest.PS, "-Ao"): (0, PS, "")}))
 check("only processes whose program IS idb_companion are listed",
       [c["pid"] for c in found] == [501, 502, 503, 504], str(found))
 check("both `--udid X` and `--udid=X` are read",
@@ -265,8 +297,27 @@ rep = dv.companion_sweep(dry_run=True, companions=found, devices=COMP_DEVICES, k
 check("--dry-run stops no companion and still reports it",
       killed == [] and len(rep["deleted"]) == 1, f"{killed} {rep['deleted']}")
 
+OTHER_GONE = "0C1C2D3E-0000-4000-8000-00000000DEAD"
+two_gone = found + [{"pid": 507, "udid": OTHER_GONE}]
+killed = []
+rep = dv.companion_sweep(companions=two_gone, devices=COMP_DEVICES, kill=killed.append,
+                         only_udids=[GONE])
+check("only_udids stops only those simulators' companions, not another orphan",
+      killed == [501], str(killed))
+killed = []
+rep = dv.companion_sweep(dry_run=True, companions=found, kill=killed.append,
+                         devices=COMP_DEVICES + [dev("cas-sim-x-1", GONE, "Shutdown")],
+                         only_udids=[GONE])
+check("a dry run counts only_udids gone, so it says the companion a real release stops",
+      killed == [] and [label for label, _ in rep["deleted"]] == [
+          f"idb_companion pid 501 ({GONE})"], str(rep))
+check("only_udids naming no live companion reads no device list",
+      dv.companion_sweep(companions=found, only_udids=[OTHER_GONE],
+                         runner=Fake({}))["deleted"] == [], "")
+
 _, err = attempt(lambda: dv.companion_sweep(
-    runner=Fake({("ps", "-Ao"): (0, PS, ""), ("xcrun", "simctl"): (1, "", "simctl broke")})))
+    runner=Fake({(lanetest.PS, "-Ao"): (0, PS, ""),
+                 ("xcrun", "simctl"): (1, "", "simctl broke")})))
 check("an unusable device listing raises: with no list, every companion would look orphaned",
       isinstance(err, dv.DeviceError), repr(err))
 

@@ -8,9 +8,9 @@
  *     at an id nothing rendered, which no snapshot and no wire test can see.
  *     The assertion below resolves each value through `getElementById`, so a
  *     body that is conditionally mounted — the usual way this breaks — fails.
- * (2) THE WIRE `summary` IS THE SLUG. Rendering it as a description would show
- *     `money-in-minor-units` where a reader expects prose; the pane derives a
- *     label from the slug instead, and that is asserted on rendered text.
+ * (2) THE ROW IS LABELLED FROM THE SLUG. The pane derives words from the slug
+ *     and does not show the wire `summary` (the grounded sentence), which is
+ *     asserted on rendered text.
  */
 
 import type { GraphView } from "@/lib/hylla";
@@ -58,8 +58,8 @@ function view(): GraphView {
       {
         concept_id: "__corpus__@concepts/money-in-minor-units",
         slug: "money-in-minor-units",
-        // The live wire repeats the slug here; the pane must not print it.
-        summary: "money-in-minor-units",
+        // The grounded summary the seeded corpus mints; the pane does not show it.
+        summary: "money handled as whole minor units",
         members: [
           member("src/pricing.rs/line_cents"),
           member("src/report.rs/format_cents"),
@@ -94,6 +94,9 @@ describe("ConceptPane", () => {
     // The slug survives only as the row's tooltip, never as visible copy.
     expect(screen.getByTestId("concept-pane").textContent).not.toContain(
       "money-in-minor-units",
+    );
+    expect(screen.getByTestId("concept-pane").textContent).not.toContain(
+      "money handled as whole minor units",
     );
     expect(screen.getByTestId("concept-row").getAttribute("title")).toBe(
       "money-in-minor-units",

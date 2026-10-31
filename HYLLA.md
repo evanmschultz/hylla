@@ -83,7 +83,7 @@ it before touching its subsystem.**
   DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION**; everything in the corpus stands on them.
   The model is the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`),
   vocabulary from Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975) — credit both
-  wherever the model is described (DL-348). Read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md`
+  wherever the model is described (DL-348). Read DL-345 and DL-348 in `docs/MVP_DECISIONS_LOG.md`
   before touching ingest.
   1. Cross-file edges, including `calls`, come from the LANGUAGE SERVER, with tree-sitter. A code
      language whose server is not on the system is NOT ingested (a typed error names the server),
@@ -217,8 +217,9 @@ it before touching its subsystem.**
   user-declared in characters (settings.db via Tauri AND MCP, global AND per ingest); a size the model
   cannot take fails loud, never clamps; an oversized unit splits into `_N` nodes that carry edges.
   - Code: a FUNCTION-LEVEL unit embeds its CONTENT, plus its summary once one exists; a CONTAINER
-    (module, crate, package and above) embeds ONLY its summary; statement-level nodes nothing. What a
-    container embeds in ENRICHMENT mode is UNRULED (DL-328 vs DL-348 item 6) — owed to the developer.
+    (module, crate, package and above) embeds ONLY its summary; statement-level nodes nothing. In
+    ENRICHMENT mode a container with no summary yet publishes its structure now, with no vector and a
+    loud "summary pending" status, and never embeds its children's raw text (DL-733 item 1).
     STRUCTURAL mode embeds nothing and says so; a container missing a promised summary HARD-FAILS
     (DL-328). Non-code embeds content + summary. No eligible byte may be absent from every node.
 - **Every row in every Hylla database carries a UUID**; code and content nodes also a path id
@@ -295,14 +296,15 @@ what hosted CI does and does not run.
   item 3).
 - **A LOAD FLAKE IS RE-RUN ALONE, BY ID, TWICE, AND NAMED IN THE RESULT (DL-600 items 2-3, DL-602
   item 2)**: timeouts only; every flake becomes a card and is fixed, never a raised timeout. A
-  lane's gate runs only its mapped e2e specs at desktop width; the full matrix runs once, in the
-  push gate (DL-602 item 1).
+  lane's gate runs only its mapped e2e specs at desktop width (DL-602 item 1).
 - **WORK LANDS ON MAIN THROUGH ONE PULL REQUEST PER BATCH, NEVER A DIRECT PUSH (DL-675)**, merged
-  only when green. Until that flow is built, the DL-436 item 2 route stands (`git push --no-verify`
-  to main), each push named on card da64e06f; hosted CI is the second check, watched.
-- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676)**, except that
-  **the full e2e set runs locally once per batch, and passes, before its pull request opens
-  (DL-683)**.
+  only when green, through `land.py pr`. No route falls back to pushing main; hosted CI on the pull
+  request is watched at its exact SHA (`docs/constitution/gate.md`, "LAND THROUGH A PULL REQUEST").
+- **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** **Until
+  release, a batch runs only the browser specs the gate map links to its changed paths, in WebKit;
+  the full set runs every other night in hosted CI (DL-741), and a red night is a card at once.
+  Before MVP an automated accessibility finding is a card, never a block. At release every pull
+  request runs the full set and accessibility findings block again (DL-732, amending DL-683).**
 - Quiet tree only. `GATE_TARGET` is ONE standing path, reused, never `mktemp -d` (DL-167), exported
   to every Cargo step including `xtask`; `PATH` starts with `$HOME/.cargo/bin`.
 - **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never `|| echo`, never pipe to `tail`.
@@ -327,7 +329,7 @@ Read `docs/constitution/quality.md` before judging a numeric target, planning ac
     stand-in has a tier against the real thing, and a gate RUNS it.
   - A test that cannot run reports SKIP, never PASS.
 - **G12 fresh-dogfood acceptance**: a NEW empty data dir, never reused state; legacy-DB deletion only
-  after the full identity preflight against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`; prompts
+  after the full identity preflight against a reviewed deletion manifest for that file; prompts
   proven consumed; zero forbidden mutations.
 - **Performance**: bounded concurrency, cursor-drained reads, no unbounded fire-and-forget.
 - **Hardening**: capability-scoped hooks, fenced untrusted content, typed validation at every parse
@@ -350,6 +352,9 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 
 - **EVERY WORKFLOW AGENT RUNS ON OPUS 5.5, EXCEPT A SIMPLE READ-ONLY TASK (DL-392)**: Sonnet only for
   a lookup, a count, or one known file; when unsure, Opus; never haiku or luna. Set in the dispatch.
+  **This line governs Anthropic (`-an`) agents. EVERY AGENT'S WORKERS INHERIT ITS OWN MODEL FAMILY
+  (DL-743)**: an `-oai` or `-ki` agent's workers run on its session route with NO model override,
+  each reporting the model it ran on and never claiming another. Checks: DL-690 item 2, DL-743 item 2.
 - **WORK THAT CAN BE WRONG EXPENSIVELY GETS A VERIFY STAGE**: a separate agent mutates the guarded
   code and confirms the guard fires. Findings are claims; uncertain = "not proven".
 - **A BOUNDED PASS SAYS WHAT IT DROPPED.**
@@ -359,9 +364,11 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   (DL-628)**, desktop and phone included; a payload crossing a bounded transport is tested at a
   realistic size.
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
-- **AT MOST TWO RUST WORKFLOWS AT ONCE, AND TWO IS THE TARGET; UP TO THREE FRONT-END-ONLY ONES BESIDE
-  THEM (DL-431).** A front-end-only lane runs no cargo tests, after a check that no Rust file
-  changed, and still proves itself on the real app and a simulator, seen.
+- **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
+  DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
+  threshold and admission are declared data. **The load limit is 108 (DL-747, amending DL-745)**;
+  72 only once every load fix has landed and load is still the limit. A front-end-only lane runs no cargo tests, after a check
+  that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
   DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code
   in a touched package. The orchestrator uses the board ONLY through the MCP.
@@ -370,8 +377,6 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
   is a `waiting_on_human` card; never wait for an answer in chat.
 - **"WAITING ON YOU" HOLDS ONLY WHAT WAITS ON HIM (DL-561)**: move a card out the moment it no
   longer needs him; one short `Q: <what>` card per ask, pointing to the detail card.
-- **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
-  (DL-600 item 1).**
 - **The orchestrator does not write production Rust or TS**; it plans, dispatches, verifies,
   commits, and writes governance, docs and config.
 - **A fork the orchestrator can recommend on is the orchestrator's to rule**, recorded (DL-337 item
@@ -411,7 +416,7 @@ Read `docs/constitution/process.md` §6 before committing or auditing a delegate
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
 
 - `graphify query`/`path`/`explain` to LOCATE, then read the real bytes; then rust-analyzer and
-  `rg`. bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
+  `rg`. When the file and the exact text are already known, read or search them directly (DL-705). bage contract = `HYLLA_NODE_CONTRACT.md` at the PINNED tag, never `main`.
 - Lane hooks rebuild a checkout's graph on every move of HEAD; before every dispatch, and on a
   stale refusal, run `lanegraph.py wait <checkout>`. Never `graphify hook install`.
 - Graphify is TEMPORARY scaffolding for code, removed once Hylla dogfoods at parity (topological

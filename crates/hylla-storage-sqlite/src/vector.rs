@@ -284,7 +284,7 @@ impl SqliteStorage {
     ///
     /// Capability-ACTIVATION: does NOTHING when no width is configured — an
     /// unconfigured store is honestly vector-LESS (no `node_embeddings` table,
-    /// [`crate::SqliteStorage::vector`] probes `None`), never a silent
+    /// [`hylla_storage::Storage::vector`] probes `None`), never a silent
     /// default-width table. Called unconditionally by
     /// [`crate::SqliteStorage::ensure_schema`], so the no-op keeps the whole
     /// `ensure_schema` path green on a vector-less store.

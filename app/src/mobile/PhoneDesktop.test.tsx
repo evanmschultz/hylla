@@ -2,20 +2,26 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
+  clearLinkInfos,
   clearLinkNotices,
   linkBandShown,
+  linkInfos,
   linkNotices,
   linkStatus,
   onLinkStatus,
   requestRedial,
+  sayLinkInfo,
   sayLinkNotice,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
+import { SESSIONS_UNREADABLE } from "@/modules/sidebar/lib/desktopSession";
+import { markLeafScreen } from "@/modules/terminal/lib/leafScreen";
 import {
   LinkLiveCover,
   NOT_LIVE_AFTER_MS,
@@ -214,6 +220,25 @@ function detail(): string {
 let dialMs = 0;
 
 /**
+ * While set, every dial waits on it before the desktop answers. A spec that
+ * reads the screen DURING a dial holds it: a clock-bounded dial can end first
+ * on a loaded machine, and the spec then reads the screen after the dial.
+ */
+let dialHold: Promise<void> | null = null;
+
+/** Holds every dial from now on; the returned call lets them all answer. */
+function holdDials(): () => void {
+  let release: () => void = () => {};
+  dialHold = new Promise<void>((r) => {
+    release = r;
+  });
+  return () => {
+    dialHold = null;
+    release();
+  };
+}
+
+/**
  * What the phone shell answers for its Apple push token. By default a shell
  * with no native push side, which the phone stays quiet about.
  */
@@ -222,7 +247,7 @@ let pushToken: () => Promise<unknown> = () =>
 
 /**
  * Every command the phone sent its shell, as it was sent: a dial shows here
- * the moment it starts, before `dialMs` lets the desktop count it.
+ * the moment it starts, before `dialMs` or a hold lets the desktop count it.
  */
 let shellCalls: ShellCall[] = [];
 const dialsAsked = () => shellCalls.filter((c) => c.cmd === "link_open").length;
@@ -256,6 +281,7 @@ beforeEach(() => {
   resetPushDismissal();
   desktop = new FakeDesktop();
   dialMs = 0;
+  dialHold = null;
   storeDown = false;
   declare();
   pushToken = () =>
@@ -265,6 +291,9 @@ beforeEach(() => {
     delayMs: (cmd) => (cmd === "link_open" ? dialMs : 0),
     answer: (cmd, args) => {
       if (cmd === "push_device_token") return pushToken();
+      if (cmd === "link_open" && dialHold !== null) {
+        return dialHold.then(() => desktop.link.handle(cmd, args));
+      }
       if (storeDown && cmd === "plugin:store|get") {
         throw new Error("store unavailable");
       }
@@ -277,6 +306,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   clearLinkNotices();
+  clearLinkInfos();
   await sleep(20);
   clearMocks();
   delete (document as { visibilityState?: unknown }).visibilityState;
@@ -406,6 +436,24 @@ describe("Apple push registration", () => {
       afterRepair,
       failed: failed.textContent?.includes("Why: new news"),
     }).toEqual({ afterRelink: null, afterRepair: null, failed: true });
+  });
+
+  // A person who said no to alerts and put the hint away has answered it: a
+  // hint back on every launch nags about a choice already made.
+  it("a dismissed notice stays away after the app is launched again", async () => {
+    pushToken = () => Promise.reject({ kind: "denied", message: "no" });
+    const first = boot();
+    await live();
+    const hint = await screen.findByRole("status", { name: "Notifications" });
+    fireEvent.click(within(hint).getByRole("button", { name: /dismiss/i }));
+    await waitFor(() => expect(Object.values(phoneFile)).toContain("denied"));
+
+    first.unmount();
+    resetPushDismissal();
+    render(phone(false));
+    await live();
+    await sleep(20);
+    expect(screen.queryByRole("status", { name: "Notifications" })).toBe(null);
   });
 
   it("a shell with no push side sends the desktop nothing and leaves the link up", async () => {
@@ -774,10 +822,12 @@ describe("the phone reconnects by itself", () => {
   // leaves the cause and the way back to the band; the sidebar's link row
   // names the removal, never a link that dropped.
   it("removed, a terminal's cover says only it is not live, and the sidebar row names the removal", async () => {
+    // A terminal with a screen in it, so the cover speaks of the link alone.
+    markLeafScreen(780);
     const Terminal = () => (
       <div data-testid="desktop-app">
         <PhoneLinkSection />
-        <LinkLiveCover>
+        <LinkLiveCover leafId={780}>
           <span>terminal</span>
         </LinkLiveCover>
       </div>
@@ -1267,7 +1317,7 @@ describe("the phone reconnects by itself", () => {
     );
     await waitFor(expectStopped, { timeout: 2000 });
     const spent = desktop.dials;
-    dialMs = 200;
+    const release = holdDials();
 
     fireEvent.click(button(/^try again$/i) as HTMLElement);
     const trying = await screen.findByRole("button", {
@@ -1283,6 +1333,7 @@ describe("the phone reconnects by itself", () => {
       fireEvent.click(trying);
       await sleep(40);
     }
+    release();
 
     await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
     await sleep(POLICY.maxMs * 4);
@@ -1411,7 +1462,7 @@ describe("the phone reconnects by itself", () => {
     await live();
     const booted = desktop.dials;
     desktop.link.unreachable = true;
-    dialMs = 150;
+    const release = holdDials();
 
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     for (let i = 0; i < 8; i += 1) {
@@ -1420,6 +1471,7 @@ describe("the phone reconnects by itself", () => {
       });
       await sleep(40);
     }
+    release();
 
     await waitFor(
       () =>
@@ -1685,6 +1737,26 @@ describe("the phone reconnects by itself", () => {
     expect(forget).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * DL-686 item 3: the first link waits for the computer's name before the
+   * app draws. A link that drops during that wait has drawn nothing, and
+   * draws nothing over a link that is gone: the phone says where the link
+   * stands instead.
+   */
+  it("a link that drops while the computer's name is asked draws no app", async () => {
+    desktop.name = "Mac-104";
+    desktop.holdName = true;
+    boot(stored(NO_RETRY));
+    await waitFor(() => expect(desktop.asked).toContain("desktop_name"));
+    act(() =>
+      desktop.link.end({ kind: "error", message: "desktop went away" }),
+    );
+    await waitFor(() => expect(button(/try again/i)).not.toBe(null));
+    // Room for a draw that should not come.
+    await sleep(200);
+    expect(screen.queryByTestId("desktop-app")).toBeNull();
+  });
+
   it("started with the desktop away and no board saved, waits for the desktop", async () => {
     desktop.link.unreachable = true;
     const asked = vi.fn(async () => false);
@@ -1753,15 +1825,16 @@ describe("the phone reconnects by itself", () => {
   // dial in flight is not a link, so a line about checking one sits over
   // nothing, and its button's only act is the dial already running.
   it("a dial still in flight carries no alive-check band and no reconnect button", async () => {
-    dialMs = 300;
+    const release = holdDials();
     boot(stored(NO_ALIVE));
-    // Long enough for the declaration to land, far short of the dial.
+    // Long enough for the declaration to land; the dial waits on the hold.
     await sleep(60);
 
     expect(dot()).toContain("Connecting");
     expect(bands()).toBe("");
     // Anchored: the dot's own button is named "Reconnecting".
     expect(button(/^reconnect$/i)).toBe(null);
+    release();
 
     // The same declaration does raise the band once there is a link to check,
     // so the absence above is the gate and not an unread declaration.
@@ -1951,6 +2024,85 @@ describe("the phone reconnects by itself", () => {
       within(band).getAllByRole("button").length,
       dismiss.getAttribute("data-size"),
     ]).toEqual([true, 1, "touch"]);
+  });
+
+  // A terminal the person closed is what they asked for, not a fault: it was
+  // said in the red band, beside an unrelated error under one Dismiss, in
+  // words that read like a loss. It is a plain report of its own.
+  it("says a terminal the person closed as plain information, apart from errors", async () => {
+    boot();
+    await live();
+    const closed = "Closed “workspace · zsh 1”.";
+    const failed = "No terminal started: this device can't reach Hylla.";
+    act(() => {
+      sayLinkInfo("closed:4", closed);
+      sayLinkNotice("nothing-started", failed);
+    });
+
+    const info = screen
+      .getAllByRole("status")
+      .find((n) => n.textContent?.includes(closed)) as HTMLElement;
+    const error = screen
+      .getAllByRole("alert")
+      .find((n) => n.textContent?.includes(failed)) as HTMLElement;
+    expect({
+      info: info !== undefined,
+      infoTone: info?.getAttribute("data-tone"),
+      infoRed: /destructive/.test(info?.className ?? ""),
+      inAlert: bands().includes(closed),
+      errorHasIt: error?.textContent?.includes(closed),
+    }).toEqual({
+      info: true,
+      infoTone: "info",
+      infoRed: false,
+      inAlert: false,
+      errorHasIt: false,
+    });
+
+    // Its own Dismiss takes down only it.
+    fireEvent.click(within(info).getByRole("button", { name: "Dismiss" }));
+    expect([linkInfos(), linkNotices()]).toEqual([[], [failed]]);
+    expect(bands()).toContain(failed);
+  });
+
+  // The whole road: the app's real launch mirror asks the computer for its
+  // terminals over the real link, the answer is not a list, and the person
+  // sees it said on this screen's band, never only in the console.
+  it("says a terminal list it cannot read, at launch, in an alert on screen", async () => {
+    desktop.sessions = { not: "a list" } as unknown as typeof desktop.sessions;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    function MirroringApp() {
+      usePhoneLaunchMirror(
+        true,
+        { current: [] },
+        () => {},
+        () => {},
+        () => {},
+      );
+      return <Stub />;
+    }
+    declare();
+    render(
+      <PhoneDesktop
+        desktop={PINNED}
+        locked={false}
+        loadApp={async () => MirroringApp}
+      />,
+    );
+    await live();
+    const band = await waitFor(() => {
+      const found = screen
+        .getAllByRole("alert")
+        .find((n) => n.textContent?.includes(SESSIONS_UNREADABLE));
+      if (found === undefined) throw new Error("no band says it");
+      return found;
+    });
+    logged.mockRestore();
+    expect({
+      asked: desktop.asked.includes("remote_sessions"),
+      tone: band.getAttribute("data-tone"),
+      developerText: /remote_sessions|not a list/.test(band.textContent ?? ""),
+    }).toEqual({ asked: true, tone: "error", developerText: false });
   });
 
   // The state this leg must not have: a dot reading Connected over a socket
@@ -2362,7 +2514,7 @@ describe("a held link says what is true, and what to do about it", () => {
 
   // The same shape one state over: the user's own hold runs no dial either.
   it("a link the user held says it is on hold, not that it is connecting", async () => {
-    dialMs = 200;
+    const release = holdDials();
     boot();
     await waitFor(() => expect(screen.getByText(DIALLING)).toBeTruthy());
 
@@ -2372,6 +2524,7 @@ describe("a held link says what is true, and what to do about it", () => {
     await waitFor(() => expect(dot()).toContain("Paused"));
     expect(screen.queryByText(DIALLING)).toBe(null);
     expect(screen.getByText(/on hold/i)).toBeTruthy();
+    release();
   });
 });
 

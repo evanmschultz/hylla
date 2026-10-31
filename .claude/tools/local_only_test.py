@@ -8,7 +8,7 @@ simulators: it touches only the `cas-sim-<job>-<pid>` names it mints.
 
 Scanned: every file git tracks, plus every untracked file it does not ignore, so a lane's new file
 is caught before it is committed. Exempt: the decisions log, which records rulings in the words they
-were given; `docs/evidence/`, which is captured output; the recorded fixtures named in EXEMPT, each
+were given; the recorded fixtures named in EXEMPT, each
 with its reason; and, for one word only, the paths its own entry in FORBIDDEN names. An exemption
 that no longer matches anything is stale and fails, so the lists can only shrink.
 
@@ -37,7 +37,6 @@ FORBIDDEN = (
 )
 EXEMPT_PREFIXES = {
     "docs/MVP_DECISIONS_LOG.md": "records rulings in the words they were given",
-    "docs/evidence/": "captured output, kept as it was captured",
 }
 EXEMPT = {
     "crates/hylla-findings/tests/fixtures/osv_scanner_real.sarif.json":

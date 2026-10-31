@@ -3,8 +3,8 @@
 //! exactly once (DL-631 item 2).
 //!
 //! The orchestrator asks through `hylla serve` on the app's own data dir, as
-//! an agent does. The app quits through its own exit (the process plugin's
-//! `exit`, the path Cmd-Q takes), never a signal; it starts again in the
+//! an agent does. The app quits through its own exit (`app_quit`, the path a
+//! person's Quit to "Quit Hylla?" takes), never a signal; it starts again in the
 //! background; the person opens the card, presses Approve or deny, then
 //! Approve. The setting changes once, `settings.db` records one decision, the
 //! board holds one answer, and a second Approve over the real IPC is refused.
@@ -242,13 +242,14 @@ async fn card_on_board(app: &RealApp, card: &str) {
     .await;
 }
 
-/// Quits the app through its own exit, as Cmd-Q does, and waits for it to
-/// end. Nothing is signalled.
+/// Quits the app through its own exit, as a person's answered Quit does, and
+/// waits for it to end. Nothing is signalled. The page holds no process
+/// permission, so `app_quit` is the one exit it has.
 async fn quit(app: RealApp) -> Reaped {
     let asked = app
         .run_async(
             "const done = arguments[arguments.length - 1];
-             setTimeout(() => window.__TAURI_INTERNALS__.invoke('plugin:process|exit', { code: 0 }), 300);
+             setTimeout(() => window.__TAURI_INTERNALS__.invoke('app_quit'), 300);
              done({ ok: true });",
         )
         .await;

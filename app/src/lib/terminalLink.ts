@@ -80,16 +80,19 @@ export function skipLaunchMirror(tabs: MirrorTab[]): boolean {
 
 export type OpenTerminalDeps = {
   tabs: MirrorTab[];
-  /** The desktop's live sessions and their shells, read over the link. */
-  list: () => Promise<{ id: number; shell_pid: number }[]>;
+  /** The desktop's sessions and their shells, read over the link. */
+  list: () => Promise<{ id: number; shell_pid: number; kept?: unknown }[]>;
   show: (tabId: number) => void;
-  attach: (sessionId: number) => void;
+  /** Mirrors session `sessionId`, on shell `shellPid`: 0 for a kept tab. */
+  attach: (sessionId: number, shellPid: number) => void;
 };
 
 /**
  * Opens desktop session `id` running shell `pid`: the tab already mirroring
  * it, else a new mirror when the desktop still has it. `stale` when another
- * shell holds that id now; `gone` when the desktop closed it.
+ * shell holds that id now; `gone` when the desktop closed it. A tab the
+ * desktop keeps with its shell ended is that terminal still, since its number
+ * is never handed out again: it opens, ended, on no shell (DL-661).
  */
 export async function openLinkedTerminal(
   id: number,
@@ -98,13 +101,14 @@ export async function openLinkedTerminal(
 ): Promise<"shown" | "attached" | "gone" | "stale"> {
   const session = (await deps.list()).find((s) => s.id === id);
   if (session === undefined) return "gone";
-  if (session.shell_pid !== pid) return "stale";
+  const kept = session.kept !== undefined;
+  if (!kept && session.shell_pid !== pid) return "stale";
   const mirror = deps.tabs.find((t) => t.sessionId === id);
   if (mirror) {
     deps.show(mirror.id);
     return "shown";
   }
-  deps.attach(id);
+  deps.attach(id, kept ? session.shell_pid : pid);
   return "attached";
 }
 

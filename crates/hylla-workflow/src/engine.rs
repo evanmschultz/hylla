@@ -2418,7 +2418,7 @@ fn lookup(sel: &Selector, scopes: &[Outputs]) -> Option<Value> {
 /// load-bearing: a duplicated edge would double-count an in-degree and schedule
 /// the successor twice.
 ///
-/// `pub(crate)` so [`crate::validate`] can single-source the SAME edge set the
+/// `pub(crate)` so [`mod@crate::validate`] can single-source the SAME edge set the
 /// engine schedules by — a validator that consulted only DECLARED edges would
 /// contradict the runtime (accept a pipeline the engine cycles on, or reject a
 /// pipeline the engine runs race-free).
@@ -2633,6 +2633,7 @@ mod tests {
             graph,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
         }
     }
 
@@ -3202,9 +3203,8 @@ mod tests {
     /// general — it regresses loudly if either crate grows one of those four.
     #[test]
     fn ac5_enrich_concept_have_no_direct_spawn_paths() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("crates dir");
+        let package = std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package");
+        let root = Path::new(&package).parent().expect("crates dir");
         let forbidden = [
             "Command::new(",
             "std::process::Command",
@@ -3242,9 +3242,11 @@ mod tests {
     /// manifest-guard pattern mirrors [`ac5_enrich_concept_have_no_direct_spawn_paths`]).
     #[test]
     fn ac5_workflow_has_no_hylla_harness_dep() {
-        let manifest =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
-                .expect("read manifest");
+        let manifest = std::fs::read_to_string(
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"))
+                .join("Cargo.toml"),
+        )
+        .expect("read manifest");
         assert!(
             !manifest.contains("hylla-harness"),
             "hylla-workflow must not depend on hylla-harness (spawner is a port)"

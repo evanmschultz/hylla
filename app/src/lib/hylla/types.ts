@@ -172,16 +172,21 @@ export interface Edge {
 }
 
 /**
- * One concept group — `hylla_search::analytics::ConceptGroup`. Membership =
- * embeddings prefilter + LLM pairwise verdict over grounded summaries, so
- * members may share NO edges at all. That is why this type vacated the
- * network-science name it once bore (`SPEC.md` §4.20.1): that construct is
- * detected from topology ALONE, the exact opposite basis. The vacated name is
- * RESERVED for genuine topological detection, which does not exist yet.
+ * One concept group — `hylla_search::analytics::ConceptGroup`: a concept node
+ * plus every node with an `expresses` edge to it. Membership is whatever the
+ * minting caller supplied, not anything detected from the graph, so members
+ * may share NO edges at all. That is why this type vacated the network-science
+ * name it once bore (`SPEC.md` §4.20.1): that construct is detected from
+ * topology ALONE, which `hylla_search::analytics::communities` does, separately.
  */
 export interface ConceptGroup {
   concept_id: NodeId;
   slug: string;
+  /**
+   * The concept's grounded summary: the sentence its mint wrote, read from the
+   * concept node. Never the slug, and never empty: a concept without one fails
+   * the whole read.
+   */
   summary: string;
   members: NodeId[];
 }
@@ -945,6 +950,8 @@ export interface KanbanCard {
   touched_seq?: number;
   /** As {@link KanbanFreeCard.thread_held}. */
   thread_held?: boolean;
+  /** As {@link KanbanFreeCard.thread_stale}. */
+  thread_stale?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -969,8 +976,9 @@ export interface KanbanEntry {
   /**
    * The board change a `board_change` line records: `action` (moved,
    * reordered, pinned, unpinned, archived, restored, edited, styled,
-   * reparented) and its details. A `reparented` line names the card it left
-   * (`from`) and the one it went under (`to`), each absent for none.
+   * reparented, recipients) and its details. A `reparented` line names the
+   * card it left (`from`) and the one it went under (`to`), each absent for
+   * none. A `recipients` line names who was `added` and `removed`.
    */
   change?: ({ action: string } & Record<string, unknown>) | null;
   author: string;
@@ -1011,9 +1019,15 @@ export type KanbanLinkTarget =
   /**
    * A comment, question, answer or outcome; `entry` says which, so a link to
    * one the board does not show can still name it. Absent when its id does
-   * not say.
+   * not say. `card_id` is the card it is on; absent on a link stored before
+   * links named it.
    */
-  | { kind: "comment"; id: string; entry?: KanbanLinkedEntry }
+  | {
+      kind: "comment";
+      id: string;
+      entry?: KanbanLinkedEntry;
+      card_id?: string;
+    }
   /** A file in the card's files; `lines` absent for the whole file. */
   | {
       kind: "file";
@@ -1024,7 +1038,12 @@ export type KanbanLinkTarget =
    * A person or an agent, by board identity, with the name the board knew
    * them by at this read; no name when no identity holds the id.
    */
-  | { kind: "person"; id: string; name?: string };
+  | { kind: "person"; id: string; name?: string }
+  /**
+   * Something the reader may not see (DL-691 item 2): the link is there, and
+   * nothing of what it points at is said.
+   */
+  | { kind: "unseen" };
 
 /** Which thread item a link names — mirror of `hylla_fe_api::KanbanLinkedEntry`. */
 export type KanbanLinkedEntry = "comment" | "question" | "answer" | "outcome";
@@ -1117,11 +1136,20 @@ export type LinkRequestTarget =
       lines?: { start: number; end: number };
       branch?: string;
     }
-  /** A person or an agent already on the card, by board identity. */
-  | { kind: "person"; id: string };
+  /**
+   * A person or an agent picked with "@" (DL-681), by the name they were
+   * picked under; the write finds their id. Only `to` sends.
+   */
+  | { kind: "person"; name: string; id?: string };
+
+/** The one kind the `[[` picker shows — `hylla_fe_api::links::LinkMode`. */
+export type LinkMode = "file" | "card" | "comment";
 
 /** One page the `[[` picker asks for — `hylla_fe_api::links::LinkCandidatesRequest`. */
 export interface LinkCandidatesRequest {
+  mode: LinkMode;
+  /** In comment mode, the card whose comments are offered. */
+  in_card?: string;
   /** The card being written on; absent while a new card is written. */
   card_id?: string;
   /** The column a new card is being made in. */
@@ -1138,32 +1166,23 @@ export type LinkCandidate =
   | {
       kind: "comment";
       id: string;
+      /** The card it is on. */
+      card_id: string;
       entry: KanbanLinkedEntry;
       author: string;
       first_line: string;
-    }
-  /** No `id` when no board identity holds the name. */
-  | { kind: "person"; name: string; id?: string; why: string[] };
-
-/** How many match in each group — `hylla_fe_api::links::LinkCounts`. */
-export interface LinkCounts {
-  people: number;
-  comments: number;
-  cards: number;
-  files: number;
-}
+    };
 
 /**
- * One page of candidates — `hylla_fe_api::links::LinkCandidates`. The
- * groups take turns in `items`, so the first page holds some of each.
+ * One page of candidates in one mode — `hylla_fe_api::links::LinkCandidates`.
+ * Every item is of the mode's kind.
  */
 export interface LinkCandidates {
+  mode: LinkMode;
   items: LinkCandidate[];
   start: number;
   /** How many match in all. */
   total: number;
-  /** How many match in each group; they add up to `total`. */
-  counts: LinkCounts;
   /** Where the next page starts; absent on the last. */
   next?: number;
   project?: string;
@@ -1443,6 +1462,49 @@ export interface CardAnswerOutcome {
 }
 
 /**
+ * Which draft — mirror of `hylla_fe_api::drafts::DraftTargetRequest`: the
+ * comment on a card, or the answer to one of its questions.
+ */
+export interface DraftTarget {
+  card_id: string;
+  question_id?: string;
+}
+
+/**
+ * The person's unsent comment or answer as every device reads it — mirror of
+ * `hylla_fe_api::drafts::KanbanDraft` (DL-738).
+ */
+export interface KanbanDraft extends DraftTarget {
+  text: string;
+  /** Whom they picked; may be no one. */
+  to: string[];
+  links?: LinkRequest[];
+  /** This version: the next save names it. */
+  version: string;
+  /** When it was saved, RFC 3339 in UTC. */
+  at: string;
+}
+
+/**
+ * What a draft save did — mirror of `hylla_fe_api::drafts::DraftSaveOutcome`.
+ * `stale`: another device saved or removed it since this one read it, and
+ * nothing was written; `current` is what is there now. `gone`: the card was
+ * deleted, so no draft for it is kept; nothing was written. `archived`: the
+ * card is archived, so nothing is written until it is unarchived; `message`
+ * is what the person reads.
+ */
+export type DraftSaveOutcome =
+  | { outcome: "saved"; draft: KanbanDraft }
+  | { outcome: "stale"; current?: KanbanDraft }
+  | { outcome: "gone" }
+  | { outcome: "archived"; message: string };
+
+/** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
+export type DraftClearOutcome =
+  | { outcome: "cleared" }
+  | { outcome: "stale"; current?: KanbanDraft };
+
+/**
  * A board card as a move or an archive left it — mirror of
  * `hylla_fe_api::CardChangeOutcome`.
  */
@@ -1462,6 +1524,14 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+}
+
+/** A move preserves the card fields even when no new version is written. */
+export interface CardMoveOutcome extends CardChangeOutcome {
+  /** Who requested the move, not necessarily the card version's author. */
+  actor: string;
+  /** Whether the move wrote a column change or an order. */
+  changed: boolean;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
@@ -1737,6 +1807,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** The reader retained an earlier thread until a compatible whole read lands. */
+  thread_stale?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**

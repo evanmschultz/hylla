@@ -1,3 +1,4 @@
+import { findLeafCwd } from "@/modules/terminal/lib/panes";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { Tab, TerminalTab } from "./useTabs";
 
@@ -23,6 +24,23 @@ const OWN_FOLDERS: ShellFolders = {
   folderOf: (tab) => tab.cwd ?? null,
   latest: null,
 };
+
+/**
+ * The folder a terminal tab is in, as its footer names it: its active pane's
+ * own report first, else the tab's, else what the terminal service reports
+ * for its shell. A tab given a running shell hears no report of its own until
+ * the shell's next prompt, and is in that folder all the same.
+ */
+export function terminalTabCwd(
+  tab: TerminalTab,
+  shells: ShellFolders,
+): string | null {
+  return (
+    findLeafCwd(tab.paneTree, tab.activeLeafId) ??
+    tab.cwd ??
+    shells.folderOf(tab)
+  );
+}
 
 export function useWorkspaceCwd(
   activeTab: Tab | undefined,

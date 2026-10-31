@@ -252,6 +252,16 @@ describe("Explorer filesystem event barrier", () => {
     expect(events).toEqual(["listen", "create", "acquire", "read"]);
   });
 
+  it("routes a synchronous listener throw through readiness instead of crashing open", async () => {
+    const failure = new Error("filesystem events unavailable");
+    const listener = new ExplorerFsListenerAuthority(() => {
+      throw failure;
+    });
+    const handle = listener.open(() => undefined);
+    await expect(handle.ready).rejects.toBe(failure);
+    listener.close();
+  });
+
   it("rejects listener readiness without acquiring or reading", async () => {
     const failure = new Error("listen failed");
     const events: string[] = [];

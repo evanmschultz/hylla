@@ -37,10 +37,10 @@ use crate::modules::pty::{test_support, PtyState};
 /// What the contract run and the board session start; anything else they call
 /// must be refused.
 const COMMANDS: &str = "plugin:event|listen,plugin:event|unlisten,remote_sessions,\
-     remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,remote_pty_reattach,\
+     remote_pty_attach,pty_open,pty_write,pty_resize,pty_close,\
      get_launch_dir,phone_push_register,hylla_card_create,hylla_card_comment,\
      hylla_kanban_board_mark,hylla_board_sync_settings,hylla_kanban_board_since,\
-     hylla_kanban_card";
+     hylla_kanban_card,hylla_draft_get,hylla_draft_save,hylla_draft_clear";
 
 /// Small, so the board session's answers are each read in several parts.
 const PART_BYTES: &str = "8192";
@@ -192,7 +192,7 @@ async fn bridge(listener: TcpListener, desktop: PinnedDesktop, phone: Arc<Static
 }
 
 fn app_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(hylla_config::source_root::test_package_dir_str())
         .parent()
         .expect("the Tauri crate sits in app/")
         .to_path_buf()
@@ -270,12 +270,30 @@ fn both_streams_of_the_spec_reach_its_log() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_phone_link_client_gets_from_the_real_desktop_what_the_fake_desktop_answers() {
+    let _fresh = super::testing::fresh();
     let dir = tempfile::tempdir().expect("a temp dir");
     let ttls = LinkTtls {
         offer: Duration::from_secs(600),
         device: Duration::from_secs(3600),
     };
     let app = desktop_app(dir.path()).await;
+    // The card the contract's drafts are written on (`DRAFT_CARD` in
+    // `desktopContract.test-support.ts`).
+    crate::hylla::test_runner_work(dir.path())
+        .await
+        .create_card(
+            hylla_fe_api::NewCard {
+                key: "contract-draft".to_owned(),
+                author: hylla_fe_api::Author::new("planner").expect("author"),
+                title: "Contract draft".to_owned(),
+                column: "ready".to_owned(),
+                body: "its words".to_owned(),
+                to: Vec::new(),
+            },
+            &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+        )
+        .await
+        .expect("the contract's card");
     // A terminal the desktop opened, for the phone to attach to.
     let _shared = test_support::spawn(
         DESKTOP_PTY,

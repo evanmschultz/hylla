@@ -22,6 +22,7 @@ export {
   respawnSession,
   subscribeAnyPtyId,
   subscribePtyGone,
+  subscribeStartedOnDesktop,
   whenSessionReady,
   writeToSession,
 } from "./lib/useTerminalSession";

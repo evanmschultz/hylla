@@ -9,6 +9,12 @@ export type CoverTouch = {
    * whole area and keeps only its words, as a bar along the top (DL-526).
    */
   reading: boolean;
+  /**
+   * Hears the height of the bar while it is drawn, and 0 once it is gone: the
+   * bar stands over the view's top rows, and the view must be able to bring
+   * its oldest rows out from under it.
+   */
+  onBar?: (height: number) => void;
 };
 
 /**
@@ -59,7 +65,23 @@ export function TerminalCover({
   /** One idea per line, each its own element. */
   children: React.ReactNode;
 }): React.ReactElement {
-  const reading = React.useContext(CoverOnTouch)?.reading ?? false;
+  const touch = React.useContext(CoverOnTouch);
+  const reading = touch?.reading ?? false;
+  const onBar = touch?.onBar;
+  const barRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const bar = barRef.current;
+    if (!reading || !onBar || !bar) return;
+    const say = () => onBar(bar.offsetHeight);
+    say();
+    // Words wrap onto more lines at a new width or font.
+    const sized = new ResizeObserver(say);
+    sized.observe(bar);
+    return () => {
+      sized.disconnect();
+      onBar(0);
+    };
+  }, [reading, onBar]);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: never a tab stop by design; a keyboard acts by typing into the terminal beneath.
     <div
@@ -84,6 +106,7 @@ export function TerminalCover({
       )}
     >
       <div
+        ref={barRef}
         data-testid={reading ? "terminal-cover-bar" : undefined}
         className={
           reading

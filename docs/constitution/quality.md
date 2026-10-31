@@ -53,7 +53,7 @@ paragraph.
   regular-file type, device/inode, link count, byte size, SHA-256 all matching a reviewed
   deletion manifest before removing that file + separately verified sidecars. NEVER infer a
   deletion target from a generic corpus override; NEVER delete the versioned FE3b fixture.
-  Current exact authority = `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`. Rebuild from raw
+  Rebuild from raw
   sources using (a) reproducible disposable real Git fixture whose recipe predetermines file
   bytes/modes, parent topology, object format, identities, timestamps/timezones, refs, generator
   version/seed, ordered clean checkouts/ingests, asserted hashes; (b) raw versioned
@@ -111,3 +111,6 @@ paragraph.
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
   silent precedence/shadowing/default-coercion); always lean clean + consistent end-states.
+- **A THROWAWAY CLAUDE CODE SESSION STARTED TO TEST HYLLA IS ENDED, AND ITS TRANSCRIPT DELETED,
+  WHEN THE TEST ENDS.** Such sessions show in the developer's claude.ai and can hold secrets.
+  *Broken if: a test session or its transcript is left behind after its test.*

@@ -1902,6 +1902,8 @@ mod tests {
                         branch: None,
                     },
                 }]),
+                to: None,
+                editors: None,
             },
         )
         .await

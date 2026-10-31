@@ -266,10 +266,10 @@ pub struct ChildStatus {
     /// The child's structural kind.
     pub kind: SmolStr,
     /// The exact pinned row's `version_start`, retained for a subsequent
-    /// [`hylla_storage::EnrichmentChildAnchor`] without rereading HEAD.
+    /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
     pub version_start: Snapshot,
     /// The exact pinned row's content anchor, retained for a subsequent
-    /// [`hylla_storage::EnrichmentChildAnchor`] without rereading HEAD.
+    /// [`hylla_storage::traits::EnrichmentChildAnchor`] without rereading HEAD.
     pub content_fingerprint: HashHex,
     /// Whether the child is a valid enrichment target at all (SPEC §4.14).
     pub eligibility: Eligibility,
