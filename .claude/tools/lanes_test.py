@@ -2566,9 +2566,7 @@ def gate_cargo_commands(manifest):
 
 
 def steps_cover_what_lanes_build():
-    """Every cargo build the gate runs on the Tauri app, every one ci-job tauri-suites runs on
-    either Tauri crate, `lanes.py app --wdio`, and mobile's simulator build has a seed step with
-    the same tool, mode and features: anything else builds its dependencies cold in every lane."""
+    """Compile steps need matching seed artifacts; lint stays in the actual gate."""
     import re
     import shlex
     for set_name, tool_dir in (("tauri", "app"), ("mobile", "mobile")):
@@ -2579,9 +2577,17 @@ def steps_cover_what_lanes_build():
         rs = read(os.path.join(CHECKOUT, "xtask", "src", "ci_job.rs"))
         arm = rs.split('"tauri-suites" => {', 1)[1].split("out.push(task(", 1)[0]
         lint = re.findall(r'"([^"]+)"', arm.split("let lint", 1)[1].split("][..]", 1)[0])
-        for want in (["cargo", *lint], ["cargo", "nextest", "run", "--locked", "--no-run"]):
-            if build_key(want) not in have:
-                fail(f"{set_name}: ci-job tauri-suites builds {want}, which no seed step does")
+        if lint != ["clippy", "--locked", "--manifest-path", "--all-targets", "--", "-D",
+                    "warnings"]:
+            fail(f"control: ci-job tauri-suites no longer requires strict clippy: {lint}")
+        if any(a[:2] == ["cargo", "clippy"] for _, a in DECLARED_STEPS[set_name]):
+            fail(f"{set_name}: seed materialization includes lint")
+        check = ["cargo", "check", "--locked", "--all-targets"]
+        if check not in [argv for _, argv in DECLARED_STEPS[set_name]]:
+            fail(f"{set_name}: seed lacks gate lint's compile selection: {check}")
+        want = ["cargo", "nextest", "run", "--locked", "--no-run"]
+        if build_key(want) not in have:
+            fail(f"{set_name}: ci-job tauri-suites builds {want}, which no seed step does")
         for _, argv in DECLARED_STEPS[set_name]:
             got, rel = lanes._argv(set_name, argv, "o.json")
             if argv[0] != "cargo" and rel != tool_dir:
@@ -2594,6 +2600,8 @@ def steps_cover_what_lanes_build():
         fail(f"control: the gate recipe yields {len(gate)} app/src-tauri cargo commands: {gate}")
     have = {build_key(lanes._argv("tauri", a, "o.json")[0]) for _, a in DECLARED_STEPS["tauri"]}
     for argv in gate:
+        if argv[:2] == ["cargo", "clippy"]:
+            continue
         if build_key(argv) not in have:
             fail(f"the gate builds {shlex.join(argv)}, which no tauri seed step does")
     steps = dict(DECLARED_STEPS["tauri"])
@@ -2668,13 +2676,20 @@ def gate_step_argv(tier):
 
 
 def workspace_steps_match_the_gate_compile():
-    """The workspace seed's `clippy` and `tests` steps are the gate's clippy and discovery argv
-    word for word, `--locked` aside (it refuses a lock change and puts nothing in a unit's hash).
-    Clippy's lint flags and the package selection both land in every local unit's fingerprint, so
-    any other difference leaves the seed's local units unused by every lane. The partitions build
-    with discovery's features over the plan's scope."""
+    """Discovery needs matching compile artifacts; strict lint remains a separate gate check."""
     seeded = dict(DECLARED_STEPS["workspace"])
-    for tier, step in (("clippy", "clippy"), ("discovery", "tests")):
+    if "clippy" in seeded or any(a[:2] == ["cargo", "clippy"] for a in seeded.values()):
+        fail("workspace seed materialization includes lint")
+    lint = gate_step_argv("clippy")
+    if lint != ["cargo", "clippy", "--workspace", "--all-targets", "--all-features",
+                "--", "-D", "warnings"]:
+        fail(f"control: the actual workspace gate no longer requires strict clippy: {lint}")
+    if lint:
+        check = ["cargo", "check", *lint[2:lint.index("--")]]
+        seed_check = [word for word in seeded.get("check", []) if word != "--locked"]
+        if seed_check != check:
+            fail(f"workspace seed check {seed_check} differs from gate lint selection {check}")
+    for tier, step in (("discovery", "tests"),):
         gate = gate_step_argv(tier)
         if not gate:
             fail(f"control: the gate recipe has no single `runs {tier}` cargo line")

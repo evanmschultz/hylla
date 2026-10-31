@@ -145,11 +145,10 @@ the env line a lane's agent exports all carry the gate's PROFILE_ENV (docs/const
 and lanes_test fails when the two differ. A lane agent takes its env from `lanes.py env <job>`
 and nowhere else.
 
-WHY THE SEED BUILDS EVERY STEP A LANE RUNS: cargo hashes features, profile and target into each
-unit, so a step the seed never ran shares no dependency unit with it and the lane builds that
-step's dependencies cold. STEPS lists what lanes and the gate run per set: the Tauri app plain and
-with `wdio`, its tests plain and with the real-app features, check and clippy; mobile's tests,
-clippy and the iOS simulator build.
+WHY THE SEED BUILDS COMPILE STEPS: cargo hashes features, profile and target into each unit, so
+an unseeded compile mode builds its dependencies cold in every lane. STEPS covers those modes,
+including desktop and simulator builds. Lint judges the lane's code in the actual gate, not
+whether dependency artifacts can be materialized.
 
 A MERGE INTO A LANE RESEEDS IT BY ITSELF (DL-591): cargo never deletes a stale generation, so a
 lane dir whose lock, toolchain, `[profile]` tables or profile env moved keeps every old unit beside
@@ -373,12 +372,10 @@ STEPS = {
     "workspace": [
         ("cli", ["cargo", "build", "--locked", "-p", "hylla-cli", "--bins"]),
         ("bins", ["cargo", "build", "--locked", "--workspace", "--all-features", "--bins"]),
-        # `tests` and `clippy` are the gate's discovery and clippy steps word for word, `--locked`
-        # aside: clippy's lint flags (`-D warnings`) are part of every clippy unit's fingerprint.
+        # Seeds materialize compile artifacts; lint remains a lane/gate acceptance check.
         ("tests", ["cargo", "nextest", "run", "--locked", "--workspace", "--all-features",
                    "--no-run"]),
-        ("clippy", ["cargo", "clippy", "--locked", "--workspace", "--all-targets",
-                    "--all-features", "--", "-D", "warnings"]),
+        ("check", ["cargo", "check", "--locked", "--workspace", "--all-targets", "--all-features"]),
         # Every `cargo xtask` is `cargo run -p xtask` and gate-tests is `nextest run -p xtask`:
         # selected alone, xtask unifies a smaller feature set than `--workspace` gives it, so its
         # dependency units are their own and need their own seed steps.
@@ -391,8 +388,8 @@ STEPS = {
     # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
     # identity; a lane passes its own.
     # `app-wdio` is what `lanes.py app --wdio` runs; `tests-realapp` is the gate's real-app tier
-    # (docs/constitution/gate.md); `check` is the gate's tauri-check; `clippy` is ci-job
-    # tauri-suites'; `doc` is the rustdoc check both run, whose dependencies build in check mode
+    # (docs/constitution/gate.md); `check` is the gate's tauri-check; `doc` is the rustdoc check
+    # both run, whose dependencies build in check mode
     # without dev targets. Each has its own feature set or mode, so each its own dependency units.
     "tauri": [
         ("app", ["pnpm", "tauri", "build", "--debug", "--no-bundle", "--config", "{override}"]),
@@ -402,7 +399,6 @@ STEPS = {
         ("tests-realapp", ["cargo", "nextest", "run", "--locked", "--no-run", "--features",
                            "wdio,tauri/custom-protocol"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
-        ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
     # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
@@ -411,7 +407,7 @@ STEPS = {
     # which in a seed's throwaway checkout is nobody's.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
-        ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
+        ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
                      "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
@@ -939,10 +935,10 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
     # cargo will not tag it.
     os.mkdir(build)
     reap.write_cargo_tag(build)
-    inputs = materialized_inputs(src)
-    _placeholder_frontend(src, set_name)
     times = {}
     try:
+        inputs = materialized_inputs(src)
+        _placeholder_frontend(src, set_name)
         env = cargo_env(build)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
@@ -956,26 +952,34 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
             _say(f"seed {set_name}: {name} ...")
             times[name] = _run(argv, os.path.join(src, rel), env, log)
             _say(f"seed {set_name}: {name} {times[name]:.0f}s")
-        with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
-            json.dump({**checkout_state(src, set_name), "commit": commit, "inputs": inputs,
-                       "steps": sorted(times),
-                       "step_inputs_sha256": {n: step_input_shas(set_name, a)
-                                              for n, a in wanted},
-                       "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
+        state = checkout_state(src, set_name)
+        old = os.path.join(seeds_dir(root), f"old-{set_name}-{pid}")
+        _minted_seed_child(root, old, "old-")
+        with _seed_lock(root, exclusive=True):
+            # Build tools create outputs outside the captured input domain. Only the bytes
+            # promised by the stamp must remain identical before publication.
+            current = materialized_inputs(src, paths=inputs)
+            changed = sorted(rel for rel, digest in inputs.items() if current.get(rel) != digest)
+            if changed:
+                raise LaneError("seed materialized inputs changed during build; refusing "
+                                "publication: " + ", ".join(changed))
+            with open(os.path.join(build, STAMP), "w", encoding="utf-8") as fh:
+                json.dump({**state, "commit": commit, "inputs": inputs,
+                           "steps": sorted(times),
+                           "step_inputs_sha256": {n: step_input_shas(set_name, a)
+                                                  for n, a in wanted},
+                           "built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, fh, indent=1)
+            if os.path.isdir(seed):
+                os.rename(seed, old)
+            try:
+                os.rename(build, seed)
+            except BaseException:
+                if os.path.isdir(old) and not os.path.lexists(seed):
+                    os.rename(old, seed)
+                raise
     except BaseException:
         shutil.rmtree(build, ignore_errors=True)
         raise
-    old = os.path.join(seeds_dir(root), f"old-{set_name}-{pid}")
-    _minted_seed_child(root, old, "old-")
-    with _seed_lock(root, exclusive=True):
-        if os.path.isdir(seed):
-            os.rename(seed, old)
-        try:
-            os.rename(build, seed)
-        except BaseException:
-            if os.path.isdir(old) and not os.path.lexists(seed):
-                os.rename(old, seed)
-            raise
     if os.path.isdir(old):
         shutil.rmtree(old)
     return times
@@ -1170,11 +1174,13 @@ def _exported_files(output, old_out):
     return found
 
 
-def materialized_inputs(checkout):
-    """Hash real checkout bytes, not the index or a filter's normalized representation."""
-    paths = _git(checkout, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+def materialized_inputs(checkout, paths=None):
+    """Hash real bytes; an explicit domain excludes outputs created by build tools."""
+    if paths is None:
+        paths = _git(checkout, "ls-files", "-z", "--cached", "--others",
+                     "--exclude-standard").split("\0")
     result = {}
-    for rel in paths.split("\0"):
+    for rel in paths:
         if not rel:
             continue
         path = pathlib.Path(checkout, rel)
