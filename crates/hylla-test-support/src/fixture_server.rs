@@ -1149,6 +1149,45 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_probe_rejects_one_trailing_byte_after_arrival_and_pending() {
+        let (base_url, probe, worker) =
+            super::cancellation_probe(std::time::Duration::from_secs(10));
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("post-arrival read timeout observed");
+        peer.write_all(b"x").expect("send one trailing byte");
+        let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+        worker.join().expect("worker stopped");
+        let error = result.expect_err("trailing byte is not a disconnect");
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "unexpected bytes after request");
+    }
+
+    #[test]
+    fn cancellation_probe_accepts_exact_request_eof_after_arrival_and_pending() {
+        let (base_url, mut probe, worker) =
+            super::cancellation_probe(std::time::Duration::from_secs(10));
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("post-arrival read timeout observed");
+        assert!(matches!(probe.disconnected.try_recv(), Ok(None)));
+        peer.shutdown(std::net::Shutdown::Write).expect("send EOF");
+        let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+        worker.join().expect("worker stopped");
+        result.expect("exact request followed by EOF is accepted");
+    }
+
+    #[test]
     fn cancellation_probe_bounds_accept_and_partial_requests() {
         for request in [
             None,
