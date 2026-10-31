@@ -441,15 +441,23 @@ pub struct CostReport {
 }
 
 fn cost_report(doc: &Document) -> CostReport {
+    cost_report_with_notice(doc, None)
+}
+
+fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
     CostReport {
         budget: doc.budget.clone(),
         token_cap: token_cap(&doc.budget),
-        roles: costs(doc),
+        roles: costs_with_notice(doc, notice),
     }
 }
 
 /// What each role costs at cold start: the shared file, its hook context, and the skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
+    costs_with_notice(doc, None)
+}
+
+fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
     let shared = shared_md(doc).chars().count();
     let listing: usize = doc
         .skills
@@ -461,7 +469,9 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
         .map(|role| {
             let file = role_md(doc, role);
             let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
-            let context_chars = role_context(role, file.as_deref()).chars().count();
+            let context_chars = role_context_with_notice(role, file.as_deref(), notice)
+                .chars()
+                .count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
@@ -482,10 +492,14 @@ fn token_cap(b: &Budget) -> u64 {
 
 /// Every role that would start over its budget or carry a role file over the hook cap, each named.
 fn over_budget(doc: &Document) -> Vec<String> {
+    over_budget_with_notice(doc, None)
+}
+
+fn over_budget_with_notice(doc: &Document, notice: Option<&str>) -> Vec<String> {
     let b = &doc.budget;
     let cap = token_cap(b);
     let mut over = Vec::new();
-    for c in costs(doc) {
+    for c in costs_with_notice(doc, notice) {
         if c.tokens > cap {
             over.push(format!(
                 "role {:?} starts at ~{} tokens, over its budget of {cap} (the lower of {} and {} of {})",
@@ -713,6 +727,20 @@ fn install_generation(
     board: Option<BoardStamp>,
     mut revalidate: impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    let notice = board.as_ref().and_then(|b| b.transport.notice.as_deref());
+    let over = over_budget_with_notice(doc, notice);
+    if !over.is_empty() {
+        bail!(
+            "constitution install refused; nothing written:\n  {}",
+            over.join("\n  ")
+        );
+    }
+    if notice.is_some() {
+        println!(
+            "constitution transport cost: {}",
+            serde_json::to_string(&cost_report_with_notice(doc, notice))?
+        );
+    }
     let old = read_stamp(root)?;
     let owned: BTreeSet<&str> = old
         .as_ref()
@@ -1028,13 +1056,27 @@ fn board_hook_context(
         anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
     })?;
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let notice = board.transport.notice.as_deref();
+    let over = over_budget_with_notice(&prepared.document, notice);
+    if !over.is_empty() {
+        bail!("board hook refused:\n  {}", over.join("\n  "));
+    }
     let rel = format!("{ROLES_DIR}/{role}.md");
     let text = prepared
         .files()
         .get(&rel)
         .map(|b| std::str::from_utf8(b))
         .transpose()?;
-    Ok(role_context(role, text))
+    Ok(role_context_with_notice(role, text, notice))
+}
+
+fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<&str>) -> String {
+    let mut context = role_context(role, role_file);
+    if let Some(notice) = notice {
+        context.push_str("\n\n");
+        context.push_str(notice);
+    }
+    context
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget
@@ -1286,6 +1328,61 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
+    }
+
+    #[test]
+    fn notice_costs_match_independent_character_and_token_totals() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 200;
+        // These literal totals keep the oracle independent of the cost arithmetic:
+        // shared 49, listing 16, orch context 153, builder context 109.
+        // The notice has two characters, plus two separator newlines.
+        assert_eq!(
+            shared_md(&d),
+            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
+        );
+        assert_eq!(
+            costs_with_notice(&d, Some("鷺é")),
+            vec![
+                RoleCost {
+                    role: "orch".into(),
+                    role_chars: 49,
+                    context_chars: 153,
+                    hook_char_margin: 47,
+                    tokens: 55,
+                },
+                RoleCost {
+                    role: "builder".into(),
+                    role_chars: 0,
+                    context_chars: 109,
+                    hook_char_margin: 91,
+                    tokens: 44,
+                },
+            ]
+        );
+        // Removing the 16-character listing removes exactly four estimated tokens.
+        d.skills.clear();
+        let without_listing = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(without_listing[0].tokens, 51);
+        assert_eq!(without_listing[1].tokens, 40);
+        d.budget.hook_char_cap = 152;
+        let margins = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(margins[0].hook_char_margin, -1);
+        assert_eq!(margins[1].hook_char_margin, 43);
+    }
+
+    #[test]
+    fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
+        let mut d = doc();
+        d.budget.max_tokens = 55;
+        assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
+        d.budget.max_tokens = 54;
+        assert_eq!(
+            over_budget_with_notice(&d, Some("鷺é")),
+            vec![
+                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+            ]
+        );
     }
 
     #[test]

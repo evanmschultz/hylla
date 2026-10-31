@@ -572,6 +572,196 @@ fn board_install_validates_each_transport_field_before_spawning() {
 }
 
 #[test]
+fn board_install_preserves_declared_notice_in_stamp_and_startup_and_resume_context() {
+    let notices = [
+        "  Declared transport notice: copper heron.\nKeep this line exactly.  ",
+        "\nDeclared transport notice: 青い鷺 🪶 — résumé.\n",
+    ];
+    for notice in notices {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &board_wire());
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["notice"] = json!(notice);
+        fs::write(&path, config.to_string()).unwrap();
+        accepted(&root, &path);
+        let stamp: Value = serde_json::from_slice(
+            &fs::read(root.join(".claude/constitution/stamp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stamp["board"]["transport"], config);
+        assert_eq!(stamp["board"]["transport"]["notice"], notice);
+        for role in ["orch", "builder"] {
+            let mut startup = None;
+            for source in ["startup", "resume"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                assert!(v.get("systemMessage").is_none(), "{role} {source}: {v}");
+                assert!(ctx.contains(notice), "exact notice missing: {ctx:?}");
+                assert_eq!(ctx.matches(notice).count(), 1, "duplicate notice: {ctx:?}");
+                for other in notices {
+                    if other != notice {
+                        assert!(!ctx.contains(other), "undeclared notice: {ctx:?}");
+                    }
+                }
+                if role == "orch" {
+                    assert!(ctx.contains(ROLE_BODY), "full role body missing: {ctx}");
+                } else {
+                    assert!(ctx.contains("Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."));
+                    assert!(!ctx.contains(ROLE_BODY));
+                }
+                if let Some(startup) = &startup {
+                    assert_eq!(&ctx, startup, "resume changed {role} context");
+                } else {
+                    startup = Some(ctx);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn board_install_without_notice_keeps_existing_startup_and_resume_context() {
+    let (_d, root) = checkout();
+    let path = declaration(&root, &board_wire());
+    accepted(&root, &path);
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(root.join(".claude/constitution/stamp.json")).unwrap())
+            .unwrap();
+    assert!(stamp["board"]["transport"].get("notice").is_none());
+    for source in ["startup", "resume"] {
+        let (v, ctx) = super::hook_event(&root, Some("builder"), source);
+        assert!(v.get("systemMessage").is_none(), "{source}: {v}");
+        assert_eq!(
+            ctx,
+            "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."
+        );
+    }
+}
+
+#[test]
+fn board_install_refuses_blank_and_non_string_notices_before_spawn_or_writes() {
+    for notice in [
+        json!(""),
+        json!(" \t\r\n"),
+        json!("\u{2003}\u{00a0}"),
+        Value::Null,
+        json!(false),
+        json!(17),
+        json!(["not a string"]),
+        json!({"text":"not a string"}),
+    ] {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &board_wire());
+        let original = fs::read(&path).unwrap();
+        let mut config: Value = serde_json::from_slice(&original).unwrap();
+        config["notice"] = notice.clone();
+        fs::write(&path, config.to_string()).unwrap();
+        let out = install(&root, &path, "yes\n");
+        refused(&out, "notice");
+        assert!(
+            !root.join("spawn-observed").exists(),
+            "spawned for {notice}"
+        );
+        assert!(
+            !root.join("synthetic-board/spawn-observed").exists(),
+            "spawned for {notice}"
+        );
+        assert!(!root.join(".claude").exists(), "wrote targets for {notice}");
+        assert!(!root.join("constitutions/hylla.json").exists());
+        assert_eq!(fs::read(&path).unwrap(), config.to_string().as_bytes());
+        fs::write(&path, original).unwrap();
+        accepted(&root, &path);
+        assert!(root.join("synthetic-board/spawn-observed").is_file());
+    }
+}
+
+fn wire_with_hook_char_cap(cap: usize) -> Value {
+    let mut wire = board_wire();
+    let source = wire["cards"]["selection"]["body"]
+        .as_str()
+        .unwrap()
+        .replace("hook_char_cap=10000", &format!("hook_char_cap={cap}"));
+    wire["cards"]["selection"]["body"] = json!(source);
+    let approval = wire["approval"]["entry"]["body"].as_str().unwrap();
+    let mut payload: Value = serde_json::from_str(
+        approval
+            .strip_prefix("```hylla-source-approval-v1\n")
+            .unwrap()
+            .strip_suffix("\n```\n")
+            .unwrap(),
+    )
+    .unwrap();
+    let pin = payload["pins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|pin| pin["card_key"] == "selection")
+        .unwrap();
+    pin["body_sha256"] = json!(
+        Sha256::digest(source.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    wire["approval"]["entry"]["body"] =
+        json!(format!("```hylla-source-approval-v1\n{payload}\n```\n"));
+    wire
+}
+
+#[test]
+fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() {
+    let notice = format!("Declared Unicode transport notice: {}", "鷺🪶é".repeat(128));
+    let (_calibration, calibration) = checkout();
+    let path = declaration(&calibration, &board_wire());
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["notice"] = json!(notice);
+    fs::write(&path, config.to_string()).unwrap();
+    accepted(&calibration, &path);
+    let mut cap = 0;
+    for role in ["orch", "builder"] {
+        let (v, ctx) = super::hook_event(&calibration, Some(role), "startup");
+        assert!(v.get("systemMessage").is_none(), "calibration {role}: {v}");
+        assert!(ctx.contains(&notice), "calibration omitted notice: {ctx:?}");
+        assert!(
+            ctx.len() > ctx.chars().count(),
+            "fixture must distinguish bytes"
+        );
+        assert!(ctx.chars().count() > notice.chars().count());
+        cap = cap.max(ctx.chars().count());
+    }
+    for limit in [cap, cap - 1] {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &wire_with_hook_char_cap(limit));
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["notice"] = json!(notice);
+        fs::write(&path, config.to_string()).unwrap();
+        if limit < cap {
+            let out = install(&root, &path, "yes\n");
+            refused(&out, "hook");
+            assert!(
+                !root.join(".claude").exists(),
+                "over-budget install wrote targets"
+            );
+            continue;
+        }
+        accepted(&root, &path);
+        let mut maximum = 0;
+        for role in ["orch", "builder"] {
+            for source in ["startup", "resume"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                assert!(
+                    v.get("systemMessage").is_none(),
+                    "exact cap {role} {source}: {v}"
+                );
+                assert!(ctx.contains(&notice), "notice truncated at cap: {ctx:?}");
+                assert!(ctx.chars().count() <= limit);
+                maximum = maximum.max(ctx.chars().count());
+            }
+        }
+        assert_eq!(maximum, limit, "boundary must count the complete context");
+    }
+}
+
+#[test]
 fn board_install_stamp_preserves_independent_wire_provenance() {
     let (_d, root) = checkout();
     let wire = board_wire();
