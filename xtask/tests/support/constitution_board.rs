@@ -761,6 +761,178 @@ fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() 
     }
 }
 
+// Literal fixture output keeps boundary expectations independent of the production renderer.
+const EXPECTED_ORCH_FILE: &str = "# role-key\n\nOrch authority stays separate from shared rules.\n\n## orch-git (rule orch-git)\n\nOnly orch may change git state.\nKeep the full scope of each approved rule.\nDo not shorten this body to meet a budget.\n\nSource: [orch-git](hylla://board/card/orch-git)\n";
+const EXPECTED_SHARED_FILE: &str = "# shared-key\n\nEvery agent reads the shared rules.\n\n## shared-leaf (rule shared-leaf)\n\nKeep the board as the only rule source.\nRefuse a failed read; do not guess.\n\nSource: [shared-leaf](hylla://board/card/shared-leaf)\n";
+
+fn expected_board_context(role: &str) -> String {
+    match role {
+        "orch" => format!(
+            "Role orch: its constitution follows; the shared one is loaded from .claude/constitution/shared.md.\n\n{EXPECTED_ORCH_FILE}"
+        ),
+        "builder" => "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution.".to_owned(),
+        _ => panic!("unexpected fixture role"),
+    }
+}
+
+#[test]
+fn board_hook_rechecks_notice_budget_after_compliant_install_at_exact_cap_and_over() {
+    let (_d, root) = checkout();
+    let path = declaration(&root, &board_wire());
+    accepted(&root, &path);
+    let stamp_path = root.join(".claude/constitution/stamp.json");
+    let original: Value = serde_json::from_slice(&fs::read(&stamp_path).unwrap()).unwrap();
+    let base = expected_board_context("orch");
+    let cap = 10000;
+    let notice = "鷺".repeat(cap - base.chars().count() - 2);
+    let artifacts: Vec<_> = original["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .chain(std::iter::once(
+            ".claude/constitution/bin/constitution-hook",
+        ))
+        .map(|path| (path.to_owned(), fs::read(root.join(path)).unwrap()))
+        .collect();
+    for extra in ["", "é", ""] {
+        // Only transport text changes: current source, approval, metadata and hashes stay valid.
+        let mut stamp = original.clone();
+        let changed_notice = format!("{notice}{extra}");
+        stamp["board"]["transport"]["notice"] = json!(changed_notice);
+        fs::write(&stamp_path, stamp.to_string()).unwrap();
+        let mut unchanged = stamp.clone();
+        unchanged["board"]["transport"]
+            .as_object_mut()
+            .unwrap()
+            .remove("notice");
+        assert_eq!(unchanged, original);
+        for source in ["startup", "resume"] {
+            for role in ["orch", "builder"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                if extra.is_empty() {
+                    assert!(v.get("systemMessage").is_none(), "{role} {source}: {v}");
+                    let expected = format!("{}\n\n{changed_notice}", expected_board_context(role));
+                    assert_eq!(ctx, expected, "full exact-cap payload for {role} {source}");
+                    if role == "orch" {
+                        assert_eq!(ctx.chars().count(), cap);
+                        assert!(
+                            ctx.len() > cap,
+                            "Unicode must distinguish bytes from characters"
+                        );
+                    }
+                } else {
+                    super::warned(
+                        &v,
+                        &ctx,
+                        "board hook refused:\n  role \"orch\"'s hook context is 10001 characters, over the hook cap of 10000",
+                    );
+                    assert!(!ctx.contains(ROLE_BODY));
+                    assert!(!ctx.contains(&changed_notice));
+                }
+            }
+        }
+        for (path, bytes) in &artifacts {
+            assert_eq!(fs::read(root.join(path)).unwrap(), *bytes, "changed {path}");
+        }
+    }
+}
+
+#[test]
+fn board_propose_mcp_counts_notice_at_exact_cap_and_refuses_before_publication() {
+    let (_d, root) = checkout();
+    let scratch = root.join("owned-proposal-scratch");
+    fs::create_dir(&scratch).unwrap();
+    fs::write(scratch.join(".hylla-scratch-root"), "owned test fixture").unwrap();
+    let cap = 1000;
+    let path = declaration(&root, &wire_with_hook_char_cap(cap));
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let notice = "鷺".repeat(cap - expected_board_context("orch").chars().count() - 2);
+    for (name, extra) in [("exact", ""), ("over", "é")] {
+        let mut config = original.clone();
+        config["notice"] = json!(format!("{notice}{extra}"));
+        fs::write(&path, config.to_string()).unwrap();
+        let target = scratch.join(name);
+        assert!(!target.exists());
+        // board-propose has no --root option; exercise its real positional parser directly.
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+        command
+            .args(["constitution", "board-propose", "--mcp"])
+            .arg(&path)
+            .args(["--source", "selection", "--scratch-root"])
+            .arg(&scratch)
+            .arg("--out")
+            .arg(&target)
+            .current_dir(&root);
+        let out = super::run(command, "", &[]);
+        assert!(root.join("synthetic-board/spawn-observed").is_file());
+        if !extra.is_empty() {
+            refused(
+                &out,
+                "proposal refused:\n  role \"orch\"'s hook context is 1001 characters, over the hook cap of 1000",
+            );
+            assert!(
+                !target.exists(),
+                "over-budget proposal created an output directory"
+            );
+            assert!(!text(&out).contains("Proposal only; installation is not approved."));
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "exact-cap MCP proposal: {}",
+            text(&out)
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(".claude/constitution/shared.md")).unwrap(),
+            EXPECTED_SHARED_FILE
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(".claude/constitution/roles/orch.md")).unwrap(),
+            EXPECTED_ORCH_FILE
+        );
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(target.join("proposal.json")).unwrap()).unwrap();
+        assert_eq!(manifest["mode"], "proposal-only");
+        assert_eq!(manifest["install_approved"], false);
+        assert!(manifest["input_limitation"].is_null());
+        // These inputs are literal fixture text, not the report, hook or renderer under test.
+        let expected_costs: Vec<_> = ["builder", "orch"]
+            .into_iter()
+            .map(|role| {
+                let context_chars =
+                    expected_board_context(role).chars().count() + 2 + notice.chars().count();
+                let role_chars = if role == "orch" {
+                    EXPECTED_ORCH_FILE.chars().count()
+                } else {
+                    0
+                };
+                // "test" + "Use for test work." + four listing separators = 26 characters.
+                let total = EXPECTED_SHARED_FILE.chars().count() + context_chars + 26;
+                json!({
+                    "role":role,"role_chars":role_chars,"context_chars":context_chars,
+                    "hook_char_margin":cap - context_chars,"tokens":total.div_ceil(4)
+                })
+            })
+            .collect();
+        assert_eq!(expected_costs[1]["context_chars"], 1000);
+        assert_eq!(expected_costs[1]["hook_char_margin"], 0);
+        assert_eq!(
+            manifest["cost_report"],
+            json!({
+                "budget":{"max_tokens":70000,"max_window_share":0.15,"compact_window":200000,
+                    "hook_char_cap":1000,"skill_description_cap":1536},
+                "token_cap":30000,"roles":expected_costs
+            })
+        );
+    }
+    assert!(
+        !root.join(".claude").exists(),
+        "proposal installed live artifacts"
+    );
+    assert!(!root.join("constitutions/hylla.json").exists());
+}
+
 #[test]
 fn board_install_stamp_preserves_independent_wire_provenance() {
     let (_d, root) = checkout();
