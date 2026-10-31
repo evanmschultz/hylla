@@ -105,6 +105,27 @@ pub fn validate_work_embedding_now(now_ms: i64) -> Result<(), WorkEmbeddingJobEr
     Ok(())
 }
 
+/// Provider-accepted outcomes are recoverable work, not published vector coverage.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkEmbeddingAcceptedBatch {
+    pub job_uuid: String,
+    pub attempt_uuid: String,
+    pub writes: Vec<crate::EmbeddingWrite>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkEmbeddingResultState {
+    Accepted,
+}
+
+/// Internal recovery data; this payload must not be exposed by public status tools.
+#[derive(Clone, PartialEq)]
+pub struct WorkEmbeddingJobResult {
+    pub uuid: String,
+    pub batch: WorkEmbeddingAcceptedBatch,
+    pub state: WorkEmbeddingResultState,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum WorkEmbeddingJobError {
     #[error("work embedding job and owner identities must be canonical non-nil UUIDs")]
@@ -119,6 +140,14 @@ pub enum WorkEmbeddingJobError {
     StaleFence,
     #[error("work embedding fence epoch cannot advance")]
     EpochExhausted,
+    #[error("work embedding result belongs to a different job")]
+    CrossJob,
+    #[error("work embedding attempt already has a different accepted payload")]
+    AttemptConflict,
+    #[error("work embedding accepted batch must not be empty")]
+    EmptyBatch,
+    #[error("work embedding accepted result is malformed")]
+    InvalidResult,
 }
 
 #[cfg(test)]

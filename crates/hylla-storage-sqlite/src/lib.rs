@@ -2004,6 +2004,28 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::checkpoint_work_embedding_result(self, fence, batch, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        SqliteStorage::work_embedding_result(self, fence, attempt_uuid, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         SqliteStorage::ensure_work_receipt_schema(self)
             .await

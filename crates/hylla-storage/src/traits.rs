@@ -2874,6 +2874,28 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
+    /// Checkpoints accepted provider outcomes without publishing vectors. The exact live
+    /// fence is checked inside the checkpoint transaction, including on retries.
+    async fn checkpoint_work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _batch: crate::WorkEmbeddingAcceptedBatch,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Internal recovery only. Requires the job's current live fence, not the owner
+    /// that originally accepted the batch. Never expose payloads in public status.
+    async fn work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _now_ms: i64,
+    ) -> Result<Option<crate::WorkEmbeddingJobResult>, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
     /// Initializes derived receipt storage only for a Work store.
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         Err(StorageError::WorkReceiptProjectionUnsupported)
@@ -3067,7 +3089,7 @@ pub trait Storage: Send + Sync {
 }
 
 /// One terminal result from the provider-authoritative embedding guard.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EmbeddingOutcome {
     /// Persist this exact provider-produced vector and clear a prior reject.
     Embedded(Vec<f32>),
@@ -3080,7 +3102,7 @@ pub enum EmbeddingOutcome {
 /// `expected_version_start` closes forward/ABA drift. The content fingerprint
 /// additionally catches an in-place re-apply at the same snapshot, so a vector
 /// computed from stale bytes can never be filed under a changed open row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingWrite {
     /// Caller-known target identity within the batch's single `scope`.
     pub node_id: NodeId,

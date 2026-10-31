@@ -167,6 +167,38 @@ async fn admitted_job_persists_an_unclaimed_owner_fence_before_worker_execution(
     assert_eq!(unclaimed, (None, 0, None));
 }
 
+#[tokio::test]
+async fn initialized_work_store_has_durable_accepted_result_checkpoints() {
+    let dir = tempfile::tempdir().expect("owned checkpoint fixture");
+    let path = dir.path().join("work.db");
+    let _store = open(&path).await;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("inspect owned checkpoint schema");
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_embedding_job_results')",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert!(
+        exists,
+        "accepted provider results need durable storage separate from published vectors"
+    );
+    let mut statement = conn
+        .prepare("PRAGMA table_info(work_embedding_job_results)")
+        .unwrap();
+    let columns: Vec<String> = statement
+        .query_map([], |row| row.get(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for required in ["uuid", "job_uuid", "attempt_uuid", "payload", "state"] {
+        assert!(
+            columns.iter().any(|column| column == required),
+            "missing checkpoint column {required}"
+        );
+    }
+}
+
 const OWNER_A: &str = "11111111-1111-4111-8111-111111111111";
 const OWNER_B: &str = "22222222-2222-4222-8222-222222222222";
 
@@ -365,6 +397,257 @@ async fn invalid_lease_and_forged_fences_cannot_change_owner() {
     Storage::validate_work_embedding_job_fence(&store, &fence, 19)
         .await
         .unwrap();
+}
+
+const ATTEMPT: &str = "33333333-3333-4333-8333-333333333333";
+
+fn accepted_batch(job_uuid: &str) -> hylla_storage::WorkEmbeddingAcceptedBatch {
+    hylla_storage::WorkEmbeddingAcceptedBatch {
+        job_uuid: job_uuid.into(),
+        attempt_uuid: ATTEMPT.into(),
+        writes: vec![hylla_storage::EmbeddingWrite {
+            node_id: hylla_model::NodeIdBuilder::new(&scope())
+                .segment("card")
+                .build(),
+            facet: hylla_model::EmbeddingFacet::Content,
+            expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
+            expected_content_fingerprint: hylla_model::HashHex::parse("aaaaaaaaaaaaaaaa").unwrap(),
+            outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, -0.0, 0.75]),
+        }],
+    }
+}
+
+fn vector_rows(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let mut statement = conn
+        .prepare(
+            "SELECT node_id,embedding FROM node_embeddings ORDER BY node_id,facet,version_start",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn accepted_checkpoint_is_idempotent_and_survives_reopen_and_takeover() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    store
+        .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+        .unwrap();
+    store.ensure_vector_schema().await.unwrap();
+    let before = vector_rows(&path);
+    let job = Storage::admit_work_embedding_job(&store, &scope(), &declaration('a'))
+        .await
+        .unwrap();
+    let fence = Storage::claim_work_embedding_job(&store, &job.uuid, OWNER_A, lease(10, 20))
+        .await
+        .unwrap();
+    let batch = accepted_batch(&job.uuid);
+    let saved = Storage::checkpoint_work_embedding_result(&store, &fence, batch.clone(), 11)
+        .await
+        .unwrap();
+    assert_v4_uuid(&saved.uuid);
+    assert!(saved.batch == batch);
+    assert_eq!(
+        saved.state,
+        hylla_storage::WorkEmbeddingResultState::Accepted
+    );
+    let retry = Storage::checkpoint_work_embedding_result(&store, &fence, batch.clone(), 12)
+        .await
+        .unwrap();
+    assert!(retry == saved);
+    let mut conflict = batch.clone();
+    conflict.writes[0].expected_content_fingerprint =
+        hylla_model::HashHex::parse("bbbbbbbbbbbbbbbb").unwrap();
+    assert!(matches!(
+        Storage::checkpoint_work_embedding_result(&store, &fence, conflict, 12).await,
+        Err(StorageError::WorkEmbeddingJob(
+            hylla_storage::WorkEmbeddingJobError::AttemptConflict
+        ))
+    ));
+    assert_eq!(vector_rows(&path), before);
+    drop(store);
+    let store = open(&path).await;
+    let takeover = Storage::claim_work_embedding_job(&store, &job.uuid, OWNER_B, lease(20, 30))
+        .await
+        .unwrap();
+    let recovered = Storage::work_embedding_result(&store, &takeover, ATTEMPT, 21)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(recovered == saved);
+    assert!(matches!(
+        Storage::checkpoint_work_embedding_result(&store, &fence, batch, 21).await,
+        Err(StorageError::WorkEmbeddingJob(
+            hylla_storage::WorkEmbeddingJobError::StaleFence
+        ))
+    ));
+    assert_eq!(vector_rows(&path), before);
+    assert_eq!(
+        Storage::admit_work_embedding_job(&store, &scope(), &declaration('a'))
+            .await
+            .unwrap()
+            .state,
+        WorkEmbeddingJobState::Pending
+    );
+}
+
+#[tokio::test]
+async fn checkpoint_refuses_expired_forged_cross_job_and_invalid_vectors_without_writes() {
+    use hylla_storage::WorkEmbeddingJobError as JobError;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    store
+        .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+        .unwrap();
+    store.ensure_vector_schema().await.unwrap();
+    let before = vector_rows(&path);
+    let job = Storage::admit_work_embedding_job(&store, &scope(), &declaration('a'))
+        .await
+        .unwrap();
+    let other = Storage::admit_work_embedding_job(&store, &scope(), &declaration('b'))
+        .await
+        .unwrap();
+    let fence = Storage::claim_work_embedding_job(&store, &job.uuid, OWNER_A, lease(10, 20))
+        .await
+        .unwrap();
+    let batch = accepted_batch(&job.uuid);
+    assert!(matches!(
+        Storage::checkpoint_work_embedding_result(&store, &fence, batch.clone(), 20).await,
+        Err(StorageError::WorkEmbeddingJob(JobError::StaleFence))
+    ));
+    for forged in [
+        hylla_storage::WorkEmbeddingJobFence {
+            owner_uuid: OWNER_B.into(),
+            ..fence.clone()
+        },
+        hylla_storage::WorkEmbeddingJobFence {
+            epoch: 2,
+            ..fence.clone()
+        },
+        hylla_storage::WorkEmbeddingJobFence {
+            lease_until_ms: 21,
+            ..fence.clone()
+        },
+    ] {
+        assert!(matches!(
+            Storage::checkpoint_work_embedding_result(&store, &forged, batch.clone(), 11).await,
+            Err(StorageError::WorkEmbeddingJob(JobError::StaleFence))
+        ));
+    }
+    assert!(matches!(
+        Storage::checkpoint_work_embedding_result(&store, &fence, accepted_batch(&other.uuid), 11)
+            .await,
+        Err(StorageError::WorkEmbeddingJob(JobError::CrossJob))
+    ));
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut invalid = batch.clone();
+        invalid.writes[0].outcome =
+            hylla_storage::EmbeddingOutcome::Embedded(vec![value, 0.0, 1.0]);
+        assert!(matches!(
+            Storage::checkpoint_work_embedding_result(&store, &fence, invalid, 11).await,
+            Err(StorageError::EmbeddingNonFinite { .. })
+        ));
+    }
+    assert!(
+        Storage::work_embedding_result(&store, &fence, ATTEMPT, 11)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    Storage::checkpoint_work_embedding_result(&store, &fence, batch, 11)
+        .await
+        .unwrap();
+    let other_fence =
+        Storage::claim_work_embedding_job(&store, &other.uuid, OWNER_A, lease(10, 20))
+            .await
+            .unwrap();
+    assert!(matches!(
+        Storage::checkpoint_work_embedding_result(
+            &store,
+            &other_fence,
+            accepted_batch(&other.uuid),
+            11
+        )
+        .await,
+        Err(StorageError::WorkEmbeddingJob(JobError::CrossJob))
+    ));
+    assert!(matches!(
+        Storage::work_embedding_result(&store, &other_fence, ATTEMPT, 11).await,
+        Err(StorageError::WorkEmbeddingJob(JobError::CrossJob))
+    ));
+    assert_eq!(vector_rows(&path), before);
+}
+
+#[tokio::test]
+async fn checkpoint_accepts_zero_snapshot_and_rejects_raw_negative_and_gdd_working() {
+    use hylla_model::Snapshot;
+    use hylla_storage::WorkEmbeddingJobError as JobError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    store
+        .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+        .unwrap();
+    store.ensure_vector_schema().await.unwrap();
+    let before = vector_rows(&path);
+    let job = Storage::admit_work_embedding_job(&store, &scope(), &declaration('a'))
+        .await
+        .unwrap();
+    let fence = Storage::claim_work_embedding_job(&store, &job.uuid, OWNER_A, lease(10, 20))
+        .await
+        .unwrap();
+
+    let raw_negative = Snapshot::new(-1);
+    let wire_negative: Snapshot = serde_json::from_str("-1").unwrap();
+    assert_eq!(wire_negative, raw_negative);
+    assert_eq!(raw_negative.value(), -1);
+    let working = Snapshot::working(1, 1).unwrap();
+    assert_eq!(working.value(), Snapshot::SCALE + 1);
+    for snapshot in [raw_negative, wire_negative, working] {
+        let mut invalid = accepted_batch(&job.uuid);
+        invalid.writes[0].expected_version_start = snapshot;
+        assert!(
+            matches!(
+                Storage::checkpoint_work_embedding_result(&store, &fence, invalid, 11).await,
+                Err(StorageError::WorkEmbeddingJob(JobError::InvalidResult))
+            ),
+            "snapshot {snapshot:?} must reach the checkpoint snapshot guard"
+        );
+        assert!(
+            Storage::work_embedding_result(&store, &fence, ATTEMPT, 11)
+                .await
+                .unwrap()
+                .is_none(),
+            "a rejected snapshot must not persist a result"
+        );
+        assert_eq!(vector_rows(&path), before);
+    }
+
+    let mut control = accepted_batch(&job.uuid);
+    control.writes[0].expected_version_start = Snapshot::committed(0).unwrap();
+    assert_eq!(control.writes[0].expected_version_start.value(), 0);
+    let saved = Storage::checkpoint_work_embedding_result(&store, &fence, control.clone(), 11)
+        .await
+        .expect("zero is a valid committed snapshot");
+    assert!(saved.batch == control);
+    assert!(
+        Storage::work_embedding_result(&store, &fence, ATTEMPT, 11)
+            .await
+            .unwrap()
+            .unwrap()
+            == saved
+    );
+    assert_eq!(vector_rows(&path), before);
 }
 
 #[test]

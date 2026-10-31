@@ -42,6 +42,17 @@ pub(crate) fn ensure_schema(conn: &mut rusqlite::Connection) -> Result<(), Sqlit
             ))?;
         }
     }
+    tx.execute_batch(concat!(
+        "CREATE TABLE IF NOT EXISTS work_embedding_job_results (
+            uuid TEXT NOT NULL PRIMARY KEY ",
+        hylla_sqlite::uuid_v4_default!(),
+        ",
+            job_uuid TEXT NOT NULL REFERENCES work_embedding_jobs(uuid),
+            attempt_uuid TEXT NOT NULL UNIQUE,
+            payload TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state = 'accepted')
+        );"
+    ))?;
     tx.commit()?;
     Ok(())
 }
@@ -72,7 +83,105 @@ fn check_fence(
     Ok(())
 }
 
+fn read_result(
+    conn: &rusqlite::Connection,
+    job_uuid: &str,
+    attempt_uuid: &str,
+) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, SqliteError> {
+    let row: Option<(String, String, String, String)> = conn.query_row(
+        "SELECT uuid,job_uuid,payload,state FROM work_embedding_job_results WHERE attempt_uuid=?",
+        [attempt_uuid], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).optional()?;
+    let Some((uuid, stored_job, payload, state)) = row else {
+        return Ok(None);
+    };
+    if stored_job != job_uuid {
+        return Err(WorkEmbeddingJobError::CrossJob.into());
+    }
+    let batch: hylla_storage::WorkEmbeddingAcceptedBatch =
+        serde_json::from_str(&payload).map_err(|_| WorkEmbeddingJobError::InvalidResult)?;
+    validate_work_embedding_uuid(&uuid)?;
+    if state != "accepted" || batch.job_uuid != job_uuid || batch.attempt_uuid != attempt_uuid {
+        return Err(WorkEmbeddingJobError::InvalidResult.into());
+    }
+    Ok(Some(hylla_storage::WorkEmbeddingJobResult {
+        uuid,
+        batch,
+        state: hylla_storage::WorkEmbeddingResultState::Accepted,
+    }))
+}
+
 impl SqliteStorage {
+    pub async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, SqliteError> {
+        self.require_work_embedding_schema()?;
+        validate_work_embedding_uuid(&batch.attempt_uuid)?;
+        if batch.job_uuid != fence.job_uuid {
+            return Err(WorkEmbeddingJobError::CrossJob.into());
+        }
+        if batch.writes.is_empty() {
+            return Err(WorkEmbeddingJobError::EmptyBatch.into());
+        }
+        let fence = fence.clone();
+        let this = self.clone();
+        self.conn.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            check_fence(&tx, &fence, now_ms)?;
+            this.prevalidate_embedding_outcomes(&tx, &batch.writes)?;
+            if batch.writes.iter().any(|write| {
+                write.expected_version_start.value() < 0
+                    || crate::apply::is_gdd_working_band(write.expected_version_start)
+            }) {
+                return Err(WorkEmbeddingJobError::InvalidResult.into());
+            }
+            let payload = serde_json::to_string(&batch)
+                .map_err(|_| WorkEmbeddingJobError::InvalidResult)?;
+            if let Some(original) = read_result(&tx, &fence.job_uuid, &batch.attempt_uuid)? {
+                let original_payload: String = tx.query_row(
+                    "SELECT payload FROM work_embedding_job_results WHERE uuid=?", [&original.uuid], |row| row.get(0),
+                )?;
+                if original_payload != payload {
+                    return Err(WorkEmbeddingJobError::AttemptConflict.into());
+                }
+                tx.commit()?;
+                return Ok(original);
+            }
+            tx.execute(
+                "INSERT INTO work_embedding_job_results(job_uuid,attempt_uuid,payload,state) VALUES (?,?,?,'accepted')",
+                rusqlite::params![batch.job_uuid, batch.attempt_uuid, payload],
+            )?;
+            let result = read_result(&tx, &fence.job_uuid, &batch.attempt_uuid)?
+                .ok_or(WorkEmbeddingJobError::InvalidResult)?;
+            tx.commit()?;
+            Ok(result)
+        }).await
+    }
+
+    pub async fn work_embedding_result(
+        &self,
+        fence: &WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, SqliteError> {
+        self.require_work_embedding_schema()?;
+        validate_work_embedding_uuid(attempt_uuid)?;
+        let fence = fence.clone();
+        let attempt_uuid = attempt_uuid.to_owned();
+        self.conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                check_fence(&tx, &fence, now_ms)?;
+                let result = read_result(&tx, &fence.job_uuid, &attempt_uuid)?;
+                tx.commit()?;
+                Ok(result)
+            })
+            .await
+    }
+
     fn require_work_embedding_schema(&self) -> Result<(), SqliteError> {
         if !self
             .work_projection_schema
@@ -207,6 +316,161 @@ impl SqliteStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ATTEMPT: &str = "33333333-3333-4333-8333-333333333333";
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+    async fn accepted_result_fixture() -> (
+        SqliteStorage,
+        WorkEmbeddingJobFence,
+        hylla_storage::WorkEmbeddingJobResult,
+    ) {
+        let store = SqliteStorage::open_in_memory().await.unwrap();
+        store.ensure_schema().await.unwrap();
+        store.ensure_work_receipt_schema().await.unwrap();
+        store
+            .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+            .unwrap();
+        store.ensure_vector_schema().await.unwrap();
+        let scope = ArtifactRef::new("hylla.work", "main").unwrap();
+        let declaration = WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap();
+        let job = store
+            .admit_work_embedding_job(&scope, &declaration)
+            .await
+            .unwrap();
+        let fence = store
+            .claim_work_embedding_job(
+                &job.uuid,
+                "11111111-1111-4111-8111-111111111111",
+                WorkEmbeddingJobLease {
+                    now_ms: 10,
+                    lease_until_ms: 20,
+                },
+            )
+            .await
+            .unwrap();
+        let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
+            job_uuid: job.uuid,
+            attempt_uuid: ATTEMPT.into(),
+            writes: vec![hylla_storage::EmbeddingWrite {
+                node_id: hylla_model::NodeIdBuilder::new(&scope)
+                    .segment("card")
+                    .build(),
+                facet: hylla_model::EmbeddingFacet::Content,
+                expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
+                expected_content_fingerprint: hylla_model::HashHex::parse("aaaaaaaaaaaaaaaa")
+                    .unwrap(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+            }],
+        };
+        let saved = store
+            .checkpoint_work_embedding_result(&fence, batch, 11)
+            .await
+            .unwrap();
+        let control = store
+            .work_embedding_result(&fence, ATTEMPT, 11)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(control == saved);
+        (store, fence, saved)
+    }
+
+    async fn assert_payload_identity_rejected(job_mismatch: bool) {
+        let (store, fence, saved) = accepted_result_fixture().await;
+        let mut malformed = saved.batch.clone();
+        if job_mismatch {
+            malformed.job_uuid = OTHER.into();
+        } else {
+            malformed.attempt_uuid = OTHER.into();
+        }
+        let payload = serde_json::to_string(&malformed).unwrap();
+        store
+            .conn
+            .with_conn(move |conn| -> Result<(), SqliteError> {
+                assert_eq!(
+                    conn.execute(
+                        "UPDATE work_embedding_job_results SET payload=?1 WHERE attempt_uuid=?2",
+                        rusqlite::params![payload, ATTEMPT],
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.work_embedding_result(&fence, ATTEMPT, 11).await,
+            Err(SqliteError::WorkEmbeddingJob(
+                WorkEmbeddingJobError::InvalidResult
+            ))
+        ));
+        let payload = serde_json::to_string(&saved.batch).unwrap();
+        store
+            .conn
+            .with_conn(move |conn| -> Result<(), SqliteError> {
+                assert_eq!(
+                    conn.execute(
+                        "UPDATE work_embedding_job_results SET payload=?1 WHERE attempt_uuid=?2",
+                        rusqlite::params![payload, ATTEMPT],
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .work_embedding_result(&fence, ATTEMPT, 11)
+                .await
+                .unwrap()
+                .unwrap()
+                == saved
+        );
+    }
+
+    #[tokio::test]
+    async fn persisted_payload_job_mismatch_alone_is_invalid_result() {
+        assert_payload_identity_rejected(true).await;
+    }
+
+    #[tokio::test]
+    async fn persisted_payload_attempt_mismatch_alone_is_invalid_result() {
+        assert_payload_identity_rejected(false).await;
+    }
+
+    #[tokio::test]
+    async fn persisted_result_state_check_refuses_invalid_state_and_preserves_control() {
+        let (store, fence, saved) = accepted_result_fixture().await;
+        store
+            .conn
+            .with_conn(move |conn| -> Result<(), SqliteError> {
+                let error = conn.execute(
+                "UPDATE work_embedding_job_results SET state='pending' WHERE attempt_uuid=?",
+                [ATTEMPT],
+            ).unwrap_err();
+                assert!(matches!(error, rusqlite::Error::SqliteFailure(ref code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK));
+                let state: String = conn.query_row(
+                    "SELECT state FROM work_embedding_job_results WHERE attempt_uuid=?",
+                    [ATTEMPT],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(state, "accepted");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(
+            store
+                .work_embedding_result(&fence, ATTEMPT, 11)
+                .await
+                .unwrap()
+                .unwrap()
+                == saved
+        );
+    }
 
     #[tokio::test]
     async fn pending_row_upgrade_preserves_uuid_and_coalescing_identity() {
