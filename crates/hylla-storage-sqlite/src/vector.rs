@@ -6257,6 +6257,181 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn content_embedding_eligibility_keeps_locator_and_bookkeeping_kind() {
+        for (segment, bookkeeping, content) in [
+            ("located", false, None),
+            ("anchor-content", true, Some("bookkeeping text")),
+            ("anchor-locator", true, None),
+        ] {
+            let storage = store().await;
+            let artifact = ArtifactRef::new("github.com/hylla-io/eligibility-fields", "main")
+                .expect("artifact");
+            let scope = Scope::Artifact(artifact.clone());
+            let mut node = located_eligible_node(&artifact, segment, s1(), "src/unit.rs");
+            node.core.content = content.map(str::to_string);
+            if bookkeeping {
+                node.core.kind = hylla_model::node::SLOT_ANCHOR_KIND.into();
+            }
+            apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+            let result = storage
+                .apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)])
+                .await;
+            if bookkeeping {
+                let error =
+                    result.expect_err("bookkeeping stays ineligible even with text or a locator");
+                assert!(matches!(error, SqliteError::CasDrift {
+                    id, cause: CasDriftCause::MalformedIntent, detail
+                } if id == node.core.id && detail == "embedding target is structurally ineligible"));
+                assert!(embedding_rows(&storage).await.is_empty());
+            } else {
+                let report = result.expect("locator-only content is eligible");
+                assert_eq!(report.embedded, 1);
+                assert_eq!(embedding_rows(&storage).await.len(), 1);
+            }
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+        }
+    }
+
+    // The public summary route refuses rejects; this tests the shared private
+    // transaction body's publication ordering without forging stored rows.
+    #[tokio::test]
+    async fn rejected_vector_publication_preserves_only_strictly_older_history() {
+        for prior_seq in [1, 2, 3] {
+            let storage = store().await;
+            let artifact = ArtifactRef::new("github.com/hylla-io/reject-publication", "main")
+                .expect("artifact");
+            let scope = Scope::Artifact(artifact.clone());
+            let anchor = Snapshot::committed(1).expect("anchor");
+            let publication = Snapshot::committed(2).expect("publication");
+            let prior = Snapshot::committed(prior_seq).expect("prior");
+            let node =
+                summarized_node(&artifact, "unit", anchor, "src/unit.rs", "accepted summary");
+            apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+            let embedded = facet_write(&node, EmbeddingFacet::Summary, axis(1));
+            let this = storage.clone();
+            let seed_scope = scope.clone();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    this.prevalidate_embedding_outcomes(conn, std::slice::from_ref(&embedded))?;
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    let report =
+                        this.write_summary_embedding_at(&tx, &seed_scope, &embedded, prior)?;
+                    assert_eq!(report.embedded, 1);
+                    tx.commit()?;
+                    Ok::<_, SqliteError>(())
+                })
+                .await
+                .expect("seed a valid summary vector through the production transaction body");
+            let before_rows = embedding_rows(&storage).await;
+            let before_bytes = stored_embeddings(&storage, &scope, &node.core.id).await;
+            assert_eq!(before_rows.len(), 1);
+            assert_eq!(before_rows[0].1, prior.value());
+            assert_eq!(before_rows[0].2, None);
+            assert!(before_rows[0].3.is_some());
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+
+            let mut reject = facet_write(&node, EmbeddingFacet::Summary, axis(1));
+            reject.outcome = EmbeddingOutcome::RejectedOverCap;
+            let public_error = storage
+                .apply_embedding_outcomes(&scope, vec![reject.clone()])
+                .await
+                .expect_err("summary rejects cannot enter through public prevalidation");
+            assert!(matches!(public_error, SqliteError::CasDrift {
+                id, cause: CasDriftCause::MalformedIntent, detail
+            } if id == node.core.id
+                && detail == "an over-cap summary is split, never recorded as a reject"));
+            assert_eq!(embedding_rows(&storage).await, before_rows);
+            assert_eq!(
+                stored_embeddings(&storage, &scope, &node.core.id).await,
+                before_bytes
+            );
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+
+            for commit in [false, true] {
+                let this = storage.clone();
+                let write_scope = scope.clone();
+                let write = reject.clone();
+                let result = storage
+                    .conn
+                    .with_conn(move |conn| {
+                        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        let report = this.write_embedding_outcomes_at(
+                            &tx,
+                            &write_scope,
+                            std::slice::from_ref(&write),
+                            Some(publication),
+                        )?;
+                        assert_eq!(report.embedded, 0);
+                        assert_eq!(report.rejected_over_cap, 1);
+                        let (sk, aid, branch) = scope_columns(&write_scope);
+                        let rejected: bool = tx.query_row(
+                            "SELECT embedding_rejected FROM nodes WHERE scope_kind = ?1
+                             AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                             AND version_end IS NULL",
+                            (sk, aid, branch, write.node_id.as_str()),
+                            |row| row.get(0),
+                        )?;
+                        assert!(
+                            rejected,
+                            "the private body sets the reject flag inside the transaction"
+                        );
+                        if commit {
+                            tx.commit()?;
+                        } else {
+                            tx.rollback()?;
+                        }
+                        Ok::<_, SqliteError>(())
+                    })
+                    .await;
+                if prior_seq > 2 {
+                    let error = result.expect_err("a later vector head refuses stale publication");
+                    assert!(matches!(error, SqliteError::CasDrift {
+                        id, cause: CasDriftCause::AnchorDrift, detail
+                    } if id == node.core.id
+                        && detail == "embedding target has a newer open vector row"));
+                } else {
+                    result.expect("accepted private rejection");
+                }
+                if !commit || prior_seq > 2 {
+                    assert_eq!(embedding_rows(&storage).await, before_rows);
+                    assert_eq!(
+                        stored_embeddings(&storage, &scope, &node.core.id).await,
+                        before_bytes
+                    );
+                    assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+                } else if prior_seq == 1 {
+                    let mut closed_rows = before_rows.clone();
+                    closed_rows[0].2 = Some(publication.value());
+                    assert_eq!(
+                        embedding_rows(&storage).await,
+                        closed_rows,
+                        "close the old window without replacing its UUID or row identity"
+                    );
+                    let mut closed_bytes = before_bytes.clone();
+                    closed_bytes[0].1 = Some(publication.value());
+                    assert_eq!(
+                        stored_embeddings(&storage, &scope, &node.core.id).await,
+                        closed_bytes
+                    );
+                    assert!(raw_rejected_flag(&storage, &scope, &node.core.id).await);
+                } else {
+                    assert!(
+                        embedding_rows(&storage).await.is_empty(),
+                        "an equal-publication vector is deleted, not retained as history"
+                    );
+                    assert!(
+                        stored_embeddings(&storage, &scope, &node.core.id)
+                            .await
+                            .is_empty()
+                    );
+                    assert!(raw_rejected_flag(&storage, &scope, &node.core.id).await);
+                }
+            }
+        }
+    }
+
     /// A node matching on two facets spends ONE result slot, at its nearest
     /// facet, and reports which facet that was.
     #[tokio::test]

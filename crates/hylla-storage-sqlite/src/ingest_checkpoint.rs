@@ -1714,6 +1714,420 @@ mod tests {
         (dir, first, second)
     }
 
+    async fn retained_guard_store() -> (tempfile::TempDir, SqliteStorage, Node) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = SqliteStorage::open_local(dir.path().join("retained-guards.db"))
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let mut node = eligible_node("caller", c1);
+        node.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "retained dependency context".into(),
+        });
+        let mut summary = embedding_write(&node, vec![0.4, 0.3, 0.2]);
+        summary.facet = EmbeddingFacet::Summary;
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![embedding_write(&node, vec![0.2, 0.3, 0.4]), summary],
+                digest('a'),
+                digest('b'),
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        (dir, storage, node)
+    }
+
+    async fn retained_guard_capture(storage: &SqliteStorage) -> Vec<(String, Vec<Vec<String>>)> {
+        let mut captured = database_dump(storage).await;
+        for table in [
+            "retained_summary_invalidations",
+            "retained_summary_completions",
+        ] {
+            let mut rows = storage
+                .conn
+                .query(
+                    &format!("SELECT * FROM {table} ORDER BY node_id, version_start"),
+                    (),
+                )
+                .await
+                .unwrap();
+            let columns = rows.column_count();
+            let mut values = Vec::new();
+            while let Some(row) = rows.next().await.unwrap() {
+                values.push(
+                    (0..columns)
+                        .map(|i| format!("{:?}", row.get_value(i).unwrap()))
+                        .collect(),
+                );
+            }
+            captured.push((table.to_owned(), values));
+        }
+        captured.push((
+            "mutation_epoch".into(),
+            vec![vec![
+                storage
+                    .artifact_mutation_epoch(&artifact())
+                    .await
+                    .unwrap()
+                    .to_string(),
+            ]],
+        ));
+        captured
+    }
+
+    async fn retained_guard_request(storage: &SqliteStorage, node: &Node) -> IngestCandidateApply {
+        let mut request = at_epoch(
+            candidate_request(
+                Some(Snapshot::committed(1).unwrap()),
+                Snapshot::committed(3).unwrap(),
+                vec![],
+                vec![],
+                digest('c'),
+                digest('d'),
+            ),
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+        );
+        request
+            .retained_summary_invalidations
+            .push(hylla_storage::RetainedSummaryInvalidation {
+                node_id: node.core.id.clone(),
+                expected_version_start: node.version.version_start,
+                expected_content_fingerprint: node.core.content_fingerprint(),
+            });
+        request
+    }
+
+    fn assert_invalid_retained_target(error: SqliteError) {
+        assert!(matches!(error,
+            SqliteError::IngestCheckpointCorrupt { artifact: got, detail }
+                if got == artifact() && detail == "invalid retained summary target"
+        ));
+    }
+
+    async fn assert_retained_guard_control(
+        storage: &SqliteStorage,
+        node: &Node,
+        request: IngestCandidateApply,
+    ) {
+        let before = summary_rows(storage, node).await;
+        let durable_before = retained_guard_capture(storage).await;
+        assert_eq!(before.len(), 1);
+        assert!(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap()
+                .newly_applied
+        );
+        let durable_after = retained_guard_capture(storage).await;
+        assert_eq!(
+            table_rows(&durable_after, "edges"),
+            table_rows(&durable_before, "edges")
+        );
+        assert_eq!(
+            table_rows(&durable_after, "artifacts"),
+            table_rows(&durable_before, "artifacts")
+        );
+        let after = summary_rows(storage, node).await;
+        assert_eq!(
+            after,
+            vec![(
+                before[0].0.clone(),
+                before[0].1,
+                Some(request.candidate.value()),
+                before[0].3.clone()
+            )]
+        );
+        assert_eq!(
+            node_windows(storage, "nodes", node.core.id.as_str()).await,
+            vec![(node.version.version_start.value(), None)]
+        );
+        assert!(
+            storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .enrichment
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_summary_duplicate_target_rejects_atomically() {
+        let (_dir, storage, node) = retained_guard_store().await;
+        let mut request = retained_guard_request(&storage, &node).await;
+        request
+            .retained_summary_invalidations
+            .push(request.retained_summary_invalidations[0].clone());
+        let before = retained_guard_capture(&storage).await;
+        assert_invalid_retained_target(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        request.retained_summary_invalidations.pop();
+        assert_retained_guard_control(&storage, &node, request).await;
+    }
+
+    #[tokio::test]
+    async fn retained_summary_anchor_after_base_rejects_before_row_lookup() {
+        let (_dir, storage, node) = retained_guard_store().await;
+        let mut request = retained_guard_request(&storage, &node).await;
+        request.retained_summary_invalidations[0].expected_version_start =
+            Snapshot::committed(2).unwrap();
+        let before = retained_guard_capture(&storage).await;
+        assert_invalid_retained_target(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        request.retained_summary_invalidations[0].expected_version_start =
+            node.version.version_start;
+        assert_retained_guard_control(&storage, &node, request).await;
+    }
+
+    #[tokio::test]
+    async fn retained_summary_replacement_overlap_rejects_atomically() {
+        let (_dir, storage, node) = retained_guard_store().await;
+        let mut request = retained_guard_request(&storage, &node).await;
+        let mut replacement = node.clone();
+        replacement.version = SnapshotWindow::open(request.candidate);
+        replacement.core.content = Some("changed own content".into());
+        replacement.enrichment = None;
+        request.changes.nodes.push(replacement.clone());
+        let before = retained_guard_capture(&storage).await;
+        assert_invalid_retained_target(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        request.retained_summary_invalidations.clear();
+        assert!(
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap()
+                .newly_applied
+        );
+        assert_eq!(
+            node_windows(&storage, "nodes", node.core.id.as_str()).await,
+            vec![
+                (
+                    node.version.version_start.value(),
+                    Some(request.candidate.value())
+                ),
+                (request.candidate.value(), None)
+            ]
+        );
+        assert_eq!(
+            storage
+                .get_node(&node.core.scope, &node.core.id)
+                .await
+                .unwrap()
+                .core
+                .content,
+            replacement.core.content
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_publication_before_content_anchor_rejects_atomically() {
+        let (_dir, storage, _) = retained_guard_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let pending = eligible_node("later", c2);
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                pending.core.scope.clone(),
+                vec![pending.clone()],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            c1
+        );
+        assert_eq!(
+            storage
+                .get_node(&pending.core.scope, &pending.core.id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            c2
+        );
+        assert!(summary_rows(&storage, &pending).await.is_empty());
+        let before = retained_guard_capture(&storage).await;
+        let error = submit_retained_summary(&storage, &pending)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SqliteError::CasDrift { id, cause: hylla_storage::CasDriftCause::MalformedIntent, detail }
+            if id == pending.core.id && detail == "summary publication must be committed and not precede its content anchor")
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        storage
+            .advance_artifact_latest_version(&artifact(), c2)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            c2
+        );
+        submit_retained_summary(&storage, &pending).await.unwrap();
+        let rows = summary_rows(&storage, &pending).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].1, rows[0].2), (c2.value(), None));
+        assert_eq!(
+            storage
+                .get_node(&pending.core.scope, &pending.core.id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            c2
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_embedding_at_existing_publication_removes_only_current_window() {
+        let (_dir, storage, node) = retained_guard_store().await;
+        let scope = node.core.scope.clone();
+        let summary_before = summary_rows(&storage, &node).await;
+        let nodes_before = node_windows(&storage, "nodes", node.core.id.as_str()).await;
+        let content_before = node_windows(&storage, "node_embeddings", node.core.id.as_str()).await;
+        assert_eq!(content_before.len(), 2);
+        let before = retained_guard_capture(&storage).await;
+        let content_identity: (String, i64, Option<i64>) = storage.conn.with_conn({
+            let id = node.core.id.to_string();
+            move |conn| Ok(conn.query_row(
+                "SELECT uuid, version_start, version_end FROM node_embeddings WHERE node_id=?1 AND facet='content'",
+                [id.as_str()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        }).await.unwrap();
+        assert!(!content_identity.0.is_empty());
+        assert_eq!(
+            (content_identity.1, content_identity.2),
+            (node.version.version_start.value(), None)
+        );
+        let accepted = embedding_write(&node, vec![0.9, 0.1, 0.2]);
+        assert_eq!(
+            hylla_storage::VectorIndex::apply_embedding_outcomes(
+                &storage,
+                &scope,
+                vec![accepted.clone()]
+            )
+            .await
+            .unwrap()
+            .embedded,
+            1
+        );
+        let control = retained_guard_capture(&storage).await;
+        assert_ne!(control, before);
+        let mut rejected = accepted;
+        rejected.outcome = EmbeddingOutcome::RejectedOverCap;
+        assert_eq!(
+            hylla_storage::VectorIndex::apply_embedding_outcomes(&storage, &scope, vec![rejected])
+                .await
+                .unwrap()
+                .rejected_over_cap,
+            1
+        );
+        assert_eq!(summary_rows(&storage, &node).await, summary_before);
+        assert_eq!(
+            node_windows(&storage, "nodes", node.core.id.as_str()).await,
+            nodes_before
+        );
+        let mut rows = storage.conn.query(
+            "SELECT uuid, version_start, version_end FROM node_embeddings WHERE node_id=?1 AND facet='content'",
+            [node.core.id.as_str()],
+        ).await.unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+        let mut flags = storage
+            .conn
+            .query(
+                "SELECT embedding_rejected FROM nodes WHERE node_id=?1 AND version_end IS NULL",
+                [node.core.id.as_str()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            flags.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_publication_working_head_rejects_atomically() {
+        let (_dir, storage, _) = retained_guard_store().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let pending = eligible_node("pending", c1);
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                pending.core.scope.clone(),
+                vec![pending.clone()],
+            ))
+            .await
+            .unwrap();
+        let mut meta = storage.get_artifact(&artifact()).await.unwrap();
+        meta.latest_version = Snapshot::working(1, 1).unwrap();
+        storage.upsert_artifact(&artifact(), &meta).await.unwrap();
+        assert_eq!(
+            storage
+                .get_artifact(&artifact())
+                .await
+                .unwrap()
+                .latest_version,
+            meta.latest_version
+        );
+        let before = retained_guard_capture(&storage).await;
+        let error = submit_retained_summary(&storage, &pending)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SqliteError::CasDrift { id, cause: hylla_storage::CasDriftCause::MalformedIntent, detail }
+            if id == pending.core.id && detail == "summary publication must be committed and not precede its content anchor")
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+        meta.latest_version = c1;
+        storage.upsert_artifact(&artifact(), &meta).await.unwrap();
+        submit_retained_summary(&storage, &pending).await.unwrap();
+        let rows = summary_rows(&storage, &pending).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].1, rows[0].2), (c1.value(), None));
+    }
+
     #[tokio::test]
     async fn retained_summary_history_restart_replay_and_abandon_are_atomic() {
         retained_summary_lifecycle(false).await;
