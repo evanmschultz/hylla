@@ -6243,6 +6243,8 @@ def budget_refuses_a_budget_name_it_cannot_read():
 
 
 def budget_refuses_an_unreadable_command_naming_a_tool():
+    from unittest.mock import patch
+
     root = queue_root()
     lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
     touch, _ = budget_marker(root)
@@ -6250,9 +6252,26 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     refused_before_the_wait(root, "unreadable",
                             ["bash", "-c", f"{touch}; npx playwright test --workers 64 'oops"],
                             "names a tool whose parallelism flags it cannot read")
-    # Control: the same unreadable text naming no tool is not refused for it.
-    _, error, _ = budget_run(root, "unreadable", ["bash", "-c", f"{touch}; echo 'oops"])
+    # Control: queue admission does not make malformed shell text valid.
+    popen = lanes.subprocess.Popen
+    command = ["bash", "-c", f"{touch}; echo 'oops"]
+    captured = []
+    with tempfile.TemporaryFile(mode="w+b") as stderr:
+        def capture_stderr(argv, *args, **kwargs):
+            if argv == command:
+                assert "stderr" not in kwargs, "queued shell already supplies stderr"
+                kwargs["stderr"] = stderr
+                captured.append(argv)
+            return popen(argv, *args, **kwargs)
+
+        with patch.object(lanes.subprocess, "Popen", capture_stderr):
+            code, error, _ = budget_run(root, "unreadable", command)
+        stderr.seek(0)
+        diagnostic = stderr.read().decode("utf-8")
+    assert captured == [command], captured
     assert error is None, error
+    assert code == 2, (code, diagnostic)
+    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
