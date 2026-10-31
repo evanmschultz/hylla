@@ -21452,3 +21452,41 @@ given; a web fetch ingests without the trust question.
 Broken if: a metadata declaration is forced into column-only state; a permitted nested child cannot
 finish without leaving its parent; one mode silently behaves as another; or a stricter fixed board
 ships without the developer's approval.
+
+## DL-754 · VERSION, GIT AND SNAPSHOT ARE THREE AXES, EACH WITH ITS OWN TOP-LEVEL INTEGER START AND END; CONTAINERS FOLLOW THE LANGUAGE; STRUCTURAL EDGES COME FROM THE LANGUAGE SERVER (dev-ruled 2026-10-31, cards three-window-axes-on-every-row-2026-10-31, graph-containers-every-path-segment-2026-10-31, q-dogfood-pass-rules-plain-2026-10-31; amends DL-219 "one pair", DL-348 item 2 "never file nodes")
+
+The developer:
+
+1. "Version is NOT fucking snapshot, and snapshot is NOT FUCKING GIT HASH AND SO ON!!!!" "The reason
+   the starts and ends all have different things and are tope level data in a node is so they can be
+   looked up fast. But version uses our mother fucking semver conversion to int and _end is bigint
+   64, so it is effectively inf, and fit does the same and snapshot does the same. They are converted
+   to ints so ge, le, eq and shit like that can happen when searching them!!!" "snapshots are just
+   when a full ingest was run, typically on a merge or a full ingest. It is just a count of when
+   things were ingested. So, it could hold many git commit hashes and shit! Likely multiple snapshots
+   and git shit would be there per version!" A mapping table alone does not meet this. DL-496 item 3
+   and DL-515 item 1 already ruled the same direction; DL-219's single pair is superseded. How each
+   axis reads where a project has no release or no git is open on the card.
+2. "Crates are absoruckinglutely supposed to be in the fucking structural graph. Same as go modules,
+   or pythong packages and so on! Those are fucking containers and the structural makes nodes for
+   them, they just don't get embeddings without a summary. We embed the summary." Then, narrowing:
+   "Files being a part of the id and whether they get a node themselves is lang dependent. Python,
+   files are modules, so they get them. Go, files don't matter, it is packages (the containing dir)
+   so structural is lan dependent!!! If files are imported like python in rust, then rust does do
+   files as containers. Otherwise it doesn't!" "the file to file gets the edge and the code block
+   gets edges straight to the code blocks".
+3. "Settings files are code files. They aren't containers. They just don't connect via lsp as well,
+   so we need to do what I said in 2 and make sure our system is connecting them to code by id
+   right." "Structural is e supposed to use lsp to create the fucking edges for shit like this, the
+   same way we store ids for stdlib and third-party deps in the nodes so, if the db does ingest those
+   as well, edges can be made immediately and easily!!!"
+4. Separate nodes get separate embeddings, even with overlapping text; one node embedded twice is a
+   defect.
+5. Search check for dogfooding on embeddings: Hylla scores higher than graphify on the right file in
+   the top 10 and on how near the top it is, over 60 to 80 spot checks including known groups and
+   chains checked with the language server. Speed is shown and does not gate. Replacing graphify
+   stays a separate talk with him. His graph walkthrough gates summaries only.
+
+Broken if: a row has one window standing for three axes; a version pair holds a commit count; an open
+end does not compare as infinity; a real crate or package has no node; every folder gets a node by
+default in a language that does not import folders; a settings file is treated as a container.
