@@ -2800,6 +2800,14 @@ describe("retained thread freshness", () => {
     expect(screen.getByTestId("kanban-thread-stale").textContent).toContain(
       "Sending waits for the latest thread",
     );
+    expect(
+      screen.getByTestId("kanban-thread-stale").closest("[hidden]"),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send reply" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(screen.getByLabelText(BOX)).toBe(box);
     expect(box.value).toBe("Keep this draft");
     await act(async () => {
@@ -3294,6 +3302,79 @@ describe("a comment arriving while the card is open", () => {
     expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
       "New comment from builder.",
     );
+  });
+
+  it("keeps following the end while a stale held thread adds temporary room", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    shown = [];
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: 1104,
+    });
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...withComments(EARLIER), thread_stale: true }}
+        {...props}
+      />,
+    );
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toContain(entry(ARRIVED.body));
+    expect(screen.queryByRole("button", { name: "New comment" })).toBeNull();
+  });
+
+  it("remeasures the end after a fresh thread's layout changes", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    Object.defineProperty(body, "scrollHeight", {
+      configurable: true,
+      value: 1104,
+    });
+    view.rerender(<KanbanCardDetail card={withComments(EARLIER)} {...props} />);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toEqual([]);
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
+  });
+
+  it("releases the scroller when the card closes", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    scrolledTo(screen.getByTestId("kanban-card-body"), 600, 1000);
+    view.rerender(<KanbanCardDetail card={null} {...props} />);
+    expect(screen.queryByTestId("kanban-card-body")).toBeNull();
+  });
+
+  it("keeps a reader's upward scroll while the held thread is stale", () => {
+    const view = render(
+      <KanbanCardDetail card={withComments(EARLIER)} {...props} />,
+    );
+    const body = screen.getByTestId("kanban-card-body");
+    scrolledTo(body, 600, 1000);
+    view.rerender(
+      <KanbanCardDetail
+        card={{ ...withComments(EARLIER), thread_stale: true }}
+        {...props}
+      />,
+    );
+    scrolledTo(body, 0, 1104);
+    shown = [];
+    view.rerender(
+      <KanbanCardDetail card={withComments(EARLIER, ARRIVED)} {...props} />,
+    );
+    expect(shown).toEqual([]);
+    expect(screen.getByRole("button", { name: "New comment" })).toBeTruthy();
   });
 
   it("offers a New comment button to a reader higher up, and takes them there on a press", () => {
