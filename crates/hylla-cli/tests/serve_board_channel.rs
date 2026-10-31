@@ -1377,12 +1377,9 @@ impl Serve {
 /// error line, no Rust type paths, `cause` once in the whole of stderr (so no INFO line repeats
 /// it either), and the way back at its end.
 fn the_one_error_line(stderr: &str, says: &str, cause: &str) -> String {
-    let errors: Vec<&str> = stderr
-        .lines()
-        .filter(|line| line.starts_with("error: "))
-        .collect();
+    let errors = error_lines(stderr);
     assert_eq!(errors.len(), 1, "one line says why\n{stderr}");
-    let line = errors[0];
+    let line = &errors[0];
     assert!(line.contains(says), "{line}");
     assert!(!line.contains("::"), "no Rust paths: {line}");
     assert!(!line.contains('<'), "no Rust types: {line}");
@@ -1421,6 +1418,11 @@ async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
     ask(&work, "b-moves-the-head", "someone-else").await;
 
     let stderr = serve.failed_stderr();
+    assert_eq!(
+        error_lines(&stderr).len(),
+        1,
+        "single-error control\n{stderr}"
+    );
     let line = the_one_error_line(
         &stderr,
         "board channel could not use work.db",
@@ -1654,6 +1656,18 @@ async fn a_failed_session_whose_audit_run_cannot_close_says_each_failure_once() 
             "no other line repeats {cause:?}\n{stderr}"
         );
     }
+    // A distinct cause in the ERROR record must not hide a second error from the oracle.
+    let single_line_verdict = std::panic::catch_unwind(|| {
+        the_one_error_line(
+            &stderr,
+            "board channel could not use work.db",
+            SESSION_CAUSE,
+        )
+    });
+    assert!(
+        single_line_verdict.is_err(),
+        "the single-error oracle accepted a tracing ERROR plus a CLI error\n{stderr}"
+    );
 }
 
 /// A session that ends cleanly but whose audit run another writer already closed ends the serve
@@ -1851,6 +1865,37 @@ async fn a_close_that_read_no_state_claims_none(left: LeftAs, session_fails: boo
         1,
         "the run's id once: {line}"
     );
+    let (cause, other_cause, explanation) = match left {
+        LeftAs::Mixed => (
+            "has mixed running/terminal columns",
+            "ended_ms precedes started_ms",
+            "its row in audit.db is malformed",
+        ),
+        LeftAs::ClosedWithLaterStart => (
+            "ended_ms precedes started_ms",
+            "has mixed running/terminal columns",
+            "its close was refused",
+        ),
+    };
+    assert!(line.contains(explanation), "{left:?}: {line}");
+    assert_eq!(
+        line.matches(cause).count(),
+        1,
+        "its close cause once: {line}"
+    );
+    assert_eq!(
+        stderr.matches(cause).count(),
+        1,
+        "no other stderr line repeats the close cause\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(other_cause),
+        "not the other close cause\n{stderr}"
+    );
+    assert!(
+        !line.contains(SESSION_CAUSE),
+        "not the session's cause: {line}"
+    );
     assert_eq!(line.matches(NOTHING_WRITTEN).count(), 1, "{line}");
     for state in [STILL_OPEN, CLOSED_ELSEWHERE, MISSING] {
         assert!(!line.contains(state), "no claim about the run: {line}");
@@ -1863,6 +1908,21 @@ async fn a_close_that_read_no_state_claims_none(left: LeftAs, session_fails: boo
         "nothing was written"
     );
     if session_fails {
+        let session_line = &errors[1];
+        assert!(
+            session_line
+                .starts_with("error: serve MCP over stdio: board channel could not use work.db"),
+            "the session's line comes last: {session_line}"
+        );
+        assert_eq!(
+            session_line.matches(SESSION_CAUSE).count(),
+            1,
+            "{session_line}"
+        );
+        assert!(
+            !session_line.contains(cause),
+            "not the close cause: {session_line}"
+        );
         assert_eq!(
             stderr.matches(SESSION_CAUSE).count(),
             1,
