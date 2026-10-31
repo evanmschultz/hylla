@@ -566,12 +566,19 @@ class Accounting(unittest.TestCase):
     def test_busy_migration_preflight_refuses_partial_listing_and_owned_device_atomically(self):
         import devices
         self.busy_legacy()
+        baseline = self.queue_bytes()
         payloads = ('{', '{"devices":[]}',
                     json.dumps({"devices": {"rt": [self.device, {}]}}),
                     json.dumps({"devices": {"rt": [self.device]}}))
         for operation in ("declare", "reserve"):
             for payload in payloads:
                 with self.subTest(operation=operation, payload=payload):
+                    # A failing subcase must not feed its partial migration to the next probe.
+                    for name, content in baseline.items():
+                        with open(os.path.join(self.root, name), "wb") as target:
+                            target.write(content)
+                    with lanes.queue_state(self.root) as state:
+                        lanes.validate_queue_state(state, os.path.join(self.root, lanes.QUEUE_STATE))
                     raw = self.queue_bytes()
                     error = lanes.LaneError if payload == payloads[-1] else devices.DeviceError
                     message = "legacy.*release" if error is lanes.LaneError else ".+"
