@@ -174,7 +174,9 @@ Decided and load-bearing:
   artifact-copy-per-branch.
   **`Snapshot`, `Version` and git hash are three different things (DL-496 item 2):** a `Snapshot`
   is one local ingest or merge; a `Version` is the project's semver release, and many projects have
-  none; a git hash is the commit, compared by first-parent ordinal. A persisted mapping joins them.
+  none; a git hash is the commit, compared by first-parent ordinal. **Each is its own axis with its
+  own top-level integer start and end on every node and edge, for fast `<`, `<=`, `>`, `>=`, `=`
+  lookup, and an open end is effectively infinity (DL-754).** A lookup table is not the design.
   **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; later hashes with X are drafts. A
   reconciliation tool keeps the version, git-hash and snapshot windows true against the bytes and
   git history (DL-496 item 3).

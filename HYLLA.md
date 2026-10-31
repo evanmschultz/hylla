@@ -133,9 +133,14 @@ it before touching its subsystem.**
     assumes one engine's FTS5 or free-transaction semantics (SPEC INV-030). Production corpus
     adapters MUST expose vectors; ingest rejects a vector-less adapter before mutation.
 - **Versioning = REAL time-travel**: atomic window-closing `apply()`, typed temporal predicates,
-  forward-only ingest. `Snapshot` ≠ `Version` ≠ git hash, joined by a persisted mapping (DL-496
-  item 2). **"AT VERSION X" OF CODE IS THE EARLIEST GIT HASH CARRYING X**; a reconciliation tool
-  keeps the windows true (DL-496 item 3). `ArtifactRef{artifact_id,branch}` is mandatory; one db,
+  forward-only ingest. **VERSION, GIT AND SNAPSHOT ARE THREE SEPARATE AXES, EACH WITH ITS OWN
+  TOP-LEVEL INTEGER START AND END ON EVERY NODE AND EDGE, SO `<`, `<=`, `>`, `>=` AND `=` LOOK THEM UP
+  FAST (DL-754, amending DL-219; DL-496 item 3; DL-515):** version = packed semver; git = commit
+  ordinal; snapshot = a count of ingests. An open end is effectively infinity. One version holds many
+  snapshots and commits. **The code does not yet do this: today one pair holds the snapshot, and a
+  table holds the rest. That is a defect, never the design.** **"AT VERSION X" OF CODE IS THE EARLIEST
+  GIT HASH CARRYING X**; a reconciliation tool keeps the windows true (DL-496 item 3).
+  `ArtifactRef{artifact_id,branch}` is mandatory; one db,
   branch filterable, never a copy per branch.
   - **A QUERY CARRYING NO VERSION, SNAPSHOT OR GIT INFORMATION RETURNS ONLY OPEN WINDOWS** — on
     every surface.
