@@ -463,6 +463,7 @@ function Entry({
 
 /** What an entry's Respond and Respond all do. */
 interface Respond {
+  unavailable: boolean;
   one: () => void;
   /** Who Respond all addresses, and what it does; absent when it says nothing more. */
   all?: { names: string[]; run: () => void };
@@ -491,6 +492,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
+        aria-disabled={respond.unavailable || undefined}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -504,6 +506,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          aria-disabled={respond.unavailable || undefined}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -2018,7 +2021,9 @@ function useArrivingComments(
       entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
   }, [cardId, othersKey, scroller]);
   useLayoutEffect(() => {
-    if (scroller !== null) atEnd.current = nearEnd(scroller);
+    // A held thread's temporary notice adds room, not a reader scroll.
+    if (scroller !== null && card?.thread_stale !== true)
+      atEnd.current = nearEnd(scroller);
   });
   const mine =
     arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
@@ -3491,11 +3496,14 @@ export function KanbanCardDetail({
     const all = respondAllTo(writers, person, names);
     // The box opening takes room from the thread: what is answered stays
     // in sight above it.
+    const unavailable = card?.thread_stale === true;
     const answer = (to: string[]) => {
+      if (unavailable) return;
       pick(null, to);
       entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
     };
     return {
+      unavailable,
       one: () => answer(respondTo(entry.author, names)),
       all: respondAllDiffers(writers, entry.author, person, names)
         ? { names: all, run: () => answer(all) }
