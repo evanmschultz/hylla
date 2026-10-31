@@ -279,7 +279,7 @@ def _release_one(job, path, agent, say, log_path):
         subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanetest.py"), "release",
                           job], stdin=subprocess.DEVNULL, stdout=out,
                          stderr=subprocess.STDOUT, start_new_session=True)
-    say(f"released {job}: agent {agent} stopped and nothing else holds it")
+    say(f"release started {job}: agent {agent} stopped and nothing else holds it")
 
 
 def main():

@@ -89,6 +89,7 @@ async fn declare(dir: &Path, dirs: &DataDirs, record_dir: &Path) {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: STEPS
                 .iter()

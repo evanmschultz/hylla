@@ -21295,3 +21295,160 @@ its own lane.
 
 Broken if: a worker requests a model outside its agent's family, or claims one it did not run on; a b-ki lane lands with no v-oai
 check; the v-oai check is lightened without a recorded decision.
+
+## DL-744 · A REFUSAL THAT NAMES ITS ACCEPTED FORM MAY BE RETRIED ONCE, IN EXACTLY THAT FORM (dev-ruled 2026-10-26/27, listed on card rulings-to-record-2026-10-26; recorded here 2026-10-29)
+
+1. **When a guard's refusal names the exact form it accepts** (a flag, an env value, a path), the
+   agent may run the same action once more in exactly that form. Examples: graphify's
+   `--graph <checkout>/graphify-out/graph.json`; the cargo guard's
+   `CARGO_TARGET_DIR=/Volumes/HyllaBuild/hylla-gate-lane-<lane>`.
+2. It is one retry, of the same effect, in the named form. A second refusal stops the action, and
+   the agent reports it.
+3. It never covers a refusal that names no accepted form, a permission-layer denial, or a different
+   effect. DL-455 stands for everything else.
+
+Broken if: an agent stalls on a refusal that named its accepted form; an agent retries more than
+once, or in any form other than the one named.
+
+## DL-745 · HEAVY-RUN LOAD BLOCKING IS OFF UNTIL A REAL LOAD PROBLEM RETURNS (dev-ruled 2026-10-29, card board-synced-repo-files-2026-10-26: "Let's get rid of the load blocking and bring it back wisely only if it comes back as an issue and we confirm it isn't something like a poorly designed test")
+
+1. **The queue's declared load limit is set out of reach** (10000), and its slot count is 12.
+   `lanes.py run` still orders heavy runs, holds their leases and records them. It no longer waits
+   on machine load. This amends DL-600 item 1 and DL-704's admission threshold.
+2. **Load blocking comes back only after a real load failure is seen and shown not to be a badly
+   designed test.** The proof and the restored limit are recorded as a new ruling.
+3. The queue's slots, leases and FIFO order stay. Lanes still never share a build dir.
+
+Broken if: a heavy run waits on load with no recorded load failure behind it; a load limit returns
+with no ruling.
+
+## DL-747 · THE QUEUE'S LOAD LIMIT IS 108; 72 ONLY AFTER EVERY LOAD FIX LANDS (dev-ruled 2026-10-29 on card q-load-limit-back, amending DL-745 item 1; DL-746 is reserved for the navigation ruling)
+
+1. **Load blocking is back, at a declared limit of 108** (load5), with 12 slots. A real load
+   problem returned (load 60-97 from work the queue did not count), so DL-745 item 2's condition is
+   met. The limit is never lowered blindly.
+2. **The limit drops to 72 only when every fix on card load-fixes-2026-10-30 has landed and load
+   is still what limits work**, measured before and after.
+3. The fix is to bring unqueued load under the queue (seed refresh, constitution install, graph
+   builds, git hooks, test runners using every core), not to lower the limit.
+
+Broken if: the limit is lowered with load fixes still unlanded; a load fix lands with no before and
+after measurement.
+
+## DL-748 · HYLLA IS DOGFOODED ON ITSELF NOW, STRUCTURE AND EMBEDDINGS ONLY, WITHOUT WAITING FOR FIXTURES IN STABLE OR GRAPHIFY PARITY (dev-ruled 2026-10-30 on card q-dogfood-vs-dl494-2026-10-30: "Override!", amending DL-494 item 1)
+
+1. **Dogfooding this repo starts now**: a structural + embeddings ingest of Hylla in a fresh data
+   folder counts as dogfooding once its independent check passes (card dogfood-02-2026-10-29). It no
+   longer waits for the fixture graphs to ship in stable or for graphify parity on the fixtures.
+2. **No summaries** until structure and embeddings are proven and the developer has explored the
+   graph (his 10-29 spend order stands).
+3. **DL-494 items 2-4 stand**: structural ingest of a Hylla-sized repo targets about 2 s and never
+   exceeds 10 s; lock-file nodes are read-only; the API-call watcher is built into Hylla. Fixture
+   proof, the stable ship and graphify parity remain owed work, no longer gates.
+
+Broken if: a summary run starts on the dogfood corpus before the developer's go-ahead; the dogfood
+ingest is accepted without its independent check; structural time goes unreported.
+
+## DL-749 · OFFLINE APPLETS ARE LOCAL ACTIVITIES; SOURCE, GDD AND OPENUI CHANGES NEED THE CONNECTED HOST (dev-ruled 2026-10-30 on card q-applet-saves-offline-writers-2026-10-30: "Applets that are offline, are literally just LOCAL applets, like a crossword, or a math game, or flash cards ... Gdd, and actual root code changes don't happen when offline")
+
+1. **An offline applet is a local activity** (a crossword, a math game, flash cards). It saves its
+   own progress and may keep a graph local to that activity. The applet owns its progress payload;
+   that payload is never project corpus content and grants no source authority.
+2. **Desktop and phone may update the same applet progress offline.** On reconnect the progress
+   syncs. A conflict prompts the user, who picks; nothing is silently overwritten. Affected settings
+   are reflected on the other device, with a further confirmation where the design says one is
+   needed.
+3. **GDD and root or source-code changes never happen offline.** They need the connected desktop or
+   server that hosts the source and runs its tests.
+4. **OpenUI user-interface changes never happen offline either**; they need that same connection.
+5. The local progress store and its sync design are owed work (planner).
+
+Broken if: an offline device edits source, runs GDD or changes OpenUI; a progress conflict resolves
+without the user's choice; applet progress lands in the project corpus.
+
+## DL-750 · THE BOARD IS THE SOURCE OF CONTRIBUTOR RULES AND SKILLS, AND HYLLA SYNCS THEM TO FILES (dev-ruled 2026-10-30 on card q-poai1-approve-header-migration-2026-10-30: "board is the source of truth and it syncs to files, or hot creates files and deletes them the way that we do with settings and dirs for -p headless agents ... it is NEEDED now")
+
+1. **The board is the one editable source** of contributor constitutions and skills.
+2. **Hylla syncs them into files**, creating, updating and deleting them as the cards change, the
+   way it materialises settings and RunDirs for headless agents. Each agent gets the files its
+   settings, lagom and the user's choices say it gets.
+3. **The files are required loading artifacts, never a second editable source.**
+4. **Needed now**, independently of the later GDD integration it also serves.
+5. Acceptance proves the right recipients and scopes, drift handling, safe publication and recovery,
+   and real cold-start, resume and lifecycle loading. Existing deletion and install safeguards stay.
+
+Broken if: a rule is edited in a file and not on the board; a card change does not reach the files
+of the agents it is for; an agent loads a rule its declared scope excludes.
+
+## DL-751 · AN APPLET PROGRESS CONFLICT SHOWS EVERY CLASH FOR THE USER TO PICK, AND LOCAL PLAY CONTINUES WHILE IT WAITS (dev-ruled 2026-10-30 on card q-applet-conflict-choice-continuation-2026-10-30: "ask the fucking user what to maintain and point to each and every place and have them decide with a pick the one they are at option"; "local not being changed keeps local", extending DL-749)
+
+1. **The crossword is only a plain-words example.** Hylla hardcodes no game, item type or merge
+   rule; each applet declares its meaningful items and their constraints, and Hylla enforces the
+   declaration. Source, GDD, OpenUI and project-corpus limits stay as DL-749 rules.
+2. **Every conflicting item is shown with where it is, and the user picks what to keep.** Items are
+   offered one by one only where the result stays a valid activity; an opaque save offers whole
+   attempts and says what else the choice leaves out. "Keep the version on this device" is always
+   an option, with the device and attempt named.
+3. **While the choice waits, the user may keep playing** on this device as a labelled local
+   attempt. Local progress is kept; an arriving version never replaces it, and newer local changes
+   join the choice instead of silently winning.
+4. Before a choice applies, its exact inputs are rechecked; an older choice never discards newer
+   progress. Reopening restores the pending choice; closing is not discarding; reset, clone or
+   unlink never silently resolve a conflict or erase a candidate.
+5. Changes combine without asking only when the applet's declared constraints show they cannot
+   clash; different keys alone prove nothing. A real clash always asks; never silent
+   last-writer-wins.
+6. Keeping candidates until the clash is resolved is separate from long-term history retention;
+   DL-635 and DL-670 still govern retention, and neither sets an expiry here.
+
+Broken if: a clash resolves without the user's pick; an arriving version overwrites local
+progress; an older choice discards newer progress; any game-specific rule is compiled into Hylla.
+
+## DL-752 · LINKS, STORES, REACH AND REMOTE FILES: THE SIX PROJECT-AND-LINK ANSWERS (dev-ruled 2026-10-30, card q-code-changes-projects-share-2026-10-30)
+
+1. **A board card is a work order; code and other corpus items are not cards.** A change to linked
+   code never versions an unchanged card.
+2. **A link from a card to code opens the current code**, marked when it changed since the link was
+   made, with the linked (earlier) version one action away, like git. Made links and audit links
+   stay on the version they saw.
+3. **History of code and of cards is always visible** to the person and to authorized agents.
+4. **Users choose database shards and separate stores.** Content is linked across stores without
+   copying. Logical target identity and its version, git, snapshot and window information survive
+   store placement. Cross-corpus concept connections work across shards. This amends DL-301's
+   per-project corpus into a user choice; the per-project board and audit log stay. It also
+   supersedes DL-301's clause that ids need be unique only within a project: an address must stay
+   valid across the stores a user links.
+5. **The project's top agent works across the project's branches by default.** Its default name is
+   orch; the user may give it any name. Its reach is user-settable per project, in workflows and in
+   the .hylla project and local JSON settings. Lagom enforces it.
+6. **By default an agent may act on everything below its level, on any branch** (hierarchy and
+   nesting). Users may narrow or widen this by declaration. A link or a shared store never grants
+   access. A single query's scope stays a separate concern.
+7. **The device hosting core parses and ingests.** Remote devices send a link or a file. Core
+   ingests exactly the supplied version and never fetches another unless asked. A file the user
+   sends is trusted by default; a web fetch asks "do you trust this source?" first; a setting can
+   make Hylla always ask. Virus scan and further checks are decided before release (DECIDE before
+   release card, item 11).
+
+Broken if: a code change versions an unchanged card; a card link silently shows a different
+version with no mark; a link or store placement copies content or grants access; an agent acts
+outside its declared reach; a remote device parses or ingests; core fetches a version it was not
+given; a web fetch ingests without the trust question.
+
+## DL-753 · THE USER'S WORKFLOW DECLARES WHETHER WORK STATE IS A CARD STATE, A COLUMN, OR BOTH (dev-ruled 2026-10-30, card q-waiting-agent-default-column-2026-10-30: "State and/or column depending on user defined workflow ... if we find that things are slowed, or difficult ... then we can make things more a strick kanban agile trello type thing! We need to test and find out and I need to approve the change!")
+
+1. **The user's workflow declares whether waiting and other work states use metadata state, literal
+   kanban columns, or both.** Hylla enforces that declaration, not one fixed representation.
+2. **Metadata state lets a sub-card reach Done, or another declared state, while it stays inside its
+   parent.** Containment, state and column placement are distinct where the workflow declares them.
+3. **Flexibility is kept and proven:** metadata-state, column and combined modes, with nested cards,
+   at realistic board scale (card board-workflow-state-column-modes-2026-10-30).
+4. **A stricter fixed kanban needs the developer's approval.** If testing shows the Rust core cannot
+   manage the required usages correctly, quickly or usefully, the measurements and a stricter
+   alternative go to the developer. Difficulty or slowness alone grants no fallback.
+5. Blocking and resolution stay declaration-driven. This picks no fixed "Waiting for agent" column
+   and renames no current user column.
+
+Broken if: a metadata declaration is forced into column-only state; a permitted nested child cannot
+finish without leaving its parent; one mode silently behaves as another; or a stricter fixed board
+ships without the developer's approval.
