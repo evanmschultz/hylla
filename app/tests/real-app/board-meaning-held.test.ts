@@ -212,6 +212,18 @@ describe.skipIf(
               : null,
           ),
         );
+        await wd.click(
+          await wd.until("close options", () =>
+            wd.find(
+              '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+            ),
+          ),
+        );
+        await wd.until("options closed", async () =>
+          (await wd.find('[data-testid="kanban-options-dialog"]')) === null
+            ? true
+            : null,
+        );
         const box = (await wd.find('[data-testid="kanban-search"]')) as string;
         await wd.click(box);
         const typed = Date.now();

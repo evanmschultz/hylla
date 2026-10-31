@@ -227,6 +227,60 @@ describe.skipIf(BASE === undefined)(
       },
     );
 
+    async function openSearch() {
+      if (!(await wd.find("[data-board-page]")))
+        await wd.click(await wd.hyllaTab("Board"));
+      const back = await wd.find(tid("kanban-card-back"));
+      if (back) await wd.click(back);
+      await wd.until("search field or its open button", async () => {
+        if (await wd.find(tid("kanban-search"))) return true;
+        const open = await wd.find(tid("kanban-search-open"));
+        if (open) await wd.click(open);
+        return null;
+      });
+    }
+    async function openOptions() {
+      const trigger = await wd.until("sort and filter trigger", () =>
+        wd.find(tid("kanban-filters-toggle")),
+      );
+      if (!(await wd.find(tid("kanban-options-dialog"))))
+        await wd.click(trigger);
+      expect(
+        await wd.run(
+          `const dialog = document.querySelector(arguments[0]);
+          const text = (attr) => document.getElementById(dialog.getAttribute(attr))?.textContent.trim();
+          return {role: dialog.getAttribute('role'), modal: dialog.getAttribute('aria-modal'),
+            title: text('aria-labelledby'), description: text('aria-describedby')};`,
+          tid("kanban-options-dialog"),
+        ),
+      ).toEqual({
+        role: "dialog",
+        modal: "true",
+        title: "Sort and filter",
+        description:
+          "Choose how to search, order and narrow the cards. Changes apply as you choose.",
+      });
+    }
+    async function closeOptions() {
+      await wd.nativeInput(path.join(evidence, `${STATE}-escape-input.json`), {
+        kind: "key",
+        chars: "\u001b",
+        key_code: 53,
+        window: "main",
+      });
+      await wd.until(
+        "dialog closes and returns focus to its trigger",
+        async () =>
+          (await wd.run<boolean>(
+            `return !document.querySelector(arguments[0]) &&
+          document.activeElement === document.querySelector(arguments[1]);`,
+            tid("kanban-options-dialog"),
+            tid("kanban-filters-toggle"),
+          ))
+            ? true
+            : null,
+      );
+    }
     async function field() {
       return wd.until("search field", () => wd.find(tid("kanban-search")));
     }
@@ -250,7 +304,7 @@ describe.skipIf(BASE === undefined)(
       );
       const violations = await wd.runAsync<unknown[]>(
         `const done = arguments[arguments.length - 1];
-       window.axe.run(document.querySelector('[data-testid="kanban-finder"]'),
+       window.axe.run(document.querySelector('[data-testid="kanban-options-dialog"]') ?? document.querySelector('[data-testid="kanban-finder"]'),
          {runOnly: ['wcag2a','wcag2aa','wcag21aa','wcag22aa']})
          .then(r => done(r.violations)).catch(e => done([{error: String(e)}]));`,
       );
@@ -320,16 +374,7 @@ describe.skipIf(BASE === undefined)(
           ),
         );
 
-        if (!(await wd.find("[data-board-page]")))
-          await wd.click(await wd.hyllaTab("Board"));
-        const back = await wd.find(tid("kanban-card-back"));
-        if (back) await wd.click(back);
-        await wd.until("search field or its open button", async () => {
-          if (await wd.find(tid("kanban-search"))) return true;
-          const open = await wd.find(tid("kanban-search-open"));
-          if (open) await wd.click(open);
-          return null;
-        });
+        await openSearch();
         const box = await field();
         await wd.click(box);
         expect(
@@ -340,16 +385,7 @@ describe.skipIf(BASE === undefined)(
         await wd.clear(box);
         await wd.type(box, WORD);
         await retained();
-        const fold = await wd.until("search options", () =>
-          wd.find(tid("kanban-filters-toggle")),
-        );
-        if (
-          await wd.run<boolean>(
-            `return document.querySelector(arguments[0]).getAttribute('aria-expanded') !== 'true'`,
-            tid("kanban-filters-toggle"),
-          )
-        )
-          await wd.click(fold);
+        await openOptions();
         if (valid) {
           const mode = await wd.until("ready mode picker", () =>
             wd.find(tid("kanban-search-mode")),
@@ -395,6 +431,19 @@ describe.skipIf(BASE === undefined)(
             expect(refused).toHaveProperty("err");
           }
         }
+        await closeOptions();
+        expect(
+          await wd.run(
+            `return document.querySelector(arguments[0]).getAttribute('aria-label');`,
+            tid("kanban-finder"),
+          ),
+        ).toBe("Find cards");
+        expect(
+          await wd.run(
+            `return document.querySelector(arguments[0]).getAttribute('aria-label');`,
+            tid("kanban-search"),
+          ),
+        ).toBe("Search cards");
         await capture("words");
         await wd.click(await field());
         await wd.press("");
@@ -436,16 +485,8 @@ describe.skipIf(BASE === undefined)(
       async () => {
         down = true;
         try {
-          const fold = await wd.until("search options", () =>
-            wd.find(tid("kanban-filters-toggle")),
-          );
-          if (
-            await wd.run<boolean>(
-              `return document.querySelector(arguments[0]).getAttribute('aria-expanded') !== 'true'`,
-              tid("kanban-filters-toggle"),
-            )
-          )
-            await wd.click(fold);
+          await openSearch();
+          await openOptions();
           const mode = await wd.until("mode picker", () =>
             wd.find(tid("kanban-search-mode")),
           );
@@ -459,6 +500,108 @@ describe.skipIf(BASE === undefined)(
               wd.find("[data-readiness-meaning]"),
             ),
           );
+          expect(
+            await wd.run(
+              `return document.activeElement?.getAttribute('data-testid')`,
+            ),
+          ).toBe("kanban-search-mode");
+          const options = tid("kanban-options-dialog");
+          await capture("options");
+          for (const name of [
+            "kanban-sort",
+            "kanban-filter-column",
+            "kanban-filter-author",
+            "kanban-filter-waiting",
+            "kanban-filter-files",
+            "kanban-filter-unreceived",
+          ]) {
+            await wd.run(`
+              const events = [];
+              const listen = (event) => events.push({
+                type: event.type, key: event.key, trusted: event.isTrusted,
+                prevented: event.defaultPrevented,
+                target: event.target?.getAttribute?.('data-testid') ?? null,
+              });
+              window.__readinessKeyboard = {events, listen};
+              for (const type of ['keydown', 'keyup', 'focusin'])
+                document.addEventListener(type, listen);
+            `);
+            let native: Record<string, unknown> | null = null;
+            try {
+              native = await wd.nativeInput(
+                path.join(evidence, `${STATE}-tab-input.json`),
+                { kind: "key", chars: "\t", key_code: 48, window: "main" },
+              );
+            } finally {
+              const diagnostic = await wd.run(
+                `
+                const {events, listen} = window.__readinessKeyboard;
+                for (const type of ['keydown', 'keyup', 'focusin'])
+                  document.removeEventListener(type, listen);
+                delete window.__readinessKeyboard;
+                const control = document.querySelector(arguments[0]);
+                const scroll = document.querySelector(arguments[1]);
+                const rect = (element) => element?.getBoundingClientRect().toJSON();
+                return {
+                  events, pageFocused: document.hasFocus(),
+                  active: document.activeElement?.getAttribute('data-testid'),
+                  expected: {rect: rect(control), tabIndex: control?.tabIndex,
+                    disabled: control?.disabled},
+                  scroll: {rect: rect(scroll), top: scroll?.scrollTop,
+                    height: scroll?.clientHeight, total: scroll?.scrollHeight},
+                  openSelects: document.querySelectorAll('[data-slot="select-content"][data-state="open"]').length,
+                };
+              `,
+                tid(name),
+                options,
+              );
+              writeFileSync(
+                path.join(evidence, `${STATE}-tab-${name}.json`),
+                JSON.stringify({ native, diagnostic }, null, 2),
+              );
+            }
+            await wd.until(
+              `${name} is focused and scrolled into view`,
+              async () =>
+                (await wd.run<boolean>(
+                  `const control = document.querySelector(arguments[0]);
+                 const scroll = document.querySelector(arguments[1]);
+                 if (!control || !scroll || document.activeElement !== control) return false;
+                 const c = control.getBoundingClientRect(), s = scroll.getBoundingClientRect();
+                 if (c.width <= 0 || c.height <= 0 || c.top < Math.max(0, s.top) || c.bottom > Math.min(innerHeight, s.bottom) || c.left < Math.max(0, s.left) || c.right > Math.min(innerWidth, s.right)) return false;
+                 const front = document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2);
+                 return front !== null && control.contains(front);`,
+                  tid(name),
+                  options,
+                ))
+                  ? true
+                  : null,
+            );
+          }
+          await wd.nativeInput(path.join(evidence, `${STATE}-tab-close.json`), {
+            kind: "key",
+            chars: "\t",
+            key_code: 48,
+            window: "main",
+          });
+          expect(
+            await wd.run(
+              `return document.activeElement?.closest('[data-slot="dialog-close"]') !== null;`,
+            ),
+          ).toBe(true);
+          await wd.nativeInput(path.join(evidence, `${STATE}-tab-wrap.json`), {
+            kind: "key",
+            chars: "\t",
+            key_code: 48,
+            window: "main",
+          });
+          expect(
+            await wd.run(
+              `return document.activeElement?.getAttribute('data-testid');`,
+            ),
+          ).toBe("kanban-search-mode");
+          await closeOptions();
+          await wd.click(await field());
           await wd.clear(await field());
           await wd.type(await field(), WORD);
           await retained();

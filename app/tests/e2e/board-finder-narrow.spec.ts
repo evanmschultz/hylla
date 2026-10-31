@@ -376,9 +376,6 @@ async function mountFinder(
     });
     throw error;
   }
-  // Its options in their one fold (DL-557), opened to be judged.
-  await panel.getByTestId("kanban-filters-toggle").click();
-  await expect(panel.getByTestId("kanban-search-mode")).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   return panel;
 }
@@ -480,7 +477,25 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
           font,
         );
         const finder = panel.getByTestId("kanban-finder");
-        await expect(panel.getByTestId("kanban-filter-column")).toBeVisible();
+        await panel.getByTestId("kanban-filters-toggle").click();
+        const dialog = page.getByRole("dialog", { name: "Sort and filter" });
+        await expect(dialog.getByTestId("kanban-filter-column")).toBeVisible();
+        await expect(dialog).toHaveAccessibleDescription(
+          "Choose how to search, order and narrow the cards. Changes apply as you choose.",
+        );
+        const dialogBox = await dialog.boundingBox();
+        if (dialogBox === null) throw new Error("options dialog has no box");
+        expect(
+          await cuts(dialog, dialogBox.x, dialogBox.x + dialogBox.width),
+        ).toEqual([]);
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `finder-options-${state.key}-${font === null ? "app" : "wide"}-${project}.png`,
+          ),
+        });
+        await page.keyboard.press("Escape");
+        await expect(dialog).toBeHidden();
+        await expect(panel.getByTestId("kanban-filters-toggle")).toBeFocused();
         // A failed search says so on its line, the rest under Details.
         if (state.error !== null)
           await expect(panel.getByTestId("kanban-search-error")).toHaveText(
@@ -568,8 +583,7 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
             "the wide font makes the line's words wider than the narrowest line",
           ).toBeGreaterThan(right - left);
         }
-        // Folded, as the person left it: what is seen first is the box.
-        await panel.getByTestId("kanban-filters-toggle").click();
+        // The finder stays usable without opening its options.
         const notice = panel.getByTestId("kanban-search-status");
         await expect(notice).toHaveText(LINE.gettingReady);
         await expect(notice).toHaveAttribute("role", "status");
@@ -718,7 +732,16 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
             "the wide font makes the line's words wider than the narrowest line",
           ).toBeGreaterThan(right - left);
         }
-        if (folded) await panel.getByTestId("kanban-filters-toggle").click();
+        if (!folded) {
+          await panel.getByTestId("kanban-filters-toggle").click();
+          await expect(
+            page.getByRole("dialog", { name: "Sort and filter" }),
+          ).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(
+            page.getByRole("dialog", { name: "Sort and filter" }),
+          ).toBeHidden();
+        }
         const set = (next: object) =>
           page.evaluate((n) => window.setFinderNotices?.(n), next);
         /** Where the card below the finder sits now. */
@@ -824,7 +847,6 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         mode: "vector",
         error: null,
       });
-      await panel.getByTestId("kanban-filters-toggle").click();
       const count = panel.getByTestId("kanban-shown");
       const where = async () => {
         const c = await count.boundingBox();
@@ -902,7 +924,6 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
           error: null,
           meaningFailed: FAILED,
         });
-        await panel.getByTestId("kanban-filters-toggle").click();
         await page.evaluate(() => {
           window.finderRetries = 0;
         });

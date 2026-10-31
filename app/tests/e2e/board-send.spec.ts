@@ -582,6 +582,10 @@ test.describe("who the person's writes go to (live devserver)", () => {
     await page.getByTestId("kanban-search-open").click();
     await page.getByTestId("kanban-filters-toggle").click();
     await page.getByTestId("kanban-filter-unreceived").click();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("dialog", { name: "Sort and filter" }),
+    ).toBeHidden();
     const opener = page.locator(`[data-board-card-id="${id}"]`);
     await expect(opener).toBeAttached();
     await expect(

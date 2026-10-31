@@ -32,6 +32,11 @@ export async function showOnlyColumn(
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await page.getByTestId("kanban-filter-column").click();
   await page.getByRole("option", { name: column, exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("dialog", { name: "Sort and filter" }),
+  ).toBeHidden();
+  await expect(toggle).toBeFocused();
   await expect(page.locator("section[data-column]")).toHaveCount(1);
   await expect(page.locator(`section[data-column="${column}"]`)).toBeVisible();
 }

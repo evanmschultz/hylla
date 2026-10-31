@@ -83,7 +83,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
   async function pickSort(name: string): Promise<void> {
     if (
       await wd.run<boolean>(
-        `return document.querySelector('[data-testid="kanban-sort"]') === null;`,
+        `return document.querySelector('[data-testid="kanban-search"]') === null;`,
       )
     ) {
       await wd.click(
@@ -92,6 +92,12 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         ),
       );
     }
+    if ((await wd.find('[data-testid="kanban-options-dialog"]')) === null)
+      await wd.click(
+        await wd.until("sort and filter", () =>
+          wd.find('[data-testid="kanban-filters-toggle"]'),
+        ),
+      );
     await wd.click(
       await wd.until("the sort control", () =>
         wd.find('[data-testid="kanban-sort"]'),
@@ -113,6 +119,18 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       (await wd.run<string>(
         `return document.querySelector('[data-testid="kanban-sort"]')?.textContent ?? "";`,
       )) === `Sort: ${name}`
+        ? true
+        : null,
+    );
+    await wd.click(
+      await wd.until("close options", () =>
+        wd.find(
+          '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+        ),
+      ),
+    );
+    await wd.until("options closed", async () =>
+      (await wd.find('[data-testid="kanban-options-dialog"]')) === null
         ? true
         : null,
     );

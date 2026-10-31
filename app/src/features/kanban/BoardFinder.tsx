@@ -1,12 +1,8 @@
 /**
- * Search, sort and filters for the board (DL-517). They sit in the board's
- * header row and stay in view while the board scrolls under them. The sort
- * and the filters are the search's options, in one fold under the field
- * (DL-557). Each says what it does: "Sort: <order>". Every filter that is on
- * shows as a chip that takes it off again, folded or not, so what narrows the
- * board is always on screen. The count says how many cards show. While the
- * person searches by meaning, one line under it says what that search has to
- * say, and its Details open the rest in a dialog.
+ * Search stays in the board's header. Sort and filters open in a dialog so
+ * their options do not crowd out results or search errors in a small panel.
+ * Active filter chips and the count stay beside the search. Search news
+ * stays on its own line, with Details for the full reason.
  *
  * Cards whose own text holds the words show as they are typed; the board
  * search the MCP runs too (DL-531) then adds those it finds in comments,
@@ -26,8 +22,8 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
-import { Fold } from "@/components/ui/fold-bar";
 import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { RemovableChip } from "@/components/ui/removable-chip";
@@ -291,13 +287,14 @@ export function BoardFinder({
           ) : null}
         </div>
       </div>
-      {/* Its options in ONE fold under the field, folded at first, behind
-          the shared arrow, on every size (DL-557, DL-546 item 1). What is
-          on still shows below as chips while it is folded. */}
-      <Fold
-        title="Sort and filter"
-        label={
-          <span className="flex flex-wrap items-center gap-2">
+      <Dialog>
+        <DialogTrigger asChild>
+          <Button
+            variant="ghost"
+            size="touch"
+            data-testid="kanban-filters-toggle"
+            className={`${WRAPS} justify-self-start self-start`}
+          >
             <HugeiconsIcon icon={FilterHorizontalIcon} aria-hidden="true" />
             Sort and filter
             {on > 0 && (
@@ -305,157 +302,172 @@ export function BoardFinder({
                 {on}
               </Badge>
             )}
-          </span>
-        }
-        pressTestId="kanban-filters-toggle"
-        labelClassName="text-body"
-        bodyClassName="flex flex-col gap-2 pt-1"
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {modes.length > 1 && onMode !== undefined && (
-            <Select
-              value={mode}
-              onValueChange={(v) => {
-                if (isMode(v, modes)) onMode(v);
-              }}
-            >
-              {/* Named by the words it shows, as the sort is. */}
-              <SelectTrigger
-                data-testid="kanban-search-mode"
-                aria-labelledby={modeId}
-                className={TALL_SELECT}
+          </Button>
+        </DialogTrigger>
+        <DialogContent
+          aria-modal="true"
+          data-testid="kanban-options-dialog"
+          className="@container max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto [overflow-wrap:anywhere]"
+        >
+          <DialogHeader className="pr-10">
+            <DialogTitle>Sort and filter</DialogTitle>
+            <DialogDescription>
+              Choose how to search, order and narrow the cards. Changes apply as
+              you choose.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {modes.length > 1 && onMode !== undefined && (
+                <Select
+                  value={mode}
+                  onValueChange={(v) => {
+                    if (isMode(v, modes)) onMode(v);
+                  }}
+                >
+                  {/* Named by the words it shows, as the sort is. */}
+                  <SelectTrigger
+                    data-testid="kanban-search-mode"
+                    aria-labelledby={modeId}
+                    className={TALL_SELECT}
+                  >
+                    <HugeiconsIcon
+                      icon={Search01Icon}
+                      aria-hidden="true"
+                      className={NARROW_ICON}
+                    />
+                    <span className="min-w-0">
+                      <span id={modeId}>Search by:</span> <SelectValue />
+                    </span>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {modes.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {MODE_LABEL[m]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <Select
+                value={sort}
+                onValueChange={(v) => {
+                  const chosen = sorts.find((s) => s === v);
+                  if (chosen !== undefined) onSort(chosen);
+                }}
               >
-                <HugeiconsIcon
-                  icon={Search01Icon}
-                  aria-hidden="true"
-                  className={NARROW_ICON}
-                />
-                <span className="min-w-0">
-                  <span id={modeId}>Search by:</span> <SelectValue />
-                </span>
-              </SelectTrigger>
-              <SelectContent>
-                {modes.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {MODE_LABEL[m]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-          <Select
-            value={sort}
-            onValueChange={(v) => {
-              const chosen = sorts.find((s) => s === v);
-              if (chosen !== undefined) onSort(chosen);
-            }}
-          >
-            {/* Named by the word it shows, so the words seen are the words
+                {/* Named by the word it shows, so the words seen are the words
               heard; the order chosen is its value. A combobox takes no
               name from its content. */}
-            <SelectTrigger
-              data-testid="kanban-sort"
-              aria-labelledby={sortId}
-              className={TALL_SELECT}
-            >
-              <HugeiconsIcon
-                icon={Sorting05Icon}
-                aria-hidden="true"
-                className={NARROW_ICON}
-              />
-              <span className="min-w-0">
-                <span id={sortId}>Sort:</span> <SelectValue />
-              </span>
-            </SelectTrigger>
-            <SelectContent>
-              {sorts.map((s) => (
-                <SelectItem key={s} value={s}>
-                  {sortLabel(s)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+                <SelectTrigger
+                  data-testid="kanban-sort"
+                  aria-labelledby={sortId}
+                  className={TALL_SELECT}
+                >
+                  <HugeiconsIcon
+                    icon={Sorting05Icon}
+                    aria-hidden="true"
+                    className={NARROW_ICON}
+                  />
+                  <span className="min-w-0">
+                    <span id={sortId}>Sort:</span> <SelectValue />
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  {sorts.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {sortLabel(s)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-        <fieldset
-          data-testid="kanban-filters"
-          className="flex min-w-0 flex-wrap items-center gap-2"
-        >
-          <legend className="sr-only">Filters</legend>
-          <Select
-            value={filter.column === null ? ALL : COLUMN + filter.column}
-            onValueChange={(v) =>
-              set({
-                column: v.startsWith(COLUMN) ? v.slice(COLUMN.length) : null,
-              })
-            }
-          >
-            <SelectTrigger
-              aria-label="Column"
-              data-testid="kanban-filter-column"
-              className={TALL_SELECT}
+            <fieldset
+              data-testid="kanban-filters"
+              className="flex min-w-0 flex-wrap items-center gap-2"
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All columns</SelectItem>
-              {columns.map((c) => (
-                <SelectItem key={c.name} value={COLUMN + c.name}>
-                  {columnLabel(columns, c.name)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select
-            value={filter.author === null ? ALL : AUTHOR + filter.author}
-            onValueChange={(v) =>
-              set({
-                author: v.startsWith(AUTHOR) ? v.slice(AUTHOR.length) : null,
-              })
-            }
-          >
-            <SelectTrigger
-              aria-label="Created by"
-              data-testid="kanban-filter-author"
-              className={TALL_SELECT}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>Anyone</SelectItem>
-              {authors.map((a) => (
-                <SelectItem key={a} value={AUTHOR + a}>
-                  {a}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <TickToggle
-            pressed={filter.waiting}
-            onPressedChange={(waiting) => set({ waiting })}
-            data-testid="kanban-filter-waiting"
-            className={TOGGLE}
-          >
-            Waiting on you
-          </TickToggle>
-          <TickToggle
-            pressed={filter.files}
-            onPressedChange={(files) => set({ files })}
-            data-testid="kanban-filter-files"
-            className={TOGGLE}
-          >
-            Has files
-          </TickToggle>
-          <TickToggle
-            pressed={filter.unreceived}
-            onPressedChange={(unreceived) => set({ unreceived })}
-            data-testid="kanban-filter-unreceived"
-            className={TOGGLE}
-          >
-            {NOT_YET_RECEIVED}
-          </TickToggle>
-        </fieldset>
-      </Fold>
+              <legend className="sr-only">Filters</legend>
+              <Select
+                value={filter.column === null ? ALL : COLUMN + filter.column}
+                onValueChange={(v) =>
+                  set({
+                    column: v.startsWith(COLUMN)
+                      ? v.slice(COLUMN.length)
+                      : null,
+                  })
+                }
+              >
+                <SelectTrigger
+                  aria-label="Column"
+                  data-testid="kanban-filter-column"
+                  className={TALL_SELECT}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>All columns</SelectItem>
+                  {columns.map((c) => (
+                    <SelectItem key={c.name} value={COLUMN + c.name}>
+                      {columnLabel(columns, c.name)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={filter.author === null ? ALL : AUTHOR + filter.author}
+                onValueChange={(v) =>
+                  set({
+                    author: v.startsWith(AUTHOR)
+                      ? v.slice(AUTHOR.length)
+                      : null,
+                  })
+                }
+              >
+                <SelectTrigger
+                  aria-label="Created by"
+                  data-testid="kanban-filter-author"
+                  className={TALL_SELECT}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL}>Anyone</SelectItem>
+                  {authors.map((a) => (
+                    <SelectItem key={a} value={AUTHOR + a}>
+                      {a}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <TickToggle
+                pressed={filter.waiting}
+                onPressedChange={(waiting) => set({ waiting })}
+                data-testid="kanban-filter-waiting"
+                className={TOGGLE}
+              >
+                Waiting on you
+              </TickToggle>
+              <TickToggle
+                pressed={filter.files}
+                onPressedChange={(files) => set({ files })}
+                data-testid="kanban-filter-files"
+                className={TOGGLE}
+              >
+                Has files
+              </TickToggle>
+              <TickToggle
+                pressed={filter.unreceived}
+                onPressedChange={(unreceived) => set({ unreceived })}
+                data-testid="kanban-filter-unreceived"
+                className={TOGGLE}
+              >
+                {NOT_YET_RECEIVED}
+              </TickToggle>
+            </fieldset>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {chips.length > 0 && (

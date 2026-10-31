@@ -375,18 +375,18 @@ describe.skipIf(
             : null,
         ),
       );
-      // Folded again, as the person leaves it.
-      await wd.until("the options folded", async () => {
-        const shown = await wd.run<boolean>(
-          `const s = document.querySelector('[data-testid="kanban-sort"]');
-           return s !== null && s.getClientRects().length > 0;`,
-        );
-        if (!shown) return true;
-        await wd.click(
-          (await wd.find('[data-testid="kanban-filters-toggle"]')) as string,
-        );
-        return null;
-      });
+      await wd.click(
+        await wd.until("close options", () =>
+          wd.find(
+            '[data-testid="kanban-options-dialog"] [data-slot="dialog-close"]',
+          ),
+        ),
+      );
+      await wd.until("options closed", async () =>
+        (await wd.find('[data-testid="kanban-options-dialog"]')) === null
+          ? true
+          : null,
+      );
       await wd.until("the line kept", () =>
         wd.find('[data-testid="kanban-search-line"]'),
       );
