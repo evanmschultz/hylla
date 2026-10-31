@@ -11,38 +11,281 @@ mod support;
 
 use support::*;
 
-/// Match the node version that existed when an edge opened, not a newer row
-/// with the same path id: that newer row would hide a stale edge window.
-fn open_edges_on_closed_versions(world: &Foundation) -> Vec<String> {
+use hylla_model::{
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
+    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+};
+use hylla_storage::Storage;
+
+#[derive(Debug, PartialEq, Eq)]
+struct EndpointOffender {
+    scope: (String, String, String),
+    edge: (String, String, String, String, i64),
+    role: String,
+    endpoint: String,
+    generation: Option<(String, i64, Option<i64>)>,
+}
+
+/// A newer same-path row cannot repair the generation to which an edge opened.
+fn open_edges_on_closed_versions(world: &Foundation) -> Vec<EndpointOffender> {
     let db = world.raw();
     let mut stmt = db
         .prepare(
-            "SELECT e.from_id, e.to_id, e.relation_kind, e.version_start,
-                n.node_id, n.version_start, n.version_end
-         FROM edges e JOIN nodes n
+            "WITH endpoints AS (
+            SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                   relation_kind, version_start, 'from' AS role, from_id AS endpoint
+            FROM edges WHERE version_end IS NULL
+            UNION ALL
+            SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                   relation_kind, version_start, 'to' AS role, to_id AS endpoint
+            FROM edges WHERE version_end IS NULL
+         )
+         SELECT e.scope_kind, e.artifact_id, e.branch, e.from_id, e.to_id,
+                e.edge_family, e.relation_kind, e.version_start, e.role, e.endpoint,
+                n.uuid, n.version_start, n.version_end
+         FROM endpoints e LEFT JOIN nodes n
            ON n.scope_kind = e.scope_kind AND n.artifact_id = e.artifact_id
-          AND n.branch = e.branch AND (n.node_id = e.from_id OR n.node_id = e.to_id)
+          AND n.branch = e.branch AND n.node_id = e.endpoint
           AND n.version_start <= e.version_start
           AND (n.version_end IS NULL OR e.version_start < n.version_end)
-         WHERE e.version_end IS NULL AND n.version_end IS NOT NULL
-         ORDER BY e.from_id, e.to_id, n.node_id",
+         WHERE n.node_id IS NULL OR n.version_end IS NOT NULL
+         ORDER BY e.scope_kind, e.artifact_id, e.branch, e.from_id, e.to_id,
+                  e.edge_family, e.relation_kind, e.version_start, e.role",
         )
         .expect("prepare endpoint-version oracle");
     stmt.query_map([], |r| {
-        Ok(format!(
-            "{} -> {} [{}] edge@{} endpoint {} [{}..{})",
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, i64>(5)?,
-            r.get::<_, i64>(6)?,
-        ))
+        let uuid: Option<String> = r.get(10)?;
+        let start: Option<i64> = r.get(11)?;
+        let end: Option<i64> = r.get(12)?;
+        Ok(EndpointOffender {
+            scope: (r.get(0)?, r.get(1)?, r.get(2)?),
+            edge: (r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
+            role: r.get(8)?,
+            endpoint: r.get(9)?,
+            generation: uuid.zip(start).map(|(uuid, start)| (uuid, start, end)),
+        })
     })
     .expect("read endpoint-version oracle")
     .collect::<Result<Vec<_>, _>>()
     .expect("decode endpoint-version oracle")
+}
+
+fn window(start: i64, end: Option<i64>) -> SnapshotWindow {
+    let open = SnapshotWindow::open(Snapshot::committed(start).expect("control snapshot"));
+    end.map_or(open, |end| {
+        open.close(Snapshot::committed(end).expect("control end"))
+            .expect("control window")
+    })
+}
+
+fn control_node(name: &str, scope: Scope, version: SnapshotWindow) -> Node {
+    let namespace = match &scope {
+        Scope::Artifact(a) => a.clone(),
+        Scope::Corpus => hylla_model::corpus_concept_namespace(),
+    };
+    Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&namespace).segment(name).build(),
+            scope,
+            kind: "code.Function".into(),
+            name: name.into(),
+            ..Default::default()
+        },
+        version,
+        enrichment: None,
+    }
+}
+
+async fn apply_control(world: &Foundation, scope: Scope, nodes: Vec<Node>, edges: Vec<Edge>) {
+    Storage::apply(
+        &world.storage().await,
+        ChangeSet {
+            scope,
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges,
+        },
+    )
+    .await
+    .expect("setup: apply real SQLite control");
+}
+
+/// Exact identities discriminate missing rows, temporal gaps and foreign decoys.
+#[tokio::test(flavor = "multi_thread")]
+async fn endpoint_generation_oracle_discriminates_invalid_states() {
+    for case in [
+        "normal",
+        "absent-from",
+        "absent-to",
+        "closed-from",
+        "closed-to",
+        "newer-from",
+        "newer-to",
+        "future-from",
+        "future-to",
+        "boundary",
+        "closed-edge",
+        "foreign-artifact",
+        "foreign-branch",
+        "foreign-scope",
+        "normal-with-foreign-decoys",
+        "alias-absent-to",
+    ] {
+        let world = Foundation::new();
+        let from = control_node("source", scope(), window(1, None));
+        let mut to = control_node("target", scope(), window(1, None));
+        let foreign = match case {
+            "foreign-artifact" => Some(Scope::Artifact(
+                ArtifactRef::new("other-fixture", BRANCH).expect("foreign artifact"),
+            )),
+            "foreign-branch" => Some(Scope::Artifact(
+                ArtifactRef::new(ARTIFACT_ID, "other-branch").expect("foreign branch"),
+            )),
+            "foreign-scope" => Some(Scope::Corpus),
+            _ => None,
+        };
+        if let Some(foreign) = &foreign {
+            to = control_node("target", foreign.clone(), window(1, None));
+            apply_control(&world, foreign.clone(), vec![to.clone()], Vec::new()).await;
+        }
+        let edge = Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(
+                if case == "alias-absent-to" {
+                    "renamed-to"
+                } else {
+                    "calls"
+                }
+                .into(),
+            ),
+            scope: scope(),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: window(2, (case == "closed-edge").then_some(3)),
+            span: None,
+        };
+        let mut nodes = Vec::new();
+        if case != "absent-from" {
+            let mut node = from.clone();
+            if case == "future-from" {
+                node.version = window(3, None);
+            }
+            nodes.push(node);
+        }
+        if !matches!(case, "absent-to" | "closed-edge" | "alias-absent-to") && foreign.is_none() {
+            let mut node = to.clone();
+            if case == "future-to" {
+                node.version = window(3, None);
+            }
+            nodes.push(node);
+        }
+        apply_control(&world, scope(), nodes, vec![edge.clone()]).await;
+        let closed = match case {
+            "closed-from" | "newer-from" => Some(&from),
+            "closed-to" | "newer-to" => Some(&to),
+            _ => None,
+        };
+        if let Some(node) = closed {
+            let mut retired = node.clone();
+            retired.version = window(1, Some(3));
+            apply_control(&world, scope(), vec![retired], Vec::new()).await;
+            if case.starts_with("newer-") {
+                let mut replacement = node.clone();
+                replacement.version = window(3, None);
+                apply_control(&world, scope(), vec![replacement], Vec::new()).await;
+            }
+        }
+        if case == "boundary" {
+            let mut old = to.clone();
+            old.version = window(1, Some(2));
+            apply_control(&world, scope(), vec![old], Vec::new()).await;
+            let mut replacement = to.clone();
+            replacement.version = window(2, None);
+            apply_control(&world, scope(), vec![replacement], Vec::new()).await;
+        }
+        if case == "normal-with-foreign-decoys" {
+            for foreign_scope in [
+                Scope::Artifact(ArtifactRef::new("other-fixture", BRANCH).expect("decoy artifact")),
+                Scope::Artifact(
+                    ArtifactRef::new(ARTIFACT_ID, "other-branch").expect("decoy branch"),
+                ),
+                Scope::Corpus,
+            ] {
+                let decoys = vec![
+                    control_node("source", foreign_scope.clone(), window(1, Some(3))),
+                    control_node("target", foreign_scope.clone(), window(1, Some(3))),
+                ];
+                apply_control(&world, foreign_scope, decoys, Vec::new()).await;
+            }
+        }
+        let raw = world.raw();
+        let observed: (i64, Option<i64>) = raw
+            .query_row(
+                "SELECT version_start, version_end FROM edges WHERE from_id = ?1 AND to_id = ?2",
+                [edge.from.as_str(), edge.to.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("setup: constructed edge survives node-only writes");
+        assert_eq!(
+            observed,
+            (
+                edge.version.version_start.value(),
+                edge.version.version_end.map(Snapshot::value)
+            ),
+            "{case}"
+        );
+        let expected_role = match case {
+            "normal" | "normal-with-foreign-decoys" | "boundary" | "closed-edge" => None,
+            "absent-from" | "closed-from" | "newer-from" | "future-from" => Some("from"),
+            _ => Some("to"),
+        };
+        let expected = expected_role
+            .map(|role| {
+                let endpoint = if role == "from" {
+                    &from.core.id
+                } else {
+                    &to.core.id
+                };
+                let generation = closed.map(|_| {
+                    raw.query_row(
+                        "SELECT uuid, version_start, version_end FROM nodes
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                   AND node_id = ?3 AND version_start = ?4",
+                        rusqlite::params![
+                            ARTIFACT_ID,
+                            BRANCH,
+                            endpoint.as_str(),
+                            window(1, None).version_start.value()
+                        ],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .expect("setup: exact closed generation")
+                });
+                EndpointOffender {
+                    scope: ("artifact".into(), ARTIFACT_ID.into(), BRANCH.into()),
+                    edge: (
+                        edge.from.to_string(),
+                        edge.to.to_string(),
+                        "depends_on".into(),
+                        edge.relation_kind
+                            .as_ref()
+                            .expect("control relation")
+                            .to_string(),
+                        edge.version.version_start.value(),
+                    ),
+                    role: role.into(),
+                    endpoint: endpoint.to_string(),
+                    generation,
+                }
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert_eq!(open_edges_on_closed_versions(&world), expected, "{case}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -163,6 +406,44 @@ async fn full_reingest_closes_edges_on_either_reversioned_endpoint() {
     );
 }
 
+type RowWindow = (String, i64, Option<i64>);
+
+fn node_windows(world: &Foundation, id: &NodeId) -> Vec<RowWindow> {
+    world
+        .raw()
+        .prepare(
+            "SELECT uuid, version_start, version_end FROM nodes
+         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+           AND node_id = ?3 ORDER BY version_start",
+        )
+        .expect("prepare declaration UUID history")
+        .query_map(rusqlite::params![ARTIFACT_ID, BRANCH, id.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .expect("read declaration UUID history")
+        .collect::<Result<_, _>>()
+        .expect("decode declaration UUID history")
+}
+
+fn alias_windows(world: &Foundation, from: &NodeId, to: &NodeId) -> Vec<RowWindow> {
+    world
+        .raw()
+        .prepare(
+            "SELECT uuid, version_start, version_end FROM edges
+         WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+           AND from_id = ?3 AND to_id = ?4 AND edge_family = 'depends_on'
+           AND relation_kind = 'renamed-to' ORDER BY version_start",
+        )
+        .expect("prepare exact alias UUID history")
+        .query_map(
+            rusqlite::params![ARTIFACT_ID, BRANCH, from.as_str(), to.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("read exact alias UUID history")
+        .collect::<Result<_, _>>()
+        .expect("decode exact alias UUID history")
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn full_reingest_reversions_rename_alias_source_window() {
     require_server("rust");
@@ -175,6 +456,23 @@ async fn full_reingest_reversions_rename_alias_source_window() {
         .collect();
     let world = Foundation::with_files(files);
     world.ingest_ok().await;
+    let original = unit(&world.nodes().await, "src/lib.rs", "trimmed_len").clone();
+    let s1 = world.head().await;
+    let original_rows = node_windows(&world, &original.core.id);
+    assert_eq!(
+        original_rows.len(),
+        1,
+        "one original declaration generation"
+    );
+    let target = NodeIdBuilder::new(&artifact())
+        .segment("src/lib.rs")
+        .segment("trimmed_size")
+        .build();
+    assert!(alias_windows(&world, &original.core.id, &target).is_empty());
+    let mut declarations = vec![original.clone()];
+    let mut snapshots = vec![s1];
+    let mut alias_uuids = Vec::new();
+    let mut declaration_uuids = vec![original_rows[0].0.clone()];
     for (old, new) in [
         ("trimmed_len", "trimmed_size"),
         ("text.trim().len()", "text.len()"),
@@ -191,14 +489,117 @@ async fn full_reingest_reversions_rename_alias_source_window() {
             .commit(BRANCH, None, files, "change sample declaration");
         world.git.checkout(BRANCH);
         world.ingest_ok().await;
-        assert!(
-            world
-                .edges()
-                .await
-                .iter()
-                .any(|e| e.relation_kind.as_deref() == Some("renamed-to")),
-            "positive control: real rename alias remains navigable"
+        let current = unit(&world.nodes().await, "src/lib.rs", "trimmed_size").clone();
+        let snapshot = world.head().await;
+        assert_eq!(
+            current.core.id, original.core.id,
+            "observed producer retains slot identity"
         );
+        assert_eq!(current.version.version_start, snapshot);
+        assert!(
+            current
+                .core
+                .content
+                .as_deref()
+                .expect("declaration content")
+                .contains(new)
+        );
+        assert_ne!(
+            current.core.content,
+            declarations
+                .last()
+                .expect("previous declaration")
+                .core
+                .content
+        );
+        let aliases = alias_windows(&world, &original.core.id, &target);
+        assert_eq!(
+            aliases.len(),
+            snapshots.len(),
+            "exact alias history cardinality"
+        );
+        let (uuid, start, end) = aliases.last().expect("exact alias exists");
+        assert_eq!((*start, *end), (snapshot.value(), None));
+        alias_uuids.push(uuid.clone());
+        let declaration_rows = node_windows(&world, &current.core.id);
+        declaration_uuids.push(declaration_rows.last().expect("current UUID row").0.clone());
+        declarations.push(current);
+        snapshots.push(snapshot);
+    }
+    let [s1, s2, s3] = snapshots.as_slice() else {
+        panic!("three ingest snapshots")
+    };
+    let rows = node_windows(&world, &original.core.id);
+    assert_eq!(rows.len(), 3, "exact declaration generation inventory");
+    assert_eq!(
+        rows,
+        vec![
+            (declaration_uuids[0].clone(), s1.value(), Some(s2.value())),
+            (declaration_uuids[1].clone(), s2.value(), Some(s3.value())),
+            (declaration_uuids[2].clone(), s3.value(), None),
+        ]
+    );
+    let uuids: std::collections::BTreeSet<_> = rows.iter().map(|row| &row.0).collect();
+    assert_eq!(
+        uuids.len(),
+        3,
+        "each declaration window has a distinct UUID"
+    );
+    assert_ne!(alias_uuids[0], alias_uuids[1]);
+    assert_eq!(
+        alias_windows(&world, &original.core.id, &target),
+        vec![
+            (alias_uuids[0].clone(), s2.value(), Some(s3.value())),
+            (alias_uuids[1].clone(), s3.value(), None),
+        ]
+    );
+    let storage = world.storage().await;
+    for (index, snapshot) in snapshots.iter().enumerate() {
+        let nodes = collect(Storage::nodes(
+            &storage,
+            NodeQuery {
+                scope: Some(scope()),
+                snapshot: Some(SnapshotPredicate::at(*snapshot)),
+                ..Default::default()
+            },
+        ))
+        .await;
+        let saved = &declarations[index];
+        let actual = nodes
+            .iter()
+            .find(|node| node.core.id == original.core.id)
+            .expect("historical declaration remains readable");
+        assert_eq!(actual.core, saved.core);
+        assert_eq!(actual.version.version_start, saved.version.version_start);
+        assert_eq!(
+            actual.version.version_end,
+            snapshots.get(index + 1).copied()
+        );
+        let aliases = collect(Storage::edges(
+            &storage,
+            EdgeQuery {
+                scope: Some(scope()),
+                from: Some(original.core.id.clone()),
+                to: Some(target.clone()),
+                snapshot: Some(SnapshotPredicate::at(*snapshot)),
+                ..Default::default()
+            },
+        ))
+        .await;
+        if index == 0 {
+            assert!(aliases.is_empty(), "no alias before rename");
+        } else {
+            assert_eq!(aliases.len(), 1, "one exact alias at snapshot {snapshot:?}");
+            let alias = &aliases[0];
+            assert_eq!(alias.edge_family, EdgeFamily::DependsOn);
+            assert_eq!(alias.relation_kind.as_deref(), Some("renamed-to"));
+            assert_eq!(alias.version.version_start, *snapshot);
+            assert_eq!(alias.version.version_end, snapshots.get(index + 1).copied());
+            assert_eq!(
+                alias.version.version_start, actual.version.version_start,
+                "alias opens on the corresponding source generation"
+            );
+        }
     }
     let offenders = open_edges_on_closed_versions(&world);
     assert!(
