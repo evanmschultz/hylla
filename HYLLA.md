@@ -366,7 +366,8 @@ Workflow design is Claude Code's own best practice (DL-355, DL-368). What is our
 - **A mutating agent works in its own lane and build dir** — never the live tree or another's lane.
 - **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
   DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
-  threshold and admission are declared data. A front-end-only lane runs no cargo tests, after a check
+  threshold and admission are declared data. **The load limit is 108 (DL-747, amending DL-745)**;
+  72 only once every load fix has landed and load is still the limit. A front-end-only lane runs no cargo tests, after a check
   that no Rust file changed, and still proves itself on the real app and a simulator, seen.
 - **UNTIL MVP, SPEED FIRST (DL-436).** Each lane brings **every package it touches, whole,** up to
   DL-435 (DL-566); its independent check refuses a lane that leaves a stand-in for Hylla's own code

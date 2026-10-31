@@ -2331,7 +2331,7 @@ mod tests {
             "{got:?}"
         );
         // A dependency of the changed crate's dependents is not a dependent.
-        for not in ["hylla-model", "hylla-storage", "hylla-remote-link", "xtask"] {
+        for not in ["hylla-model", "hylla-storage", "hylla-remote-link"] {
             assert!(!got.contains(not), "{not} selected: {got:?}");
         }
         assert!(

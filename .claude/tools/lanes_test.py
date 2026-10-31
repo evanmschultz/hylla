@@ -38,6 +38,9 @@ os.environ["LANE_GRAPH_LOG"] = lanegraph.LOG
 # writes into a box being deleted. Only `hooks_lease_and_rebuild_on_commit` lets them run.
 os.environ["GRAPHIFY_SKIP_HOOK"] = "1"
 os.environ[reap.CONFINE_VAR] = BOX
+# Temporary fixture roots and their children must not inherit the host's lane headroom policy.
+# Dedicated disk cases declare their own minimum and restore this fixture declaration.
+os.environ[reap.MIN_FREE_VAR] = "0"
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 os.environ["CARGO_NET_OFFLINE"] = "true"
@@ -190,6 +193,70 @@ def owner_is_never_guessed():
     if err is None or os.path.lexists(lanes._lane_path(repo, "unowned")) \
             or os.path.lexists(lanes.lane_target(root, "unowned", "workspace")):
         fail(f"new minted a lane for a dead owner ({err})")
+
+
+def fixture_refresh_ignores_host_free_space():
+    """Fixture admission must not depend on the developer's boot volume."""
+    child = '''
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import lanes_test as suite
+observed = []
+assert os.environ[suite.reap.MIN_FREE_VAR] == "0", "fixture inherited host minimum"
+child = subprocess.run(
+    [sys.executable, "-c", "import os, sys; print(os.environ[sys.argv[1]])",
+     suite.reap.MIN_FREE_VAR], capture_output=True, text=True, check=True)
+assert child.stdout.strip() == "0", "fixture child inherited host minimum"
+
+def fixture_statvfs(path):
+    resolved = os.path.realpath(path)
+    assert os.path.commonpath([resolved, suite.BOX]) == suite.BOX, resolved
+    observed.append(resolved)
+    return SimpleNamespace(f_bavail=1, f_frsize=2**30)
+
+with patch.object(os, "statvfs", fixture_statvfs):
+    repo, root = suite.make_case("host-free-space")
+    print("fixture ready", flush=True)
+    _, error = suite.attempt(lambda: suite.lanes.refresh(repo, ["workspace"], root))
+assert observed, "fixture refresh did not reach the external free-space reader"
+assert error is None, f"fixture refresh depends on host free space: {error!r}"
+assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
+'''
+    env = dict(os.environ)
+    env[reap.MIN_FREE_VAR] = "35"
+    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+                            capture_output=True, text=True)
+    assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def real_disk_guard_obeys_declared_minimum():
+    """Fixture isolation must leave the real guard's refusal and control intact."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    observed = []
+
+    def statvfs(path):
+        observed.append(path)
+        return SimpleNamespace(f_bavail=available[0], f_frsize=2**30)
+
+    root = os.path.join(BOX, "disk-guard-boundary")
+    write(os.path.join(root, reap.MARKER), os.path.realpath(root) + "\n")
+    available = [9]
+    with patch.dict(os.environ, {reap.SCRATCH_VAR: root}), patch.object(os, "statvfs", statvfs):
+        assert reap.free_bytes(root) == 9 * 2**30
+        _, error = attempt(lambda: reap.check_free(
+            [root], env={reap.MIN_FREE_VAR: "10"}, root=root))
+        assert isinstance(error, reap.DiskGuardError), repr(error)
+        assert "9.0 GiB free" in str(error) and "=10" in str(error), str(error)
+        available[0] = 11
+        reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root)
+    assert observed == [root, root, root], observed
 
 
 def short_disk_refused_before_any_write():
@@ -1352,7 +1419,7 @@ class FakeXcode:
         if argv == ["xcode-select", "-p"]:
             return (0, self.dev + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "create"]:
-            udid = f"UDID-SIM-{len(self.devices) + 1}"
+            udid = f"UDID-SIM-{len(creates(self))}"
             self.devices[udid] = {"name": argv[3], "udid": udid, "state": "Shutdown"}
             return (0, udid + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "boot"]:
@@ -1650,6 +1717,8 @@ def sim_omitted_runtime_and_type_create_the_newest_pair():
     dev, root = fake_xcode_root("simpick")
     fake = FakeXcode(dev)
     reached, restore = _stub_sim_starts()
+    lanetest.ensure("picked", root)
+    lanetest.record("picked", os.getpid(), "keeper", root)
     lanes.lanetest.spawn_keeper = lambda *a, **k: os.getpid()
     try:
         lanes.sim_run("picked", "/x/App.app", "io.t.app", None, None, 300, root=root,
@@ -1811,10 +1880,12 @@ def sim_boot_waits_for_the_load_limit():
     import lanetest
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
-    limit = lanes.sim_boot_load_limit()
-    if limit != lanes.LOAD_PER_CORE * (os.cpu_count() or 1):
-        fail(f"the boot limit {limit} is not {lanes.LOAD_PER_CORE} per core")
     dev, root = fake_xcode_root("simload")
+    with lanes.queue_state(root) as state:
+        state["settings"]["load_limit"] = 108.0
+    limit = lanes.sim_boot_load_limit(root=root)
+    if limit != 108.0:
+        fail(f"the boot limit {limit} is not the declared queue limit 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -5827,10 +5898,54 @@ def simulator_boots_take_the_one_boot_slot():
     created = []
     # The machine's own load is not this case's subject.
     with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
-            patch.object(lanes, "sim_boot_load_limit", lambda cores=None: float("inf")):
+            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
         assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
                              "--boot"]) == 0
     assert created == ["devboot"]
+
+
+def sim_boot_accepts_load94_under_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
+        pass
+
+
+def sim_boot_waits_at_load110_over_declared108():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    notes = io.StringIO()
+    with contextlib.redirect_stdout(notes):
+        _, error = attempt(lambda: _sim_boot_once(root, 110.0))
+    assert isinstance(error, lanes.LaneError), error
+    assert "limit 108" in str(error), error
+    # Refusal must release the same boot lock.
+    _sim_boot_once(root, 0.0)
+
+
+def _sim_boot_once(root, current):
+    with lanes.sim_boot_slot("declared", root, load=lambda: (current, 0.0, 0.0), wait_s=0):
+        pass
+
+
+def sim_boot_honors_changed_declared_limit():
+    root = queue_root()
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    ticks, sleeps = [0.0], []
+
+    def change_limit(seconds):
+        sleeps.append(seconds)
+        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        ticks[0] += seconds
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        with lanes.sim_boot_slot("changed", root, load=lambda: (94.0, 0.0, 0.0),
+                                 wait_s=1, poll_s=0.1, sleep=change_limit,
+                                 clock=lambda: ticks[0]):
+            assert sleeps == [0.1], sleeps
+    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    _, error = attempt(lambda: _sim_boot_once(root, 94.0))
+    assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
 
 
 def budget_run(root, job, command, cores=4, out=None, environ=None):
@@ -6229,17 +6344,21 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 run_applies_the_lane_env_and_its_target_rules,
                 run_refuses_cargo_outside_the_root_before_it_starts,
                 run_builds_into_the_lanes_dir_never_its_checkout,
-                simulator_boots_take_the_one_boot_slot)
+                simulator_boots_take_the_one_boot_slot,
+                sim_boot_accepts_load94_under_declared108,
+                sim_boot_waits_at_load110_over_declared108,
+                sim_boot_honors_changed_declared_limit)
+
+
+DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_declared_minimum)
 
 
 def run_named(names):
-    """`--case NAME ...`: only the named queue and budget cases, each as the full run runs it, so
-    a suspected load flake is re-run alone. A name no such case has refuses, naming the ones there
-    are."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES}
+    """Named cases keep a focused failure separate from unrelated suite prerequisites."""
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
-        print(f"lanes_test: --case names no queue or budget case: {unknown or 'none given'}; "
+        print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
               f"cases: {', '.join(sorted(known))}", file=sys.stderr)
         return 2
     from unittest.mock import patch
@@ -6344,6 +6463,8 @@ def main():
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
+                 fixture_refresh_ignores_host_free_space,
+                 real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,

@@ -1179,7 +1179,8 @@ def build_dir_orphans(job, root, report, bound=None):
             continue
         found = _test_bundle(exe, builds)
         if found is None:
-            report["kept"].append((label, f"runs from {exe}, not a lane test app's bundle"))
+            report["kept"].append((label, "not ended: lane test-app ownership cannot be proven; "
+                                   f"runs from {exe}, not a lane test app's bundle"))
             continue
         why = _claimed_elsewhere(pid, *found, claims)
         if why:
@@ -1431,7 +1432,7 @@ def _end_leftovers(job, root, report, dry_run, orphans):
         left["failed"].append((f"leftovers of {job}", f"{type(e).__name__}: {e}"))
 
 
-def _release_sims(job, report, dry_run, sim_runner):
+def _release_sims(job, report, dry_run, sim_runner, root=None):
     try:
         import devices
         devices.check_job(job)
@@ -1442,8 +1443,33 @@ def _release_sims(job, report, dry_run, sim_runner):
         report["notes"].append(f"simulators not checked: {e}")
         return
     try:
-        sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER, only_job=job)
-    except devices.DeviceError as e:
+        import lanes
+        try:
+            with lanes.queue_state(root) as state:
+                accounted = "simulators" in state
+        except (lanes.LaneError, lanes.lanetest.LaneTestError, OSError) as e:
+            report["failed"].append((f"simulators of {job}",
+                                      f"queue ownership unreadable: {e}"))
+            return
+        if accounted:
+            listed = devices.list_devices(sim_runner or SIM_RUNNER)
+            listed = [d for d in listed if lanes.sim_owned(job, d, root)]
+        else:
+            listed = [d for d in devices.list_devices(sim_runner or SIM_RUNNER)
+                      if devices.parse_sim(d["name"]) is not None
+                      and devices.parse_sim(d["name"])[0] == job
+                      and lanes.legacy_sim_owned(d, root)]
+        sims = devices.sim_sweep(dry_run=dry_run, runner=sim_runner or SIM_RUNNER,
+                                 only_job=job, devices=listed, root=root)
+        if accounted and not dry_run:
+            lanes.sim_reconcile(root, sim_runner or SIM_RUNNER, job=job)
+            with lanes.queue_state(root) as state:
+                pending = [s for s in state["simulators"] if s["job"] == job]
+            if pending and not sims["failed"]:
+                report["failed"].append((f"simulators of {job}",
+                                          "ownership record remains; cleanup not confirmed"))
+    except (devices.DeviceError, lanes.LaneError, LaneTestError,
+            lanes.lanetest.LaneTestError, OSError) as e:
         report["failed"].append((f"simulators of {job}", str(e)))
         return
     report["sims"] += [label for label, _ in sims["deleted"]]
@@ -1487,7 +1513,7 @@ SIM_ROLES = ("keeper", "viewer", "owner")
 
 
 def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None,
-            keep_sims=False, leftovers=False):
+            keep_sims=False, leftovers=False, progress=None):
     """Kill the job's recorded processes, delete its simulators, stop what its own binaries left
     holding the test dir (`_stop_strays`), then delete the dir.
 
@@ -1504,6 +1530,9 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     `spare` is the pid of the job's own process that runs this release: its owner watch, which
     releases the job when its owner ends. It is never signalled, and the log it holds open in the
     dir does not keep the dir; it exits once the release returns.
+
+    `progress`, when supplied, receives job-labelled phase starts, never completion claims.
+    Library calls stay quiet unless their caller requests progress.
 
     Returns {"killed", "gone", "sims", "deleted", "kept", "failed", "notes"}. Every refusal keeps.
     """
@@ -1542,11 +1571,19 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     absent = not os.path.lexists(path)
     unproven = any(label.startswith("pid ") for label, _ in report["kept"])
     if leftovers:
+        if progress is not None and not dry_run:
+            progress(f"release {job}: starting leftovers queue check")
         _end_leftovers(job, root, report, dry_run,
                        orphans=(minted or absent) and not report["failed"] and not unproven
                        and not keep_sims)
     taken = lsof or reap.lsof_snapshot
-    snapshot = taken if spare is None else (lambda: _without_pid(taken(), spare))
+
+    def snapshot():
+        if progress is not None:
+            progress(f"release {job}: starting lsof open-file snapshot")
+        text = taken()
+        return text if spare is None else _without_pid(text, spare)
+
     if keep_sims:
         if minted and not report["failed"]:
             _stop_strays(job, path, root, snapshot(), report, dry_run)
@@ -1555,7 +1592,9 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
     # Simulators only for a dir this module minted for this job: an absent, foreign or unreadable
     # dir says nothing about whose `cas-sim-<job>-*` devices exist, and a job name can be reused.
     if sims and minted:
-        _release_sims(job, report, dry_run, sim_runner)
+        if progress is not None:
+            progress(f"release {job}: starting simulator cleanup and listing")
+        _release_sims(job, report, dry_run, sim_runner, root)
     elif sims:
         report["notes"].append(f"simulators of {job} not touched: no test dir minted for it")
     if not minted or report["failed"] or any(p == path for p, _ in report["kept"]):
@@ -1616,7 +1655,7 @@ def main(argv):
             return 2
         dry = "--dry-run" in argv[2:]
         report = release(argv[1], dry_run=dry, keep_sims="--keep-sims" in argv[2:],
-                         leftovers=True)
+                         leftovers=True, progress=lambda line: print(line, flush=True))
         print(format_release(report, dry) or f"nothing recorded for {argv[1]}")
         return 1 if report["failed"] else 0
     if argv[:1] == ["orphans"] and argv[1:] in ([], ["--execute"]):

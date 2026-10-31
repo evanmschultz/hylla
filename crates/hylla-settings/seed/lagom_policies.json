@@ -10,6 +10,8 @@
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
         "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
         "hylla_card_attach": { "presence": "keep" },
@@ -35,6 +37,8 @@
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
         "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
         "hylla_card_attach": { "presence": "keep" },
@@ -198,6 +202,8 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {
@@ -379,6 +385,8 @@
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
         "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": { "presence": "keep" },
         "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
         "hylla_card_attach": { "presence": "keep" },
@@ -532,6 +540,8 @@
             "override": "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {

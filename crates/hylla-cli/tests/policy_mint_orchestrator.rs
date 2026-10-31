@@ -29,13 +29,15 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 28] = [
+const KEPT: [&str; 30] = [
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_pending",
     "hylla_board_search",
     "hylla_card_ack",
+    "hylla_card_ack_batch",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_children",
@@ -59,13 +61,15 @@ const KEPT: [&str; 28] = [
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 18] = [
+const UNPINNED: [&str; 20] = [
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_pending",
     "hylla_board_search",
     "hylla_card_ack",
+    "hylla_card_ack_batch",
     "hylla_card_archive",
     "hylla_card_attach",
     "hylla_card_children",
