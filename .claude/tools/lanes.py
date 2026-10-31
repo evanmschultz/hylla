@@ -5441,19 +5441,70 @@ def slot_command_path(root, slot):
     return os.path.join(root, f".hylla-run-slot-{slot}.command")
 
 
-def record_slot_command(root, slot, pid, token):
+def record_slot_command(root, slot, pid, token, job=None):
     """Write which process is the command `slot`'s run (queue `token`) started, by pid and
     identity. The token ties the record to that run: a slot outlives its runs, and a record a
     later run leaves unwritten must never stand for it."""
     now = lanetest.identity(pid)
     if now is None:
-        return
-    path = slot_command_path(root, slot)
+        raise lanetest.LaneTestError(f"cannot identify queued command pid {pid}")
+    _write_slot_command(root, slot, {"pid": pid, "identity": list(now), "token": token,
+                                     "job": job, "slot": slot, "children": []})
+
+
+def _write_slot_command(root, slot, command):
     with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
                                      delete=False) as fh:
-        json.dump({"pid": pid, "identity": list(now), "token": token}, fh)
+        json.dump(command, fh)
         temporary = fh.name
-    os.replace(temporary, path)
+    os.replace(temporary, slot_command_path(root, slot))
+
+
+RUN_CHILD_ENV = "HYLLA_RUN_CHILD_CONTEXT"
+
+
+def launch_slot_child(argv, **kwargs):
+    """Launch an explicitly owned child from the queued command, not from a process scan.
+
+    A launch before its atomic record can survive a launcher crash. No handshake closes
+    that window; such an unbound external holder stays kept, never adopted later.
+    """
+    try:
+        context = json.loads(os.environ[RUN_CHILD_ENV])
+        root, job, slot, token, fd = (context[k] for k in
+                                      ("root", "job", "slot", "token", "fd"))
+    except (KeyError, ValueError, TypeError) as error:
+        raise LaneError(f"external child: missing or malformed run context: {error}") from None
+    if not isinstance(root, str) or not os.path.isabs(root) \
+            or not isinstance(job, str) or not lanetest.valid_job(job) \
+            or type(slot) is not int or slot < 0 or not isinstance(token, str) or not token:
+        raise LaneError("external child: malformed run binding")
+    lock = os.path.join(root, f".hylla-run-slot-{slot}.lock")
+    with _queue_held(root) as state:
+        holder = lanetest.bound_run(state, job, slot, token)
+        command = lanetest.read_bound_command(root, holder)
+        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+            raise LaneError("external child: only the recorded queued command may launch it")
+        if type(fd) is not int:
+            raise LaneError("external child: malformed slot descriptor")
+        opened, named = os.fstat(fd), os.stat(lock)
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise LaneError("external child: slot descriptor does not name its lease")
+        if not argv or not os.path.isabs(argv[0]):
+            raise LaneError("external child: an absolute executable is required")
+        expected = os.path.realpath(argv[0])
+        if "pass_fds" in kwargs or kwargs.get("close_fds") is False:
+            raise LaneError("external child: lease inheritance is owned by this launch API")
+        child = subprocess.Popen(argv, pass_fds=(fd,), **kwargs)
+        now = lanetest.identity(child.pid)
+        exe = lanetest.executable(child.pid)
+        if now is None or exe != expected or lanetest.identity(child.pid) != now:
+            raise LaneError(f"external child pid {child.pid}: launch identity/executable not proven; "
+                            "not registered, child may remain running")
+        command["children"].append({"job": job, "slot": slot, "token": token,
+                                    "pid": child.pid, "identity": list(now), "exe": exe})
+        _write_slot_command(root, slot, command)
+        return child
 
 
 def _gone(pid, identity):
@@ -5599,21 +5650,21 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
                                              poll_s=SIM_BOOT_POLL_S, sleep=sleep, clock=clock))
         # The child inherits the lease: killing this wrapper cannot free a running child's slot.
         try:
-            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+            env = dict(env)
+            env[RUN_CHILD_ENV] = json.dumps({"root": root, "job": job, "slot": row["slot"],
+                                               "token": row["token"], "fd": slot.fileno()})
+            with _queue_held(root):
+                child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+                try:
+                    record_slot_command(root, row["slot"], child.pid, row["token"], job)
+                except (lanetest.LaneTestError, OSError) as error:
+                    out(f"run {job}: cannot record command pid {child.pid}: {error}; "
+                        "external launch binding unavailable; release takes the run as live")
         except OSError as e:
             row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         try:
-            # A release judges the run ended only once this command is gone too.
-            # WHY a failed read here is said and the wait goes on: the command already runs and
-            # holds the slot, so failing the run would lose its exit and leave the slot held. With
-            # no record, a release takes the run as live, the safe side.
-            try:
-                record_slot_command(root, row["slot"], child.pid, row["token"])
-            except lanetest.LaneTestError as e:
-                out(f"run {job}: could not record command pid {child.pid} for slot "
-                    f"{row['slot']} ({e}); a release takes this run as live until its slot is free")
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
                 now_load = tuple(round(v, 2) for v in load())

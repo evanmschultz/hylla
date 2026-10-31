@@ -1,7 +1,7 @@
-"""External lease holders stay unclaimed until a launch-ownership binding exists.
+"""External children need explicit launch bindings; lease-only bystanders stay kept.
 
-Real fixtures exit through private go files, including on failed assertions. All
-signal calls are intercepted; no fixture requires Xcode, a simulator, or git.
+Real fixtures exit through private stop files, including on failed assertions.
+Every signal call is intercepted; no fixture requires Xcode, a simulator, or git.
 """
 
 import json
@@ -39,13 +39,19 @@ int main(int argc, char **argv) {
 
 COMMAND = """
 import json, pathlib, subprocess, sys, time
-exe, folder = sys.argv[1:]
+exe, folder, bound = sys.argv[1:]
 folder = pathlib.Path(folder)
-children = [subprocess.Popen([exe, str(folder / name), str(folder / 'stop')],
-                            close_fds=closed, start_new_session=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-            for name, closed in [('inherited', False), ('closed', True)]]
+import lanes
+children = []
+for name, closed in [('inherited', False), ('closed', True)]:
+    argv = [exe, str(folder / name), str(folder / ('owned-stop' if name == 'inherited' else 'stop'))]
+    opts = dict(start_new_session=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if bound == 'bound' and name == 'inherited':
+        child = lanes.launch_slot_child(argv, **opts)
+    else:
+        child = subprocess.Popen(argv, close_fds=closed, **opts)
+    children.append(child)
 (folder / 'children').write_text(json.dumps([p.pid for p in children]))
 deadline = time.monotonic() + 30
 while not (folder / 'command-go').exists():
@@ -55,21 +61,28 @@ while not (folder / 'command-go').exists():
 """
 
 RUNNER = """
-import sys
+import sys, json, pathlib, signal
 from unittest import mock
 sys.path.insert(0, sys.argv[1])
 import lanes, os
-root, job, exe, command = sys.argv[2:]
+root, job, exe, command, bound = sys.argv[2:]
+os.environ['PYTHONPATH'] = sys.argv[1]
 lanes.queue_cwd = lambda *a, **k: root
 lanes.run_set = lambda *a, **k: 'workspace'
 # PDFium is outside this process-ownership test; its normal locator invokes git.
 lanes.pdfium_env = lambda *a, **k: {}
 # Signal-free fixture: even a broadened cleanup selector cannot hit the host.
 def no_signal(pid, sig):
-    if sig != 0:
+    if sig == 0:
+        if lanes.lanetest.identity(pid) is None:
+            raise ProcessLookupError(pid)
+        return
+    children = json.loads(pathlib.Path(root, 'children').read_text())
+    if bound != 'bound' or sig != signal.SIGTERM or pid != children[0]:
         raise AssertionError(('unexpected signal', pid, sig))
+    pathlib.Path(root, 'owned-stop').touch()
 with mock.patch.object(os, 'kill', side_effect=no_signal):
-    sys.exit(lanes.queued_run(job, [sys.executable, '-B', '-c', command, exe, root],
+    sys.exit(lanes.queued_run(job, [sys.executable, '-B', '-c', command, exe, root, bound],
                              root=root, load=lambda: (0, 0, 0), sample_s=.02))
 """
 
@@ -112,7 +125,8 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
             wrapper = subprocess.Popen(
                 [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
-                 str(self.root), 'external-owner', str(exe), COMMAND],
+                 str(self.root), 'external-owner', str(exe), COMMAND,
+                 'bound' if desired_cleanup else 'unbound'],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.wait_for(lambda: all((self.root / name).exists()
                                      for name in ('children', 'inherited', 'closed')),
@@ -141,6 +155,13 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             self.assertIn(inherited, holders)
             self.assertNotIn(closed, holders)
             self.assertNotIn(bystander.pid, holders)
+            live_report = {'kept': [], 'failed': [], 'killed': []}
+            self.assertEqual(lanetest.lease_leftovers('external-owner', lock,
+                                                    str(self.root), live_report), [])
+            self.assertTrue(any(f'pid {inherited} ' in label
+                                for label, _ in live_report['kept']))
+            self.assertTrue(all(call.args[1] == 0 for call in self.signals.call_args_list))
+            self.signals.reset_mock()
             (self.root / 'command-go').touch()
             stdout, stderr = wrapper.communicate(timeout=30)
             self.assertEqual(wrapper.returncode, 0, (stdout, stderr))
@@ -148,26 +169,30 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             report = {'kept': [], 'failed': [], 'killed': []}
             self.assertEqual(lanetest.lease_leftovers('external-owner', lock,
                                                     str(self.root), report), [])
-            kept, = report['kept']
-            self.assertIn(f'pid {inherited} ', kept[0])
-            self.assertIn("outside external-owner's build dirs", kept[1])
+            if desired_cleanup:
+                self.assertEqual(report['kept'], [])
+                self.assertIn('ended', stdout)
+            else:
+                kept, = report['kept']
+                self.assertIn(f'pid {inherited} ', kept[0])
+                self.assertIn("outside external-owner's build dirs", kept[1])
+                self.assertIn('kept', stdout)
             self.assertEqual(report['failed'], [])
             self.assertIn(f'pid {inherited}', stdout)
-            self.assertIn('kept', stdout)
             for pid in (closed, bystander.pid):
                 self.assertEqual(lanetest.identity(pid), identities[pid])
                 self.assertFalse(any(f'pid {pid} ' in label for label, _ in report['kept']))
             self.signals.assert_not_called()
             if desired_cleanup:
                 self.assertIsNone(lanetest.identity(inherited),
-                                  'STEP1 desired red: external new-launch cleanup needs '
-                                  'a production ownership binding; lease alone keeps it')
+                                  'explicitly bound child exits through mocked TERM stop file')
             else:
                 self.assertEqual(lanetest.identity(inherited), identities[inherited])
         finally:
             # Only private barrier files end fixtures. No TERM/KILL, groups, or host PID guesses.
             (self.root / 'command-go').touch()
             (self.root / 'stop').touch()
+            (self.root / 'owned-stop').touch()
             if wrapper is not None:
                 wrapper.communicate(timeout=90)
             self.assertEqual(bystander.wait(timeout=65), 0)
@@ -180,6 +205,88 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
 
     def test_new_external_launch_cleanup_requires_ownership_binding(self):
         self.external_run(desired_cleanup=True)
+
+    def test_launch_api_refuses_missing_context_and_non_command_caller(self):
+        with mock.patch.object(subprocess, 'Popen') as launch:
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(lanes.LaneError):
+                    lanes.launch_slot_child(['/external/sleeper'])
+            context = {'root': str(self.root), 'job': 'external-owner', 'slot': 0,
+                       'token': 'run-one', 'fd': 9}
+            holder = {'job': 'external-owner', 'slot': 0, 'token': 'run-one'}
+            with mock.patch.dict(os.environ, {lanes.RUN_CHILD_ENV: json.dumps(context)}), \
+                 mock.patch.object(lanes, '_queue_held') as held, \
+                 mock.patch.object(lanetest, 'read_bound_command',
+                                   return_value={'pid': os.getpid() + 1, 'identity': ['x', 'y']}):
+                held.return_value.__enter__.return_value = {'holders': [holder]}
+                with self.assertRaises(lanes.LaneError):
+                    lanes.launch_slot_child(['/external/sleeper'])
+            launch.assert_not_called()
+
+    def test_bound_external_signal_boundary_rechecks_all_evidence(self):
+        pid = 2147482900
+        now = ('Thu Jan  1 00:00:00 1970', '/external/sleeper')
+        exe = now[1]
+        holder = {'job': 'external-owner', 'slot': 0, 'token': 'run-one',
+                  'pid': 2147482901, 'identity': ['wrapper-start', '/wrapper']}
+        child = {k: holder[k] for k in ('job', 'slot', 'token')}
+        child.update(pid=pid, identity=list(now), exe=exe)
+        command = {k: holder[k] for k in ('job', 'slot', 'token')}
+        command.update(pid=2147482902, identity=['command-start', '/command'], children=[child])
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        sidecar = Path(lanes.slot_command_path(str(self.root), 0))
+        queue = self.root / lanes.QUEUE_STATE
+        queue.write_text(json.dumps({'holders': [holder]}))
+        sent = set()
+        self.signals.side_effect = lambda p, sig: sent.add(p)
+        for defect in ('none', 'token', 'job', 'slot', 'pid', 'identity', 'exe',
+                       'late-token', 'late-identity', 'late-exe', 'closed', 'live', 'malformed'):
+            with self.subTest(defect=defect):
+                sent.clear()
+                self.signals.reset_mock()
+                sidecar.write_text(json.dumps(command))
+                def ident(p):
+                    return None if p in sent else now
+                with mock.patch.object(lanetest, 'identity', side_effect=ident), \
+                     mock.patch.object(lanetest, 'executable', return_value=exe) as executable, \
+                     mock.patch.object(lanetest, 'lease_holders', return_value=[pid]) as holders, \
+                     mock.patch.object(lanes, '_run_gone', return_value=True) as gone:
+                    if defect in ('token', 'job', 'slot', 'pid', 'identity', 'exe'):
+                        damaged = json.loads(json.dumps(command))
+                        damaged['children'][0][defect] = 'wrong'
+                        sidecar.write_text(json.dumps(damaged))
+                    elif defect == 'malformed':
+                        sidecar.write_text('{')
+                    elif defect == 'closed':
+                        holders.return_value = []
+                    elif defect == 'live':
+                        gone.return_value = False
+                    try:
+                        binding = lanetest._external_guard('external-owner', lock, str(self.root),
+                                                          pid, now, exe)
+                    except lanetest.LaneTestError:
+                        self.assertNotIn(defect, ('none', 'late-token', 'late-identity', 'late-exe'))
+                        self.signals.assert_not_called()
+                        continue
+                    if defect == 'late-token':
+                        damaged = json.loads(json.dumps(command))
+                        damaged['token'] = 'later-run'
+                        sidecar.write_text(json.dumps(damaged))
+                    if defect == 'late-exe':
+                        executable.return_value = '/external/replaced'
+                    if defect == 'late-identity':
+                        ident = lambda p: ('later-start', exe)
+                    report = {'kept': [], 'failed': [], 'killed': []}
+                    guard = lambda: lanetest._external_guard('external-owner', lock, str(self.root),
+                                                             pid, now, exe, binding)
+                    with mock.patch.object(lanetest, 'identity', side_effect=ident):
+                        lanetest._term_all([(pid, now, 'owned external', guard)], report)
+                    if defect == 'none':
+                        self.signals.assert_called_once_with(pid, signal.SIGTERM)
+                        self.assertEqual(report['killed'], ['owned external'])
+                    else:
+                        self.signals.assert_not_called()
+                        self.assertTrue(report['failed'])
 
     def test_real_selector_signals_only_own_build_dir_lease_holder(self):
         own, external, closed, bystander = range(2147482900, 2147482904)

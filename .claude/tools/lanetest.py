@@ -904,6 +904,8 @@ def _term_all(targets, report, bound=None):
     WHY `bound` (`PassBound`): no signal goes out past it, and every read after the signals
     stops at the grace's end, so the time this takes is the grace plus one read in flight, never
     a read per target."""
+    guards = {target[0]: target[3] for target in targets if len(target) == 4}
+    targets = [target[:3] for target in targets]
     sent = []
     for i, (pid, now, label) in enumerate(targets):
         if bound is not None and bound.past(f"{len(targets) - i} leftover(s) found but not "
@@ -920,6 +922,16 @@ def _term_all(targets, report, bound=None):
             _ended_unsignalled(report, label, "it is no longer the process judged (it ended, or "
                                               "its pid now names another process)")
             continue
+        if pid in guards:
+            try:
+                guards[pid]()
+                if identity(pid) != now:
+                    raise LaneTestError("external child identity changed at signal boundary")
+                if bound is not None and bound.past("external child not signalled"):
+                    raise LaneTestError("external child not signalled: past the pass's bound")
+            except LaneTestError as error:
+                report["failed"].append((label, f"not signalled: {error}"))
+                continue
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -970,7 +982,9 @@ def lease_holders(lock):
 def stop_lease_leftovers(job, lock, root, report):
     """TERM what still holds the job's run-slot lock `lock` once its run is over, when it runs
     from the job's own build dirs (`lease_leftovers`), waiting one grace; how many it signalled."""
-    return _term_all(lease_leftovers(job, lock, root, report), report)
+    import lanes
+    with lanes._queue_held(root):
+        return _term_all(lease_leftovers(job, lock, root, report), report)
 
 
 def _readable_exe(pid, label, report):
@@ -1006,15 +1020,74 @@ class PassBound:
         return True
 
 
-def lease_leftovers(job, lock, root, report, bound=None):
-    """The `(pid, identity, label)` of what still holds the job's run-slot lock `lock` and runs
-    from the job's own build dirs; anything else holding it is named in `report["kept"]`.
+def bound_run(state, job, slot, token):
+    matches = [h for h in (state or {}).get("holders", [])
+               if h["job"] == job and h["slot"] == slot and h["token"] == token]
+    if len(matches) != 1:
+        raise LaneTestError("external child: missing or stale job/token/slot holder")
+    return matches[0]
 
-    WHY: a run's command hands its slot lease to every descendant, so a test daemon that detached
-    from a test the run started keeps the slot taken after the run ends, and nothing else ends
-    it: its data dir is a test's temp dir, never the job's test dir `_stop_strays` reads. Holding
-    the lease proves the run started it; running from the job's own build dirs proves it is the
-    job's binary. A holder outside them is not this tool's to judge."""
+
+def read_bound_command(root, holder):
+    import lanes
+    try:
+        with open(lanes.slot_command_path(root, holder["slot"])) as fh:
+            command = json.load(fh)
+    except (OSError, ValueError) as error:
+        raise LaneTestError(f"external child: unreadable command sidecar: {error}") from None
+    if not isinstance(command, dict) or any(command.get(k) != holder[k]
+                                          for k in ("job", "slot", "token")) \
+            or type(command.get("pid")) is not int or command["pid"] <= 1 \
+            or not isinstance(command.get("identity"), list) \
+            or len(command["identity"]) != 2 \
+            or not all(isinstance(v, str) and v for v in command["identity"]) \
+            or not isinstance(command.get("children"), list):
+        raise LaneTestError("external child: malformed or stale command sidecar")
+    return command
+
+
+def _external_guard(job, lock, root, pid, now, exe, binding=None):
+    """Re-read the run and its exact launch evidence before an individual TERM."""
+    import lanes
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            state = json.load(fh)
+        slot_text = os.path.basename(lock).removeprefix(".hylla-run-slot-").removesuffix(".lock")
+        slot = int(slot_text)
+        if os.path.abspath(lock) != os.path.join(root, f".hylla-run-slot-{slot}.lock"):
+            raise ValueError("not a run slot lock")
+        holders = [h for h in state["holders"] if h["job"] == job and h["slot"] == slot]
+        if len(holders) != 1:
+            raise ValueError("missing or ambiguous slot holder")
+        holder = bound_run(state, job, slot, holders[0]["token"])
+        command = read_bound_command(root, holder)
+        expected = {"job": job, "slot": slot, "token": holder["token"],
+                    "pid": pid, "identity": list(now), "exe": exe}
+        records = [r for r in command["children"] if isinstance(r, dict) and r.get("pid") == pid]
+        if records != [expected] or any(type(records[0].get(k)) is not int for k in ("pid", "slot")) \
+                or (binding is not None and expected != binding):
+            raise ValueError("missing, malformed or stale child binding")
+        own_exit = (holder["pid"] == os.getpid()
+                    and identity(os.getpid()) == tuple(holder["identity"])
+                    and lanes._gone(command["pid"], command["identity"]))
+        if not own_exit and not lanes._run_gone(root, holder):
+            raise ValueError("wrapper or command is live, or its end is not proven")
+        if pid not in lease_holders(lock):
+            raise ValueError("child no longer holds its run lease")
+        if executable(pid) != exe or identity(pid) != now:
+            raise ValueError("child start or verified executable changed")
+        return expected
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise LaneTestError(f"external child binding refused: {error}") from None
+
+
+def lease_leftovers(job, lock, root, report, bound=None):
+    """Targets holding the job's lease: its build binaries, or explicitly bound external children.
+
+    External holders need launch evidence from the recorded queued command. A lease
+    alone never adopts an external executable. Their fourth target field rechecks that
+    evidence before TERM; a closed descriptor excludes even a recorded child.
+    """
     builds = _lane_build_dirs(job, root)
     targets = []
     holders = lease_holders(lock)
@@ -1032,7 +1105,14 @@ def lease_leftovers(job, lock, root, report, bound=None):
         if exe is None:
             continue
         if not any(exe.startswith(d + os.sep) for d in builds):
-            report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs"))
+            try:
+                binding = _external_guard(job, lock, root, pid, now, exe)
+            except LaneTestError as error:
+                report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs; {error}"))
+                continue
+            def guard(pid=pid, now=now, exe=exe, binding=binding):
+                return _external_guard(job, lock, root, pid, now, exe, binding)
+            targets.append((pid, now, label, guard))
             continue
         targets.append((pid, now, label))
     return targets
