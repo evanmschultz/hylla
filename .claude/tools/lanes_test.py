@@ -5864,6 +5864,126 @@ def run_mutants_refuses_foreign_lane_target():
     assert why is None and invocations, (why, invocations)
 
 
+def queued_mutation_identity_fixture():
+    """Real worktrees keep a target-identity failure distinct from a missing lane."""
+    repo, root = make_case("queued-mutation-identity")
+    for job in ("muta", "mutb"):
+        git("worktree", "add", "-q", "--detach", lanes._lane_path(repo, job), "HEAD", cwd=repo)
+    return repo, root
+
+
+def queued_mutation_identity_probe(repo, root, command, env, main, rejected):
+    """Keep the target guard real and stop before the exact mutation command can run."""
+    from unittest.mock import patch
+    events, notes = [], []
+    real_state, real_popen = lanes.queue_state, lanes.subprocess.Popen
+
+    class QueueBoundary(RuntimeError):
+        pass
+
+    class LaunchBoundary(RuntimeError):
+        pass
+
+    def state(*args, **kwargs):
+        events.append("queue")
+        if rejected:
+            raise QueueBoundary("mutation reached queue before target identity refusal")
+        return real_state(*args, **kwargs)
+
+    def load():
+        events.append("load")
+        return (0, 0, 0)
+
+    def launch(argv, *args, **kwargs):
+        if argv != command:
+            return real_popen(argv, *args, **kwargs)
+        events.append("launch")
+        assert events.index("queue") < events.index("load") < events.index("launch"), events
+        assert any("admitted;" in line for line in notes), notes
+        expected_cwd = repo if main else lanes._lane_path(repo, "muta")
+        assert os.path.realpath(kwargs["cwd"]) == os.path.realpath(expected_cwd), kwargs
+        assert kwargs["env"]["CARGO_TARGET_DIR"] == env["CARGO_TARGET_DIR"], kwargs
+        raise LaunchBoundary("mutation external launch boundary")
+
+    with patch.object(reap, "REPO", repo), \
+            patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), \
+            patch.object(lanes, "queue_state", side_effect=state), \
+            patch.object(lanes.subprocess, "Popen", side_effect=launch):
+        code, error = attempt(lambda: lanes.queued_run(
+            "muta", command, root=root, main=main, load=load, out=notes.append,
+            cores=4, environ=env))
+    detail = (command, main, env, code, error, events, notes)
+    if rejected:
+        assert isinstance(error, lanes.LaneError), ("missing mutation LaneError", detail)
+        assert "mut" in str(error).lower(), detail
+        assert not events, ("mutation refusal came after queue/load/launch", detail)
+        assert not any("admitted;" in line for line in notes), detail
+    else:
+        assert type(error) is LaunchBoundary, detail
+        # Failed-launch cleanup can access the queue after the launch sentinel.
+        assert events.count("launch") == 1, detail
+        assert events.index("queue") < events.index("load") < events.index("launch"), detail
+
+
+def queued_mutation_identity_inputs(root, target_job):
+    target = lanes.lane_target(root, target_job, "workspace") + "-mutants"
+    return {"PATH": os.environ["PATH"],
+            "CARGO_HOME": os.path.join(root, "empty-mutation-cargo-home"),
+            "CARGO_TARGET_DIR": target}
+
+
+def queued_mutation_own_targets_reach_admitted_launch():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    for main in (False, True):
+        for command in (["cargo", "mutants", "--in-place"],
+                        ["cargo-mutants", "mutants", "--in-place"]):
+            queued_mutation_identity_probe(repo, root, command, env, main, rejected=False)
+
+
+def queued_mutation_targets_keep_the_requested_job_identity():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "mutb")
+    errors = []
+    for main in (False, True):
+        for command in (["cargo", "mutants", "--in-place"],
+                        ["cargo-mutants", "mutants", "--in-place"]):
+            _, error = attempt(lambda: queued_mutation_identity_probe(
+                repo, root, command, env, main, rejected=True))
+            if error is not None:
+                errors.append(str(error))
+    assert not errors, "\n".join(errors)
+
+
+def queued_mutation_forwarded_own_targets_reach_admitted_launch():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    target = env["CARGO_TARGET_DIR"]
+    for main in (False, True):
+        for command in (
+                ["cargo", "mutants", "--in-place", "--target-dir", target],
+                ["cargo-mutants", "mutants", "--in-place",
+                 "--cargo-arg=--config", f'--cargo-arg=build.target-dir="{target}"']):
+            queued_mutation_identity_probe(repo, root, command, env, main, rejected=False)
+
+
+def queued_mutation_forwarded_targets_keep_the_requested_job_identity():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    target = queued_mutation_identity_inputs(root, "mutb")["CARGO_TARGET_DIR"]
+    errors = []
+    for main in (False, True):
+        for command in (
+                ["cargo", "mutants", "--in-place", "--target-dir", target],
+                ["cargo-mutants", "mutants", "--in-place",
+                 "--cargo-arg=--config", f'--cargo-arg=build.target-dir="{target}"']):
+            _, error = attempt(lambda: queued_mutation_identity_probe(
+                repo, root, command, env, main, rejected=True))
+            if error is not None:
+                errors.append(str(error))
+    assert not errors, "\n".join(errors)
+
+
 def run_refuses_cargo_outside_the_root_before_it_starts():
     root = queue_root()
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
@@ -6624,6 +6744,10 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 run_applies_the_lane_env_and_its_target_rules,
                 run_mutants_uses_the_shared_target_fence,
                 run_mutants_refuses_foreign_lane_target,
+                queued_mutation_own_targets_reach_admitted_launch,
+                queued_mutation_forwarded_own_targets_reach_admitted_launch,
+                queued_mutation_targets_keep_the_requested_job_identity,
+                queued_mutation_forwarded_targets_keep_the_requested_job_identity,
                 run_refuses_cargo_outside_the_root_before_it_starts,
                 run_builds_into_the_lanes_dir_never_its_checkout,
                 simulator_boots_take_the_one_boot_slot,
