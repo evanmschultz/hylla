@@ -39,6 +39,10 @@ pub struct BoardSearchSettings {
     pub keyword_weight: f64,
     /// How much the meaning ranking counts in a mixed search, from 0 to 1.
     pub vector_weight: f64,
+    /// The declared search deadline in milliseconds. An absent value decodes
+    /// so a legacy row can be inspected, but is not a valid declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_deadline_ms: Option<u64>,
 }
 
 impl BoardSearchSettings {
@@ -92,6 +96,21 @@ impl BoardSearchSettings {
     pub fn validate(&self) -> Result<(), SettingsError> {
         self.mixed_weights()?;
         let bad = |field, reason| Err(SettingsError::InvalidBoardSearch { field, reason });
+        match self.search_deadline_ms {
+            None => {
+                return bad(
+                    "search_deadline_ms",
+                    "search_deadline_ms is required; declare a positive duration in milliseconds",
+                );
+            }
+            Some(0) => {
+                return bad(
+                    "search_deadline_ms",
+                    "search_deadline_ms must be greater than 0",
+                );
+            }
+            Some(_) => {}
+        }
         match self.embedding_model.as_deref() {
             None if self.embeddings => {
                 return bad(
@@ -232,6 +251,145 @@ impl crate::SettingsChangeSet {
 mod tests {
     use super::*;
 
+    fn search_deadline_declaration() -> serde_json::Value {
+        serde_json::json!({
+            "embeddings": true,
+            "embedding_model": "embed_board",
+            "similarity_threshold": 0.3,
+            "keyword_weight": 0.75,
+            "vector_weight": 0.25,
+            "search_deadline_ms": 250
+        })
+    }
+
+    #[tokio::test]
+    async fn a_declared_search_deadline_survives_the_settings_roundtrip() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let value = search_deadline_declaration();
+        let declared: BoardSearchSettings =
+            serde_json::from_value(value.clone()).expect("positive deadline decodes");
+        declared.validate().expect("positive deadline validates");
+        db.board_search_set(&declared).await.expect("write");
+        assert_eq!(
+            db.setting_get(BOARD_SEARCH_KEY)
+                .await
+                .expect("read stored JSON")
+                .expect("row")
+                .value,
+            value,
+            "the deadline and all other declared fields survive the write"
+        );
+        let read = db
+            .board_search()
+            .await
+            .expect("read declaration")
+            .expect("row");
+        assert_eq!(serde_json::to_value(read).expect("serialize"), value);
+    }
+
+    #[tokio::test]
+    async fn a_zero_search_deadline_is_refused_before_replacing_a_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut value = search_deadline_declaration();
+        db.setting_set(BOARD_SEARCH_KEY, &value)
+            .await
+            .expect("existing row");
+        let before = db.setting_get(BOARD_SEARCH_KEY).await.expect("read");
+        value["search_deadline_ms"] = serde_json::json!(0);
+        let declared: BoardSearchSettings =
+            serde_json::from_value(value).expect("zero decodes for explicit validation");
+        let err = db
+            .board_search_set(&declared)
+            .await
+            .expect_err("zero refused");
+        assert!(
+            matches!(
+                err,
+                SettingsError::InvalidBoardSearch {
+                    field: "search_deadline_ms",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            db.setting_get(BOARD_SEARCH_KEY).await.expect("read"),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_type_search_deadline_is_refused_before_replacing_a_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut value = search_deadline_declaration();
+        db.setting_set(BOARD_SEARCH_KEY, &value)
+            .await
+            .expect("existing row");
+        let before = db.setting_get(BOARD_SEARCH_KEY).await.expect("read");
+        value["search_deadline_ms"] = serde_json::json!("250");
+        let result = match serde_json::from_value::<BoardSearchSettings>(value) {
+            Ok(declared) => db.board_search_set(&declared).await,
+            Err(err) => Err(SettingsError::Json(err)),
+        };
+        assert!(result.is_err(), "a string is not a declared duration");
+        assert_eq!(
+            db.setting_get(BOARD_SEARCH_KEY).await.expect("read"),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_search_deadline_decodes_but_cannot_be_written_as_valid() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut value = search_deadline_declaration();
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("search_deadline_ms");
+        let declared: BoardSearchSettings =
+            serde_json::from_value(value).expect("legacy declaration decodes without a fallback");
+        assert!(
+            matches!(
+                declared.validate(),
+                Err(SettingsError::InvalidBoardSearch {
+                    field: "search_deadline_ms",
+                    ..
+                })
+            ),
+            "an absent deadline requires a declaration, never an implicit default"
+        );
+        assert!(matches!(
+            db.board_search_set(&declared).await,
+            Err(SettingsError::InvalidBoardSearch {
+                field: "search_deadline_ms",
+                ..
+            })
+        ));
+        assert_eq!(db.setting_get(BOARD_SEARCH_KEY).await.expect("read"), None);
+    }
+
+    #[tokio::test]
+    async fn a_stored_missing_search_deadline_is_unreadable_without_mutation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut value = search_deadline_declaration();
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("search_deadline_ms");
+        db.setting_set(BOARD_SEARCH_KEY, &value)
+            .await
+            .expect("existing row");
+        let before = db.setting_get(BOARD_SEARCH_KEY).await.expect("read");
+        assert!(matches!(
+            db.board_search().await,
+            Err(SettingsError::UnreadableBoardSearch { .. })
+        ));
+        assert_eq!(
+            db.setting_get(BOARD_SEARCH_KEY).await.expect("read"),
+            before
+        );
+    }
+
     #[tokio::test]
     async fn a_change_set_names_the_board_search_it_writes_and_nothing_else() {
         let db = SettingsDb::open_in_memory().await.unwrap();
@@ -269,6 +427,8 @@ mod tests {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            // A fixture value, not a shipped deadline policy.
+            search_deadline_ms: Some(250),
         }
     }
 

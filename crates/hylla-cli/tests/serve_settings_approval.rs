@@ -1128,7 +1128,8 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
     let mut serve = Serve::spawn(fixture.path());
     let turn_on = |threshold: f64| {
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": threshold, "keyword_weight": 1.0, "vector_weight": 1.0})
+               "similarity_threshold": threshold, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000})
     };
 
     let request = waiting(&serve.call("hylla_settings_board_search_set", turn_on(0.3)));
@@ -1224,7 +1225,8 @@ async fn a_meaning_search_approval_returns_at_once_under_a_held_work_db() {
     let request = waiting(&serve.call(
         "hylla_settings_board_search_set",
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000}),
     ));
     let runner = std::sync::Arc::new(settings_approval::runner(fixture.path()).await);
     runner.caught_up().await;
@@ -1326,7 +1328,8 @@ async fn a_failed_answer_catch_up_still_makes_the_meaning_search_index() {
     let request = waiting(&serve.call(
         "hylla_settings_board_search_set",
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000}),
     ));
     serve.finish();
 
@@ -1410,6 +1413,7 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");
@@ -1507,6 +1511,7 @@ async fn turning_meaning_search_on_when_the_host_fails_keeps_the_settings_own_re
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         },
     )
     .await
@@ -1548,6 +1553,7 @@ async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready(
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");
