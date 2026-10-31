@@ -20,6 +20,8 @@
 //! when the loader is constructed, so residency is outside the gate's reach.
 
 use std::future::Future;
+use std::io;
+use std::path::PathBuf;
 
 use camino::Utf8Path;
 use hylla_storage::BlobStore;
@@ -46,6 +48,14 @@ pub const PDFIUM_MAC_ARM64_DOWNLOAD_URL: &str = "https://github.com/bblanchon/pd
 /// Errors from loading a document through [`PdfiumDocLoader`].
 #[derive(Debug, thiserror::Error)]
 pub enum DocLoadError {
+    /// The requested native library path could not be resolved.
+    #[error("failed to resolve pdfium library path {path}: {source}")]
+    LibraryPath { path: PathBuf, source: io::Error },
+
+    /// A different native library is already bound in this process.
+    #[error("pdfium library already bound at {bound}; requested {requested}")]
+    LibraryAlreadyBound { bound: PathBuf, requested: PathBuf },
+
     /// Binding to (or calling into) the native pdfium library failed.
     ///
     /// This is the ONE failure mode this crate refuses to swallow into a

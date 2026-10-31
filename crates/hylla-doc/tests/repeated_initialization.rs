@@ -5,7 +5,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_config::{Cascade, Layer, PDF_GATE_DEFAULTS_TOML, PinnedLeaf, resolve_pdf_gate_caps};
 use hylla_doc::{DocLoadError, DocLoader, PdfGateCaps, PdfGateError, PdfiumDocLoader};
 use lopdf::{Document, Object, Stream, dictionary};
-use pdfium_render::prelude::PdfiumError;
+use pdfium_render::prelude::Pdfium;
 
 fn declared_caps(max_pages: usize) -> PdfGateCaps {
     let mut cascade = Cascade::new();
@@ -111,10 +111,38 @@ async fn repeated_pdfium_loaders_keep_independent_caps_and_rebind_after_drop() {
     let missing_path = Utf8PathBuf::from_path_buf(missing_dir.path().to_path_buf())
         .expect("utf8 missing library path");
     match PdfiumDocLoader::bind_at(&missing_path, declared_caps(2)) {
-        Err(DocLoadError::Pdfium(PdfiumError::LoadLibraryError(_))) => {}
+        Err(DocLoadError::LibraryPath { path, source }) => {
+            assert_eq!(
+                path,
+                Pdfium::pdfium_platform_library_name_at_path(missing_path.as_std_path())
+            );
+            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+        }
         Err(other) => {
             panic!("expected a missing-library error after successful binding, got {other:?}")
         }
         Ok(_) => panic!("a missing library path must not reuse a successful binding"),
+    }
+
+    let bound_path = Pdfium::pdfium_platform_library_name_at_path(dir.as_std_path())
+        .canonicalize()
+        .expect("canonical provisioned native library");
+    let different_dir = tempfile::tempdir().expect("different library directory");
+    let different_path = Pdfium::pdfium_platform_library_name_at_path(different_dir.path());
+    std::fs::copy(&bound_path, &different_path)
+        .expect("copy real native library into owned fixture");
+    let requested_path = different_path
+        .canonicalize()
+        .expect("canonical copied native library");
+    assert_ne!(bound_path, requested_path);
+    let different_dir_path = Utf8PathBuf::from_path_buf(different_dir.path().to_path_buf())
+        .expect("utf8 different library directory");
+    match PdfiumDocLoader::bind_at(&different_dir_path, declared_caps(2)) {
+        Err(DocLoadError::LibraryAlreadyBound { bound, requested }) => {
+            assert_eq!(bound, bound_path);
+            assert_eq!(requested, requested_path);
+        }
+        Err(other) => panic!("expected a different-library refusal, got {other:?}"),
+        Ok(_) => panic!("a different existing library must not reuse a successful binding"),
     }
 }
