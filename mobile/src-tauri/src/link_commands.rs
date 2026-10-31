@@ -396,11 +396,31 @@ fn ended_as(abandoned: &AtomicBool) -> LinkCommandError {
     }
 }
 
+/// A call's answer, `None` for a channel that closed with none coming. The reply alone can wait
+/// forever: a send that reserved its slot just before the pump drained still lands its value, and
+/// that value then sits in the channel holding the reply's sender while `tx` stays alive.
+async fn reply_or_ended(
+    tx: &Sender<Outgoing>,
+    reply: &mut Receiver<Result<(), LinkCommandError>>,
+) -> Option<Result<(), LinkCommandError>> {
+    let mut closed = std::pin::pin!(tx.closed());
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(answer) = reply.poll_recv(cx) {
+            return Poll::Ready(answer);
+        }
+        // The pump replies before it lets the channel go, so a reply landing after the check above
+        // is there to read once the channel reads closed.
+        closed.as_mut().poll(cx).map(|()| reply.try_recv().ok())
+    })
+    .await
+}
+
 /// The reach into one running pump, kept apart from `live` so it still finds a link that was
 /// superseded or is being closed.
 struct LinkCancel {
     fire: Sender<()>,
-    /// The pump is inside a socket write or close, the only places a peer can hold it.
+    /// The pump is inside a call's send or a close. A chaff write from the receive arm can stall
+    /// too and does not set this: there the dropped sender's close takes over, under its own bound.
     writing: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
 }
@@ -445,7 +465,7 @@ impl Drop for PumpTicket {
 }
 
 /// The one live link. Dropping its sender asks the pump for a sealed CLOSE; a pump the peer holds
-/// in a write never looks at that, so `cancels` is the reach that ends it.
+/// in a send or a close never looks at that, so `cancels` is the reach that ends it.
 #[derive(Default)]
 pub struct LinkSession {
     live: Mutex<Option<LiveLink>>,
@@ -499,8 +519,10 @@ impl LinkSession {
         (cancel, ticket)
     }
 
-    /// Cuts off every pump inside a write. An idle pump is left alone: it can still take the
-    /// dropped sender and say goodbye with a sealed CLOSE.
+    /// Cuts off every pump inside a send or a close. An idle pump is left alone: it can still take
+    /// the dropped sender and say goodbye with a sealed CLOSE, inside the close's own bound. A
+    /// healthy paced send caught here loses that CLOSE, and a send starting just after this scan
+    /// stays stuck until a later fire or an abandon.
     fn fire_wedged(&self) {
         for cancel in lock_cancels(&self.cancels).values() {
             if cancel.writing.load(Ordering::SeqCst) {
@@ -733,7 +755,7 @@ pub async fn link_send(
         session.note("link_send refused, link ended", &id.to_string());
         return Err(ended_as(&abandoned));
     }
-    match sent.recv().await {
+    match reply_or_ended(&tx, &mut sent).await {
         Some(result) => result,
         None => {
             session.note("link_send refused, link ended", &id.to_string());
@@ -759,7 +781,7 @@ pub async fn link_close(
     if link.sender.send(Outgoing::Close(reply)).await.is_err() {
         return Err(ended_as(&link.abandoned));
     }
-    match closed.recv().await {
+    match reply_or_ended(&link.sender, &mut closed).await {
         Some(result) => result,
         None => Err(ended_as(&link.abandoned)),
     }
@@ -2039,7 +2061,11 @@ mod tests {
     /// Timing-based: the queue holding still is the only sign the phone's write has stopped. Too
     /// slow a fill, or no chaff at all, fails as setup.
     fn chaff_stalled_link() -> OpenLink {
-        let link = open_link_on(stall_bounds());
+        chaff_stalled_link_on(stall_bounds())
+    }
+
+    fn chaff_stalled_link_on(bounds: LinkBounds) -> OpenLink {
+        let link = open_link_on(bounds);
         block_on(link.end.link.stop_reading());
         send_naming(&link.webview, &link.id, b"one paced frame")
             .expect("setup: the frame that starts the chaff tail");
@@ -2079,6 +2105,72 @@ mod tests {
         assert_eq!(
             drained.sealed_close, None,
             "a sealed CLOSE left after abandon"
+        );
+    }
+
+    /// The whole of a close gets this much in the forget tests, far under [`FREED_WITHIN`], so a
+    /// pump that reached its bound is told from one with no bound.
+    const CLOSE_BUDGET: Duration = Duration::from_secs(3);
+
+    fn short_close_stall_bounds() -> LinkBounds {
+        LinkBounds {
+            handshake_timeout: CLOSE_BUDGET,
+            ..stall_bounds()
+        }
+    }
+
+    /// A chaff write sets no `writing` flag, so forget leaves this pump to its close, and only the
+    /// close's own bound can end it. The pump giving up its token is the socket gone, since the
+    /// close owns the client: the desktop must not read until then, because reading is what would
+    /// free the close without any bound. No sealed CLOSE on the socket shows the close did stall.
+    #[test]
+    fn link_forget_ends_the_socket_of_a_pump_stalled_writing_chaff() {
+        use tauri::Manager;
+        let mut link = chaff_stalled_link_on(short_close_stall_bounds());
+
+        let forgot = off_thread(&link.webview, "link_forget", InvokeBody::default());
+        answer_within(&forgot, "link_forget").expect("link_forget");
+
+        let session = link.webview.state::<LinkSession>();
+        let started = Instant::now();
+        while session.pump_tokens() != 0 {
+            assert!(
+                started.elapsed() < FREED_WITHIN,
+                "the forgotten link's pump still held its socket after {FREED_WITHIN:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let drained = drain_to_end(&mut link.end);
+        assert_eq!(
+            drained.frames, 1,
+            "the one paced frame did not arrive alone"
+        );
+        assert_eq!(
+            drained.sealed_close, None,
+            "setup: the sealed CLOSE reached the socket, so the close never stalled"
+        );
+    }
+
+    /// The same chaff and the same bound with the desktop reading: the pump is not cut off, so
+    /// forgetting a link that can still take it says goodbye.
+    #[test]
+    fn link_forget_on_a_healthy_chaffing_link_still_seals_its_close() {
+        let mut link = open_link_on(short_close_stall_bounds());
+        send_naming(&link.webview, &link.id, b"one paced frame")
+            .expect("setup: the frame that starts the chaff tail");
+
+        let forgot = off_thread(&link.webview, "link_forget", InvokeBody::default());
+        answer_within(&forgot, "link_forget").expect("link_forget");
+
+        let drained = drain_to_end(&mut link.end);
+        assert_eq!(
+            drained.frames, 1,
+            "the one paced frame did not arrive alone"
+        );
+        assert_eq!(
+            drained.sealed_close,
+            Some((PHONE_CLOSE_CODE, String::new())),
+            "a healthy forget did not seal"
         );
     }
 
@@ -2192,7 +2284,8 @@ mod tests {
     /// The id, not the session's `live` slot, decides what an abandon reaches: this link has left
     /// `live`, and the one that has replaced it must survive. An abandon that ends whatever is
     /// live fails on the new link. Once `link_open` frees a wedged link itself, this cannot tell
-    /// which of the two freed it; the in-flight and stuck-close tests hold abandon's own reach.
+    /// which of the two freed it. The stuck-close test holds abandon's own reach; the in-flight
+    /// test proves only that abandon does not wait on `live`.
     #[test]
     fn link_abandon_reaches_a_link_superseded_while_wedged_and_leaves_its_replacement() {
         let mut link = open_link();
@@ -3350,6 +3443,8 @@ mod tests {
             LinkCommandError::BadAddresses("wifi".into()),
             LinkCommandError::NotOpen,
             LinkCommandError::RawBodyRequired,
+            LinkCommandError::Abandoned,
+            LinkCommandError::BadLinkId,
             LinkCommandError::CorruptPin { len: 3 },
             LinkCommandError::UnstorableTimeout(Duration::from_secs(1)),
             LinkCommandError::Client(ClientError::Rejected {
