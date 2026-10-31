@@ -38,6 +38,9 @@ os.environ["LANE_GRAPH_LOG"] = lanegraph.LOG
 # writes into a box being deleted. Only `hooks_lease_and_rebuild_on_commit` lets them run.
 os.environ["GRAPHIFY_SKIP_HOOK"] = "1"
 os.environ[reap.CONFINE_VAR] = BOX
+# Temporary fixture roots and their children must not inherit the host's lane headroom policy.
+# Dedicated disk cases declare their own minimum and restore this fixture declaration.
+os.environ[reap.MIN_FREE_VAR] = "0"
 os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
 os.environ.pop(reap.SESSION_ROOT_VAR, None)
 os.environ["CARGO_NET_OFFLINE"] = "true"
@@ -190,6 +193,70 @@ def owner_is_never_guessed():
     if err is None or os.path.lexists(lanes._lane_path(repo, "unowned")) \
             or os.path.lexists(lanes.lane_target(root, "unowned", "workspace")):
         fail(f"new minted a lane for a dead owner ({err})")
+
+
+def fixture_refresh_ignores_host_free_space():
+    """Fixture admission must not depend on the developer's boot volume."""
+    child = '''
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import lanes_test as suite
+observed = []
+assert os.environ[suite.reap.MIN_FREE_VAR] == "0", "fixture inherited host minimum"
+child = subprocess.run(
+    [sys.executable, "-c", "import os, sys; print(os.environ[sys.argv[1]])",
+     suite.reap.MIN_FREE_VAR], capture_output=True, text=True, check=True)
+assert child.stdout.strip() == "0", "fixture child inherited host minimum"
+
+def fixture_statvfs(path):
+    resolved = os.path.realpath(path)
+    assert os.path.commonpath([resolved, suite.BOX]) == suite.BOX, resolved
+    observed.append(resolved)
+    return SimpleNamespace(f_bavail=1, f_frsize=2**30)
+
+with patch.object(os, "statvfs", fixture_statvfs):
+    repo, root = suite.make_case("host-free-space")
+    print("fixture ready", flush=True)
+    _, error = suite.attempt(lambda: suite.lanes.refresh(repo, ["workspace"], root))
+assert observed, "fixture refresh did not reach the external free-space reader"
+assert error is None, f"fixture refresh depends on host free space: {error!r}"
+assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
+'''
+    env = dict(os.environ)
+    env[reap.MIN_FREE_VAR] = "35"
+    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+                            capture_output=True, text=True)
+    assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def real_disk_guard_obeys_declared_minimum():
+    """Fixture isolation must leave the real guard's refusal and control intact."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    observed = []
+
+    def statvfs(path):
+        observed.append(path)
+        return SimpleNamespace(f_bavail=available[0], f_frsize=2**30)
+
+    root = os.path.join(BOX, "disk-guard-boundary")
+    write(os.path.join(root, reap.MARKER), os.path.realpath(root) + "\n")
+    available = [9]
+    with patch.dict(os.environ, {reap.SCRATCH_VAR: root}), patch.object(os, "statvfs", statvfs):
+        assert reap.free_bytes(root) == 9 * 2**30
+        _, error = attempt(lambda: reap.check_free(
+            [root], env={reap.MIN_FREE_VAR: "10"}, root=root))
+        assert isinstance(error, reap.DiskGuardError), repr(error)
+        assert "9.0 GiB free" in str(error) and "=10" in str(error), str(error)
+        available[0] = 11
+        reap.check_free([root], env={reap.MIN_FREE_VAR: "10"}, root=root)
+    assert observed == [root, root, root], observed
 
 
 def short_disk_refused_before_any_write():
@@ -1338,10 +1405,12 @@ class FakeXcode:
     """simctl, xcode-select, lsappinfo and open for sim_run. The viewer it "opens" is a real
     `sleep`, so `lanetest.record` can read its identity and `release` has a process to stop."""
 
-    def __init__(self, dev, running=(), devices=()):
+    def __init__(self, dev, running=(), devices=(), device_namespace=None):
         self.dev, self.hub, self.calls, self.started = dev, list(running), [], []
-        # udid -> {name, udid, state}: what `simctl list devices --json` reports.
-        self.devices = {d["udid"]: dict(d) for d in devices}
+        # Providers for one simulator service share identities, including deleted-device history.
+        self.device_namespace = (device_namespace if device_namespace is not None else
+                                 {"devices": {d["udid"]: dict(d) for d in devices}, "serial": 0})
+        self.devices = self.device_namespace["devices"]
         # The recorded runtimes plus "rt", the runtime the slot and viewer cases boot.
         rt = {"identifier": "rt", "name": "rt", "isAvailable": True,
               "supportedDeviceTypes": [_devtype("iPhone 17")]}
@@ -1352,7 +1421,11 @@ class FakeXcode:
         if argv == ["xcode-select", "-p"]:
             return (0, self.dev + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "create"]:
-            udid = f"UDID-SIM-{len(self.devices) + 1}"
+            while True:
+                self.device_namespace["serial"] += 1
+                udid = f"UDID-SIM-{self.device_namespace['serial']}"
+                if udid not in self.devices:
+                    break
             self.devices[udid] = {"name": argv[3], "udid": udid, "state": "Shutdown"}
             return (0, udid + "\n", "")
         if argv[:3] == ["xcrun", "simctl", "boot"]:
@@ -1650,6 +1723,8 @@ def sim_omitted_runtime_and_type_create_the_newest_pair():
     dev, root = fake_xcode_root("simpick")
     fake = FakeXcode(dev)
     reached, restore = _stub_sim_starts()
+    lanetest.ensure("picked", root)
+    lanetest.record("picked", os.getpid(), "keeper", root)
     lanes.lanetest.spawn_keeper = lambda *a, **k: os.getpid()
     try:
         lanes.sim_run("picked", "/x/App.app", "io.t.app", None, None, 300, root=root,
@@ -1902,19 +1977,28 @@ def sim_viewer_is_opt_in_reused_and_closed():
     # Nothing under BOX is held open; a real host-wide lsof takes minutes under load.
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simshow")
+    # Three simulators coexist while this fixture checks that they share one viewer.
+    lanes.show_queue(root, {"slots": 3}, out=lambda _: None)
     fake = FakeXcode(dev)
+
+    def launch(job, runner, show):
+        try:
+            return run_sim(job, root, runner, show=show)
+        except lanes.LaneError as error:
+            raise lanes.LaneError(f"viewer fixture launch {job}: {error}") from error
+
     try:
-        _, _, _, verdict, viewer = run_sim("headless", root, fake, show=False)
+        _, _, _, verdict, viewer = launch("headless", fake, show=False)
         if viewer is not None or fake.opens() or any(c == ["lsappinfo", "find", f"bundleid={HUB_ID}"]
                                                      for c in fake.calls):
             fail(f"a sim run without --show touched a viewer: {viewer} {fake.calls}")
         if lanes.focus.failed(verdict):
             fail(f"control: the fake front failed the watch: {verdict}")
 
-        _, _, _, _, first = run_sim("shown", root, fake, show=True)
+        _, _, _, _, first = launch("shown", fake, show=True)
         # Another job: one job boots one simulator at a time
         # (`sim_second_boot_for_a_job_is_refused_and_release_deletes_it`).
-        _, _, _, _, second = run_sim("shown-again", root, fake, show=True)
+        _, _, _, _, second = launch("shown-again", fake, show=True)
         opens = fake.opens()
         if len(opens) != 1:
             fail(f"two --show runs opened {len(opens)} viewers (the pile-up): {opens}")
@@ -1932,9 +2016,17 @@ def sim_viewer_is_opt_in_reused_and_closed():
             fail(f"release left open the viewer this lane opened: {rep}")
 
         theirs = subprocess.Popen(["/bin/sleep", "300"])
-        found = FakeXcode(dev, running=[theirs.pid])
+        found = FakeXcode(dev, running=[theirs.pid], device_namespace=fake.device_namespace)
         try:
-            _, _, _, _, got = run_sim("reuser", root, found, show=True)
+            prior_udids = set(fake.devices)
+            code, probe_udid, error = found(["xcrun", "simctl", "create",
+                                            "identity-control", "iPhone 17", "rt"])
+            if code or probe_udid.strip() in prior_udids:
+                fail("viewer fixture's second device provider reused an existing UDID: "
+                     f"{probe_udid.strip()!r} {error}")
+                return
+            found(["xcrun", "simctl", "delete", probe_udid.strip()])
+            _, _, _, _, got = launch("reuser", found, show=True)
             if found.opens() or got != (theirs.pid, False):
                 fail(f"a running viewer was not reused as-is: {got} {found.opens()}")
             lanetest.release("reuser", root, sim_runner=sims, lsof=unheld)
@@ -6281,14 +6373,15 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 sim_boot_honors_changed_declared_limit)
 
 
+DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_declared_minimum)
+
+
 def run_named(names):
-    """`--case NAME ...`: only the named queue and budget cases, each as the full run runs it, so
-    a suspected load flake is re-run alone. A name no such case has refuses, naming the ones there
-    are."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES}
+    """Named cases keep a focused failure separate from unrelated suite prerequisites."""
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
-        print(f"lanes_test: --case names no queue or budget case: {unknown or 'none given'}; "
+        print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
               f"cases: {', '.join(sorted(known))}", file=sys.stderr)
         return 2
     from unittest.mock import patch
@@ -6393,6 +6486,8 @@ def main():
                  clone_waits_for_swap, refuses_what_it_did_not_mint,
                  dead_refresh_leftovers_cleared, sweep_keeps_seeds, identities_never_collide,
                  seed_child_symlink_refused, locked_lane_is_recoverable, owner_is_never_guessed,
+                 fixture_refresh_ignores_host_free_space,
+                 real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,

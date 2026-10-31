@@ -2633,6 +2633,7 @@ mod tests {
             graph,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
         }
     }
 

@@ -21403,3 +21403,52 @@ of the agents it is for; an agent loads a rule its declared scope excludes.
 
 Broken if: a clash resolves without the user's pick; an arriving version overwrites local
 progress; an older choice discards newer progress; any game-specific rule is compiled into Hylla.
+
+## DL-752 · LINKS, STORES, REACH AND REMOTE FILES: THE SIX PROJECT-AND-LINK ANSWERS (dev-ruled 2026-10-30, card q-code-changes-projects-share-2026-10-30)
+
+1. **A board card is a work order; code and other corpus items are not cards.** A change to linked
+   code never versions an unchanged card.
+2. **A link from a card to code opens the current code**, marked when it changed since the link was
+   made, with the linked (earlier) version one action away, like git. Made links and audit links
+   stay on the version they saw.
+3. **History of code and of cards is always visible** to the person and to authorized agents.
+4. **Users choose database shards and separate stores.** Content is linked across stores without
+   copying. Logical target identity and its version, git, snapshot and window information survive
+   store placement. Cross-corpus concept connections work across shards. This amends DL-301's
+   per-project corpus into a user choice; the per-project board and audit log stay. It also
+   supersedes DL-301's clause that ids need be unique only within a project: an address must stay
+   valid across the stores a user links.
+5. **The project's top agent works across the project's branches by default.** Its default name is
+   orch; the user may give it any name. Its reach is user-settable per project, in workflows and in
+   the .hylla project and local JSON settings. Lagom enforces it.
+6. **By default an agent may act on everything below its level, on any branch** (hierarchy and
+   nesting). Users may narrow or widen this by declaration. A link or a shared store never grants
+   access. A single query's scope stays a separate concern.
+7. **The device hosting core parses and ingests.** Remote devices send a link or a file. Core
+   ingests exactly the supplied version and never fetches another unless asked. A file the user
+   sends is trusted by default; a web fetch asks "do you trust this source?" first; a setting can
+   make Hylla always ask. Virus scan and further checks are decided before release (DECIDE before
+   release card, item 11).
+
+Broken if: a code change versions an unchanged card; a card link silently shows a different
+version with no mark; a link or store placement copies content or grants access; an agent acts
+outside its declared reach; a remote device parses or ingests; core fetches a version it was not
+given; a web fetch ingests without the trust question.
+
+## DL-753 · THE USER'S WORKFLOW DECLARES WHETHER WORK STATE IS A CARD STATE, A COLUMN, OR BOTH (dev-ruled 2026-10-30, card q-waiting-agent-default-column-2026-10-30: "State and/or column depending on user defined workflow ... if we find that things are slowed, or difficult ... then we can make things more a strick kanban agile trello type thing! We need to test and find out and I need to approve the change!")
+
+1. **The user's workflow declares whether waiting and other work states use metadata state, literal
+   kanban columns, or both.** Hylla enforces that declaration, not one fixed representation.
+2. **Metadata state lets a sub-card reach Done, or another declared state, while it stays inside its
+   parent.** Containment, state and column placement are distinct where the workflow declares them.
+3. **Flexibility is kept and proven:** metadata-state, column and combined modes, with nested cards,
+   at realistic board scale (card board-workflow-state-column-modes-2026-10-30).
+4. **A stricter fixed kanban needs the developer's approval.** If testing shows the Rust core cannot
+   manage the required usages correctly, quickly or usefully, the measurements and a stricter
+   alternative go to the developer. Difficulty or slowness alone grants no fallback.
+5. Blocking and resolution stay declaration-driven. This picks no fixed "Waiting for agent" column
+   and renames no current user column.
+
+Broken if: a metadata declaration is forced into column-only state; a permitted nested child cannot
+finish without leaving its parent; one mode silently behaves as another; or a stricter fixed board
+ships without the developer's approval.

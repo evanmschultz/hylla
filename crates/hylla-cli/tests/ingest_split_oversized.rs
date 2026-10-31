@@ -196,6 +196,7 @@ async fn ingest_declaring(
             artifact_type: "code".to_owned(),
             prompt_profile: "default".to_owned(),
             ignore: Vec::new(),
+            plain_text: false,
         },
     )
     .await

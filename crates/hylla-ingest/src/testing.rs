@@ -251,6 +251,100 @@ pub fn serverless_languages() -> crate::LanguageServers {
     crate::LanguageServers::default().with_language_requirements(serverless_requirements())
 }
 
+/// The shipped rust-analyzer declaration with its real readiness signal, for
+/// integration fixtures whose subject is cross-file language-server edges.
+#[must_use]
+pub fn rust_analyzer() -> crate::LanguageServers {
+    let shipped = hylla_settings::shipped_lsp_declarations().expect("shipped seed parses");
+    let rust = shipped
+        .iter()
+        .find(|declaration| declaration.language() == "rust")
+        .expect("rust ships a server");
+    crate::LanguageServers::new([(
+        "rust".to_owned(),
+        rust.candidates()
+            .iter()
+            .map(|candidate| crate::lsp::detect::ServerCandidate {
+                command: candidate.command.clone(),
+                args: candidate.args.clone(),
+                install_hint: candidate.install_hint.clone(),
+                initialization_options: candidate.initialization_options.clone(),
+                send_process_id: candidate.send_process_id,
+                experimental_capabilities: candidate.experimental_capabilities.clone(),
+                ready_signals: candidate
+                    .ready_signals
+                    .iter()
+                    .map(|signal| crate::lsp::detect::ReadySignal {
+                        method: signal.method.clone(),
+                        when: signal.when.clone(),
+                        mode: match signal.mode {
+                            hylla_settings::LspReadyMode::Latest => {
+                                crate::lsp::detect::ReadyMode::Latest
+                            }
+                            hylla_settings::LspReadyMode::Once => {
+                                crate::lsp::detect::ReadyMode::Once
+                            }
+                        },
+                    })
+                    .collect(),
+                ready_failures: candidate
+                    .ready_failures
+                    .iter()
+                    .map(|failure| crate::lsp::detect::ReadyFailure {
+                        method: failure.method.clone(),
+                        when: failure.when.clone(),
+                        message_pointer: failure.message_pointer.clone(),
+                        mode: crate::lsp::detect::ReadyMode::Latest,
+                    })
+                    .collect(),
+                missing_executable_patterns: candidate
+                    .missing_executable_patterns
+                    .iter()
+                    .map(|pattern| crate::MissingExecutablePattern {
+                        prefix: pattern.prefix.clone(),
+                        suffix: pattern.suffix.clone(),
+                    })
+                    .collect(),
+                private_home: candidate.private_home,
+                linked_dirs: candidate
+                    .workspace
+                    .as_ref()
+                    .map(|workspace| workspace.linked_dirs.clone())
+                    .unwrap_or_default(),
+                projects: candidate
+                    .workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.projects.as_ref())
+                    .map(|projects| crate::lsp::detect::ProjectDiscovery {
+                        locate: projects.locate.clone(),
+                        option: projects.option.clone(),
+                    }),
+                build_dir: candidate
+                    .workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.build_dir.clone()),
+                restart_on: candidate
+                    .workspace
+                    .as_ref()
+                    .map(|workspace| workspace.restart_on.clone())
+                    .unwrap_or_default(),
+                query_bounds: candidate
+                    .query_bounds
+                    .as_ref()
+                    .map(|bounds| crate::QueryBounds {
+                        call_timeout: std::time::Duration::from_millis(bounds.call_timeout_ms),
+                        query_deadline: std::time::Duration::from_millis(bounds.query_deadline_ms),
+                    }),
+            })
+            .collect(),
+    )])
+    .with_root_markers([(
+        "rust".to_owned(),
+        rust.root_markers().unwrap_or_default().to_vec(),
+    )])
+    .with_language_requirements(serverless_requirements())
+}
+
 /// The requirements half of [`serverless_languages`], for a test that also
 /// declares its own server candidates.
 ///

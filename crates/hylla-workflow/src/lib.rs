@@ -67,7 +67,14 @@ pub use audit_agent::{
     SpawnAuditError, TaxonomyError, ToolCallView, audit_declared_modes, audit_workflow,
     spawn_audit,
 };
+pub mod board_decl;
+pub mod board_eval;
+
 pub use board::{Board, Column};
+pub use board_decl::{
+    BoardAxes, BoardDeclaration, BoardEffect, BoardEndpoint, BoardMetadataAxis, BoardPlacementAxis,
+    BoardPredicate, BoardTransition, CommandUnavailable,
+};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
     Edge, ForEach, Gate, GateExpiry, Graph, Inputs, ItemExhausted, ItemRetry, Node, PromptKey,
@@ -394,6 +401,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
@@ -435,6 +443,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
             graph: Graph {
                 nodes: vec![Node::Agent {
                     id: "a".into(),
