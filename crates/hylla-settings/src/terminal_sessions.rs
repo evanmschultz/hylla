@@ -172,7 +172,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(TERMINAL_SESSIONS_KEY, &older)
             .await
             .expect("the old row is written");
@@ -199,6 +201,9 @@ mod tests {
             ..shipped
         };
         db.terminal_sessions_set(&chosen).await.expect("edit");
+        crate::migrate::before_command_step(db.conn())
+            .await
+            .expect("legacy schema");
         db.conn()
             .execute_batch(&format!(
                 "PRAGMA user_version = {}",
@@ -229,7 +234,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(TERMINAL_SESSIONS_KEY, &older)
             .await
             .expect("the old row is written");
@@ -257,6 +264,9 @@ mod tests {
             ..shipped
         };
         db.terminal_sessions_set(&chosen).await.expect("edit");
+        crate::migrate::before_command_step(db.conn())
+            .await
+            .expect("legacy schema");
         db.conn().execute_batch(&rewind).await.expect("rewind");
         drop(db);
         let db = SettingsDb::open(&path).await.expect("reopen migrates");

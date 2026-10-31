@@ -284,8 +284,7 @@ impl SettingsDb {
     {
         self.command_change(
             request,
-            controller,
-            epoch,
+            (controller, epoch),
             cause,
             CommandAction::Reattach,
             None,
@@ -323,8 +322,7 @@ impl SettingsDb {
         };
         self.command_change(
             request,
-            controller,
-            epoch,
+            (controller, epoch),
             cause,
             action,
             Some(state),
@@ -336,8 +334,7 @@ impl SettingsDb {
     async fn command_change<G>(
         &self,
         request: CommandRequestId,
-        controller: CommandControllerId,
-        epoch: i64,
+        (controller, epoch): (CommandControllerId, i64),
         cause: CommandEventId,
         action: CommandAction,
         state: Option<CommandState>,
@@ -369,16 +366,15 @@ impl SettingsDb {
                     if original_controller != controller.as_str() || original_epoch != epoch { return Err(CommandError::Conflict); }
                     let result: CommandContinuation = serde_json::from_str(&body)?;
                     if row.controller_id != result.controller_id || row.epoch != result.epoch { return Err(CommandError::StaleController); }
-                    return Ok(result);
+                    return Ok(row);
                 }
             }
             if row.controller_id != controller || row.epoch != epoch { return Err(CommandError::StaleController); }
-            if let Some(evidence) = evidence {
-                if evidence.run_id != row.run_id || evidence.attempt_id != row.attempt_id
+            if let Some(evidence) = evidence
+                && (evidence.run_id != row.run_id || evidence.attempt_id != row.attempt_id
                     || evidence.controller_id != controller || evidence.epoch != epoch
-                    || matches!(evidence.outcome, CommandTerminalOutcome::Signalled { signal } if signal <= 0) {
-                    return Err(CommandError::InvalidTerminalEvidence);
-                }
+                    || matches!(evidence.outcome, CommandTerminalOutcome::Signalled { signal } if signal <= 0)) {
+                return Err(CommandError::InvalidTerminalEvidence);
             }
             if let Some(state) = state {
                 if row.state == state { return Ok(row); }
@@ -583,6 +579,92 @@ mod tests {
             Err(CommandError::StaleController)
         ));
         assert_eq!(db.command_outbox(request(), allow).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn command_reattach_replay_returns_current_completed_row_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
+        let db = SettingsDb::open(&path).await.unwrap();
+        let first = db
+            .command_accept(request(), binding(), cause(), allow)
+            .await
+            .unwrap();
+        let next = db
+            .command_reattach(
+                request(),
+                first.controller_id.clone(),
+                first.epoch,
+                cause(),
+                allow,
+            )
+            .await
+            .unwrap();
+        let completed = db
+            .command_record(
+                request(),
+                next.controller_id.clone(),
+                next.epoch,
+                "completion".to_owned().try_into().unwrap(),
+                terminal(&next),
+                allow,
+            )
+            .await
+            .unwrap();
+        let events = db.command_outbox(request(), allow).await.unwrap();
+        assert_eq!(events.len(), 3);
+        drop(db);
+        let db = SettingsDb::open(&path).await.unwrap();
+        assert_eq!(
+            db.command_observe(request(), allow).await.unwrap(),
+            completed
+        );
+        let replay = db
+            .command_reattach(
+                request(),
+                first.controller_id.clone(),
+                first.epoch,
+                cause(),
+                allow,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay, completed);
+        assert!(!replay.reserved());
+        let replay_events = db.command_outbox(request(), allow).await.unwrap();
+        assert_eq!(replay_events.len(), events.len());
+        for (actual, expected) in replay_events.iter().zip(&events) {
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.cause, expected.cause);
+            assert_eq!(actual.continuation, expected.continuation);
+        }
+        for (controller, epoch) in [
+            (next.controller_id.clone(), first.epoch),
+            (first.controller_id.clone(), next.epoch),
+        ] {
+            assert!(matches!(
+                db.command_reattach(request(), controller, epoch, cause(), allow)
+                    .await,
+                Err(CommandError::Conflict)
+            ));
+        }
+        let latest = db
+            .command_reattach(
+                request(),
+                next.controller_id,
+                next.epoch,
+                "second-reattach".to_owned().try_into().unwrap(),
+                allow,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            db.command_reattach(request(), first.controller_id, first.epoch, cause(), allow)
+                .await,
+            Err(CommandError::StaleController)
+        ));
+        assert_eq!(db.command_observe(request(), allow).await.unwrap(), latest);
+        assert_eq!(db.command_outbox(request(), allow).await.unwrap().len(), 4);
     }
 
     #[tokio::test]
