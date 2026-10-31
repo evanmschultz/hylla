@@ -419,14 +419,191 @@ class Accounting(unittest.TestCase):
             self.assertEqual(history["rows"][-1]["budget"], 4)
         self.assertEqual(len(self.read()["simulators"]), 1)
 
-    def test_migration_refuses_active_legacy_waiters(self):
+    def busy_legacy(self, slots=3):
+        identities = {4242: ("minted", "/keeper"), 71: ("launch-a", "/python"),
+                      72: ("launch-b", "/python"), 77: ("wait-a", "/python"),
+                      78: ("wait-b", "/python")}
+        identity = patch.object(lanetest, "identity", side_effect=identities.get)
+        identity.start()
+        self.addCleanup(identity.stop)
+        import subprocess
+        lsof = patch.object(lanetest, "lsof_run", return_value=(
+            subprocess.CompletedProcess([lanetest.LSOF], 0, "71\n72\n", ""), None))
+        lsof.start()
+        self.addCleanup(lsof.stop)
+        for slot in (0, 1):
+            lease = lanes.queue_slot(self.root, slot)
+            self.assertIsNotNone(lease)
+            self.addCleanup(lease.close)
         with lanes.queue_state(self.root) as state:
-            state["waiters"].append({"pid": 77, "identity": ["legacy", "/python"],
-                "job": "other", "token": "legacy"})
-        with patch.object(lanetest, "identity", return_value=("minted", "/keeper")):
-            with self.assertRaisesRegex(lanes.LaneError, "idle queue schema"):
-                lanes.sim_reserve("proof", 4242, self.root)
-        self.assertNotIn("schema", self.read())
+            state["settings"].update(slots=slots, load_limit=108, wait_s=23, poll_s=0.25)
+            state["holders"] = [
+                {"pid": 71, "identity": list(identities[71]), "job": "proof",
+                 "token": "held-a", "slot": 0},
+                {"pid": 72, "identity": list(identities[72]), "job": "held-other",
+                 "token": "held-b", "slot": 1}]
+            state["waiters"] = [
+                {"pid": 77, "identity": list(identities[77]), "job": "wait-first",
+                 "token": "legacy-first"},
+                {"pid": 78, "identity": list(identities[78]), "job": "wait-second",
+                 "token": "priority-v1:second"}]
+            lanes.write_queue_policy(self.root, {
+                "priorities": {"wait-first": -2, "wait-second": 9}, "no_deadline": True})
+        with open(os.path.join(self.root, lanes.QUEUE_BUDGET), "w") as target:
+            json.dump({"budget_capacity": 8}, target)
+        before = self.read()
+        self.assertEqual(set(before), {"settings", "holders", "waiters"})
+        self.assertEqual(lanes.queue_occupancy(before), (2, 2))
+        return before
+
+    def queue_bytes(self):
+        result = {}
+        for name in (lanes.QUEUE_STATE, lanes.QUEUE_POLICY, lanes.QUEUE_BUDGET):
+            with open(os.path.join(self.root, name), "rb") as source:
+                result[name] = source.read()
+        return result
+
+    def assert_busy_preserved(self, before, sidecars):
+        after = self.read()
+        for key in ("settings", "holders", "waiters"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual([w["token"] for w in lanes.queue_order(after, lanes.queue_policy(self.root))],
+                         ["legacy-first", "priority-v1:second"])
+        self.assertEqual(lanes.budget_capacity(self.root), 8)
+        for name in (lanes.QUEUE_POLICY, lanes.QUEUE_BUDGET):
+            with open(os.path.join(self.root, name), "rb") as source:
+                self.assertEqual(source.read(), sidecars[name], name)
+        return after
+
+    def empty_listing_under_queue_lock(self, argv, runner=None):
+        import fcntl
+        self.assertEqual(argv, ["xcrun", "simctl", "list", "devices", "--json"])
+        with open(os.path.join(self.root, lanes.QUEUE_LOCK), "a+") as lock:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return 0, '{"devices":{}}', ""
+
+    def test_busy_legacy_default_declaration_adds_only_three_fields(self):
+        import devices
+        before = self.busy_legacy()
+        sidecars = self.queue_bytes()
+        lines = []
+        with patch.object(devices, "_run", side_effect=self.empty_listing_under_queue_lock) as listing:
+            lanes.show_queue(self.root, {"simulator_weight": 1}, out=lines.append)
+        self.assertEqual(listing.call_count, 1)
+        after = self.assert_busy_preserved(before, sidecars)
+        self.assertEqual(after, {**before, "schema": 2, "simulators": [], "simulator_weight": 1})
+        self.assertEqual(lanes.queue_occupancy(after), (2, 2))
+        self.assertTrue(any("old runners refuse" in line for line in lines), lines)
+
+    def test_migration_accepts_active_legacy_waiters_and_shares_first_reservation(self):
+        import devices
+        before = self.busy_legacy(slots=2)
+        sidecars = self.queue_bytes()
+        with patch.object(devices, "_run", side_effect=self.empty_listing_under_queue_lock) as listing:
+            lanes.sim_reserve("proof", 4242, self.root)
+        self.assertEqual(listing.call_count, 1)
+        after = self.assert_busy_preserved(before, sidecars)
+        self.assertEqual(after, {**before, "schema": 2, "simulator_weight": 1,
+            "simulators": [{"job": "proof", "pid": 4242, "identity": ["minted", "/keeper"],
+                            "udid": None, "booting": True}]})
+        self.assertEqual(lanes.queue_occupancy(after), (2, 2))
+        self.assertEqual(lanes.run_budget(lanes.queue_occupancy(after)[1],
+                                         capacity=lanes.budget_capacity(self.root)), 4)
+        self.assertEqual(lanes.queue_occupancy(after, "unrelated"), (3, 3))
+
+    def test_busy_legacy_unrelated_reservation_uses_only_available_slot(self):
+        import devices
+        before = self.busy_legacy()
+        sidecars = self.queue_bytes()
+        path, _ = lanetest.ensure("unrelated", self.root)
+        with open(os.path.join(path, lanetest.PIDS), "w") as target:
+            json.dump([self.keeper], target)
+        with patch.object(devices, "_run", side_effect=self.empty_listing_under_queue_lock):
+            lanes.sim_reserve("unrelated", 4242, self.root)
+        after = self.assert_busy_preserved(before, sidecars)
+        self.assertEqual(after, {**before, "schema": 2, "simulator_weight": 1,
+            "simulators": [{"job": "unrelated", "pid": 4242, "identity": ["minted", "/keeper"],
+                            "udid": None, "booting": True}]})
+        self.assertEqual(lanes.queue_occupancy(after), (3, 3))
+        self.assertEqual(lanes.run_budget(lanes.queue_occupancy(after)[1],
+                                         capacity=lanes.budget_capacity(self.root)), 2)
+        path, _ = lanetest.ensure("overflow", self.root)
+        with open(os.path.join(path, lanetest.PIDS), "w") as target:
+            json.dump([self.keeper], target)
+        full = self.queue_bytes()
+        with self.assertRaisesRegex(lanes.LaneError, "no queue slot"):
+            lanes.sim_reserve("overflow", 4242, self.root)
+        self.assertEqual(self.queue_bytes(), full)
+
+    def test_busy_legacy_full_reservation_refusal_keeps_raw_bytes(self):
+        before = self.busy_legacy(slots=2)
+        path, _ = lanetest.ensure("unrelated", self.root)
+        with open(os.path.join(path, lanetest.PIDS), "w") as target:
+            json.dump([self.keeper], target)
+        raw = self.queue_bytes()
+        with self.assertRaisesRegex(lanes.LaneError, "no queue slot"):
+            lanes.sim_reserve("unrelated", 4242, self.root)
+        self.assertEqual(self.queue_bytes(), raw)
+        self.assertEqual(self.read(), before)
+
+    def test_busy_nondefault_declaration_and_v2_weight_changes_keep_raw_bytes(self):
+        self.busy_legacy()
+        raw = self.queue_bytes()
+        with self.assertRaisesRegex(lanes.LaneError, "idle"):
+            lanes.show_queue(self.root, {"simulator_weight": 2}, out=lambda _: None)
+        self.assertEqual(self.queue_bytes(), raw)
+        with lanes.queue_state(self.root) as state:
+            lanes.simulator_schema(state, root=self.root,
+                runner=lambda _: (0, '{"devices":{}}', ""))
+        for weight in (1, 2):
+            with self.subTest(weight=weight):
+                raw = self.queue_bytes()
+                with self.assertRaisesRegex(lanes.LaneError, "idle"):
+                    lanes.show_queue(self.root, {"simulator_weight": weight}, out=lambda _: None)
+                self.assertEqual(self.queue_bytes(), raw)
+
+    def test_busy_migration_preflight_refuses_partial_listing_and_owned_device_atomically(self):
+        import devices
+        self.busy_legacy()
+        payloads = ('{', '{"devices":[]}',
+                    json.dumps({"devices": {"rt": [self.device, {}]}}),
+                    json.dumps({"devices": {"rt": [self.device]}}))
+        for operation in ("declare", "reserve"):
+            for payload in payloads:
+                with self.subTest(operation=operation, payload=payload):
+                    raw = self.queue_bytes()
+                    error = lanes.LaneError if payload == payloads[-1] else devices.DeviceError
+                    message = "legacy.*release" if error is lanes.LaneError else ".+"
+                    with patch.object(devices, "_run", return_value=(0, payload, "")) as listing:
+                        with self.assertRaisesRegex(error, message):
+                            if operation == "declare":
+                                lanes.show_queue(self.root, {"simulator_weight": 1}, out=lambda _: None)
+                            else:
+                                lanes.sim_reserve("proof", 4242, self.root)
+                    self.assertEqual(listing.call_count, 1)
+                    self.assertEqual(self.queue_bytes(), raw)
+
+    def test_busy_migration_validates_full_legacy_state_before_publication(self):
+        self.busy_legacy()
+        valid = self.queue_bytes()
+        for operation in ("declare", "reserve"):
+            for kind in ("settings", "holders", "waiters"):
+                with self.subTest(operation=operation, kind=kind):
+                    state = json.loads(valid[lanes.QUEUE_STATE])
+                    if kind == "settings":
+                        state[kind]["slots"] = True
+                    else:
+                        state[kind][-1]["identity"] = ["partial"]
+                    with open(os.path.join(self.root, lanes.QUEUE_STATE), "w") as target:
+                        json.dump(state, target)
+                    raw = self.queue_bytes()
+                    with self.assertRaises(lanes.LaneError):
+                        if operation == "declare":
+                            lanes.show_queue(self.root, {"simulator_weight": 1}, out=lambda _: None)
+                        else:
+                            lanes.sim_reserve("proof", 4242, self.root)
+                    self.assertEqual(self.queue_bytes(), raw)
 
     def test_migration_refuses_owned_legacy_booted_device_before_upgrade(self):
         import devices
