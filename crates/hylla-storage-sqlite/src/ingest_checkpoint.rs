@@ -2888,6 +2888,275 @@ mod tests {
         (dir, recovered, original, completed)
     }
 
+    #[tokio::test]
+    async fn metadata_delete_then_cas_submit_never_loses_completion_history() {
+        assert_metadata_delete_submit_preserves_completion(false).await;
+    }
+
+    #[tokio::test]
+    async fn metadata_delete_then_vector_submit_never_loses_completion_history() {
+        assert_metadata_delete_submit_preserves_completion(true).await;
+    }
+
+    async fn assert_metadata_delete_submit_preserves_completion(with_vector: bool) {
+        {
+            let (dir, storage, original, _) = retained_history_upgrade_fixture(false, false).await;
+            let scope = &original.core.scope;
+            let pending = storage.get_node(scope, &original.core.id).await.unwrap();
+            storage.delete_artifact(&artifact()).await.unwrap();
+            assert!(matches!(
+                storage.get_artifact(&artifact()).await,
+                Err(SqliteError::ArtifactNotFound(ref target)) if target == &artifact()
+            ));
+            assert_eq!(
+                storage.get_node(scope, &original.core.id).await.unwrap(),
+                pending
+            );
+            let before = retained_guard_capture(&storage).await;
+            let mut submitted = pending.clone();
+            submitted.enrichment = Some(hylla_model::Enrichment {
+                algo_provenance: "test".into(),
+                algo_version: "1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: hylla_model::EnrichmentStatus::Enriched,
+                summary: "fresh dependency context".into(),
+            });
+            let result = if with_vector {
+                submit_retained_summary(&storage, &pending).await
+            } else {
+                storage
+                    .apply_cas(
+                        hylla_test_support::fixtures::make_changeset(
+                            scope.clone(),
+                            vec![submitted.clone()],
+                        ),
+                        hylla_storage::CasExpectation {
+                            node_id: pending.core.id.clone(),
+                            expected_version_start: pending.version.version_start,
+                            intent: hylla_storage::CasIntent::EnrichmentSubmit {
+                                expected_content_fingerprint: pending.core.content_fingerprint(),
+                                expected_prior_enrichment: None,
+                                children: Default::default(),
+                            },
+                        },
+                    )
+                    .await
+            };
+            let accepted = result.is_ok();
+            if !accepted {
+                assert_eq!(
+                    retained_guard_capture(&storage).await,
+                    before,
+                    "rejection must roll back summary, vector, timeline and epoch: {result:?}"
+                );
+            }
+            drop(storage);
+            let recovered =
+                SqliteStorage::open_local(dir.path().join("retained-history-upgrade.db"))
+                    .await
+                    .unwrap();
+            recovered.ensure_schema().await.unwrap();
+            if !accepted {
+                assert_eq!(retained_guard_capture(&recovered).await, before);
+                assert_eq!(
+                    recovered.get_node(scope, &original.core.id).await.unwrap(),
+                    pending
+                );
+                return;
+            }
+            assert_eq!(
+                recovered.get_node(scope, &original.core.id).await.unwrap(),
+                submitted
+            );
+            let mut rows = recovered
+                .conn
+                .query(
+                    "SELECT scope_kind, artifact_id, branch, node_id, version_start, completed_at, \
+                     enrichment_json, uuid FROM retained_summary_completions",
+                    (),
+                )
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().expect(
+                "successful enrichment after metadata deletion must durably record completion",
+            );
+            assert_eq!(row.get::<String>(0).unwrap(), "artifact");
+            assert_eq!(
+                row.get::<String>(1).unwrap(),
+                artifact().artifact_id.as_str()
+            );
+            assert_eq!(row.get::<String>(2).unwrap(), artifact().branch.as_str());
+            assert_eq!(row.get::<String>(3).unwrap(), original.core.id.as_str());
+            assert_eq!(
+                row.get::<i64>(4).unwrap(),
+                original.version.version_start.value()
+            );
+            assert_eq!(
+                row.get::<i64>(5).unwrap(),
+                Snapshot::committed(3).unwrap().value()
+            );
+            let enrichment: hylla_model::Enrichment =
+                serde_json::from_str(&row.get::<String>(6).unwrap()).unwrap();
+            assert_eq!(Some(enrichment), submitted.enrichment);
+            assert!(!row.get::<String>(7).unwrap().is_empty());
+            assert!(rows.next().await.unwrap().is_none());
+            drop(rows);
+            let after = retained_guard_capture(&recovered).await;
+            assert_eq!(
+                table_rows(&after, "retained_summary_invalidations"),
+                table_rows(&before, "retained_summary_invalidations")
+            );
+            let vectors = summary_rows(&recovered, &original).await;
+            assert_eq!(vectors.len(), usize::from(with_vector));
+            if with_vector {
+                assert_eq!(vectors[0].1, Snapshot::committed(3).unwrap().value());
+                assert!(vectors[0].2.is_none());
+                assert_eq!(
+                    vectors[0].3,
+                    [0.8_f32, 0.1, 0.2]
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes)
+                        .collect::<Vec<_>>()
+                );
+            }
+            for band in 1..=3 {
+                let at = Snapshot::committed(band).unwrap();
+                let historical = recovered
+                    .get_node_at(scope, &original.core.id, at)
+                    .await
+                    .unwrap();
+                assert_eq!(historical.core, original.core);
+                assert_eq!(historical.version, original.version);
+                assert_eq!(
+                    historical.enrichment,
+                    match band {
+                        1 => original.enrichment.clone(),
+                        2 => None,
+                        _ => submitted.enrichment.clone(),
+                    }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_retirement_preserves_retained_summary_timeline_and_readable_history() {
+        let (dir, storage, original, _) = retained_history_upgrade_fixture(false, false).await;
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let pending = storage
+            .get_node(&original.core.scope, &original.core.id)
+            .await
+            .unwrap();
+        submit_retained_summary(&storage, &pending).await.unwrap();
+        let completed = storage
+            .get_node(&original.core.scope, &original.core.id)
+            .await
+            .unwrap();
+        let before = retained_guard_capture(&storage).await;
+        assert_eq!(
+            table_rows(&before, "retained_summary_invalidations").len(),
+            1
+        );
+        assert_eq!(table_rows(&before, "retained_summary_completions").len(), 1);
+        let c4 = Snapshot::committed(4).unwrap();
+        let mut replacement = original.clone();
+        replacement.version = SnapshotWindow::open(c4);
+        replacement.core.content = Some("replacement content without a summary".into());
+        replacement.enrichment = None;
+        let epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(Snapshot::committed(3).unwrap()),
+                    c4,
+                    vec![replacement.clone()],
+                    vec![],
+                    digest('c'),
+                    digest('d'),
+                ),
+                epoch,
+            ))
+            .await
+            .unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c4, digest('c'), vec![4]))
+            .await
+            .unwrap();
+        assert_eq!(
+            node_windows(&storage, "nodes", original.core.id.as_str()).await,
+            vec![
+                (original.version.version_start.value(), Some(c4.value())),
+                (c4.value(), None)
+            ]
+        );
+        let vectors = summary_rows(&storage, &original).await;
+        assert_eq!(vectors.len(), 1);
+        assert_eq!(vectors[0].2, Some(c4.value()));
+        drop(storage);
+        let recovered = SqliteStorage::open_local(dir.path().join("retained-history-upgrade.db"))
+            .await
+            .unwrap();
+        recovered.ensure_schema().await.unwrap();
+        let after = retained_guard_capture(&recovered).await;
+        for table in [
+            "retained_summary_invalidations",
+            "retained_summary_completions",
+        ] {
+            assert_eq!(
+                table_rows(&after, table),
+                table_rows(&before, table),
+                "{table}"
+            );
+        }
+        assert_eq!(
+            recovered
+                .get_node(&original.core.scope, &original.core.id)
+                .await
+                .unwrap(),
+            replacement
+        );
+        for band in 1..=3 {
+            for route in [
+                RetainedHistoryRoute::Single,
+                RetainedHistoryRoute::Page,
+                RetainedHistoryRoute::Stream,
+                RetainedHistoryRoute::BulkIds,
+            ] {
+                let rows = retained_history_rows(
+                    &recovered,
+                    &original,
+                    Snapshot::committed(band).unwrap(),
+                    route,
+                )
+                .await
+                .unwrap();
+                assert_eq!(rows.len(), 1, "{route:?} at C{band}");
+                assert_eq!(rows[0].core, original.core);
+                assert_eq!(
+                    rows[0].version,
+                    SnapshotWindow {
+                        version_start: original.version.version_start,
+                        version_end: Some(c4),
+                    }
+                );
+                assert_eq!(
+                    rows[0].enrichment,
+                    match band {
+                        1 => original.enrichment.clone(),
+                        2 => None,
+                        _ => completed.enrichment.clone(),
+                    },
+                    "{route:?} at C{band}"
+                );
+            }
+        }
+    }
+
     async fn assert_legacy_completion_history_refused(route: RetainedHistoryRoute) {
         let (_dir, storage, original, _completed) =
             retained_history_upgrade_fixture(true, true).await;
@@ -2964,6 +3233,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_history_refusal_preserves_typed_identity_and_membership() {
+        use futures::TryStreamExt;
+
+        let (_dir, storage, original, _) = retained_history_upgrade_fixture(true, true).await;
+        let at = Snapshot::committed(2).unwrap();
+        for route in [
+            RetainedHistoryRoute::Single,
+            RetainedHistoryRoute::Page,
+            RetainedHistoryRoute::Stream,
+            RetainedHistoryRoute::BulkIds,
+        ] {
+            let error = retained_history_rows(&storage, &original, at, route)
+                .await
+                .unwrap_err();
+            let error = StorageError::from(error);
+            assert!(matches!(
+                error,
+                StorageError::CompletionHistoryUnavailable {
+                    scope,
+                    node_id,
+                    version_start,
+                    requested_at,
+                } if scope == original.core.scope && node_id == original.core.id
+                    && version_start == original.version.version_start && requested_at == at
+            ));
+        }
+        let ids: Vec<_> = storage
+            .node_ids(hylla_model::NodeQuery {
+                scope: Some(original.core.scope.clone()),
+                snapshot: Some(hylla_model::SnapshotPredicate::At(at)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![original.core.id]);
     }
 
     #[tokio::test]

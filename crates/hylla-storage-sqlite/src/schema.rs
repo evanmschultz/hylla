@@ -704,6 +704,42 @@ impl SqliteStorage {
                     hylla_sqlite::uuid_v4_default!(),
                     ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at))"
                 ))?;
+                let completion_history_exists: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retained_summary_completions')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                conn.execute_batch(concat!(
+                    "CREATE TABLE IF NOT EXISTS retained_summary_history_unknown (",
+                    "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",
+                    "node_id TEXT NOT NULL, version_start INTEGER NOT NULL, invalidated_at INTEGER NOT NULL, ",
+                    "until_invalidation INTEGER, uuid TEXT NOT NULL UNIQUE ",
+                    hylla_sqlite::uuid_v4_default!(),
+                    ", PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at))"
+                ))?;
+                if !completion_history_exists {
+                    // A later invalidation proves a prior completion existed, but not when.
+                    // The last pending cycle alone does not prove a completion.
+                    conn.execute_batch(
+                        "INSERT OR IGNORE INTO retained_summary_history_unknown \
+                         (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at, until_invalidation) \
+                         SELECT stale.scope_kind, stale.artifact_id, stale.branch, stale.node_id, \
+                         stale.version_start, stale.invalidated_at, \
+                         (SELECT MIN(next.invalidated_at) FROM retained_summary_invalidations next \
+                          WHERE next.scope_kind=stale.scope_kind AND next.artifact_id=stale.artifact_id \
+                          AND next.branch=stale.branch AND next.node_id=stale.node_id \
+                          AND next.version_start=stale.version_start AND next.invalidated_at>stale.invalidated_at) \
+                         FROM retained_summary_invalidations stale WHERE EXISTS \
+                         (SELECT 1 FROM retained_summary_invalidations next \
+                          WHERE next.scope_kind=stale.scope_kind AND next.artifact_id=stale.artifact_id \
+                          AND next.branch=stale.branch AND next.node_id=stale.node_id \
+                          AND next.version_start=stale.version_start AND next.invalidated_at>stale.invalidated_at) \
+                         OR EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=stale.scope_kind \
+                          AND n.artifact_id=stale.artifact_id AND n.branch=stale.branch \
+                          AND n.node_id=stale.node_id AND n.version_start=stale.version_start \
+                          AND n.enrichment_json IS NOT NULL)",
+                    )?;
+                }
                 conn.execute_batch(concat!(
                     "CREATE TABLE IF NOT EXISTS retained_summary_completions (",
                     "scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL, ",

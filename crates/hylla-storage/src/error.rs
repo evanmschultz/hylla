@@ -10,7 +10,7 @@
 //! [`StorageError::Backend`] rather than each adapter inventing its own
 //! error type that this crate would then have to know about.
 
-use hylla_model::{ArtifactRef, EdgeFamily, NodeId, Scope};
+use hylla_model::{ArtifactRef, EdgeFamily, NodeId, Scope, Snapshot};
 use thiserror::Error;
 
 use crate::traits::{IngestCheckpointState, IngestDigest};
@@ -548,6 +548,21 @@ pub enum StorageError {
         scope: Scope,
         /// The id that had no matching row.
         id: NodeId,
+    },
+
+    /// A retained summary has no recorded completion time for this pin.
+    #[error(
+        "completion history unavailable in scope {scope:?}: {node_id}, version start {version_start:?}, requested At {requested_at:?}"
+    )]
+    CompletionHistoryUnavailable {
+        /// The node's scope.
+        scope: Scope,
+        /// The affected identity.
+        node_id: NodeId,
+        /// The content window's start.
+        version_start: Snapshot,
+        /// The historical point that cannot be reconstructed.
+        requested_at: Snapshot,
     },
 
     /// A blob lookup (`BlobStore::get`/`has`) found no content under `hash`.

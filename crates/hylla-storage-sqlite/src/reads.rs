@@ -56,9 +56,31 @@ fn historical_enrichment_projection(projection: &str, at: Option<Snapshot>) -> S
     let Some(at) = at else {
         return projection.to_owned();
     };
+    // One membership gate keeps ordinary rows out of both history lookups.
+    // An integer in this text-or-NULL column carries the typed refusal's snapshot.
+    let unavailable = format!(
+        "EXISTS (SELECT 1 FROM retained_summary_history_unknown missing \
+         WHERE missing.scope_kind=nodes.scope_kind AND missing.artifact_id=nodes.artifact_id \
+         AND missing.branch=nodes.branch AND missing.node_id=nodes.node_id \
+         AND missing.version_start=nodes.version_start AND missing.invalidated_at<={0} \
+         AND (missing.until_invalidation IS NULL OR missing.until_invalidation>{0}) \
+         AND NOT EXISTS (SELECT 1 FROM retained_summary_invalidations later \
+          WHERE later.scope_kind=missing.scope_kind AND later.artifact_id=missing.artifact_id \
+          AND later.branch=missing.branch AND later.node_id=missing.node_id \
+          AND later.version_start=missing.version_start AND later.invalidated_at>missing.invalidated_at \
+          AND later.invalidated_at<={0}) \
+         AND NOT EXISTS (SELECT 1 FROM retained_summary_completions done \
+          WHERE done.scope_kind=missing.scope_kind AND done.artifact_id=missing.artifact_id \
+          AND done.branch=missing.branch AND done.node_id=missing.node_id \
+          AND done.version_start=missing.version_start AND done.completed_at>=missing.invalidated_at \
+          AND done.completed_at<={0}))",
+        at.value()
+    );
     let historical = format!(
-        "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
-         THEN CASE WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
+        "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations \
+         UNION SELECT node_id FROM retained_summary_history_unknown) \
+         THEN CASE WHEN {unavailable} THEN {0} \
+         WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
          WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
          AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
          AND stale.version_start=nodes.version_start AND stale.invalidated_at <= {0}) \
@@ -1915,7 +1937,6 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
     let locator_json: Option<String> = row.get(6)?;
     let version_start: i64 = row.get(7)?;
     let version_end: Option<i64> = row.get(8)?;
-    let enrichment_json: Option<String> = row.get(9)?;
     let content = crate::text::blob_text(row, 10, "content")?;
     // NULL veracity hydrates to `None` (no external fact asserted) — the
     // truthful legacy value for pre-veracity rows; `f64`→`f32` narrowing is
@@ -1931,10 +1952,19 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
+    if let rusqlite::types::ValueRef::Integer(requested_at) = row.get_ref(9)? {
+        return Err(SqliteError::CompletionHistoryUnavailable {
+            scope,
+            node_id: id,
+            version_start: Snapshot::new(version_start),
+            requested_at: Snapshot::new(requested_at),
+        });
+    }
     let locator = locator_json
         .map(|json| serde_json::from_str::<Locator>(&json))
         .transpose()?;
-    let enrichment = enrichment_json
+    let enrichment = row
+        .get::<_, Option<String>>(9)?
         .map(|json| serde_json::from_str::<Enrichment>(&json))
         .transpose()?;
 
@@ -3854,27 +3884,47 @@ mod tests {
             let id_tail = id_sql
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
-            let historical = "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations) \
-                THEN CASE WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
-                WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-                AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-                AND stale.version_start=nodes.version_start AND stale.invalidated_at <= 7) \
-                THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
-                WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
-                AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
-                AND done.version_start=nodes.version_start AND done.completed_at <= 7 \
-                AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
-                FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
-                AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
-                AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
-                AND stale.invalidated_at <= 7) ORDER BY done.completed_at DESC LIMIT 1) \
-                ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
-                WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
-                AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
-                AND stale.version_start=nodes.version_start AND stale.invalidated_at > 7 \
-                ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
-                ELSE enrichment_json END AS enrichment_json";
-            let expected_projection = NODE_COLUMNS.replace("enrichment_json", historical);
+            let unavailable = "EXISTS \
+                (SELECT 1 FROM retained_summary_history_unknown missing \
+                 WHERE missing.scope_kind=nodes.scope_kind AND missing.artifact_id=nodes.artifact_id \
+                 AND missing.branch=nodes.branch AND missing.node_id=nodes.node_id \
+                 AND missing.version_start=nodes.version_start AND missing.invalidated_at<=7 \
+                 AND (missing.until_invalidation IS NULL OR missing.until_invalidation>7) \
+                 AND NOT EXISTS (SELECT 1 FROM retained_summary_invalidations later \
+                  WHERE later.scope_kind=missing.scope_kind AND later.artifact_id=missing.artifact_id \
+                  AND later.branch=missing.branch AND later.node_id=missing.node_id \
+                  AND later.version_start=missing.version_start AND later.invalidated_at>missing.invalidated_at \
+                  AND later.invalidated_at<=7) \
+                 AND NOT EXISTS (SELECT 1 FROM retained_summary_completions done \
+                  WHERE done.scope_kind=missing.scope_kind AND done.artifact_id=missing.artifact_id \
+                  AND done.branch=missing.branch AND done.node_id=missing.node_id \
+                  AND done.version_start=missing.version_start AND done.completed_at>=missing.invalidated_at \
+                  AND done.completed_at<=7))";
+            let historical = format!(
+                "CASE WHEN nodes.node_id IN (SELECT node_id FROM retained_summary_invalidations \
+                 UNION SELECT node_id FROM retained_summary_history_unknown) \
+                 THEN CASE WHEN {unavailable} THEN 7 \
+                 WHEN EXISTS (SELECT 1 FROM retained_summary_invalidations stale \
+                 WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+                 AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+                 AND stale.version_start=nodes.version_start AND stale.invalidated_at <= 7) \
+                 THEN (SELECT done.enrichment_json FROM retained_summary_completions done \
+                 WHERE done.scope_kind=nodes.scope_kind AND done.artifact_id=nodes.artifact_id \
+                 AND done.branch=nodes.branch AND done.node_id=nodes.node_id \
+                 AND done.version_start=nodes.version_start AND done.completed_at <= 7 \
+                 AND done.completed_at >= (SELECT MAX(stale.invalidated_at) \
+                 FROM retained_summary_invalidations stale WHERE stale.scope_kind=nodes.scope_kind \
+                 AND stale.artifact_id=nodes.artifact_id AND stale.branch=nodes.branch \
+                 AND stale.node_id=nodes.node_id AND stale.version_start=nodes.version_start \
+                 AND stale.invalidated_at <= 7) ORDER BY done.completed_at DESC LIMIT 1) \
+                 ELSE COALESCE((SELECT prior_enrichment_json FROM retained_summary_invalidations stale \
+                 WHERE stale.scope_kind=nodes.scope_kind AND stale.artifact_id=nodes.artifact_id \
+                 AND stale.branch=nodes.branch AND stale.node_id=nodes.node_id \
+                 AND stale.version_start=nodes.version_start AND stale.invalidated_at > 7 \
+                 ORDER BY stale.invalidated_at LIMIT 1), enrichment_json) END \
+                 ELSE enrichment_json END AS enrichment_json"
+            );
+            let expected_projection = NODE_COLUMNS.replace("enrichment_json", &historical);
             let row_tail = row_sql
                 .strip_prefix(&format!("SELECT {expected_projection}, {keys} FROM nodes"))
                 .expect("the row read selects full rows with enrichment at the requested snapshot");

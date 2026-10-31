@@ -1064,6 +1064,26 @@ impl SqliteStorage {
         }
 
         if matches!(&expect.intent, CasIntent::EnrichmentSubmit { .. }) {
+            // Retained completion needs the artifact head; missing metadata must roll back the submit.
+            if let Some(artifact) = artifact {
+                let missing_completion_head: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM retained_summary_invalidations \
+                     WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4 \
+                     AND version_start=?5) AND NOT EXISTS \
+                     (SELECT 1 FROM artifacts WHERE artifact_id=?2 AND branch=?3)",
+                    rusqlite::params![
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        expect.node_id.as_str(),
+                        expect.expected_version_start.value()
+                    ],
+                    |row| row.get(0),
+                )?;
+                if missing_completion_head {
+                    return Err(SqliteError::ArtifactNotFound(artifact.clone()));
+                }
+            }
             // Completion belongs to the published dependency context, not the older content window.
             tx.execute(
                 "INSERT INTO retained_summary_completions \

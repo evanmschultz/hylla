@@ -304,6 +304,21 @@ pub enum SqliteError {
         id: NodeId,
     },
 
+    /// A retained summary has no recorded completion time for this pin.
+    #[error(
+        "completion history unavailable in scope {scope:?}: {node_id}, version start {version_start:?}, requested At {requested_at:?}"
+    )]
+    CompletionHistoryUnavailable {
+        /// The node's scope.
+        scope: Scope,
+        /// The affected identity.
+        node_id: NodeId,
+        /// The content window's start.
+        version_start: Snapshot,
+        /// The historical point that cannot be reconstructed.
+        requested_at: Snapshot,
+    },
+
     /// A node or edge in the batch declared a `scope` different from the
     /// `ChangeSet`'s own `scope`. A `ChangeSet` is defined to never mix
     /// scopes (see `hylla_model::ChangeSet` doc comment); this is a defensive
@@ -1105,6 +1120,17 @@ impl From<SqliteError> for hylla_storage::StorageError {
             SqliteError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
             }
+            SqliteError::CompletionHistoryUnavailable {
+                scope,
+                node_id,
+                version_start,
+                requested_at,
+            } => hylla_storage::StorageError::CompletionHistoryUnavailable {
+                scope,
+                node_id,
+                version_start,
+                requested_at,
+            },
             SqliteError::CasDrift { id, cause, detail } => {
                 hylla_storage::StorageError::CasDrift { id, cause, detail }
             }
