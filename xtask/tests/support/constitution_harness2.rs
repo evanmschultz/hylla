@@ -9,8 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const ROOT: &str = "/Volumes/HyllaBuild/hylla-rules-harness-2-fixture";
-const PREPARED: &str = "/Volumes/HyllaBuild/hylla-rules-harness-2-prepared";
+const ROOT: &str = "hylla-rules-harness-2-fixture";
+const PREPARED: &str = "hylla-rules-harness-2-prepared";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Generation {
@@ -48,13 +48,8 @@ impl Generation {
     }
 }
 
-fn destination(value: Option<OsString>) -> Result<PathBuf, &'static str> {
-    match value {
-        Some(value) if value == OsStr::new(ROOT) => Ok(PathBuf::from(ROOT)),
-        _ => Err(
-            "HYLLA_RULES_HARNESS_FIXTURE must be exactly /Volumes/HyllaBuild/hylla-rules-harness-2-fixture",
-        ),
-    }
+fn destination(value: Option<OsString>, scratch: &Path) -> Result<PathBuf, &'static str> {
+    super::fixture_destination(value, scratch, ROOT)
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -151,14 +146,15 @@ fn validate_wire(bytes: &[u8], generation: Generation) -> Result<(), &'static st
 #[test]
 #[ignore = "persistent harness2 preparation; orch invokes explicitly"]
 fn prepare_harness2_fixture() {
-    let root = destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"))
+    let scratch = super::declared_harness_scratch();
+    let root = destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"), &scratch)
         .unwrap_or_else(|error| panic!("{error}"));
-    let prepared = Path::new(PREPARED);
+    let prepared = scratch.join(PREPARED);
     inspect_directory_chain(root.parent().unwrap());
     require_absent(&root);
-    require_absent(prepared);
+    require_absent(&prepared);
     fs::create_dir(&root).expect("create new harness2 fixture");
-    fs::create_dir(prepared).expect("create separate prepared wires");
+    fs::create_dir(&prepared).expect("create separate prepared wires");
     let declaration = declaration(&root, &wire(Generation::A));
     println!("declaration: {}", declaration.display());
     for generation in [Generation::A, Generation::B] {
@@ -187,13 +183,15 @@ fn prepare_harness2_fixture() {
 #[test]
 #[ignore = "explicit harness2 generation switch; orch invokes only between harness turns"]
 fn activate_harness2_generation() {
-    let root = destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"))
+    let scratch = super::declared_harness_scratch();
+    let root = destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"), &scratch)
         .unwrap_or_else(|error| panic!("{error}"));
     let generation = Generation::parse(std::env::var_os("HYLLA_RULES_HARNESS_GENERATION"))
         .unwrap_or_else(|error| panic!("{error}"));
     let server = root.join("synthetic-board");
     inspect_directory_chain(&server);
-    inspect_directory_chain(Path::new(PREPARED));
+    let prepared = scratch.join(PREPARED);
+    inspect_directory_chain(&prepared);
     let active = server.join("board-wire.json");
     let current = read_regular(&active);
     assert!(
@@ -201,8 +199,7 @@ fn activate_harness2_generation() {
             || validate_wire(&current, Generation::B).is_ok(),
         "unknown active generation"
     );
-    let next =
-        read_regular(&Path::new(PREPARED).join(format!("board-wire-{}.json", generation.label())));
+    let next = read_regular(&prepared.join(format!("board-wire-{}.json", generation.label())));
     validate_wire(&next, generation).unwrap_or_else(|error| panic!("{error}"));
     let pending = server.join("board-wire.pending.json");
     let mut file = fs::OpenOptions::new()
@@ -333,17 +330,15 @@ fn harness2_generations_have_exact_membership_sentinels_and_approval_pins() {
 
 #[test]
 fn harness2_refuses_unknown_destinations_generations_and_wire_mutations() {
-    assert!(destination(None).is_err());
-    assert_eq!(destination(Some(ROOT.into())).unwrap(), PathBuf::from(ROOT));
-    for path in [
-        "",
-        ".",
-        super::HARNESS_FIXTURE,
-        PREPARED,
-        "/Volumes/HyllaBuild/hylla-rules-harness-2-fixture/",
-        "/Volumes/HyllaBuild/hylla-rules-harness-2-fixture/../live",
-    ] {
-        assert!(destination(Some(path.into())).is_err(), "{path}");
+    let temporary = tempfile::tempdir().unwrap();
+    let scratch = temporary.path().canonicalize().unwrap();
+    super::check_fixture_destinations(&scratch, ROOT);
+    assert_eq!(
+        destination(Some(scratch.join(ROOT).into_os_string()), &scratch).unwrap(),
+        scratch.join(ROOT)
+    );
+    for name in [super::HARNESS_FIXTURE, PREPARED] {
+        assert!(destination(Some(scratch.join(name).into_os_string()), &scratch).is_err());
     }
     assert!(Generation::parse(None).is_err());
     for value in ["", "a", "b", " A", "B ", "C", "../B"] {
