@@ -1061,6 +1061,10 @@ def dirty_landing_failures() -> list[str]:
 
                 with patched_env({"GIT_OPTIONAL_LOCKS": "0"}):
                     before = snapshot()
+                    observed_paths = land.landing_dirty_paths(lane)
+                    if observed_paths != set(paths):
+                        bad.append(f"{label}: exact dirty paths differ: "
+                                   f"expected {set(paths)!r}, got {observed_paths!r}")
                     land.run = recording_run
                     try:
                         args = ("--check",) if check_only else ("-m", "feat(x): refuse dirty input")
