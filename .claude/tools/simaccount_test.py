@@ -30,6 +30,7 @@ class Accounting(unittest.TestCase):
         os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
         self.addCleanup(self.env.stop)
         reap.init_root(self.root, repo="/nonexistent")
+        existing.permissive_guards(self.root)
         self.path, _ = lanetest.ensure("proof", self.root)
         self.keeper = {"pid": 4242, "start": "minted", "comm": "/keeper", "role": "keeper"}
         with open(os.path.join(self.path, lanetest.PIDS), "w") as target:
@@ -88,13 +89,13 @@ class Accounting(unittest.TestCase):
             lanes.validate_queue_state(state, os.path.join(self.root, lanes.QUEUE_STATE))
         return json.loads(json.dumps(state))
 
-    def queue_bytes(self):
+    def state_bytes(self):
         with open(os.path.join(self.root, lanes.QUEUE_STATE), "rb") as source:
             return source.read()
 
     def duplicate_bind_claim(self, reverse=False, listing_agrees_with_claimant=False):
         before = self.seed_bind_claims(reverse)
-        raw_before = self.queue_bytes()
+        raw_before = self.state_bytes()
         listed = dict(self.device)
         if listing_agrees_with_claimant:
             listed["name"] = "cas-sim-other-4343"
@@ -105,7 +106,7 @@ class Accounting(unittest.TestCase):
             except lanes.LaneError as error:
                 refusal = error
         # A name refusal must not mask a duplicate claim already written to disk.
-        self.assertEqual(self.queue_bytes(), raw_before,
+        self.assertEqual(self.state_bytes(), raw_before,
                          "duplicate binding changed the persisted queue")
         after = self.read()
         self.assertEqual(after, before)
@@ -471,7 +472,6 @@ class Accounting(unittest.TestCase):
                 "job": "other", "token": "priority-v1:older"})
         with patch.object(lanes, "queue_cwd", return_value=self.root), \
                 patch.object(lanetest, "identity", return_value=("proof", "/python")), \
-                patch.object(lanes, "record_slot_command"), \
                 patch.object(lanes, "end_leftovers"), \
                 patch.object(lanes, "sim_reconcile"):
             result = lanes.queued_run("proof", [sys.executable, "-c", "pass"],

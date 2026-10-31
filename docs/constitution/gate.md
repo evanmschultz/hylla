@@ -200,8 +200,9 @@ bootstatus -b`, also inside `bash -c`; and `devices.py sim create --boot`). A se
 and says so. A command that cannot be read and names `simctl` takes the slot too, since it may
 boot. The queue guard treats a raw boot as heavy.
 
-**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1 and
-load5 at admission, peak load1, load5 and process count sampled every 5 s while held, end and exit.
+**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1, load5,
+memory pressure and free memory at admission, seconds blocked, peak load1, load5 and process count
+sampled every 5 s while held, end and exit. Memory stops of test apps follow the rows.
 The history keeps the newest 500 rows; it drops the oldest first and counts every drop.
 
 Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
@@ -210,16 +211,32 @@ current subfolder when already inside it. `<job>` is then only the queue label, 
 can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
 main checkout, the queue guard's suggestion names `run --main <job>`.
 
-`python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
-scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+`python3 -B .claude/tools/lanes.py queue` shows holders, waiters, settings, guards and memory
+stops. The declared scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
 count keeps current holders and blocks new admissions until the holder count falls below it.
 Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
 New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
 `priority <job> <integer>` changes waiting order without preemption; higher values go first,
 and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
-A run waits for load5 below the threshold and a free slot: a simulator boot pushes load1 into the
-hundreds with little CPU work, so load1 refused admission on noise. The waiting line shows both. A child inherits its slot lock, so killing its wrapper does not
+A run waits for a free slot, load5 below the threshold, load1 below `load1_limit`, memory pressure
+at most `pressure_max` and free memory at least `free_memory_min_pct`. "Free memory" here is
+`kern.memorystatus_level`, not free RAM: over 56 samples it tracked 100 − (wired + compressor)
+percent within about a point, so anonymous pages count as free until they compress. It was tuned on
+normal load only (73 to 85) and retunes from `queue --history`. Load 520 froze the Mac, so load1
+counts again; the load1 spike of a simulator boot only delays an admission. The waiting line
+shows every reading and limit, and each look reads them again. A failed read or a bad guards file
+means no admission on that look, said on it.
+
+The guards live in `<root>/.hylla-run-guards.json`, with no compiled default.
+`lanes.py queue --load1-limit N --pressure-max N --free-memory-min-pct N --app-memory-limit-bytes N`
+declares them, any time; a first declaration needs all four. A missing or bad file refuses
+`lanes.py run`, `lanes.py app` and `focus.py open-binary` before anything starts. `release` and
+`queue` never refuse. A test app whose footprint goes over `app_memory_limit_bytes` is stopped, that
+one pid, and the stop is recorded under `<root>/.hylla-app-stops/`. `queue` prints each record, and
+the job's next `release` repeats it once. The footprint covers one pid, not its WebKit children.
+
+A child inherits its slot lock, so killing its wrapper does not
 release a slot while that child still runs. A leftover background process that inherits the lock
 keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 

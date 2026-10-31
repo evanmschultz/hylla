@@ -8,12 +8,18 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
-    python3 -B lanes.py run <job> -- <command>       wait for load5 and a heavy-run slot; run
-                                                       with the lane's env and a declared budget
-    python3 -B lanes.py queue                        show holders, waiters and settings
-    python3 -B lanes.py queue --history [N]          also the last N runs: load, budget, peaks
+    python3 -B lanes.py run <job> -- <command>       wait for load1, load5, memory and a heavy-run
+                                                       slot; run with the lane's env and a declared
+                                                       budget
+    python3 -B lanes.py queue                        show holders, waiters, settings, guards, stops
+    python3 -B lanes.py queue --history [N]          also the last N runs: load, memory, block,
+                                                       budget, peaks
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
                              [--budget-capacity N]     wait/poll/capacity changes only while idle
+    python3 -B lanes.py queue [--load1-limit N] [--pressure-max N] [--free-memory-min-pct N]
+                             [--app-memory-limit-bytes N]
+                                                       the run guards, any time; a first
+                                                       declaration needs all four
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -67,6 +73,13 @@
                                                        a relative <batch.json> is read from
                                                        <root>/hylla-lanetest-<job>/, where it lives
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+HEAVY RUNS AND TEST APPS NEED DECLARED GUARDS (`.hylla-run-guards.json` at the scratch root). A run
+is admitted only with load1 under `load1_limit`, memory pressure at most `pressure_max` and free
+memory at least `free_memory_min_pct`, all read again on every look, beside load5 and the slots. A
+missing or bad file refuses `run` and `app` before anything starts; nothing is compiled in as a
+default. `release` and `queue` never refuse: they are how a person gets out of the pressure. A test
+app over `app_memory_limit_bytes` is stopped (`focus.quit_with_owner`), and the stop is recorded.
 
 A LANE APP NEVER GETS THE DEVELOPER'S HOME. `app` launches it with HOME, ZDOTDIR, HISTFILE and the
 XDG dirs inside `hylla-lanetest-<job>/home`, whose shell startup files source nothing of his, and
@@ -2571,6 +2584,7 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         raise LaneError(f"owner {owner!r} is not a single process: a lane app lives only as long "
                         "as its owner; refusing to launch")
     root = reap._root(root)
+    lanetest.run_guards(root)
     path, _ = lanetest.ensure(job, root)
     app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
     extra = {"inherit": inherit} if inherit else {}
@@ -4217,6 +4231,75 @@ TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
 
 
 QUEUE_BUDGET = ".hylla-run-budget.json"
+SYSCTL = "/usr/sbin/sysctl"
+PRESSURE_SYSCTL = "kern.memorystatus_vm_pressure_level"
+FREE_SYSCTL = "kern.memorystatus_level"
+# A hung sysctl costs its look this long, then the look is said as failed.
+SYSCTL_TIMEOUT_S = 10.0
+# This domain is UNVERIFIED: no header in the macOS SDK declares this sysctl's values (no
+# kVMPressure, no NOTE_MEMORYSTATUS_PRESSURE, no sys/kern_memorystatus.h). The nearest is
+# dispatch/source.h, whose DISPATCH_MEMORYPRESSURE_NORMAL, _WARN and _CRITICAL are 1, 2 and 4, but
+# those name a dispatch source's flags, not this sysctl. The range holds them and 0; a value outside
+# it is taken as no reading, so a read that surprises us holds admission and says so.
+PRESSURE_LEVELS = range(0, 5)
+
+
+def read_memory_levels():
+    """(memory pressure level, free memory percent), or a raise: on a non-zero exit, a timeout, or
+    a value that is no reading. Never a healthy default, which would admit exactly when the machine
+    cannot answer.
+
+    "Free" is `kern.memorystatus_level`, not free RAM. Over 56 samples on normal load it tracked
+    100 - (wired + compressor) percent within about a point, from that fit and not a kernel source,
+    so anonymous pages count as free until they compress. A big app not yet compressed does not
+    lower it; the owner watch's footprint limit covers that."""
+    done = subprocess.run([SYSCTL, PRESSURE_SYSCTL, FREE_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    said = {key.strip(): value.strip() for key, _, value in
+            (line.partition(":") for line in done.stdout.splitlines())}
+    try:
+        pressure, free = int(said[PRESSURE_SYSCTL]), int(said[FREE_SYSCTL])
+    except (KeyError, ValueError) as e:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: {e}") from None
+    if pressure not in PRESSURE_LEVELS or not 0 <= free <= 100:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: out of range")
+    return pressure, free
+
+
+def memory_look(root, load1, memory=None):
+    """One look's reading of the guards and the machine: (levels or None, every guard clear, the
+    words for it, whether something could not be read). Holds no queue lock, so a hung sysctl costs
+    this run a look and never stops every run on the machine."""
+    guards, levels, said, trouble = None, None, [], False
+    try:
+        guards = lanetest.run_guards(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        said.append(f"memory guards unreadable, so no admission: {e}")
+        trouble = True
+    try:
+        levels = (memory or read_memory_levels)()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        said.append(f"memory read failed, so no admission: {e!r}")
+        trouble = True
+    if trouble:
+        return levels, False, "; ".join(said), True
+    pressure, free = levels
+    clear = (load1 < guards["load1_limit"] and pressure <= guards["pressure_max"]
+             and free >= guards["free_memory_min_pct"])
+    return levels, clear, (f"load1 limit {guards['load1_limit']:g}, pressure {pressure:g} (maximum "
+                           f"{guards['pressure_max']:g}), free memory {free:g}% (minimum "
+                           f"{guards['free_memory_min_pct']:g}%)"), False
+
+
+def write_run_guards(root, guards):
+    # Legacy state and policy readers never see this file, so it changes while jobs hold and wait.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-guards-",
+                                     delete=False) as target:
+        json.dump(guards, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.GUARDS_FILE))
 
 
 def _positive_capacity(value):
@@ -4909,7 +4992,8 @@ def queue_history(root, write=True):
 
 
 HISTORY_FIELDS = ("token", "job", "program", "slot", "holders", "budget", "admitted_at",
-                  "load_at_admission", "peak_load1", "peak_load5", "peak_procs", "samples",
+                  "load_at_admission", "pressure_at_admission", "free_memory_at_admission",
+                  "blocked_s", "peak_load1", "peak_load5", "peak_procs", "samples",
                   "ended_at", "exit")
 
 
@@ -4951,12 +5035,29 @@ def show_history(root=None, count=20, out=_say):
         f"{dropped} older rows dropped; showing the last {len(shown)}")
     for r in shown:
         load = r.get("load_at_admission") or [None, None, None]
+        # A row an older wrapper wrote carries none of these.
+        memory = (f"; pressure {r['pressure_at_admission']} free memory "
+                  f"{r['free_memory_at_admission']}% blocked {r['blocked_s']}s"
+                  if "blocked_s" in r else "")
         out(f"{r['admitted_at']} job {r['job']} ({r['program']}) slot {r['slot']} "
             f"holders {r['holders']} budget {r['budget']}; at admission load1 {load[0]} "
-            f"load5 {load[1]}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
+            f"load5 {load[1]}{memory}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
             f"procs {r['peak_procs']} over {r['samples']} samples; ended "
             f"{r['ended_at'] or 'not recorded (running, or its wrapper was killed)'} "
             f"exit {r['exit']}")
+    for line in stop_lines(root):
+        out(line)
+
+
+def stop_lines(root):
+    """What `queue` and its history say of the memory stops. A record kept for a person to read,
+    so a bad one, or a folder that cannot be listed, is said and never fails the command."""
+    try:
+        stops, unread = lanetest.read_stops(root)
+    except OSError as e:
+        return [f"memory stop records not read: {e}"]
+    return [lanetest.stop_line(record) for _, record in stops] + [
+        f"memory stop record unreadable: {line}" for line in unread]
 
 
 def queue_policy(root):
@@ -5432,8 +5533,10 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say):
-    """Apply `changes` to the queue's settings and policy, then print the queue.
+def show_queue(root=None, changes=None, out=_say, guards=None):
+    """Apply `changes` to the queue's settings and policy, and `guards` to the run guards, then
+    print the queue. Guards are checked before anything is touched and written last, so a refused
+    flag beside them leaves every file as it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5442,8 +5545,10 @@ def show_queue(root=None, changes=None, out=_say):
     never undoes a change."""
     root = reap._root(root)
     lines = []
+    lanetest.check_guard_changes(guards or {})
     with queue_state(root) as state:
         queue_prune(state, root)
+        declared = lanetest.merged_guards(root, guards) if guards else None
         changes = dict(changes or {})
         weight_change = "simulator_weight" in changes
         weight = changes.pop("simulator_weight", None)
@@ -5478,6 +5583,8 @@ def show_queue(root=None, changes=None, out=_say):
                 json.dump({"budget_capacity": capacity}, target)
                 temporary = target.name
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
+        if declared:
+            write_run_guards(root, declared)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5488,6 +5595,12 @@ def show_queue(root=None, changes=None, out=_say):
         lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
         lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
         lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        try:
+            lines.append("queue guards: " + json.dumps(lanetest.read_guards(root), sort_keys=True))
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue guards: none in force: {e}; run and app refuse until "
+                         f"{lanetest.GUARDS_COMMAND}")
+        lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
@@ -5514,14 +5627,18 @@ def show_queue(root=None, changes=None, out=_say):
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                clock=time.monotonic, out=_say, main=False, cores=None, procs=None,
-               wall=time.time, sample_s=SAMPLE_S, environ=None):
-    """Wait for a slot and the 5-minute load, then run `command` with the lane's env and a
-    parallelism budget, recording the run in the history.
+               wall=time.time, sample_s=SAMPLE_S, environ=None, memory=None):
+    """Wait for a slot, the load and the declared memory guards, then run `command` with the lane's
+    env and a parallelism budget, recording the run in the history.
 
-    WHY LOAD5: a simulator boot pushes load1 into the hundreds for a minute with little CPU work
-    (measured: 652 / 288 / 146 from one iPad boot), so load1 refused admission on noise. load5 lags
-    a burst of admissions, and the per-run budget did not bound one, so admissions are spaced by
-    ADMIT_GAP_S.
+    WHY LOAD1 AND LOAD5: load 520 froze the Mac, so load1 counts again. A simulator boot does spike
+    load1 into the hundreds for a minute with little CPU work (measured: 652 / 288 / 146 from one
+    iPad boot), but that spike only delays an admission. load5 lags a burst of admissions, and the
+    per-run budget did not bound one, so admissions are spaced by ADMIT_GAP_S.
+
+    `memory` replaces the memory reader. A read that fails, or a guards file gone bad during the
+    wait, means no admission on that look and is said on it: only the run's own deadline ends a
+    wait.
     """
     lanetest.check_job(job)
     if not command:
@@ -5529,6 +5646,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     cwd = queue_cwd(job, main=main)
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
+    # Before any ticket or state write, so a refusal leaves the queue as it was.
+    lanetest.run_guards(root)
     env = run_env(job, cwd, root, main=main, environ=environ, out=out)
     why, invocations = cargo_refusal(
         command, cwd, env, root, expected_baseline=lane_target(root, job, "workspace"))
@@ -5591,6 +5710,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
+            levels, memory_clear, memory_said, memory_trouble = memory_look(root, loads[0], memory)
             with queue_state(root) as state:
                 policy = queue_policy(root)
                 unread = queue_prune(state, root, first=ticket["token"], policy=policy)
@@ -5621,7 +5741,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 same_job_running = any(h["job"] == job for h in state["holders"]) \
                     and any(s["job"] == job for s in state.get("simulators", []))
                 if not expired and position == 1 and not self_unread and not same_job_running \
-                        and occupied <= settings["slots"] \
+                        and occupied <= settings["slots"] and memory_clear \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
@@ -5639,6 +5759,9 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                            "holders": len(holder_rows), "budget": budget,
                            "admitted_at": _stamp(at),
                            "load_at_admission": [round(v, 2) for v in loads],
+                           "pressure_at_admission": levels[0],
+                           "free_memory_at_admission": levels[1],
+                           "blocked_s": round(now - began),
                            "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2),
                            "peak_procs": 0, "samples": 0, "ended_at": None, "exit": None}
                     history_write(root, row)
@@ -5657,8 +5780,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                         f"{', '.join(sorted({w['job'] for w in after}))})" if after else "")
                 out(f"run {job}: ps timed out reading {which}{rest}; they keep their places; "
                     f"slow look {slow_looks} in a row, still waiting")
-            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
-                    f"limit {settings['load_limit']:g}"
+            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f}, load5 limit "
+                    f"{settings['load_limit']:g}; {memory_said}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
                        f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
@@ -5669,10 +5792,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             if now >= next_note:
                 out(f"run {job}: waiting, queue place {position}; {seen}; holders: {holders}")
                 next_note = now + 60
+            elif memory_trouble:
+                # A failed read is said on every look: said once, it reads like a machine gone
+                # quiet. The holders stay at their minute: naming them runs lsof per holder, which
+                # a machine this short of memory can least afford on every look.
+                out(f"run {job}: waiting, queue place {position}; {seen}")
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
-        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; holder "
-            f"{len(holder_rows)} of {settings['slots']}; budget {budget} "
+        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; {memory_said}; "
+            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
@@ -6112,9 +6240,18 @@ def main(argv):
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
     queue.add_argument("--poll-s", type=float)
+    queue.add_argument("--load1-limit", type=float,
+                       help="admit only with load1 under this; any time, read on every look")
+    queue.add_argument("--pressure-max", type=int,
+                       help="admit only with memory pressure at most this; 0 is valid")
+    queue.add_argument("--free-memory-min-pct", type=float,
+                       help="admit only with at least this percent of memory free; over 0, to 100")
+    queue.add_argument("--app-memory-limit-bytes", type=int,
+                       help="stop a test app whose footprint goes over this")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
-                            "admission load, budget, peak load and process count, end and exit")
+                            "admission load, memory pressure, free memory and block time, budget, "
+                            "peak load and process count, end and exit; then the memory stops")
     priority = sub.add_parser("priority", help="set a job's priority for the next admission")
     priority.add_argument("job")
     priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
@@ -6290,7 +6427,9 @@ def main(argv):
             if args.wait_s is not None:
                 queue.error("--no-deadline and --wait-s conflict")
             changes["wait_s"] = None
-        show_queue(changes=changes)
+        guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
+                  if getattr(args, key) is not None}
+        show_queue(changes=changes, guards=guards)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")
@@ -6320,6 +6459,13 @@ def main(argv):
     if args.cmd == "sim-recover":
         sim_recover_operator(args.job, args.udid)
         return 0
+    if args.cmd == "app":
+        # Before the settle and the build: a missing key or guard is known now, not after minutes
+        # of cargo. The key first, since only its owner's shell can fix it.
+        env = focus._kv(args.env)
+        inherit = env_from(args.env_from, given=env)
+        if not args.no_launch:
+            lanetest.run_guards()
     # The commands a lane's work starts from: none builds on a dir an earlier merge left owing.
     if not foreign and args.cmd in ("env", "cli", "app", "graph"):
         settle_owed(repo, args.job)
@@ -6428,9 +6574,6 @@ def main(argv):
         print(f"built in {secs:.0f}s\nHYLLA_DATA_DIR={data} {exe}")
         return 0
     if args.cmd == "app":
-        # Checked before the build: a missing key is known now, not after minutes of cargo.
-        env = focus._kv(args.env)
-        inherit = env_from(args.env_from, given=env)
         owner = None if args.no_launch else owner_pid(args.owner_pid)
         shared, why = app_backend(repo, args.job, args.backend)
         print(f"backend: {'main' if shared else 'lane'} ({why})")

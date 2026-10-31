@@ -48,7 +48,10 @@ FLAG_OF = {"load1_limit": "--load1-limit", "pressure_max": "--pressure-max",
            "app_memory_limit_bytes": "--app-memory-limit-bytes"}
 EXIT_SEVEN = [sys.executable, "-c", "raise SystemExit(7)"]
 LIMIT = DECLARED["app_memory_limit_bytes"]
-APP, OWNER, FRONT_END, OTHER_APP = 54321, 54322, 54323, 54324
+# Past any pid this host hands out, its counter wrapping under 100000 (seen, not from a header): a
+# pid a real child could also hold sends the fake's signal to that child, and reads as a failed stop.
+APP, OWNER, FRONT_END, OTHER_APP = 900001, 900002, 900003, 900004
+FAKE_PIDS = frozenset((APP, OWNER, FRONT_END, OTHER_APP))
 BUNDLE = "app.hylla.test.slot9"
 IDENTS = {APP: ("Sat Oct 31 09:00:00 2026", "/x/Hylla Test slot9.app/Contents/MacOS/hylla-app"),
           OWNER: ("Sat Oct 31 08:00:00 2026", "/x/claude"),
@@ -181,7 +184,7 @@ class Confined(unittest.TestCase):
         self.enterContext(mock.patch.object(subprocess, "Popen", TrackedPopen))
 
         def kill(pid, sig):
-            if sig == 0 or pid in self.children:
+            if sig == 0 or (pid in self.children and pid not in FAKE_PIDS):
                 return self.real_kill(pid, sig)
             self.forbidden.append((pid, sig))
             raise AssertionError(f"signal {sig} to pid {pid}")
@@ -974,8 +977,9 @@ class WatchCase(Confined):
         self.enterContext(mock.patch.object(lanetest, "identity",
                                             side_effect=lambda pid: self.world.identity(pid)))
         self.enterContext(mock.patch.object(
-            os, "kill", side_effect=lambda p, s: (self.real_kill(p, s) if p in self.children
-                                                  else self.world.kill(p, s))))
+            os, "kill", side_effect=lambda p, s: (
+                self.real_kill(p, s) if p in self.children and p not in FAKE_PIDS
+                else self.world.kill(p, s))))
         tracked, real_run = subprocess.Popen, subprocess.run
 
         def refuse(command):

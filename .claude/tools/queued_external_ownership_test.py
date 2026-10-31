@@ -105,6 +105,10 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
         self.enterContext(mock.patch.object(os, 'killpg',
                                            side_effect=AssertionError('no group signals')))
         reap.init_root(str(self.root), repo=str(self.box / 'no-repo'))
+        # The RUNNER child reads the real sysctl: no host reading may hold back what is tested here.
+        lanes.write_run_guards(str(self.root), {
+            'load1_limit': 1000000., 'pressure_max': 4, 'free_memory_min_pct': 1,
+            'app_memory_limit_bytes': 2 ** 60})
         lanes.show_queue(str(self.root), {'slots': 1, 'load_limit': 1000000.,
                                         'poll_s': .02, 'wait_s': 5.}, out=lambda _: None)
 
