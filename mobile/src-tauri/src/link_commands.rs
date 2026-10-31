@@ -3,7 +3,10 @@
 //! Every bound is the desktop's declaration — from the pairing link, then from its sealed ADMIT —
 //! so this shell compiles none.
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -13,6 +16,7 @@ use hylla_remote_link::link::{is_unspecified_host, LinkFormatError, PairingLink}
 use hylla_remote_link::pacing::PacingError;
 use hylla_remote_link::record::Inbound;
 use tauri::async_runtime::{self, Mutex, Receiver, Sender};
+use tauri::http::HeaderValue;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, IpcResponse, Request};
 use tauri::State;
 
@@ -48,6 +52,9 @@ const PIN_TIMEOUT_LEN: usize = 8;
 /// Close code the phone sends when the webview ends the link or forgets the desktop.
 const PHONE_CLOSE_CODE: u16 = 1000;
 
+/// `link_send`'s body is the raw frame, so the link it names travels in this header.
+pub const LINK_ID_HEADER: &str = "x-hylla-link-id";
+
 #[derive(Debug)]
 pub enum LinkCommandError {
     Identity(IdentityError),
@@ -69,6 +76,12 @@ pub enum LinkCommandError {
     /// A new address list that is empty, unreadable, undialable or repeats one; names the
     /// offending entry, empty for an empty list.
     BadAddresses(String),
+    /// This phone cut the link off while the call was waiting on it. Distinct from `NotOpen`,
+    /// which a link that merely ended gives, and from the network kinds, which would blame a
+    /// network nobody tried.
+    Abandoned,
+    /// A send naming no link `link_open` minted: a webview bug, never the routine replaced link.
+    BadLinkId,
 }
 
 impl std::fmt::Display for LinkCommandError {
@@ -98,6 +111,8 @@ impl std::fmt::Display for LinkCommandError {
                 f,
                 "the desktop listed {a:?}, which cannot be dialled or is listed twice; the pin is unchanged"
             ),
+            Self::Abandoned => f.write_str("this phone cut the link off before this finished"),
+            Self::BadLinkId => f.write_str("the send named no link this phone opened"),
         }
     }
 }
@@ -173,6 +188,8 @@ impl LinkCommandError {
             Self::Locked => "locked",
             Self::Cancelled => "cancelled",
             Self::BadAddresses(_) => "bad-addresses",
+            Self::Abandoned => "abandoned",
+            Self::BadLinkId => "bad-link-id",
         }
     }
 }
@@ -353,37 +370,158 @@ fn read_pin(store: &dyn SecretStore) -> Result<Option<PinnedDesktop>, LinkComman
         .transpose()
 }
 
-enum Outgoing {
-    Frame(Vec<u8>, Sender<Result<(), ClientError>>),
-    Close(Sender<Result<(), ClientError>>),
+/// The strict inverse of how `link_open` mints an id: a parser that trims, signs, pads or wraps
+/// would read some other text as the live link's number.
+fn parse_minted_id(text: &str) -> Option<u64> {
+    let id: u64 = text.parse().ok()?;
+    (id.to_string() == text).then_some(id)
 }
 
-/// The one live link. Its sender is the only handle on the pump task; dropping it closes the link.
+fn parse_link_id(value: Option<&HeaderValue>) -> Option<u64> {
+    parse_minted_id(value?.to_str().ok()?)
+}
+
+enum Outgoing {
+    Frame(Vec<u8>, Sender<Result<(), LinkCommandError>>),
+    Close(Sender<Result<(), LinkCommandError>>),
+}
+
+/// What a call answers when its link stopped taking it: a cut-off link says so, any other is
+/// merely not open.
+fn ended_as(abandoned: &AtomicBool) -> LinkCommandError {
+    if abandoned.load(Ordering::SeqCst) {
+        LinkCommandError::Abandoned
+    } else {
+        LinkCommandError::NotOpen
+    }
+}
+
+/// The reach into one running pump, kept apart from `live` so it still finds a link that was
+/// superseded or is being closed.
+struct LinkCancel {
+    fire: Sender<()>,
+    /// The pump is inside a socket write or close, the only places a peer can hold it.
+    writing: Arc<AtomicBool>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl LinkCancel {
+    /// `abandoned` is set first, so a call freed by the cancel always reads it.
+    fn fire(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+        // Full means already fired and closed means the pump has ended; neither leaves work.
+        let _ = self.fire.try_send(());
+    }
+}
+
+type Cancels = Arc<std::sync::Mutex<HashMap<u64, LinkCancel>>>;
+
+/// A panic elsewhere leaves the entries valid, and a cancel must still be able to reach them.
+fn lock_cancels(cancels: &Cancels) -> std::sync::MutexGuard<'_, HashMap<u64, LinkCancel>> {
+    cancels
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A pump's own hold on its cancel entry. Dropped with the pump, so no exit can leave a token
+/// behind that a later cancel would fire at nothing.
+struct PumpTicket {
+    id: u64,
+    cancels: Cancels,
+    writing: Arc<AtomicBool>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl PumpTicket {
+    fn set_writing(&self, writing: bool) {
+        self.writing.store(writing, Ordering::SeqCst);
+    }
+}
+
+impl Drop for PumpTicket {
+    fn drop(&mut self) {
+        lock_cancels(&self.cancels).remove(&self.id);
+    }
+}
+
+/// The one live link. Dropping its sender asks the pump for a sealed CLOSE; a pump the peer holds
+/// in a write never looks at that, so `cancels` is the reach that ends it.
 #[derive(Default)]
 pub struct LinkSession {
     live: Mutex<Option<LiveLink>>,
-    next_id: std::sync::atomic::AtomicU64,
+    next_id: AtomicU64,
     /// The pairing waiting for the owner, if any; dropping it ends that wait.
     pairing: Mutex<Option<Sender<()>>>,
+    /// Every running pump, live or not. A plain mutex never held across an await, because
+    /// `link_open` holds `live` across a whole dial and a cancel must not wait that out.
+    cancels: Cancels,
 }
 
 struct LiveLink {
     id: String,
     sender: Sender<Outgoing>,
+    abandoned: Arc<AtomicBool>,
 }
 
 impl LinkSession {
-    /// A sender whose pump has ended is a closed link, not an open one.
-    async fn open_sender(&self) -> Result<Sender<Outgoing>, LinkCommandError> {
-        match self.live.lock().await.as_ref() {
-            Some(link) if !link.sender.is_closed() => Ok(link.sender.clone()),
-            _ => Err(LinkCommandError::NotOpen),
-        }
+    /// A sender whose pump has ended is a closed link, not an open one, and a link other than the
+    /// one named is not the caller's to write to.
+    async fn open_link(&self, id: u64) -> Option<(Sender<Outgoing>, Arc<AtomicBool>)> {
+        let live = self.live.lock().await;
+        let link = live.as_ref()?;
+        (link.id == id.to_string() && !link.sender.is_closed())
+            .then(|| (link.sender.clone(), link.abandoned.clone()))
     }
 
     /// Dropping the sender is the pump's signal to send a sealed CLOSE and stop.
     pub async fn end(&self) {
         self.live.lock().await.take();
+    }
+
+    fn register(&self, id: u64) -> (Receiver<()>, PumpTicket) {
+        let (fire, cancel) = async_runtime::channel(1);
+        let writing = Arc::new(AtomicBool::new(false));
+        let abandoned = Arc::new(AtomicBool::new(false));
+        lock_cancels(&self.cancels).insert(
+            id,
+            LinkCancel {
+                fire,
+                writing: writing.clone(),
+                abandoned: abandoned.clone(),
+            },
+        );
+        let ticket = PumpTicket {
+            id,
+            cancels: self.cancels.clone(),
+            writing,
+            abandoned,
+        };
+        (cancel, ticket)
+    }
+
+    /// Cuts off every pump inside a write. An idle pump is left alone: it can still take the
+    /// dropped sender and say goodbye with a sealed CLOSE.
+    fn fire_wedged(&self) {
+        for cancel in lock_cancels(&self.cancels).values() {
+            if cancel.writing.load(Ordering::SeqCst) {
+                cancel.fire();
+            }
+        }
+    }
+
+    /// One line about the link's life, with the newest id so a reader can tell a stale id from a
+    /// bad one. Only for these rare events, never per frame, and never a payload: a line per send
+    /// would be a timing trace of keystrokes, which the pacer exists to hide.
+    fn note(&self, event: &str, id: &str) {
+        match self.next_id.load(Ordering::Relaxed).checked_sub(1) {
+            Some(newest) => eprintln!("link: {event} id={id:?} newest={newest}"),
+            None => eprintln!("link: {event} id={id:?} newest=none"),
+        }
+    }
+
+    #[cfg(test)]
+    fn pump_tokens(&self) -> usize {
+        lock_cancels(&self.cancels).len()
     }
 }
 
@@ -469,6 +607,9 @@ pub async fn link_open(
     // CLOSE waits on the same mutex.
     let mut live = session.live.lock().await;
     let cached = admit(&lock)?;
+    // A pump stuck in a write never sees its sender drop, so it would keep its socket and hold
+    // the webview's queue with it.
+    session.fire_wedged();
     // Supersede rather than refuse: a webview that reloaded, crashed or redialled before its
     // close landed would otherwise be locked out of a session nobody can reach, and refusing
     // the dial strands the phone until the app restarts. Dropping the sender is the previous
@@ -485,10 +626,9 @@ pub async fn link_open(
     let client = SealedClient::resume(&pin, &device, &path)
         .await
         .map_err(LinkCommandError::Client)?;
-    let link_id = session
-        .next_id
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        .to_string();
+    let id = session.next_id.fetch_add(1, Ordering::Relaxed);
+    let link_id = id.to_string();
+    session.note("link_open", &link_id);
     let opened = LinkOpened {
         link_id: link_id.clone(),
         max_frame: client.bounds().max_frame,
@@ -498,10 +638,13 @@ pub async fn link_open(
     // Depth 1: a send waits for the previous one to reach the socket, so the webview feels
     // backpressure instead of queueing unboundedly in this process.
     let (tx, commands) = async_runtime::channel(1);
-    async_runtime::spawn(pump(client, commands, channel));
+    let (cancel, ticket) = session.register(id);
+    let abandoned = ticket.abandoned.clone();
+    async_runtime::spawn(pump(client, commands, channel, cancel, ticket));
     *live = Some(LiveLink {
         id: link_id,
         sender: tx,
+        abandoned,
     });
     Ok(opened)
 }
@@ -557,7 +700,8 @@ pub fn link_repin(
     describe(&pin)
 }
 
-/// Sends one app frame; the request body is the frame's raw bytes.
+/// Sends one app frame on the link [`LINK_ID_HEADER`] names; the request body is the frame's raw
+/// bytes. Naming the link keeps a socket the webview still holds out of the link that replaced it.
 #[tauri::command]
 pub async fn link_send(
     lock: State<'_, PhoneLock>,
@@ -568,14 +712,33 @@ pub async fn link_send(
     let InvokeBody::Raw(frame) = request.body() else {
         return Err(LinkCommandError::RawBodyRequired);
     };
-    let tx = session.open_sender().await?;
+    let Some(id) = parse_link_id(request.headers().get(LINK_ID_HEADER)) else {
+        session.note("link_send refused, unreadable id", "unreadable");
+        return Err(LinkCommandError::BadLinkId);
+    };
+    if id >= session.next_id.load(Ordering::Relaxed) {
+        session.note("link_send refused, never opened", &id.to_string());
+        return Err(LinkCommandError::BadLinkId);
+    }
+    let Some((tx, abandoned)) = session.open_link(id).await else {
+        session.note("link_send refused, not open", &id.to_string());
+        return Err(LinkCommandError::NotOpen);
+    };
     let (reply, mut sent) = async_runtime::channel(1);
-    tx.send(Outgoing::Frame(frame.clone(), reply))
+    if tx
+        .send(Outgoing::Frame(frame.clone(), reply))
         .await
-        .map_err(|_| LinkCommandError::NotOpen)?;
+        .is_err()
+    {
+        session.note("link_send refused, link ended", &id.to_string());
+        return Err(ended_as(&abandoned));
+    }
     match sent.recv().await {
-        Some(result) => result.map_err(LinkCommandError::Client),
-        None => Err(LinkCommandError::NotOpen),
+        Some(result) => result,
+        None => {
+            session.note("link_send refused, link ended", &id.to_string());
+            Err(ended_as(&abandoned))
+        }
     }
 }
 
@@ -584,6 +747,7 @@ pub async fn link_close(
     session: State<'_, LinkSession>,
     link_id: String,
 ) -> Result<(), LinkCommandError> {
+    session.note("link_close", &link_id);
     let link = {
         let mut live = session.live.lock().await;
         if live.as_ref().is_none_or(|link| link.id != link_id) {
@@ -592,14 +756,32 @@ pub async fn link_close(
         live.take().expect("matching live link")
     };
     let (reply, mut closed) = async_runtime::channel(1);
-    link.sender
-        .send(Outgoing::Close(reply))
-        .await
-        .map_err(|_| LinkCommandError::NotOpen)?;
-    match closed.recv().await {
-        Some(result) => result.map_err(LinkCommandError::Client),
-        None => Err(LinkCommandError::NotOpen),
+    if link.sender.send(Outgoing::Close(reply)).await.is_err() {
+        return Err(ended_as(&link.abandoned));
     }
+    match closed.recv().await {
+        Some(result) => result,
+        None => Err(ended_as(&link.abandoned)),
+    }
+}
+
+/// Cuts off the link `link_id` names, wherever it has got to, with no sealed CLOSE: the last
+/// resort for a call stuck on a peer that stopped reading. Takes neither the lock gate, because a
+/// lock must never keep a link from ending, nor `live`, because a dial may hold that for its whole
+/// bound. An id naming nothing still running is not an error: this can lose a race with the link
+/// ending.
+#[tauri::command]
+pub async fn link_abandon(
+    session: State<'_, LinkSession>,
+    link_id: String,
+) -> Result<(), LinkCommandError> {
+    session.note("link_abandon", &link_id);
+    if let Some(id) = parse_minted_id(&link_id) {
+        if let Some(cancel) = lock_cancels(&session.cancels).get(&id) {
+            cancel.fire();
+        }
+    }
+    Ok(())
 }
 
 /// Ends any live link, then deletes the desktop pin and the device key.
@@ -609,6 +791,10 @@ pub async fn link_forget(
     lock: State<'_, PhoneLock>,
     session: State<'_, LinkSession>,
 ) -> Result<(), LinkCommandError> {
+    session.note("link_forget", "none");
+    // A pump stuck in a write, even one no longer in `live`, must not keep a socket to a desktop
+    // this phone no longer knows.
+    session.fire_wedged();
     session.end().await;
     // Dropped before the Keychain delete, so no failure below can leave a key cached that the
     // Keychain no longer holds.
@@ -628,22 +814,62 @@ pub fn link_status(secrets: State<'_, Secrets>) -> Result<Option<Paired>, LinkCo
 }
 
 enum Event {
+    Cancelled,
     Command(Option<Outgoing>),
     Inbound(Result<Inbound, ClientError>),
 }
 
+/// Runs `work` until it finishes or the cancel fires, `None` for the cancel. The cancel is polled
+/// first, so work that is always ready can never starve it.
+async fn or_cancelled<F: Future>(cancel: &mut Receiver<()>, work: F) -> Option<F::Output> {
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|cx| {
+        if cancel.poll_recv(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        work.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
+/// A cancelled link's last act: refuses further calls, answers the call it was stuck on and every
+/// call queued behind it, then tells the webview once. A reply channel is depth 1 and holds only
+/// this answer, so `try_send` can only fail on a caller that has already gone.
+fn cut_off(
+    commands: &mut Receiver<Outgoing>,
+    channel: &Channel<InvokeResponseBody>,
+    stuck: Option<Sender<Result<(), LinkCommandError>>>,
+) {
+    commands.close();
+    if let Some(reply) = stuck {
+        let _ = reply.try_send(Err(LinkCommandError::Abandoned));
+    }
+    while let Ok(queued) = commands.try_recv() {
+        let (Outgoing::Frame(_, reply) | Outgoing::Close(reply)) = queued;
+        let _ = reply.try_send(Err(LinkCommandError::Abandoned));
+    }
+    let message = LinkCommandError::Abandoned.to_string();
+    end(channel, LinkEnd::Error { message });
+}
+
 /// Owns the client for the link's lifetime. `SealedClient::recv` is dropped mid-wait whenever a
 /// command arrives; that is safe because its only suspension point is the socket read, and a
-/// partially reassembled frame lives in the codec, not the future.
+/// partially reassembled frame lives in the codec, not the future. `send` and `close` are not
+/// cancel-safe, so a cancel during either ends the client with them and never goes on to a CLOSE.
 async fn pump(
     mut client: SealedClient,
     mut commands: Receiver<Outgoing>,
     channel: Channel<InvokeResponseBody>,
+    mut cancel: Receiver<()>,
+    ticket: PumpTicket,
 ) {
     loop {
         let event = {
             let mut recv = std::pin::pin!(client.recv());
             std::future::poll_fn(|cx| {
+                if cancel.poll_recv(cx).is_ready() {
+                    return Poll::Ready(Event::Cancelled);
+                }
                 if let Poll::Ready(command) = commands.poll_recv(cx) {
                     return Poll::Ready(Event::Command(command));
                 }
@@ -652,30 +878,48 @@ async fn pump(
             .await
         };
         match event {
+            Event::Cancelled => {
+                // The socket ends first, so anyone freed below finds it already gone.
+                drop(client);
+                return cut_off(&mut commands, &channel, None);
+            }
             Event::Command(Some(Outgoing::Frame(frame, reply))) => {
-                let sent = client.send(&frame).await;
+                ticket.set_writing(true);
+                let Some(sent) = or_cancelled(&mut cancel, client.send(&frame)).await else {
+                    drop(client);
+                    return cut_off(&mut commands, &channel, Some(reply));
+                };
+                ticket.set_writing(false);
                 let failure = sent.as_ref().err().map(|e| chain(e));
                 // The caller may have stopped waiting; the failure still ends the stream below.
-                let _ = reply.send(sent).await;
+                let _ = reply.send(sent.map_err(LinkCommandError::Client)).await;
                 if let Some(message) = failure {
                     return end(&channel, LinkEnd::Error { message });
                 }
             }
             Event::Command(Some(Outgoing::Close(reply))) => {
-                let closed = client.close(PHONE_CLOSE_CODE, "").await;
+                ticket.set_writing(true);
+                // `close` owns the client, so a cancel drops the socket with its future.
+                let close = client.close(PHONE_CLOSE_CODE, "");
+                let Some(closed) = or_cancelled(&mut cancel, close).await else {
+                    return cut_off(&mut commands, &channel, Some(reply));
+                };
                 // The caller may have stopped waiting; nothing else can take the result.
-                let _ = reply.send(closed).await;
+                let _ = reply.send(closed.map_err(LinkCommandError::Client)).await;
                 return;
             }
             Event::Command(None) => {
-                // Forgotten: nobody is left to hand a close failure to.
-                let _ = client.close(PHONE_CLOSE_CODE, "").await;
+                ticket.set_writing(true);
+                // Forgotten or superseded: nobody is left to hand a close failure to, or to read
+                // a channel end if a cancel stops this close.
+                let _ = or_cancelled(&mut cancel, client.close(PHONE_CLOSE_CODE, "")).await;
                 return;
             }
             Event::Inbound(Ok(Inbound::Frame(frame))) => {
                 if channel.send(InvokeResponseBody::Raw(frame)).is_err() {
-                    // The webview is gone; no reader remains for a close failure.
-                    let _ = client.close(PHONE_CLOSE_CODE, "").await;
+                    ticket.set_writing(true);
+                    // The webview is gone; no reader remains for a close failure or a channel end.
+                    let _ = or_cancelled(&mut cancel, client.close(PHONE_CLOSE_CODE, "")).await;
                     return;
                 }
             }
@@ -752,13 +996,12 @@ mod tests {
                 let _ = to_webview.send(body.clone());
                 true
             })
-            // `link_abandon` joins this list once it exists: the macro needs the function, so
-            // naming it sooner would stop this module compiling and hide every red test here.
             .invoke_handler(tauri::generate_handler![
                 link_pair,
                 link_open,
                 link_send,
                 link_close,
+                link_abandon,
                 link_forget,
                 phone_lock::phone_unlock
             ])
@@ -1508,8 +1751,7 @@ mod tests {
             .unwrap_or_else(|e| panic!("{what} did not return within {FREED_WITHIN:?}: {e}"))
     }
 
-    /// Abandons `id` under the short bound. Until the command exists Tauri answers "Command
-    /// link_abandon not found", which fails here by name.
+    /// Abandons `id` under the short bound.
     fn abandon(webview: &WebviewWindow<MockRuntime>, id: &Value) {
         let answered = off_thread(webview, "link_abandon", link_id_body(id));
         answer_within(&answered, "link_abandon").expect("link_abandon was refused");
@@ -1973,10 +2215,11 @@ mod tests {
 
     /// Superseding is routine, and a healthy link it replaces still says goodbye. A fix that fires
     /// the token of every older link on `link_open`, without the exception, loses this CLOSE. More
-    /// than one redial, so a link is also superseded after an older one has ended. That no token
-    /// outlives its pump needs a count no production accessor offers yet; it joins here with one.
+    /// than one redial, so a link is also superseded after an older one has ended. Each ended pump
+    /// must also give up its token, leaving only the live link's.
     #[test]
     fn a_healthy_superseded_link_keeps_its_sealed_close_across_repeated_redials() {
+        use tauri::Manager;
         let mut link = open_link();
         for redial in 0..3 {
             invoke(&link.webview, "link_open", open_body()).expect("a redial");
@@ -1990,6 +2233,16 @@ mod tests {
                 Some((PHONE_CLOSE_CODE, String::new())),
                 "redial {redial} cut off a healthy link without its sealed CLOSE"
             );
+        }
+        let session = link.webview.state::<LinkSession>();
+        let started = Instant::now();
+        while session.pump_tokens() != 1 {
+            assert!(
+                started.elapsed() < FREED_WITHIN,
+                "{} pump tokens remain with one live link after {FREED_WITHIN:?}",
+                session.pump_tokens()
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -2364,10 +2617,6 @@ mod tests {
         invoke_with_headers(webview, cmd, body, Default::default())
     }
 
-    /// `link_send`'s body is the raw frame, so the link it names travels in a header. A test copy
-    /// of the name, because production does not export it yet; it gives way to that constant.
-    const LINK_ID_HEADER: &str = "x-hylla-link-id";
-
     fn link_id_headers(link_id: &Value) -> tauri::http::HeaderMap {
         let mut headers = tauri::http::HeaderMap::new();
         headers.insert(
@@ -2651,12 +2900,16 @@ mod tests {
 
         // RESUME against the pin; the desktop's frame arrives on the channel as raw bytes.
         invoke(&webview, "phone_unlock", InvokeBody::default()).expect("phone_unlock");
-        invoke(
-            &webview,
-            "link_open",
-            InvokeBody::Json(json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": PATH})),
-        )
-        .expect("link_open");
+        let opened = json_of(
+            invoke(
+                &webview,
+                "link_open",
+                InvokeBody::Json(
+                    json!({"channel": format!("__CHANNEL__:{CHANNEL_ID}"), "path": PATH}),
+                ),
+            )
+            .expect("link_open"),
+        );
         let mut live = block_on(desktop.next_admitted());
         assert_eq!(live.mode, Mode::Resume);
         assert_eq!(&live.phone, device.public());
@@ -2670,12 +2923,7 @@ mod tests {
         }
 
         // A raw request body reaches the desktop as one app frame.
-        invoke(
-            &webview,
-            "link_send",
-            InvokeBody::Raw(b"phone frame".to_vec()),
-        )
-        .expect("link_send");
+        send_naming(&webview, &opened["link_id"], b"phone frame").expect("link_send");
         assert_eq!(
             block_on(live.link.next()),
             Some(Inbound::Frame(b"phone frame".to_vec()))
@@ -2688,7 +2936,7 @@ mod tests {
             json_of(end),
             json!({"kind": "close", "code": CLOSE_CODE, "reason": CLOSE_REASON})
         );
-        assert!(invoke(&webview, "link_send", InvokeBody::Raw(b"late".to_vec())).is_err());
+        assert!(send_naming(&webview, &opened["link_id"], b"late").is_err());
     }
 
     /// Reads the length `serialize_struct` declares and the fields actually emitted. serde_json

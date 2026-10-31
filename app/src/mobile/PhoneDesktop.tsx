@@ -18,8 +18,10 @@ import {
   setLinkRemoved,
   setLinkStatus,
 } from "@/lib/remote/linkStatus";
-import type { PhoneLinkError } from "@/lib/remote/nativeLink";
-import type { RpcClient } from "@/lib/remote/rpcClient";
+import {
+  type PhoneLinkError,
+  setNativeCloseBound,
+} from "@/lib/remote/nativeLink";
 import { getName } from "@tauri-apps/api/app";
 import * as React from "react";
 import { learnComputerName, learnComputerNameWithin } from "./computerName";
@@ -392,7 +394,11 @@ export function PhoneDesktop({
   React.useEffect(() => {
     let on = true;
     void decl.then((d) => {
-      if (on) setDeclared(d);
+      if (!on) return;
+      setDeclared(d);
+      // A stuck close and an unanswered check both mean a link stopped answering,
+      // so one declared bound times both. With none declared, neither is timed.
+      setNativeCloseBound(d.alive.ok ? d.alive.ms : null);
     });
     return () => {
       on = false;
@@ -445,7 +451,7 @@ export function PhoneDesktop({
   // of them the desktop refused. The stop is named for the whole run, so one
   // no after a string of drops still reads as a desktop out of reach.
   const run = React.useRef(FRESH_RUN);
-  const client = React.useRef<RpcClient | null>(null);
+  const client = React.useRef<DesktopClient | null>(null);
   const dialInFlight = React.useRef(false);
   const unlockedDuringDial = React.useRef(false);
   const reconnect = React.useCallback(() => {
@@ -784,14 +790,20 @@ export function PhoneDesktop({
     }
   }, [locked, dialNow]);
 
+  // Per link, so a link replaced with its check still out never silences the
+  // check of the link that replaced it.
+  const checking = React.useRef(new WeakSet<DesktopClient>());
+
   /**
    * A link that looks up but misses the declared bound is redialled, not
    * trusted. With no bound there is nothing to miss: the link stands, labelled.
+   * One question at a time per link: only the answer to the one out can say more.
    */
   const checkAlive = React.useCallback(() => {
     const link = client.current;
-    if (link === null) return;
-    void decl.then(async ({ alive }) => {
+    if (link === null || checking.current.has(link)) return;
+    checking.current.add(link);
+    const check = decl.then(async ({ alive }) => {
       // No bound, no check, and no redial either. An unbounded ask never settles
       // on the very suspend this exists to catch — the socket stays up and
       // nothing answers — and a hung check is a silent failure, the worst kind.
@@ -805,8 +817,15 @@ export function PhoneDesktop({
         () => link.invoke("remote_sessions"),
         alive.ms,
       );
-      if (!answered && client.current === link) reconnect();
+      // A replaced link's check reads as a miss too, and that link still owes its
+      // sealed close. The live one may be stuck, with the redial queued behind it,
+      // so only the abandon can free the way.
+      if (!answered && client.current === link) {
+        link.abandon();
+        reconnect();
+      }
     });
+    void check.finally(() => checking.current.delete(link));
   }, [decl, reconnect]);
 
   // The app coming back to the front and the network coming back both say a
