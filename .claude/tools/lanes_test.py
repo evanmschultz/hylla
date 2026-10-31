@@ -5895,7 +5895,10 @@ def queued_mutation_identity_probe(repo, root, command, env, main, rejected):
         return (0, 0, 0)
 
     def launch(argv, *args, **kwargs):
-        if argv != command:
+        keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                  and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                  and argv[5:] == command)
+        if argv != command and not keeper:
             return real_popen(argv, *args, **kwargs)
         events.append("launch")
         assert events.index("queue") < events.index("load") < events.index("launch"), events
@@ -6379,10 +6382,13 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     captured = []
     with tempfile.TemporaryFile(mode="w+b") as stderr:
         def capture_stderr(argv, *args, **kwargs):
-            if argv == command:
+            keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                      and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                      and argv[5:] == command)
+            if argv == command or keeper:
                 assert "stderr" not in kwargs, "queued shell already supplies stderr"
                 kwargs["stderr"] = stderr
-                captured.append(argv)
+                captured.append(argv[5:] if keeper else argv)
             return popen(argv, *args, **kwargs)
 
         with patch.object(lanes.subprocess, "Popen", capture_stderr):
@@ -6549,7 +6555,10 @@ def stryker_queue_probe(cwd, command, rejected, diagnostic=(), stat_error=None):
         return (0, 0, 0)
 
     def launch(argv, *args, **kwargs):
-        if argv != command:
+        keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                  and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                  and argv[5:] == command)
+        if argv != command and not keeper:
             return real_popen(argv, *args, **kwargs)
         assert "load" in events, ("launch before load", events)
         assert any("admitted;" in line for line in notes), ("launch before admission", notes)

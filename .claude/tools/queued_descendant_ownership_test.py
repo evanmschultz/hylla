@@ -99,11 +99,41 @@ with mock.patch.object(os, 'kill', side_effect=no_signal), \\
 """
 
 
+TAMPER = """
+original_end = lanes.end_leftovers
+def end_with_stale_witness(job, lock, root, out):
+    holder = json.loads(pathlib.Path(root, lanes.QUEUE_STATE).read_text())['holders'][0]
+    path = pathlib.Path(lanes.slot_command_path(root, holder['slot']))
+    record = json.loads(path.read_text())
+    if MODE == 'missing':
+        record.pop('witness')
+    else:
+        record['witness']['identity'][0] += ' mismatched'
+    path.write_text(json.dumps(record))
+    return original_end(job, lock, root, out)
+lanes.end_leftovers = end_with_stale_witness
+"""
+
+
 class QueuedDescendantOwnershipTest(unittest.TestCase):
     setUp = external_fixture.QueuedExternalOwnershipTest.setUp
     wait_for = external_fixture.QueuedExternalOwnershipTest.wait_for
 
     def test_bound_parent_exit_stops_closed_fd_grandchild(self):
+        self.descendant_run()
+
+    def test_real_missing_witness_sends_no_signals(self):
+        self.descendant_run('missing')
+
+    def test_real_witness_start_mismatch_sends_no_signals(self):
+        self.descendant_run('mismatch')
+
+    def descendant_run(self, mode=None):
+        runner = RUNNER
+        if mode:
+            runner = runner.replace("with mock.patch.object(os, 'kill', side_effect=no_signal)",
+                                    f'MODE = {mode!r}\n' + TAMPER +
+                                    "\nwith mock.patch.object(os, 'kill', side_effect=no_signal)")
         self.enterContext(mock.patch.object(os, 'killpg',
                                            side_effect=AssertionError('no group signals')))
         external = self.box / 'external'
@@ -119,7 +149,7 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         try:
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
             wrapper = subprocess.Popen(
-                [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
+                [sys.executable, '-B', '-c', runner, str(Path(__file__).parent),
                  str(self.root), str(exe), str(sleeper), COMMAND],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.wait_for(lambda: all((self.root / name).exists() for name in
@@ -138,6 +168,10 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
                 holder = dict(holder)
             self.assertEqual(holder['pid'], wrapper.pid)
             record = lanetest.read_bound_command(str(self.root), holder)
+            witness = lanetest._witness_valid(record)
+            self.assertEqual(os.getsid(grandchild), witness['session'])
+            self.assertEqual(os.getsid(parent), witness['session'])
+            self.assertNotEqual(os.getsid(bystander.pid), witness['session'])
             self.assertEqual(record['children'], [
                 {'job': 'external-owner', 'slot': holder['slot'], 'token': holder['token'],
                  'pid': parent, 'identity': list(identities[parent]), 'exe': str(exe)}])
@@ -159,13 +193,17 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
                 self.assertEqual(lanetest.identity(pid), identities[pid],
                                  'unbound control must remain untouched')
             self.assertTrue(all(call.args[1] == 0 for call in self.signals.call_args_list))
-            # Desired ownership behaviour, not a claim that today's lease selector can do it.
-            self.assertIsNone(
-                lanetest.identity(grandchild),
-                'queue returned success but left the bound launch grandchild alive after '
-                'its parent exited and it closed inherited FDs; descendant ownership is missing')
-            self.assertEqual(json.loads((self.root / 'signals').read_text()),
-                             [grandchild, int(signal.SIGTERM)])
+            if mode:
+                self.assertEqual(lanetest.identity(grandchild), identities[grandchild],
+                                 'unproven witness must leave the real same-session child alive')
+                self.assertFalse((self.root / 'signals').exists())
+                self.assertIn('witness', stdout)
+            else:
+                self.assertIsNone(
+                    lanetest.identity(grandchild),
+                    'bound closed-FD grandchild must exit through mocked TERM and private stop')
+                self.assertEqual(json.loads((self.root / 'signals').read_text()),
+                                 [grandchild, int(signal.SIGTERM)])
         finally:
             for name in ('parent-go', 'command-go', 'owned-stop', 'stop'):
                 (self.root / name).touch()
@@ -214,7 +252,8 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         self.assertEqual(report['killed'], [])
         for pid in (parent, lane_app, stable):
             self.assertTrue(any(f'pid {pid} ' in label for label, _ in report['kept']))
-        self.assertEqual(len(report['kept']), 3)
+        self.assertEqual(len([label for label, _ in report['kept']
+                              if label.startswith('pid ')]), 3)
         self.assertNotIn(mock.call(detached), executable.call_args_list)
         self.signals.assert_not_called()
         groups.assert_not_called()
