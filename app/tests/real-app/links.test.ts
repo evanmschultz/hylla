@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { withLinksDiagnostic } from "./links-diagnostic";
 import { openScratchFile } from "./scratch-file";
+import { terminalTypingSurface } from "./terminal-typing";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
@@ -1972,7 +1973,10 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
            link.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
            el.focus();
            if (document.activeElement !== el)
-             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable };
+             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable,
+               disabled: 'disabled' in el ? el.disabled : null, connected: el.isConnected,
+               visibility: getComputedStyle(el).visibility, display: getComputedStyle(el).display,
+               clientRects: el.getClientRects().length, pageVisibility: document.visibilityState };
            return { text: el.value ?? el.textContent ?? "", expanded: el.getAttribute("aria-expanded") };`,
           LINK,
           SPACED,
@@ -2155,18 +2159,23 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       };
       const before = new Set(await sessions());
       await wd.press(RETURN);
+      const terminal = await wd.until("the new terminal session", async () => {
+        const fresh = (await sessions()).filter((id) => !before.has(id));
+        for (const id of fresh) if (!terminals.includes(id)) terminals.push(id);
+        return fresh.length === 1 ? fresh[0] : null;
+      });
+      const typing = `(${terminalTypingSurface.toString()})(${terminal})`;
       await wd.until(
-        "the terminal",
+        "the active terminal's visible typing surface",
         () =>
           wd.run<boolean | null>(
-            `return [...document.querySelectorAll(".xterm-helper-textarea")].some((t) => t.closest(".xterm")?.offsetParent !== null) || null;`,
+            `if (document.querySelector(arguments[0])) return null;
+           return ${typing} !== null || null;`,
+            OPEN_PALETTE,
           ),
         30_000,
       );
-      terminals.push(...(await sessions()).filter((id) => !before.has(id)));
-      await focusUnderHover(
-        `return [...document.querySelectorAll(".xterm-helper-textarea")].find((t) => t.closest(".xterm")?.offsetParent !== null) ?? null;`,
-      );
+      await focusUnderHover(`return ${typing};`);
       expect(await afterSpace()).toMatchObject({ previews: 0, kept: true });
     } finally {
       // The terminal ends with the test, so no later step types into it.
