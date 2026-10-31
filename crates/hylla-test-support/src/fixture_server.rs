@@ -1379,8 +1379,28 @@ mod tests {
         assert_eq!(probe.pending.try_recv(), Ok(Some(())));
     }
 
+    trait AcceptWorkerOwner {
+        fn join(self) -> std::thread::Result<()>;
+    }
+
+    impl AcceptWorkerOwner for std::thread::JoinHandle<()> {
+        fn join(self) -> std::thread::Result<()> {
+            std::thread::JoinHandle::join(self)
+        }
+    }
+
     // This observes the OS boundary only: cancellation_probe never writes bytes for its peer to leave unread.
     fn loopback_close_observation(drain_before_close: bool) -> std::io::Result<usize> {
+        loopback_close_observation_with(drain_before_close, TcpStream::connect_timeout, |worker| {
+            worker
+        })
+    }
+
+    fn loopback_close_observation_with<W: AcceptWorkerOwner>(
+        drain_before_close: bool,
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+        own_worker: impl FnOnce(std::thread::JoinHandle<()>) -> W,
+    ) -> std::io::Result<usize> {
         use std::sync::mpsc::sync_channel;
         use std::time::Duration;
 
@@ -1388,11 +1408,11 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind owned loopback");
         let address = listener.local_addr().expect("owned address");
         let (accepted_tx, accepted_rx) = sync_channel(1);
-        let accept_worker = std::thread::spawn(move || {
+        let accept_worker = own_worker(std::thread::spawn(move || {
             let accepted = listener.accept();
             accepted_tx.send(accepted).expect("report accepted peer");
-        });
-        let mut observer = TcpStream::connect_timeout(&address, bound).expect("connect owned peer");
+        }));
+        let mut observer = connect(&address, bound).expect("connect owned peer");
         let (mut peer, _) = accepted_rx
             .recv_timeout(bound)
             .expect("bounded accept result")
@@ -1443,6 +1463,137 @@ mod tests {
             ),
         }
         outcome
+    }
+
+    struct TrackedAcceptWorker {
+        worker: std::sync::Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
+        ownership: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl AcceptWorkerOwner for TrackedAcceptWorker {
+        fn join(self) -> std::thread::Result<()> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut owned = self.worker.lock().expect("owned worker");
+            let worker = owned.as_ref().expect("join once");
+            while !worker.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::park_timeout(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                worker.is_finished(),
+                "accept worker did not finish within join bound"
+            );
+            let worker = owned.take().expect("join once");
+            drop(owned);
+            let result = worker.join();
+            self.ownership.store(1, Ordering::SeqCst);
+            result
+        }
+    }
+
+    impl Drop for TrackedAcceptWorker {
+        fn drop(&mut self) {
+            // The test keeps the real handle so observing a detach cannot leak the worker.
+            let _ = self
+                .ownership
+                .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn loopback_setup_permission_denied_joins_accept_worker_before_failure_escapes() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let bound = Duration::from_secs(2);
+        for inject_failure in [false, true] {
+            let worker = Arc::new(Mutex::new(None));
+            let ownership = Arc::new(AtomicUsize::new(0));
+            let mut rescue_socket = None;
+            let mut injected = None;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                loopback_close_observation_with(
+                    true,
+                    |address, limit| {
+                        let socket = TcpStream::connect_timeout(address, limit)?;
+                        if inject_failure {
+                            // A queued real connection makes rescue independent of a second dial.
+                            rescue_socket = Some(socket);
+                            let error = std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                "injected loopback setup failure",
+                            );
+                            injected = Some(error.kind());
+                            Err(error)
+                        } else {
+                            Ok(socket)
+                        }
+                    },
+                    |handle| {
+                        *worker.lock().expect("rescue ownership") = Some(handle);
+                        TrackedAcceptWorker {
+                            worker: Arc::clone(&worker),
+                            ownership: Arc::clone(&ownership),
+                        }
+                    },
+                )
+            }));
+            let ownership_at_escape = ownership.load(Ordering::SeqCst);
+            let rescue_was_established = rescue_socket.is_some();
+            let failure = outcome.as_ref().err().and_then(|payload| {
+                payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+            });
+            let permission_denied_escaped = failure.is_some_and(|message| {
+                message.contains("PermissionDenied")
+                    && message.contains("injected loopback setup failure")
+            });
+
+            let rescue = worker.lock().expect("rescue handle").take();
+            if let Some(handle) = rescue {
+                let deadline = Instant::now() + bound;
+                while !handle.is_finished() && Instant::now() < deadline {
+                    std::thread::park_timeout(Duration::from_millis(1));
+                }
+                assert!(
+                    handle.is_finished(),
+                    "accept worker did not finish within rescue bound"
+                );
+                // Receiver teardown may panic the sender; either exit still permits safe joining.
+                let _ = handle.join();
+            }
+            drop(rescue_socket);
+
+            if inject_failure {
+                assert_eq!(injected, Some(std::io::ErrorKind::PermissionDenied));
+                assert!(
+                    rescue_was_established,
+                    "rescue connection precedes injected failure"
+                );
+                assert!(
+                    permission_denied_escaped,
+                    "the injected setup failure must escape"
+                );
+                assert_eq!(
+                    ownership_at_escape, 1,
+                    "setup failure escaped after accept worker ownership was detached, not joined"
+                );
+            } else {
+                assert_eq!(
+                    outcome
+                        .expect("normal setup does not panic")
+                        .expect("EOF control"),
+                    0
+                );
+                assert_eq!(
+                    ownership_at_escape, 1,
+                    "normal path joins the accept worker"
+                );
+                assert_eq!(injected, None);
+            }
+        }
     }
 
     #[test]
