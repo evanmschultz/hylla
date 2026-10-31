@@ -1023,12 +1023,17 @@ def failed_publication_restores_seed():
     finally:
         lanes.os.rename = rename
     assert isinstance(err, OSError) and "second rename control" in str(err), err
-    assert lanes.read_stamp(seed) == before
+    assert lanes.read_stamp(seed) == before, (
+        f"failed publication did not restore seed {seed}; expected generation {before!r}"
+    )
     # A crash between renames leaves only old; dead-refresh recovery must restore it.
     old = os.path.join(lanes.seeds_dir(root), "old-workspace-999999999")
     rename(seed, old)
     lanes._clear_dead_refreshes(repo, root)
-    assert lanes.read_stamp(seed) == before and not os.path.exists(old)
+    assert lanes.read_stamp(seed) == before and not os.path.exists(old), (
+        f"dead-refresh recovery did not restore seed {seed}; expected generation {before!r} "
+        f"and no retained directory {old}"
+    )
 
 
 def refresh_refuses_headroom_before_staging():
