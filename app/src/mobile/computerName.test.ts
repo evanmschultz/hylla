@@ -107,6 +107,146 @@ describe("the computer name kept on the phone", () => {
     });
   });
 
+  it.each([
+    null,
+    "   ",
+  ])("keeps the saved name when the computer answers %j", async (answer) => {
+    const files = {
+      [PHONE_STORE]: { computer_names: { paired: "Studio Mac" } },
+    };
+    mockPhoneShell({ files });
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(async () => answer as never);
+    const { loadKeptComputerName, learnComputerName } = await import(
+      "./computerName"
+    );
+    const { knownDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    expect(await loadKeptComputerName("paired")).toBe("Studio Mac");
+
+    await learnComputerName("paired");
+
+    expect(files[PHONE_STORE]).toEqual({
+      computer_names: { paired: "Studio Mac" },
+    });
+    expect(knownDesktopName()).toBe("Studio Mac");
+  });
+
+  it.each([
+    "paired",
+    "new-fingerprint",
+  ])("saves the distinct answer under exactly %s and drops earlier pairing names", async (fingerprint) => {
+    const files = {
+      [PHONE_STORE]: {
+        computer_names: { paired: "Studio Mac", earlier: "Other Mac" },
+        unrelated_setting: "keep this",
+      },
+    };
+    const calls = mockPhoneShell({ files });
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(async () => "  Travel Mac  " as never);
+    const { loadKeptComputerName, learnComputerName } = await import(
+      "./computerName"
+    );
+    expect(await loadKeptComputerName("paired")).toBe("Studio Mac");
+
+    await learnComputerName(fingerprint);
+
+    expect(files[PHONE_STORE]).toEqual({
+      computer_names: { [fingerprint]: "Travel Mac" },
+      unrelated_setting: "keep this",
+    });
+    expect(calls).toContainEqual({
+      cmd: "plugin:store|save",
+      args: expect.objectContaining({ rid: expect.any(Number) }),
+    });
+  });
+
+  it("retains the saved name when the computer repeats it", async () => {
+    const files = {
+      [PHONE_STORE]: { computer_names: { paired: "Studio Mac" } },
+    };
+    mockPhoneShell({ files });
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(async () => "Studio Mac" as never);
+    const { loadKeptComputerName, learnComputerName } = await import(
+      "./computerName"
+    );
+    expect(await loadKeptComputerName("paired")).toBe("Studio Mac");
+
+    await learnComputerName("paired");
+
+    expect(files[PHONE_STORE]).toEqual({
+      computer_names: { paired: "Studio Mac" },
+    });
+  });
+
+  it.each([
+    "plugin:store|load",
+    "plugin:store|get",
+  ])("reports a rejected %s and clears a stale displayed name", async (rejected) => {
+    const failure = new Error("phone name store is unreadable");
+    const calls = mockPhoneShell({
+      answer: (cmd) => {
+        if (cmd === rejected) throw failure;
+      },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { keepDesktopName, knownDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    keepDesktopName("Earlier computer");
+    const { loadKeptComputerName } = await import("./computerName");
+
+    expect(await loadKeptComputerName("paired")).toBeNull();
+
+    expect(knownDesktopName()).toBeNull();
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "hylla: the paired computer's name could not be read:",
+      failure,
+    );
+    expect(calls.map(({ cmd }) => cmd)).toContain(rejected);
+  });
+
+  it.each([
+    "plugin:store|set",
+    "plugin:store|save",
+  ])("reports a rejected %s without claiming the new name was saved", async (rejected) => {
+    const files = {
+      [PHONE_STORE]: { computer_names: { paired: "Studio Mac" } },
+    };
+    const failure = new Error("phone name store is not writable");
+    const calls = mockPhoneShell({
+      files,
+      answer: (cmd) => {
+        if (cmd === rejected) throw failure;
+      },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { setRemoteInvoker } = await import("./ipc/routes");
+    setRemoteInvoker(async () => "Travel Mac" as never);
+    const { loadKeptComputerName, learnComputerName } = await import(
+      "./computerName"
+    );
+    const { knownDesktopName } = await import(
+      "@/modules/terminal/lib/desktopName"
+    );
+    expect(await loadKeptComputerName("paired")).toBe("Studio Mac");
+
+    await expect(learnComputerName("paired")).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      "hylla: the paired computer's name could not be kept:",
+      failure,
+    );
+    expect(calls.map(({ cmd }) => cmd)).toContain(rejected);
+    expect(files[PHONE_STORE]).toEqual({
+      computer_names: { paired: "Studio Mac" },
+    });
+    expect(knownDesktopName()).toBe("Travel Mac");
+  });
+
   it("loads the paired computer's trimmed name from the phone store", async () => {
     mockPhoneShell({
       files: {
