@@ -129,6 +129,215 @@ fn vector_rows(path: &std::path::Path) -> Vec<(String, String, Vec<u8>)> {
         .unwrap()
 }
 
+fn publication_rows(path: &std::path::Path) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    let conn = inspect(path);
+    [
+        "SELECT * FROM node_embeddings ORDER BY node_id,facet,version_start",
+        "SELECT * FROM work_embedding_coverage ORDER BY node_id,facet,version_start",
+        "SELECT node_id,version_start,version_end,embedding_rejected FROM nodes ORDER BY node_id,version_start",
+    ]
+    .into_iter()
+    .map(|sql| {
+        let mut statement = conn.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        statement
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn late_result_state_fault_rolls_back_vectors_coverage_and_rejects_then_same_attempt_retries()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    let (fence, _) = accepted(&store).await;
+    let initial = publish(&store, &fence).await;
+    let mut batch = initial.batch.clone();
+    batch.attempt_uuid = OTHER.into();
+    batch.writes[0].outcome = EmbeddingOutcome::Embedded(vec![0.5, 0.5, 0.0]);
+    batch.writes[1].outcome = EmbeddingOutcome::RejectedOverCap;
+    let accepted = Storage::checkpoint_work_embedding_result(&store, &fence, batch, 12)
+        .await
+        .unwrap();
+    assert_eq!(accepted.state, WorkEmbeddingResultState::Accepted);
+    let before = publication_rows(&path);
+    assert_eq!(before[0].len(), 2);
+    assert_eq!(before[1].len(), 2);
+
+    // The diagnostic can fire only after all three publication surfaces changed.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER publication_owned_late_state_fault
+         BEFORE UPDATE OF state ON work_embedding_job_results
+         WHEN OLD.uuid = '{uuid}'
+         BEGIN
+             SELECT CASE WHEN NEW.state = 'published'
+                 AND EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{first}'
+                     AND version_end IS NULL AND embedding = X'0000003F0000003F00000000')
+                 AND NOT EXISTS(SELECT 1 FROM node_embeddings WHERE node_id = '{second}' AND version_end IS NULL)
+                 AND EXISTS(SELECT 1 FROM work_embedding_coverage WHERE result_uuid = '{uuid}' AND node_id = '{first}')
+                 AND NOT EXISTS(SELECT 1 FROM work_embedding_coverage WHERE node_id = '{second}')
+                 AND EXISTS(SELECT 1 FROM nodes WHERE node_id = '{second}' AND version_end IS NULL AND embedding_rejected = 1)
+             THEN RAISE(ABORT, 'publication_owned_late_writes_observed')
+             ELSE RAISE(ABORT, 'publication_owned_late_writes_missing') END;
+         END;",
+        uuid = accepted.uuid,
+        first = node("first").core.id.as_str(),
+        second = node("second").core.id.as_str(),
+    ))
+    .unwrap();
+    let error = match store
+        .publish_work_embedding_accepted_attempt(&fence, OTHER, &scope(), &declaration(), 12)
+        .await
+    {
+        Ok(_) => panic!("late terminal-write fault must refuse publication"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(&error, hylla_storage_sqlite::SqliteError::Backend(_)),
+        "expected a SQLite trigger failure, got {error:?}"
+    );
+    let diagnostic = match &error {
+        hylla_storage_sqlite::SqliteError::Backend(backend) => backend.to_string(),
+        _ => unreachable!("backend variant checked above"),
+    };
+    assert_eq!(
+        diagnostic, "publication_owned_late_writes_observed",
+        "the fault must observe actual writes, not preflight failure",
+    );
+    assert_eq!(publication_rows(&path), before);
+    let recovered = Storage::work_embedding_result(&store, &fence, OTHER, 12)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(recovered == accepted);
+    conn.execute_batch("DROP TRIGGER publication_owned_late_state_fault")
+        .unwrap();
+    let published = Storage::publish_work_embedding_accepted_attempt(
+        &store,
+        &fence,
+        OTHER,
+        &scope(),
+        &declaration(),
+        12,
+    )
+    .await
+    .unwrap();
+    assert_eq!(published.uuid, accepted.uuid);
+    assert_eq!(published.state, WorkEmbeddingResultState::Published);
+    let after = publication_rows(&path);
+    assert_ne!(after, before);
+    assert_eq!(after[0].len(), 1);
+    assert_eq!(after[1].len(), 1);
+    let repeated = Storage::publish_work_embedding_accepted_attempt(
+        &store,
+        &fence,
+        OTHER,
+        &scope(),
+        &declaration(),
+        12,
+    )
+    .await
+    .unwrap();
+    assert!(repeated == published);
+    assert_eq!(publication_rows(&path), after);
+}
+
+#[tokio::test]
+async fn same_version_content_reapply_refuses_accepted_fingerprint_without_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    let (fence, uuid) = accepted(&store).await;
+    let original = node("second");
+    let mut changed = original.clone();
+    changed.core.content = Some("different bytes at the same snapshot".into());
+    Storage::apply(&store, changes(vec![changed.clone()]))
+        .await
+        .unwrap();
+    let current = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        current.version.version_start,
+        original.version.version_start
+    );
+    assert_eq!(current.core.content, changed.core.content);
+    assert_ne!(
+        current.core.content_fingerprint(),
+        original.core.content_fingerprint()
+    );
+    let before = publication_rows(&path);
+    let refused = publish(&store, &fence).await;
+    assert_eq!(refused.uuid, uuid);
+    assert_eq!(refused.state, WorkEmbeddingResultState::CasRefused);
+    assert!(before[0].is_empty());
+    assert!(before[1].is_empty());
+    assert_eq!(publication_rows(&path), before);
+}
+
+#[tokio::test]
+async fn content_aba_at_later_snapshot_refuses_accepted_version_without_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let store = open(&path).await;
+    let (fence, uuid) = accepted(&store).await;
+    let original = node("second");
+    let mut middle = original.clone();
+    middle.core.content = Some("intermediate B bytes".into());
+    middle.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+    Storage::apply(&store, changes(vec![middle.clone()]))
+        .await
+        .unwrap();
+    let observed_middle = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        observed_middle.version.version_start,
+        middle.version.version_start
+    );
+    assert_ne!(
+        observed_middle.core.content_fingerprint(),
+        original.core.content_fingerprint()
+    );
+    let mut restored = original.clone();
+    restored.version = SnapshotWindow::open(Snapshot::committed(3).unwrap());
+    Storage::apply(&store, changes(vec![restored.clone()]))
+        .await
+        .unwrap();
+    let current = Storage::get_node(&store, &Scope::Artifact(scope()), &original.core.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        current.core.content_fingerprint(),
+        original.core.content_fingerprint()
+    );
+    assert_eq!(
+        current.version.version_start,
+        restored.version.version_start
+    );
+    assert_ne!(
+        current.version.version_start,
+        original.version.version_start
+    );
+    let before = publication_rows(&path);
+    let refused = publish(&store, &fence).await;
+    assert_eq!(refused.uuid, uuid);
+    assert_eq!(refused.state, WorkEmbeddingResultState::CasRefused);
+    assert!(before[0].is_empty());
+    assert!(before[1].is_empty());
+    assert_eq!(publication_rows(&path), before);
+}
+
 #[tokio::test]
 async fn publication_reopens_with_exact_vectors_coverage_and_idempotent_terminal_result() {
     let dir = tempfile::tempdir().unwrap();
