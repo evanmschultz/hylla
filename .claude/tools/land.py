@@ -82,6 +82,7 @@ reap refuses and names the files that differ.
 """
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -101,6 +102,7 @@ import reap as reaptool  # noqa: E402  (`reap` is this module's own verb)
 import lanegraph  # noqa: E402
 import lanetest  # noqa: E402
 import worktrees  # noqa: E402
+import laneclaim  # noqa: E402
 
 # The main checkout as git records it, so a lane's copy of this tool lands through main.
 REPO = Path(worktrees.primary_checkout(Path(__file__).resolve().parents[2]))
@@ -264,6 +266,153 @@ def owner_refusal(lane: Path) -> str | None:
         return None
     return (f"lane is locked by live pid {pid} ({reason}): its owner is still running; land it "
             "from that session, or once that process has ended")
+
+
+def _claim_identity(pid):
+    ident = lanetest.identity(pid)
+    executable = lanetest.executable(pid) if ident else None
+    if not ident or not executable:
+        raise Refusal(f"cannot verify handover process {pid}")
+    return {"pid": pid, "start": ident[0], "executable": executable}
+
+
+def _claim_ancestry(pid):
+    result = []
+    while pid > 1 and pid not in result:
+        result.append(pid)
+        parent = lanetest._ps("-o", "ppid=", "-p", str(pid))
+        if parent.returncode or not parent.stdout.strip().isdigit():
+            raise Refusal(f"cannot verify ancestry of {pid}")
+        pid = int(parent.stdout.strip())
+    return result
+
+
+def _claim_snapshot(lane, claim, selected, root, state):
+    job = claim["job"]
+    worktrees._check_job(job)
+    if lane != lane.resolve() or lane != LANES.resolve() / (PREFIX + job):
+        raise Refusal("handover path is not the canonical job path")
+    if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"}:
+        raise Refusal("unknown run queue state")
+    runs = []
+    for kind in ("holders", "waiters"):
+        if not isinstance(state[kind], list):
+            raise Refusal("unknown run queue bindings")
+        for row in state[kind]:
+            if not isinstance(row, dict) or not isinstance(row.get("job"), str):
+                raise Refusal("unknown run queue binding")
+            if row["job"] == job:
+                runs.append(row)
+    # Retained records are deliberately not pruned: unknown and stale bindings need review.
+    testdir = Path(root) / (lanetest.TESTDIR_PREFIX + job)
+    runs.extend(lanetest.records(str(testdir)))
+    try:
+        with (testdir / "agents.json").open() as source:
+            agents = json.load(source)
+        if not isinstance(agents, dict) or agents:
+            raise Refusal("lane has retained or unknown agent run bindings")
+    except FileNotFoundError:
+        pass  # No runtime directory or holder file means no recorded agent binding.
+    head = run(["git", "rev-parse", "--verify", "HEAD"], lane)
+    if head.returncode:
+        raise Refusal("cannot verify handover HEAD")
+    target = _claim_identity(selected["pid"])
+    if target != selected or target["pid"] not in _ancestry():
+        raise Refusal("selected orchestrator is not the verified caller or its ancestor")
+    return {"job": job, "path": str(lane), "lock_reason": lock_reason(lane),
+            "head": head.stdout.strip(), "clean": not changed_paths(lane), "runs": runs,
+            "owner": _claim_identity(claim["owner"]["pid"]), "target": target,
+            "owner_ancestry": _claim_ancestry(claim["owner"]["pid"]),
+            "target_ancestry": _claim_ancestry(target["pid"]),
+            "selected_orchestrator": selected}
+
+
+def emit_claim(lane: Path, job: str, selected_pid: int, *, until: float) -> str:
+    """Emit a cooperative no-more-writes attestation, not proof of confinement."""
+    import lanes
+
+    try:
+        worktrees._check_job(job)
+        reason = lock_reason(lane)
+        owner = worktrees._PID.search(reason or "")
+        ancestry = _claim_ancestry(os.getpid())
+        if not owner or int(owner.group(1)) not in ancestry:
+            raise Refusal("claim emission requires the locked owner in caller ancestry")
+        selected = _claim_identity(selected_pid)
+        root = reaptool._root(None)
+        try:
+            with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+                state = json.load(source)
+        except FileNotFoundError:
+            state = {"settings": {}, "holders": [], "waiters": []}
+        snapshot = _claim_snapshot(
+            lane, {"job": job, "owner": {"pid": int(owner.group(1))}},
+            selected, root, state)
+        snapshot["owner_ancestry"] = ancestry
+        return laneclaim.emit(snapshot, now=time.time(), until=until)
+    except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
+            reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal(f"claim emission refused: {exc}") from exc
+
+
+def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
+    """Consume a cooperative no-writes attestation, not a sandbox guarantee.
+
+    The selected identity comes from the orchestrator's observations, never a session label.
+    The stable ownership and admission locks exclude cooperating ownership/run changes.
+    """
+    import lanes
+
+    try:
+        claim = laneclaim.parse(payload)
+        selected = observed["selected_orchestrator"]
+        root = reaptool._root(None)
+        with worktrees._locked(str(REPO)):
+            with open(os.path.join(root, lanes.QUEUE_LOCK), "a+") as queue_lock:
+                fcntl.flock(queue_lock, fcntl.LOCK_EX)
+                try:
+                    with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+                        state = json.load(source)
+                except FileNotFoundError:
+                    state = {"settings": {}, "holders": [], "waiters": []}
+                fresh = _claim_snapshot(lane, claim, selected, root, state)
+                laneclaim.validate(payload, fresh, now=time.time() if now is None else now)
+                # Re-read immediately before publication; a changed premise leaves the old lock intact.
+                again = _claim_snapshot(lane, claim, selected, root, state)
+                laneclaim.validate(payload, again, now=time.time() if now is None else now)
+                location = run(["git", "rev-parse", "--path-format=absolute", "--git-path", "locked"], lane)
+                if location.returncode:
+                    raise Refusal("cannot locate handover ownership lock")
+                lock = Path(location.stdout.strip())
+                if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
+                    raise Refusal("handover ownership lock changed")
+                # Replace the reason atomically: no unlocked interval and no rollback unlock shortcut.
+                temporary = None
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", dir=lock.parent,
+                                                     prefix="handover-", delete=False) as output:
+                        temporary = Path(output.name)
+                        output.write(worktrees.lock_reason(claim["job"], selected["pid"]) + "\n")
+                        output.flush()
+                        os.fsync(output.fileno())
+                    final = _claim_snapshot(lane, claim, selected, root, state)
+                    laneclaim.validate(payload, final, now=time.time() if now is None else now)
+                    if lock.read_text().rstrip("\n") != fresh["lock_reason"]:
+                        raise Refusal("handover ownership lock changed before publication")
+                    os.replace(temporary, lock)
+                    temporary = None
+                finally:
+                    if temporary is not None:
+                        primary = sys.exception()
+                        try:
+                            temporary.unlink()
+                        except OSError as cleanup:
+                            if primary is None:
+                                raise
+                            raise Refusal(f"{primary}; temporary cleanup failed: {cleanup}") from primary
+    except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
+            reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal(f"handover refused: {exc}") from exc
 
 
 def branch_paths(branch: str) -> set[str]:
@@ -541,34 +690,61 @@ def remove_worktree(lane: Path, ref: str | None = None) -> int:
     if owned := owner_refusal(lane):
         print(f"FAILED at {step}: {owned}", file=sys.stderr)
         return 1
+    if os.path.lexists(lane):
+        try:
+            worktrees.preserve_browser_evidence(str(REPO), str(lane),
+                                                lane.name[len(PREFIX):])
+        except worktrees.WorktreeError as error:
+            print(f"FAILED at {step}: {error}", file=sys.stderr)
+            return 1
     # `lanes.py new` locks every lane so `recover` can read its owner, and a single --force does
     # not remove a locked worktree. An unlock that fails (lane not locked, already deregistered)
     # changes nothing; the remove below is what decides.
-    run(["git", "worktree", "unlock", str(lane)], REPO)
+    reason = next((entry.get("locked", "") for entry in worktrees.list_lanes(str(REPO))
+                   if entry["worktree"] == str(lane)), "")
+
+    def relock():
+        entry = next((entry for entry in worktrees.list_lanes(str(REPO))
+                      if entry["worktree"] == str(lane)), None)
+        if entry is not None and entry.get("locked") != reason:
+            worktrees._git(str(REPO), "worktree", "lock", "--reason", reason, str(lane))
+
     cmd = ["git", "worktree", "remove", "--force", str(lane)]
-    done = run(cmd, REPO)
-    if done.returncode == 0:
-        print(f"ok {step}")
-        return 0
-    err = done.stderr.strip() or done.stdout.strip()
-    if "not empty" in err:
-        shutil.rmtree(lane / GENERATED, ignore_errors=True)
+    try:
+        run(["git", "worktree", "unlock", str(lane)], REPO)
         done = run(cmd, REPO)
         if done.returncode == 0:
-            print(f"ok {step} (after regenerated output)")
+            print(f"ok {step}")
             return 0
         err = done.stderr.strip() or done.stdout.strip()
-    if "is not a working tree" in err:
-        if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
-            if ref is not None and lane.is_dir():
-                return recover_deregistered(lane, ref)
-            held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
-            print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
-            return 1
-        print(f"ok {step} (already deregistered)")
-        return 0
-    print(f"FAILED at {step}: {err}", file=sys.stderr)
-    return 1
+        if "not empty" in err:
+            shutil.rmtree(lane / GENERATED, ignore_errors=True)
+            done = run(cmd, REPO)
+            if done.returncode == 0:
+                print(f"ok {step} (after regenerated output)")
+                return 0
+            err = done.stderr.strip() or done.stdout.strip()
+        if "is not a working tree" in err:
+            if os.path.lexists(lane) and not (_only_generated(lane) and _drop_generated_lane(lane)):
+                if ref is not None and lane.is_dir():
+                    return recover_deregistered(lane, ref)
+                held = sorted(p.name for p in lane.iterdir()) if lane.is_dir() else ["<not a dir>"]
+                print(f"FAILED at {step}: deregistered but still holds {held}", file=sys.stderr)
+                return 1
+            print(f"ok {step} (already deregistered)")
+            return 0
+        print(f"FAILED at {step}: {err}", file=sys.stderr)
+        return 1
+    finally:
+        primary = sys.exception()
+        try:
+            relock()
+        except BaseException as error:
+            if primary is None:
+                raise
+            message = f"FAILED at {step}: cannot restore lock on {lane}: {error}"
+            primary.add_note(message)
+            print(message, file=sys.stderr)
 
 
 def delete_branch(branch: str, tip: str | None) -> int:
@@ -1398,6 +1574,16 @@ def main() -> int:
     ap.add_argument("lane")
     ap.add_argument("-m", "--message")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--emit-claim", action="store_true",
+                    help="emit cooperative claim JSON without transferring ownership or landing")
+    ap.add_argument("--no-more-writes", action="store_true",
+                    help="explicit cooperative attestation that the builder will write no more")
+    ap.add_argument("--claim-until", type=float, metavar="TIMESTAMP",
+                    help="declared claim expiry as a Unix timestamp")
+    ap.add_argument("--transfer-claim", metavar="FILE",
+                    help="consume the builder's cooperative no-writes claim; do not land")
+    ap.add_argument("--select-orchestrator", type=int, metavar="PID",
+                    help="explicitly select this caller or an ancestor, verified at transfer")
     ap.add_argument("--reap", action="store_true", help="delete an already-merged lane")
     ap.add_argument("--discard", action="store_true",
                     help=f"delete an UNMERGED lane whose tip tag {ARCHIVE_PREFIX}<lane> holds")
@@ -1432,6 +1618,24 @@ def main() -> int:
     branch_name = f"{BRANCH_PREFIX}{args.lane}"
 
     try:
+        if args.emit_claim or args.no_more_writes or args.claim_until is not None:
+            if (not args.emit_claim or not args.no_more_writes or args.claim_until is None or
+                    args.select_orchestrator is None or args.transfer_claim or args.message or
+                    args.check or args.reap or args.discard or args.repo or args.base):
+                raise Refusal("emission needs --emit-claim --no-more-writes "
+                              "--claim-until and --select-orchestrator only")
+            print(emit_claim(lane_dir, args.lane, args.select_orchestrator,
+                             until=args.claim_until))
+            return 0
+        if args.transfer_claim or args.select_orchestrator is not None:
+            if (not args.transfer_claim or args.select_orchestrator is None or
+                    args.message or args.check or args.reap or args.discard or args.repo or args.base):
+                raise Refusal("handover needs --transfer-claim and --select-orchestrator only")
+            selected = _claim_identity(args.select_orchestrator)
+            transfer_claim(lane_dir, Path(args.transfer_claim).read_text(),
+                           {"selected_orchestrator": selected})
+            print("ok cooperative lane ownership transferred")
+            return 0
         return _main(args, lane_dir, branch_name, base, prefix)
     except Refusal as e:
         print(f"REFUSE: {e}", file=sys.stderr)
