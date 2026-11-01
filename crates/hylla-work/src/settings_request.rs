@@ -78,6 +78,10 @@ pub struct Decided {
     pub answer: WorkNode,
     /// What `settings.db` recorded.
     pub decision: DecidedRequest,
+    /// Why what the decision released was not pushed to the agents it held.
+    /// The decision stands, and each of them is handed its work by its next
+    /// event.
+    pub queue_push_failed: Option<String>,
 }
 
 impl WorkGraph {
@@ -386,10 +390,33 @@ pub async fn decide(
             answer,
         });
     }
+    let queue_push_failed = push_decided(work, settings, question, developer)
+        .await
+        .err()
+        .map(|e| e.to_string());
     Ok(Decided {
         answer: work.node(&answer).await?,
         decision: recorded,
+        queue_push_failed,
     })
+}
+
+/// Hands over what a landed decision released: its question, now answered, and
+/// the card the question is on, now in the column a decision leaves it.
+async fn push_decided(
+    work: &WorkGraph,
+    settings: &SettingsDb,
+    question: &NodeId,
+    developer: &Author,
+) -> Result<(), crate::board::BoardControlError> {
+    let board = crate::board::Board::new(work, settings);
+    board.release(question, developer).await?;
+    for edge in work.edges_from(question).await? {
+        if edge.kind == crate::WorkEdgeKind::On {
+            board.release(&edge.to, developer).await?;
+        }
+    }
+    Ok(())
 }
 
 /// A decision `settings.db` holds on a settings request, as [`record`] found
@@ -825,12 +852,18 @@ pub async fn finish_decided(
         done: &done,
     };
     let mut finished = Vec::new();
+    let mut push_failed = None;
     for (question, recorded, to) in unfinished {
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
-            Ok(_) => finished.push(question.id.clone()),
+            Ok(_) => {
+                finished.push(question.id.clone());
+                if let Err(e) = push_decided(work, settings, &question.id, developer).await {
+                    push_failed = push_failed.or(Some(e));
+                }
+            }
             Err(e) => {
                 if work.answer_of(&question.id).await?.is_none() {
                     return Err(e);
@@ -838,7 +871,16 @@ pub async fn finish_decided(
             }
         }
     }
-    Ok(finished)
+    // Every answer above has landed. This says the push failed, and each agent
+    // held is handed its work by its next event.
+    match push_failed {
+        None => Ok(finished),
+        Some(crate::board::BoardControlError::Work(e)) => Err(*e),
+        Some(crate::board::BoardControlError::Settings(e)) => Err(WorkError::SettingsDecision(e)),
+        Some(other) => Err(WorkError::BadAssignment {
+            reason: format!("a decision's push failed: {other}"),
+        }),
+    }
 }
 
 /// How many changes, as the person was shown them.

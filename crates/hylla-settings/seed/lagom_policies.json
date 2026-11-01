@@ -6,6 +6,9 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
@@ -33,6 +36,9 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },
@@ -272,6 +278,15 @@
             "override": "Puts a board card under another card, or takes it out with parent_card_key \"\"; only the parent link changes, and a loop is refused."
           }
         },
+        "hylla_assignment_set": {
+          "presence": "keep",
+          "description": {
+            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+          }
+        },
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
         "hylla_card_style": {
           "presence": "keep",
           "description": {
@@ -381,6 +396,9 @@
       "lagom_policy": 1,
       "default_presence": "drop",
       "tools": {
+        "hylla_assignment_report": { "presence": "keep" },
+        "hylla_board_available": { "presence": "keep" },
+        "hylla_board_next": { "presence": "keep" },
         "hylla_board_columns": { "presence": "keep" },
         "hylla_board_entry_get": { "presence": "keep" },
         "hylla_board_get": { "presence": "keep" },

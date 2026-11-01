@@ -1459,6 +1459,8 @@ export interface CardAnswerOutcome {
   step_key: string | null;
   /** `completed`, `failed`, `cancelled` or `suspended`. */
   run_status: string | null;
+  /** Why what the answer released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /**
@@ -1532,6 +1534,8 @@ export interface CardMoveOutcome extends CardChangeOutcome {
   actor: string;
   /** Whether the move wrote a column change or an order. */
   changed: boolean;
+  /** Why what the move released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
@@ -1549,6 +1553,8 @@ export interface CardDeleteOutcome {
   card_id: string;
   /** The card and every node of its thread. */
   nodes_closed: number;
+  /** Each duty left naming the card, which a delete does not close. */
+  assignments_left?: string[];
 }
 
 /**

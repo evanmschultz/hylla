@@ -362,12 +362,14 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// synthesized `enabled: true` with no address could declare. Reaching any of these proves the
 /// parameters deserialized. The board tools' card, column and question refusals come from the
 /// same stage: a synthesized string names no declared column and no stored card or question. A
-/// synthesized board search setting with embeddings on names no model, or weighs both legs 0.
+/// synthesized board search setting with embeddings on names no model, or weighs both legs 0. A
+/// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 17] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 18] = [
     ("not-approved", "approved_by"),
+    ("invalid-declaration", "hylla_error"),
     ("settings-request-refused", "hylla_error"),
     ("invalid-board-search", "field"),
     ("artifact-type-not-found", "name"),
@@ -614,6 +616,7 @@ fn assert_sm_refusal(wire_name: &str, response: &Value) {
             | "hylla_card_pin"
             | "hylla_card_edit"
             | "hylla_card_style"
+            | "hylla_assignment_set"
             | "hylla_card_reparent"
             | "hylla_board_column_change"
             | "hylla_board_batch"

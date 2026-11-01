@@ -1321,7 +1321,11 @@ impl HyllaServer {
             .list_all()
             .into_iter()
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
-            .filter(|tool| !(card_pinned && tools::card::is_board_state_write(tool.name.as_ref())))
+            .filter(|tool| {
+                !(card_pinned
+                    && (tools::card::is_board_state_write(tool.name.as_ref())
+                        || tools::card::is_queue_tool(tool.name.as_ref())))
+            })
             .map(|mut tool| {
                 if tools::settings_request::needs_approval(tool.name.as_ref()) {
                     let said = tool.description.as_deref().unwrap_or_default();
@@ -1530,7 +1534,8 @@ impl rmcp::ServerHandler for HyllaServer {
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
-        info(capabilities).with_instructions(channel.instructions())
+        info(capabilities)
+            .with_instructions(channel.instructions(self.scope().allows_tool("hylla_board_next")))
     }
 
     /// rmcp's own handshake, after recording this session's board name: only
@@ -2409,6 +2414,36 @@ mod tests {
         let server = HyllaServer::new(binding, test_storage().await);
         assert!(!server.scope().allows_tool("hylla_ingest"));
         assert!(server.scope().allows_tool("hylla_search"));
+    }
+
+    /// An unpinned serve whose scope drops the queue is not told of it: the
+    /// channel's instructions go by the scope the serve really runs under.
+    #[tokio::test]
+    async fn a_serve_whose_scope_drops_the_queue_is_not_told_of_it() {
+        use rmcp::ServerHandler as _;
+        let channel = || {
+            board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                hylla_work::Author::new("b-x").expect("author"),
+                None,
+            )
+        };
+        let open = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await)
+            .with_board_channel(channel());
+        assert!(
+            open.get_info()
+                .instructions
+                .is_some_and(|said| said.contains("hylla_board_next")),
+            "control: an open serve is told"
+        );
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_board_next")]);
+        let scoped = HyllaServer::new(binding, test_storage().await).with_board_channel(channel());
+        let said = scoped
+            .get_info()
+            .instructions
+            .expect("channel instructions");
+        assert!(!said.contains("hylla_board_next"), "{said}");
     }
 
     #[tokio::test]

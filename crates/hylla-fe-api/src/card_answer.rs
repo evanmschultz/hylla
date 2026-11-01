@@ -710,12 +710,28 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
             });
         }
+        // The catch-up writes this decision's answer and pushes what it released.
         Ok(CardAnswerOutcome {
             answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
             run_status: None,
+            queue_push_failed: None,
         })
+    }
+
+    /// Hands over what the person's landed answer released, saying why not
+    /// rather than failing an answer that stands.
+    async fn push_answered(&self, question: &hylla_model::NodeId) -> Option<String> {
+        let failed = hylla_work::Board::new(&self.work, &self.settings)
+            .release(question, &self.developer)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        if let Some(reason) = &failed {
+            tracing::error!(%question, %reason, "an answer's queue push failed");
+        }
+        failed
     }
 
     /// Checks, before an approval applies the request on `question`, that
@@ -883,11 +899,13 @@ impl CardAnswerRunner {
                 .await?;
             }
             self.attach_all(&answer, files).await?;
+            let queue_push_failed = self.push_answered(&question.id).await;
             return Ok(CardAnswerOutcome {
                 answer_id: answer.id.as_str().to_owned(),
                 run_id: None,
                 step_key: None,
                 run_status: None,
+                queue_push_failed,
             });
         }
         let (run_id, step_key) = card_run_step(&self.work, &card.id).await?;
@@ -897,6 +915,7 @@ impl CardAnswerRunner {
             return Err(CardAnswerError::Config(undeclared.clone()));
         }
 
+        let asked = question.id;
         // Keyed by the gate it settles: a gate takes one answer, so a racing second one collides.
         let answer = match self
             .work
@@ -908,7 +927,7 @@ impl CardAnswerRunner {
                     body: text.to_owned(),
                     to,
                 },
-                &[(WorkEdgeKind::Answers, question.id)],
+                &[(WorkEdgeKind::Answers, asked.clone())],
             )
             .await
         {
@@ -923,6 +942,7 @@ impl CardAnswerRunner {
             Err(other) => return Err(other.into()),
         };
         self.attach_all(&answer, files).await?;
+        let queue_push_failed = self.push_answered(&asked).await;
 
         let report = resume_as_developer(
             &self.host,
@@ -937,6 +957,7 @@ impl CardAnswerRunner {
             run_id: Some(run_id),
             step_key: Some(step_key),
             run_status: Some(run_status_wire(report.status).to_owned()),
+            queue_push_failed,
         })
     }
 

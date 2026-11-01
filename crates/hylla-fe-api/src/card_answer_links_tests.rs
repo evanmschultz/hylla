@@ -438,3 +438,179 @@ async fn a_decision_carries_no_links() {
     );
     s.runner.caught_up().await;
 }
+
+impl Scene {
+    /// One agent's work on a new card in `column`, waiting on `blocker`.
+    async fn work_on(
+        &self,
+        key: &str,
+        column: &str,
+        agent: &str,
+        blocker: Option<&hylla_model::NodeId>,
+    ) -> hylla_work::Assignment {
+        let developer = Author::new("developer").expect("author");
+        let declared = hylla_work::board_columns(&self.settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = self
+            .work
+            .create_card(
+                hylla_work::NewCard {
+                    key: key.to_owned(),
+                    author: developer.clone(),
+                    title: key.to_owned(),
+                    column: column.to_owned(),
+                    body: "work".to_owned(),
+                    to: Vec::new(),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let queue = self
+            .settings
+            .board_queue()
+            .await
+            .expect("read")
+            .expect("declared");
+        let names = self.settings.board_names().await.expect("names");
+        let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+        let mut cascade = Cascade::new();
+        hylla_config::push_shipped_defaults(&mut cascade).expect("shipped definitions");
+        let limits = hylla_work::WorkLimits::resolve(&cascade).expect("limits");
+        self.work
+            .assignment_set(
+                hylla_work::AssignmentSet {
+                    card: on.id,
+                    duty: None,
+                    owner: Some("planner".to_owned()),
+                    assignee: Some(agent.to_owned()),
+                    rank: Some(1),
+                    state: "queued".to_owned(),
+                    blocked_by: blocker.into_iter().cloned().collect(),
+                    scope: "the scope".to_owned(),
+                    author: developer,
+                },
+                None,
+                hylla_work::QueueRules {
+                    queue: &queue,
+                    sight: &sight,
+                    names: &names,
+                },
+                &[agent.to_owned()],
+                &limits,
+            )
+            .await
+            .expect("assigned")
+    }
+
+    async fn offered(&self, row: &hylla_work::Assignment) -> bool {
+        self.work
+            .assignment(&row.record.card, None)
+            .await
+            .expect("read")
+            .expect("there")
+            .record
+            .offer
+            .is_some()
+    }
+
+    /// `card` moved to `column` on the person's route.
+    async fn moved(&self, card: &str, column: &str) -> crate::dto::CardMoveOutcome {
+        let node = self
+            .work
+            .node(&crate::parse_node_id(card).expect("id"))
+            .await
+            .expect("the card");
+        crate::work_board::kanban_card_move(
+            &self.work,
+            &self.settings,
+            card,
+            &node.uuid.to_string(),
+            column,
+            None,
+            Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("moved")
+    }
+}
+
+/// The person's answer and the person's move reach the agents they held, through
+/// the routes every host uses.
+#[tokio::test]
+async fn the_persons_answer_and_move_push_what_they_released() {
+    let s = scene().await;
+    s.settings
+        .seed_default_board_queue()
+        .await
+        .expect("the queue");
+    let (card, question) = s.board_question("gate").await;
+    let question_id = crate::parse_node_id(&question).expect("id");
+    let on_question = s
+        .work_on("on-question", "ready", "b-one", Some(&question_id))
+        .await;
+    assert!(!s.offered(&on_question).await, "control: held");
+    let answered = s
+        .runner
+        .answer(&card, &question, "Yes.")
+        .await
+        .expect("answered");
+    assert_eq!(answered.queue_push_failed, None);
+    assert!(s.offered(&on_question).await, "the answer pushed it");
+
+    let gate = crate::parse_node_id(&card).expect("id");
+    let on_card = s.work_on("on-card", "ready", "b-two", Some(&gate)).await;
+    assert!(!s.offered(&on_card).await, "control: held");
+    let moved = s.moved(&card, "done").await;
+    assert!(moved.changed);
+    assert_eq!(moved.queue_push_failed, None);
+    assert!(s.offered(&on_card).await, "the move pushed it");
+    s.runner.caught_up().await;
+}
+
+/// A push that fails on the person's route leaves the write standing and says so
+/// in what the host gets back.
+#[tokio::test]
+async fn a_failed_push_on_the_persons_route_says_so() {
+    let s = scene().await;
+    let (card, question) = s.board_question("gate").await;
+    s.settings
+        .setting_set("board.queue", &serde_json::json!({"states": "not a list"}))
+        .await
+        .expect("write the row");
+    let answered = s
+        .runner
+        .answer(&card, &question, "Yes.")
+        .await
+        .expect("the answer stands");
+    assert!(answered.queue_push_failed.is_some(), "{answered:?}");
+    let moved = s.moved(&card, "done").await;
+    assert!(moved.changed, "the move stands");
+    assert!(moved.queue_push_failed.is_some(), "{moved:?}");
+    s.runner.caught_up().await;
+}
+
+/// The person's delete says which duties it left, since it closes none of them.
+#[tokio::test]
+async fn the_persons_delete_names_the_duties_it_left() {
+    let s = scene().await;
+    s.settings
+        .seed_default_board_queue()
+        .await
+        .expect("the queue");
+    let row = s.work_on("doomed", "backlog", "b-one", None).await;
+    let card = s.work.node(&row.record.card).await.expect("the card");
+    let outcome = crate::work_board::kanban_card_delete(
+        &s.work,
+        card.id.as_str(),
+        &card.uuid.to_string(),
+        &[],
+    )
+    .await
+    .expect("deleted");
+    assert_eq!(outcome.assignments_left, [row.id.to_string()]);
+    s.runner.caught_up().await;
+}

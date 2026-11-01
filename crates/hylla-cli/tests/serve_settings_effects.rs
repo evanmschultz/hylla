@@ -1407,6 +1407,14 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
             "hylla_settings_board_sessions_set",
             json!({"shown_days": 9}),
         ),
+        Call::acting("hylla_settings_board_queue_set", {
+            let mut queue = serde_json::to_value(
+                hylla_settings::shipped_board_queue().expect("the shipped queue"),
+            )
+            .expect("the queue as JSON");
+            queue["quiet_minutes"] = json!(61);
+            queue
+        }),
         Call::acting(
             "hylla_settings_query_set",
             json!({"key": "query.k", "value": 37}),

@@ -2005,6 +2005,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    // A queue declaration it could not act on.
+                    | SettingsError::InvalidBoardQueue { .. }
                     // A thresholds row with a missing field, a blank model or
                     // a score outside 0 to 1.
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }

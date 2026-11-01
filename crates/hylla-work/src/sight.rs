@@ -120,8 +120,9 @@ impl Sight {
 
     /// Whether the reader sees `subject` in `head`, its card's column as
     /// `ahead`'s pending decisions leave it. Only where the target lives is
-    /// read: its card and that card's column. A card no longer on the board
-    /// holds nothing private.
+    /// read: its card and that card's column. A card no longer on the board has
+    /// no column to read here; the queue, which names ids, does not trust this
+    /// answer for one.
     ///
     /// # Errors
     /// A malformed row, or an edge of a kind the work graph does not write.

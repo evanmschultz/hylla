@@ -21,7 +21,10 @@ use hylla_settings::{
     BoardColumnDecl, BoardNames, BoardTags, SettingsDb, SettingsError, shown_column,
 };
 
+use crate::assignment::Assignment;
 use crate::head::BoardOrder;
+use crate::queue::QueueRules;
+use crate::sight::{Reader, Sight};
 use crate::{
     Author, BoardChange, CardChange, ChangeLine, DeclaredColumns, OrderWrite, WorkError, WorkGraph,
     WorkLimits, WorkNode, WorkNodeKind, WorkNodeVersion,
@@ -330,6 +333,9 @@ pub struct MoveOutcome {
     pub actor: Author,
     /// False when the card was already where requested and nothing was written.
     pub changed: bool,
+    /// Why what the move released was not pushed to the agents it held. The
+    /// move stands, and each of them is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
 }
 
 /// The board in one work graph and one `settings.db`.
@@ -516,6 +522,7 @@ impl<'a> Board<'a> {
             card,
             actor: by.clone(),
             changed,
+            queue_push_failed: None,
         };
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
@@ -650,7 +657,48 @@ impl<'a> Board<'a> {
             ..CardChange::default()
         };
         let card = self.write(card, change, orders, line, &columns).await?;
-        Ok(outcome(card, true))
+        let queue_push_failed = self
+            .release(&card.id, by)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        Ok(MoveOutcome {
+            queue_push_failed,
+            ..outcome(card, true)
+        })
+    }
+
+    /// Hands over what `blocker` released, now it has landed: a card moved, or
+    /// a question answered. A queue that was never declared pushes nothing.
+    /// Answers each assignment handed over.
+    ///
+    /// # Errors
+    /// `settings.db` failing or refusing its rows; [`WorkError::Drift`] when
+    /// rival writes outlasted the declared wait; storage failure. Nothing the
+    /// release follows is undone.
+    pub async fn release(
+        &self,
+        blocker: &NodeId,
+        by: &Author,
+    ) -> Result<Vec<Assignment>, BoardControlError> {
+        let Some(queue) = self.settings.board_queue().await? else {
+            return Ok(Vec::new());
+        };
+        let names = self.settings.board_names().await?;
+        let columns = board_columns(self.settings).await?;
+        let sight = Sight::of(Reader::Agent, &columns);
+        Ok(self
+            .work
+            .queue_released(
+                blocker,
+                by.as_str(),
+                QueueRules {
+                    queue: &queue,
+                    sight: &sight,
+                    names: &names,
+                },
+            )
+            .await?)
     }
 
     /// Pins `card` to the top of its column, or unpins it. A card already as

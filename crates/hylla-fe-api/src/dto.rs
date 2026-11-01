@@ -1493,6 +1493,10 @@ pub struct CardAnswerOutcome {
     pub step_key: Option<String>,
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
     pub run_status: Option<String>,
+    /// Why what the answer released was not pushed to the agents it held. The
+    /// answer stands, and each of them is handed its work by its next event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// The developer deletes one board card with its thread.
@@ -1994,6 +1998,10 @@ pub struct CardMoveOutcome {
     pub actor: String,
     /// Whether the move wrote a column change or an order.
     pub changed: bool,
+    /// Why what the move released was not pushed to the agents it held. The
+    /// move stands, and each of them is handed its work by its next event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// The person makes a board card, with any files they added in the composer.
@@ -2284,6 +2292,10 @@ pub struct CardDeleteOutcome {
     pub card_id: String,
     /// How many nodes closed: the card and every node of its thread.
     pub nodes_closed: usize,
+    /// Each duty left naming the card, by node id: a delete does not close one,
+    /// so the person who deleted it hears what is still owed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignments_left: Vec<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

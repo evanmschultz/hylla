@@ -97,14 +97,25 @@ impl BoardChannel {
         }
     }
 
+    /// What to do with a line naming next work: nothing a serve cannot call.
+    fn queue_hint(&self, offers_queue: bool) -> &'static str {
+        if self.card.is_none() && offers_queue {
+            "\nA line naming your next work only points: call hylla_board_next to read that work."
+        } else {
+            ""
+        }
+    }
+
     /// What Claude is told about the events when the server connects.
-    pub(crate) fn instructions(&self) -> String {
+    /// `offers_queue` says whether this serve's scope allows the queue's read.
+    pub(crate) fn instructions(&self, offers_queue: bool) -> String {
         format!(
             "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
              Each one is a board item addressed to you, carried in full.\n\
              Read the rest of the card's thread with {}.\n\
-             After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.",
-            self.read_hint()
+             After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.{}",
+            self.read_hint(),
+            self.queue_hint(offers_queue)
         )
     }
 }
@@ -2732,6 +2743,24 @@ mod tests {
             settings.board_identity("builder").await.expect("read"),
             None
         );
+    }
+
+    /// The instructions name the queue only to a serve that can call it: not
+    /// one whose scope drops it, and not one pinned to a card.
+    #[test]
+    fn the_queue_is_named_only_to_a_serve_offered_it() {
+        let says = |channel: &BoardChannel, offered: bool| {
+            channel.instructions(offered).contains("hylla_board_next")
+        };
+        let open = BoardChannel::new(Duration::from_millis(1), author("orch"), None);
+        assert!(says(&open, true), "the control names it");
+        assert!(!says(&open, false));
+        let pinned = BoardChannel::new(
+            Duration::from_millis(1),
+            author("builder"),
+            Some("c1".to_owned()),
+        );
+        assert!(!says(&pinned, true));
     }
 
     #[tokio::test]

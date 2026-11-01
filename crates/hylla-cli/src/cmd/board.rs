@@ -614,11 +614,18 @@ async fn card_change(
             let mut result = card_json(&key, &outcome.card);
             result["actor"] = json!(outcome.actor.as_str());
             result["changed"] = json!(outcome.changed);
-            let line = if outcome.changed {
+            let mut line = if outcome.changed {
                 format!("{key} is in {column}")
             } else {
                 format!("{key} is unchanged in {column}")
             };
+            if let Some(failed) = &outcome.queue_push_failed {
+                result["queue_push_failed"] = json!(failed);
+                line.push_str(&format!(
+                    "; what it released was not pushed, so each agent it held waits for its \
+                     next event: {failed}"
+                ));
+            }
             BoardReport::new("card move", line, result)
         }
         CardAction::Pin {

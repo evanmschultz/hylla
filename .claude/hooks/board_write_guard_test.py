@@ -14,7 +14,7 @@ from pathlib import Path
 
 GUARD = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name("board_write_guard.py")
 REGISTRY = Path(__file__).resolve().parents[2] / "crates" / "hylla-mcp" / "src" / "registry.rs"
-BOARD_FAMILY = ("hylla_card_", "hylla_board_", "hylla_question_", "hylla_settings_board_")
+BOARD_FAMILY = ("hylla_card_", "hylla_board_", "hylla_question_", "hylla_settings_board_", "hylla_assignment_")
 # A board search is a read only in keyword mode (the cases below); the registry marks it mutating
 # because vector and mixed embed first.
 KEYWORD_ONLY = {"hylla_board_search"}

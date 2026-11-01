@@ -2144,6 +2144,11 @@ pub async fn kanban_card_delete(
     Ok(CardDeleteOutcome {
         card_id: deleted.card.as_str().to_owned(),
         nodes_closed: deleted.nodes.len(),
+        assignments_left: deleted
+            .assignments_left
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     })
 }
 
@@ -2421,6 +2426,7 @@ pub async fn kanban_card_move(
         card: changed(&moved.card),
         actor: moved.actor.as_str().to_owned(),
         changed: moved.changed,
+        queue_push_failed: moved.queue_push_failed,
     })
 }
 
@@ -3844,6 +3850,7 @@ mod tests {
             CardDeleteOutcome {
                 card_id: gone.id.as_str().to_owned(),
                 nodes_closed: 2,
+                assignments_left: Vec::new(),
             }
         );
         let board = kanban_board(&work, &settings, None).await.expect("board");

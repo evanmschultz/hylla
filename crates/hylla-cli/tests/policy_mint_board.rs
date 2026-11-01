@@ -30,10 +30,13 @@ const CHANNEL_METHOD: &str = "notifications/claude/channel";
 const LAGOM_REFUSAL: i64 = -32001;
 
 /// Every tool the shipped `builder` ceiling keeps.
-const BUILDER: [&str; 15] = [
+const BUILDER: [&str; 18] = [
+    "hylla_assignment_report",
+    "hylla_board_available",
     "hylla_board_columns",
     "hylla_board_entry_get",
     "hylla_board_get",
+    "hylla_board_next",
     "hylla_board_pending",
     "hylla_board_search",
     "hylla_card_ack",
@@ -1285,6 +1288,101 @@ async fn the_planner_and_board_agent_sessions_see_their_sets_and_ask_as_their_na
         assert_eq!(mine.len(), 1, "{ceiling}: {questions:?}");
         assert_eq!(mine[0]["author"], name, "{ceiling}: {questions:?}");
     }
+}
+
+/// The queue tools a board-agent keeps act on its bound name alone: one session reads and reports
+/// its own assignment, another reads nothing of it and is refused its report, and neither can
+/// write an assignment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_agent_reaches_only_its_own_assignments() {
+    let fixture = Fixture::new().await;
+    let session = |name: &str, session: &str| {
+        let entry = entry_of(&fixture.mint(&[
+            "--ceiling",
+            "board-agent",
+            "--board-channel",
+            name,
+            "--card-scope",
+            "free",
+            "--serve",
+            "unbound",
+            "--session",
+            session,
+        ]));
+        let mut gated = Gated::spawn(&entry);
+        gated.initialize();
+        gated
+    };
+    let mut mine = session("board-mine", "kq-mine");
+    let mut other = session("board-other", "kq-other");
+
+    let mut orch = Gated::spawn(&json!({
+        "command": env!("CARGO_BIN_EXE_hylla"),
+        "args": ["serve"],
+        "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().expect("utf8")},
+    }));
+    orch.initialize();
+    let created = orch.call(
+        "hylla_card_create",
+        json!({"card_id": "kq-work", "author": "orch", "column": "ready",
+            "title": "the work", "body": "scope"}),
+    );
+    assert!(created.get("error").is_none(), "{created}");
+    let set = json!({"card_key": "kq-work", "author": "orch", "assignee": "board-mine",
+        "rank": 1, "state": "queued", "scope": "the whole scope"});
+    let written = orch.call("hylla_assignment_set", set.clone());
+    assert!(written.get("error").is_none(), "{written}");
+    let row = &written["result"]["structuredContent"];
+
+    let dropped = mine.call("hylla_assignment_set", set);
+    assert!(
+        is_lagom_refusal(&dropped, "hylla_assignment_set"),
+        "{dropped}"
+    );
+
+    let read = mine.call("hylla_board_next", json!({}));
+    let read = &read["result"]["structuredContent"];
+    assert_eq!(read["who"], "board-mine", "{read}");
+    assert_eq!(read["assignment"]["card_id"], "kq-work", "{read}");
+
+    let seen = other.call("hylla_board_next", json!({}));
+    assert_eq!(
+        seen["result"]["structuredContent"]["status"],
+        json!("waiting"),
+        "{seen}"
+    );
+    assert!(!seen.to_string().contains("kq-work"), "{seen}");
+
+    // Its line tells this session to call this when it is free, so this ceiling
+    // must reach it, and only for its own work.
+    let free = mine.call("hylla_board_available", json!({}));
+    assert_eq!(
+        free["result"]["structuredContent"]["assignment"]["card_id"],
+        json!("kq-work"),
+        "{free}"
+    );
+    let free_other = other.call("hylla_board_available", json!({}));
+    assert_eq!(
+        free_other["result"]["structuredContent"]["status"],
+        json!("waiting"),
+        "{free_other}"
+    );
+    assert!(!free_other.to_string().contains("kq-work"), "{free_other}");
+
+    let report = json!({"assignment_id": row["assignment_id"], "version": row["version"],
+        "state": "started"});
+    let refused = other.call("hylla_assignment_report", report.clone());
+    assert_eq!(
+        refused["error"]["data"]["hylla_error"],
+        json!("assignment-invalid"),
+        "{refused}"
+    );
+    let reported = mine.call("hylla_assignment_report", report);
+    assert_eq!(
+        reported["result"]["structuredContent"]["state"],
+        json!("started"),
+        "{reported}"
+    );
 }
 
 /// The emptiness probe reads the pinned branch at the pinned snapshot: a pin on a branch holding

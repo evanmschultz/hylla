@@ -1,0 +1,13 @@
+{
+  "states": [
+    {"name": "queued", "means": "waiting"},
+    {"name": "started", "means": "active"},
+    {"name": "blocked", "means": "held"},
+    {"name": "done", "means": "finished"}
+  ],
+  "eligible_columns": ["ready", "running"],
+  "released_columns": ["done"],
+  "quiet_minutes": 60,
+  "triggers": ["assigned", "available", "finished", "released"],
+  "writes_as": "queue"
+}

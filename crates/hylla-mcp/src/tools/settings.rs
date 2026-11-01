@@ -6,6 +6,7 @@
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
 //! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_board_queue_{set,get}`, how the board queues work — and
 //! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
 //! and budget, read-only here: an agent writing the row that decides which
 //! links get minted waits on the approval gate a settings write will take.
@@ -435,6 +436,163 @@ pub struct BoardSessionsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct BoardSessionsGetParams {}
 
+/// The declared meaning of an assignment state, independent of its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueStateMeansDto {
+    /// May be handed out when unblocked.
+    Waiting,
+    /// Its assignee is working on it.
+    Active,
+    /// Waits for an action.
+    Held,
+    /// Releases dependent work.
+    Finished,
+}
+
+/// One user-named assignment state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueStateDto {
+    /// The declared name.
+    pub name: String,
+    /// What the state means to the queue.
+    pub means: QueueStateMeansDto,
+}
+
+/// An event that can hand out the next work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueTriggerDto {
+    /// Work was assigned.
+    Assigned,
+    /// The agent is free.
+    Available,
+    /// The agent finished or stopped.
+    Finished,
+    /// A blocker was released.
+    Released,
+}
+
+/// The whole editable board queue declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardQueueDto {
+    /// Every allowed assignment state and its meaning.
+    pub states: Vec<QueueStateDto>,
+    /// Columns from which work can be handed out.
+    pub eligible_columns: Vec<String>,
+    /// Columns that release dependent work.
+    pub released_columns: Vec<String>,
+    /// Whole minutes without a signal before an owner counts as quiet.
+    pub quiet_minutes: u32,
+    /// Events that hand out next work.
+    pub triggers: Vec<QueueTriggerDto>,
+    /// The name used to write handed-over work.
+    pub writes_as: String,
+}
+
+impl From<BoardQueueDto> for hylla_settings::BoardQueue {
+    fn from(dto: BoardQueueDto) -> Self {
+        let BoardQueueDto {
+            states,
+            eligible_columns,
+            released_columns,
+            quiet_minutes,
+            triggers,
+            writes_as,
+        } = dto;
+        Self {
+            states: states
+                .into_iter()
+                .map(|state| hylla_settings::QueueState {
+                    name: state.name,
+                    means: match state.means {
+                        QueueStateMeansDto::Waiting => hylla_settings::QueueStateMeans::Waiting,
+                        QueueStateMeansDto::Active => hylla_settings::QueueStateMeans::Active,
+                        QueueStateMeansDto::Held => hylla_settings::QueueStateMeans::Held,
+                        QueueStateMeansDto::Finished => hylla_settings::QueueStateMeans::Finished,
+                    },
+                })
+                .collect(),
+            eligible_columns,
+            released_columns,
+            quiet_minutes,
+            triggers: triggers
+                .into_iter()
+                .map(|trigger| match trigger {
+                    QueueTriggerDto::Assigned => hylla_settings::QueueTrigger::Assigned,
+                    QueueTriggerDto::Available => hylla_settings::QueueTrigger::Available,
+                    QueueTriggerDto::Finished => hylla_settings::QueueTrigger::Finished,
+                    QueueTriggerDto::Released => hylla_settings::QueueTrigger::Released,
+                })
+                .collect(),
+            writes_as,
+        }
+    }
+}
+
+impl From<hylla_settings::BoardQueue> for BoardQueueDto {
+    fn from(queue: hylla_settings::BoardQueue) -> Self {
+        let hylla_settings::BoardQueue {
+            states,
+            eligible_columns,
+            released_columns,
+            quiet_minutes,
+            triggers,
+            writes_as,
+        } = queue;
+        Self {
+            states: states
+                .into_iter()
+                .map(|state| QueueStateDto {
+                    name: state.name,
+                    means: match state.means {
+                        hylla_settings::QueueStateMeans::Waiting => QueueStateMeansDto::Waiting,
+                        hylla_settings::QueueStateMeans::Active => QueueStateMeansDto::Active,
+                        hylla_settings::QueueStateMeans::Held => QueueStateMeansDto::Held,
+                        hylla_settings::QueueStateMeans::Finished => QueueStateMeansDto::Finished,
+                    },
+                })
+                .collect(),
+            eligible_columns,
+            released_columns,
+            quiet_minutes,
+            triggers: triggers
+                .into_iter()
+                .map(|trigger| match trigger {
+                    hylla_settings::QueueTrigger::Assigned => QueueTriggerDto::Assigned,
+                    hylla_settings::QueueTrigger::Available => QueueTriggerDto::Available,
+                    hylla_settings::QueueTrigger::Finished => QueueTriggerDto::Finished,
+                    hylla_settings::QueueTrigger::Released => QueueTriggerDto::Released,
+                })
+                .collect(),
+            writes_as,
+        }
+    }
+}
+
+/// The declared queue, or an explicit absent result.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardQueueGetOutput {
+    /// Whether the queue is declared.
+    pub found: bool,
+    /// Absent means queue operations refuse until a declaration is stored.
+    pub queue: Option<BoardQueueDto>,
+}
+
+/// The declaration read back after a successful write.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardQueueSetOutput {
+    /// The stored queue.
+    pub queue: BoardQueueDto,
+}
+
+/// The queue read takes no arguments.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardQueueGetParams {}
+
 /// One model's concept-link thresholds on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 pub struct ConceptModelThresholdsDto {
@@ -620,6 +778,38 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_board_sessions_get")?;
         self.run_board_sessions_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Replaces the whole board queue declaration (orch-only).
+    #[tool(
+        name = "hylla_settings_board_queue_set",
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_minutes, triggers and writes_as."
+    )]
+    async fn hylla_settings_board_queue_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardQueueDto>,
+    ) -> Result<Json<BoardQueueSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_queue_set")?;
+        self.run_board_queue_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the declared board queue without a fallback.
+    #[tool(
+        name = "hylla_settings_board_queue_get",
+        description = "Orch-only: reads board.queue; found=false means queue operations refuse until a declaration is stored."
+    )]
+    async fn hylla_settings_board_queue_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardQueueGetParams>,
+    ) -> Result<Json<BoardQueueGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_board_queue_get")?;
+        self.run_board_queue_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -841,6 +1031,43 @@ impl HyllaServer {
         })
     }
 
+    async fn run_board_queue_set(
+        &self,
+        params: BoardQueueDto,
+    ) -> Result<BoardQueueSetOutput, SettingsModelToolError> {
+        let db = self.settings_db()?;
+        let queue: hylla_settings::BoardQueue = params.into();
+        queue.check()?;
+        let value =
+            serde_json::to_value(&queue).map_err(|source| SettingsModelToolError::Corrupt {
+                key: hylla_settings::BOARD_QUEUE_KEY.to_owned(),
+                source,
+            })?;
+        db.setting_set(hylla_settings::BOARD_QUEUE_KEY, &value)
+            .await?;
+        let stored = db.board_queue().await?.ok_or_else(|| {
+            hylla_settings::SettingsError::CorruptRow(format!(
+                "settings `{}` absent after a successful write",
+                hylla_settings::BOARD_QUEUE_KEY
+            ))
+        })?;
+        Ok(BoardQueueSetOutput {
+            queue: stored.into(),
+        })
+    }
+
+    async fn run_board_queue_get(&self) -> Result<BoardQueueGetOutput, SettingsModelToolError> {
+        let queue = self
+            .settings_db()?
+            .board_queue()
+            .await?
+            .map(BoardQueueDto::from);
+        Ok(BoardQueueGetOutput {
+            found: queue.is_some(),
+            queue,
+        })
+    }
+
     /// A stored row that is not a complete, in-range policy is a loud
     /// internal error, never an empty answer.
     async fn run_concept_analogy_policy_get(
@@ -956,6 +1183,71 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[tokio::test]
+    async fn board_queue_round_trips_custom_states_and_released_trigger_without_fallback() {
+        let server = orch_server().await;
+        assert_eq!(
+            server.run_board_queue_get().await.expect("read"),
+            BoardQueueGetOutput {
+                found: false,
+                queue: None,
+            }
+        );
+        let mut declared = hylla_settings::shipped_board_queue().expect("seed");
+        declared.states[0].name = "custom_wait".into();
+        declared.triggers = vec![hylla_settings::QueueTrigger::Released];
+        let dto = BoardQueueDto::from(declared.clone());
+        assert_eq!(hylla_settings::BoardQueue::from(dto.clone()), declared);
+        assert_eq!(
+            server
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("set")
+                .queue,
+            dto
+        );
+        let mut bad = dto.clone();
+        bad.quiet_minutes = 0;
+        let error: rmcp::ErrorData = server
+            .run_board_queue_set(bad)
+            .await
+            .expect_err("refused")
+            .into();
+        assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            server.run_board_queue_get().await.expect("read").queue,
+            Some(dto)
+        );
+        let db = server.settings.as_ref().expect("settings");
+        db.setting_set(hylla_settings::BOARD_QUEUE_KEY, &serde_json::json!({}))
+            .await
+            .expect("corrupt");
+        assert!(server.run_board_queue_get().await.is_err());
+        db.setting_delete(hylla_settings::BOARD_QUEUE_KEY)
+            .await
+            .expect("remove");
+        assert!(!server.run_board_queue_get().await.expect("read").found);
+    }
+
+    #[test]
+    fn board_queue_wire_requires_the_complete_declaration() {
+        let value = serde_json::to_value(hylla_settings::shipped_board_queue().expect("seed"))
+            .expect("JSON");
+        let dto: BoardQueueDto = serde_json::from_value(value.clone()).expect("whole row");
+        assert_eq!(serde_json::to_value(dto).expect("JSON"), value);
+        for name in value.as_object().expect("object").keys() {
+            let mut missing = value.clone();
+            missing.as_object_mut().expect("object").remove(name);
+            assert!(
+                serde_json::from_value::<BoardQueueDto>(missing).is_err(),
+                "{name}"
+            );
+        }
+        let mut unknown = value;
+        unknown["typo"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<BoardQueueDto>(unknown).is_err());
+    }
 
     fn valid_dto() -> ModelSettingDto {
         ModelSettingDto {

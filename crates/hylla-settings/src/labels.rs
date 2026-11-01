@@ -156,24 +156,68 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
 
 /// Settings no Settings window row shows, each with its name and its fields'
 /// names: a request names them in these words and gives no place for them.
-pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[(
-    crate::BOARD_SYNC_KEY,
-    "Board updates",
-    &[
-        FieldLabel {
-            id: "boardSyncCheckEvery",
-            field: "value.mark_poll_ms",
-            name: "How often an open board checks for changes",
-            value: ValueWords::Millis,
-        },
-        FieldLabel {
-            id: "boardSyncArchivedPage",
-            field: "value.archived_page_bytes",
-            name: "Size of each page of archived cards",
-            value: ValueWords::Bytes,
-        },
-    ],
-)];
+pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
+    (
+        crate::BOARD_SYNC_KEY,
+        "Board updates",
+        &[
+            FieldLabel {
+                id: "boardSyncCheckEvery",
+                field: "value.mark_poll_ms",
+                name: "How often an open board checks for changes",
+                value: ValueWords::Millis,
+            },
+            FieldLabel {
+                id: "boardSyncArchivedPage",
+                field: "value.archived_page_bytes",
+                name: "Size of each page of archived cards",
+                value: ValueWords::Bytes,
+            },
+        ],
+    ),
+    (
+        crate::BOARD_QUEUE_KEY,
+        "Work queue",
+        &[
+            FieldLabel {
+                id: "boardQueueStates",
+                field: "value.states",
+                name: "Work states and meanings",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueEligibleColumns",
+                field: "value.eligible_columns",
+                name: "Columns ready for work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueReleasedColumns",
+                field: "value.released_columns",
+                name: "Columns that release waiting work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueQuietMinutes",
+                field: "value.quiet_minutes",
+                name: "Minutes before an owner counts as quiet",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueTriggers",
+                field: "value.triggers",
+                name: "Events that hand out work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueWritesAs",
+                field: "value.writes_as",
+                name: "Name used to hand over work",
+                value: ValueWords::Plain,
+            },
+        ],
+    ),
+];
 
 /// Stored tables whose rows the Settings window lists on one tab.
 const TABLE_TABS: &[(&str, SettingsTab)] = &[
@@ -879,6 +923,39 @@ mod tests {
             for stored in ["mark", "poll", "ms", "archived page bytes", "_"] {
                 assert!(!words.name.contains(stored), "{words:?}");
             }
+        }
+    }
+
+    #[test]
+    fn work_queue_reads_in_words_without_a_settings_tab_or_place() {
+        assert_eq!(
+            setting_words("settings · board.queue"),
+            ("Work queue".to_owned(), None)
+        );
+        for (field, name) in [
+            ("value.states", "Work states and meanings"),
+            ("value.eligible_columns", "Columns ready for work"),
+            (
+                "value.released_columns",
+                "Columns that release waiting work",
+            ),
+            (
+                "value.quiet_minutes",
+                "Minutes before an owner counts as quiet",
+            ),
+            ("value.triggers", "Events that hand out work"),
+            ("value.writes_as", "Name used to hand over work"),
+        ] {
+            assert_eq!(
+                change("settings · board.queue", field, Some("old"), Some("new")),
+                ChangeWords {
+                    name: name.to_owned(),
+                    tab: None,
+                    place: None,
+                    from: Some("old".to_owned()),
+                    to: Some("new".to_owned()),
+                }
+            );
         }
     }
 

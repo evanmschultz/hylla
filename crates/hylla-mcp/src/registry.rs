@@ -63,7 +63,12 @@ pub enum AuthorityClass {
     /// naming any other card or author is refused, so an agent writes only onto
     /// its own card and only as itself. The orchestrator's serve carries no
     /// such pair, so a comment or outcome from it names its card and writer and
-    /// is held to the cards the orchestrator reaches.
+    /// is held to the cards the orchestrator reaches. The queue's writes
+    /// (`hylla_board_available`, `hylla_assignment_report`) name no card and no
+    /// writer: they act as the serve's channel name alone, on whichever card
+    /// holds that name's assignment, and any line they cause is written as the
+    /// name `board.queue` declares. A serve pinned to a card has no queue, so it
+    /// is refused them.
     Wc,
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
@@ -360,6 +365,22 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_board_sessions_get",
         summary: "Orch-only: reads how many days a session stays in the board's recipient picker; absent means the picker refuses to list sessions.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_queue_set",
+        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_minutes, triggers and writes_as.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_queue_get",
+        summary: "Orch-only: reads board.queue; found=false means queue operations refuse until a declaration is stored.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -947,6 +968,38 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_assignment_set",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it. A duty on a card no longer on the board takes only a write that finishes it. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_next",
+        summary: "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. A serve pinned to a card has no queue.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_available",
+        summary: "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. Call it when you finish a turn with nothing to do; the board cannot see that you are idle.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_assignment_report",
+        summary: "Says where your assignment stands: a state the board's queue declares, over the version hylla_board_next gave you. Only its current assignee may say. Report the start before the finish: you may start only work that could be handed over now, and finish only work you started with nothing still blocking it. A state that stops the work needs its reason in note, and you can clear only a stop you set yourself. A finishing or stopping state hands your next work over in the same write, and a finish hands over what it released, as the queue declares.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_question_ask",
         summary: "Orch-only: asks a question on a card, with a one-line title for notifications, a full explanation, and optional refs to corpus nodes and work nodes. Title and explanation are Markdown, shown rendered. Omitted to asks the developer and pushes to his phone; to, e.g. [\"planner\"], asks each named session over its board channel instead, pushing to his phone only when it names developer too. links ties the text to cards, comments, files and people: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
@@ -1522,6 +1575,8 @@ mod tests {
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
             "hylla_settings_board_sessions_get",
+            "hylla_settings_board_queue_set",
+            "hylla_settings_board_queue_get",
             "hylla_settings_concept_analogy_policy_get",
             "hylla_settings_query_get",
             "hylla_settings_query_set",
@@ -1576,6 +1631,7 @@ mod tests {
             "hylla_card_unarchive",
             "hylla_card_attach",
             "hylla_card_delete",
+            "hylla_assignment_set",
             "hylla_question_ask",
             "hylla_board_batch",
             "hylla_question_answer",
@@ -1638,6 +1694,8 @@ mod tests {
             "hylla_card_batch",
             "hylla_card_ack",
             "hylla_card_ack_batch",
+            "hylla_board_available",
+            "hylla_assignment_report",
         ]
         .into_iter()
         .collect();
@@ -1693,6 +1751,8 @@ mod tests {
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),
             ("hylla_settings_board_sessions_get", Sm),
+            ("hylla_settings_board_queue_set", Sm),
+            ("hylla_settings_board_queue_get", Sm),
             ("hylla_settings_concept_analogy_policy_get", Sm),
             ("hylla_settings_query_get", Sm),
             ("hylla_settings_query_set", Sm),
@@ -1739,6 +1799,9 @@ mod tests {
             ("hylla_card_ack", Wc),
             ("hylla_card_ack_batch", Wc),
             ("hylla_board_pending", O),
+            ("hylla_board_next", O),
+            ("hylla_board_available", Wc),
+            ("hylla_assignment_report", Wc),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
             ("hylla_settings_board_search_get", Sm),
@@ -1748,6 +1811,7 @@ mod tests {
             ("hylla_card_pin", Sm),
             ("hylla_card_edit", Sm),
             ("hylla_card_style", Sm),
+            ("hylla_assignment_set", Sm),
             ("hylla_card_reparent", Sm),
             ("hylla_card_history", Sm),
             ("hylla_board_columns", Sm),

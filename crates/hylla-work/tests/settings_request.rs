@@ -904,6 +904,159 @@ async fn ask_on_the_board_with(
     (w.work.node(&card.id).await.expect("card"), question)
 }
 
+/// One agent's work on its own card, in a column work is handed out from, held
+/// by `blocker`.
+async fn held_work(
+    w: &World,
+    key: &str,
+    agent: &str,
+    blocker: &hylla_model::NodeId,
+) -> hylla_work::Assignment {
+    let declared = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let on = w
+        .work
+        .create_card(
+            NewCard {
+                key: key.to_owned(),
+                author: who("orch"),
+                title: key.to_owned(),
+                column: "ready".to_owned(),
+                body: "work".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("card");
+    let queue = w
+        .settings
+        .board_queue()
+        .await
+        .expect("read")
+        .expect("declared");
+    let names = w.settings.board_names().await.expect("names");
+    let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, Default::default());
+    let row = w
+        .work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: on.id,
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some(agent.to_owned()),
+                rank: Some(1),
+                state: "queued".to_owned(),
+                blocked_by: vec![blocker.clone()],
+                scope: "the scope".to_owned(),
+                author: who("orch"),
+            },
+            None,
+            hylla_work::QueueRules {
+                queue: &queue,
+                sight: &sight,
+                names: &names,
+            },
+            &[agent.to_owned()],
+            &w.limits,
+        )
+        .await
+        .expect("assigned");
+    assert!(row.record.offer.is_none(), "held: {row:?}");
+    row
+}
+
+async fn offer_of(w: &World, row: &hylla_work::Assignment) -> Option<hylla_work::QueueOffer> {
+    w.work
+        .assignment(&row.record.card, None)
+        .await
+        .expect("read")
+        .expect("there")
+        .record
+        .offer
+}
+
+/// A decision answers its question and moves its card in one write, so it frees
+/// what either held, and the agent held is told: when `decide` writes the answer,
+/// and when the catch-up does after only `settings.db` recorded it.
+#[tokio::test]
+async fn a_decision_pushes_what_its_question_and_its_card_held() {
+    let w = world().await;
+    w.settings
+        .seed_default_board_queue()
+        .await
+        .expect("the queue");
+
+    let (card, question) = ask_on_the_board(&w, "now").await;
+    let on_question = held_work(&w, "on-question", "b-one", &question.id).await;
+    let on_card = held_work(&w, "on-card", "b-two", &card.id).await;
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("decide");
+    assert_eq!(decided.queue_push_failed, None);
+    for row in [&on_question, &on_card] {
+        let offer = offer_of(&w, row).await.expect("pushed");
+        assert_eq!(offer.cause, hylla_settings::QueueTrigger::Released);
+    }
+
+    let (card, question) = ask_on_the_board(&w, "later").await;
+    let on_question = held_work(&w, "later-question", "b-three", &question.id).await;
+    let on_card = held_work(&w, "later-card", "b-four", &card.id).await;
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        Some(vec!["orch".to_owned()]),
+    )
+    .await
+    .expect("recorded");
+    assert!(
+        offer_of(&w, &on_question).await.is_none(),
+        "not on the board yet"
+    );
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .expect("caught up");
+    for row in [&on_question, &on_card] {
+        assert!(offer_of(&w, row).await.is_some(), "pushed by the catch-up");
+    }
+}
+
+/// A push that fails after a decision lands leaves the decision standing, and
+/// says so.
+#[tokio::test]
+async fn a_decisions_failed_push_says_so() {
+    let w = world().await;
+    let (_, question) = ask_on_the_board(&w, "bad-queue").await;
+    w.settings
+        .setting_set("board.queue", &serde_json::json!({"states": "not a list"}))
+        .await
+        .expect("write the row");
+    let decided = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Deny { comment: None },
+        vec!["orch".to_owned()],
+    )
+    .await
+    .expect("the decision stands");
+    assert!(decided.queue_push_failed.is_some(), "{decided:?}");
+}
+
 /// DL-561: once decided, the request no longer waits on the person, so its
 /// card leaves Waiting on you for the declared column in the same write as
 /// the answer, approved or denied.
