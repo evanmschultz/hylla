@@ -4,8 +4,9 @@ Claude Code blocks a PreToolUse call only on exit 2 or a deny decision, and a ho
 or exits otherwise lets the call run. These cases lock: the settings wiring (one runner line per
 matcher, `|| exit 2` behind it, and no PreToolUse hook outside a runner line); every way a guard
 can fail denies, naming the guard, the real queue_guard's own crash included; a guard that
-never returns denies within the runner's timeout; and the real guards keep their own verdicts
-under every `python3` this host can resolve to. An optional argument names another runner to test.
+never returns denies within the runner's timeout; a stall inside that timeout still gets a real
+verdict; and the real guards keep their own verdicts under every `python3` this host can resolve
+to. An optional argument names another runner to test.
 """
 
 import json
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,8 +36,10 @@ GRAPH_GUARDS = ["graph_query_guard.py"]
 FILE_MATCHER = "Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep"
 FILE_GUARDS = ["app_control_guard.py"]
 # The runner's own budget, and how long past it a deny may take to arrive.
-TIMEOUT_S = 10
+TIMEOUT_S = 30
 SLACK_S = 8
+# A stall the chain must survive: inside the budget, and past what a short budget would survive.
+STALL_S = 12
 GUARD_PYTHON = (3, 11)
 
 
@@ -116,13 +120,16 @@ def run_runner(guards, stdin, python=sys.executable, env=None, timeout=60):
     return r.returncode, r.stdout, r.stderr
 
 
+def on_runner(command):
+    """A settings line with the runner under test at the given path."""
+    return command.replace('"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py"', '"%s"' % RUNNER)
+
+
 def run_line(command, stdin, env, timeout=60):
     """A settings line as Claude Code runs it: `sh -c`, the runner at the given path."""
-    command = command.replace('"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py"',
-                              '"%s"' % RUNNER)
     # Its own process group, so a runner that never returns is killed with every child it
     # started rather than left spinning after the case gives up on it.
-    p = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.PIPE,
+    p = subprocess.Popen(["/bin/sh", "-c", on_runner(command)], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                          start_new_session=True)
     try:
@@ -261,11 +268,27 @@ def synthetic(tmp):
           "exit=%s %r %r" % (code, out, err))
 
 
+def stuck_run(directory, source, env, helper=None):
+    """One never-returning guard through a settings line, in its own folder so runs can overlap:
+    (exit, stdout, stderr, seconds)."""
+    directory.mkdir()
+    if helper is not None:
+        (directory / "slow_helper.py").write_text(helper, encoding="utf-8")
+    guard = directory / "stuck_guard.py"
+    guard.write_text(source, encoding="utf-8")
+    start = time.monotonic()
+    try:
+        code, out, err = run_line(line([str(guard)]), BENIGN, env, timeout=TIMEOUT_S + SLACK_S)
+    except subprocess.TimeoutExpired:
+        code, out, err = None, "", "no verdict within %ss" % (TIMEOUT_S + SLACK_S)
+    return code, out, err, time.monotonic() - start
+
+
 def timeouts(tmp):
     """A guard that never returns denies, naming itself, within the runner's own timeout: a hook
-    Claude Code times out lets the call run."""
+    Claude Code times out lets the call run. The cases overlap, since each waits out the budget."""
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
-    for label, source in (
+    cases = (
         ("sleeps forever", "import time\ndef main():\n    time.sleep(10 ** 6)\n"),
         ("spins in Python", "def main():\n    while True:\n        pass\n"),
         # A broad except around slow work catches the runner's timeout and returns an allow.
@@ -274,47 +297,112 @@ def timeouts(tmp):
          "    return 0\n"),
         # One C call that never checks for signals, so no Python-level handler runs inside it.
         ("is stuck inside one C call", "def main():\n    sum(range(10 ** 15))\n"),
-    ):
-        guard = tmp / "stuck_guard.py"
-        # Runnable as a script too, so a runner that starts guards as processes is tested alike.
-        guard.write_text(source + "if __name__ == '__main__':\n    main()\n", encoding="utf-8")
-        start = time.monotonic()
-        try:
-            code, out, err = run_line(line([str(guard)]), BENIGN, env,
-                                      timeout=TIMEOUT_S + SLACK_S)
-        except subprocess.TimeoutExpired:
-            code, out, err = None, "", "no verdict within %ss" % (TIMEOUT_S + SLACK_S)
-        took = time.monotonic() - start
+    )
+    # Runnable as a script too, so a runner that starts guards as processes is tested alike.
+    tail = "if __name__ == '__main__':\n    main()\n"
+    with ThreadPoolExecutor(max_workers=len(cases) + 1) as pool:
+        runs = [pool.submit(stuck_run, tmp / ("stuck-%d" % i), source + tail, env)
+                for i, (_, source) in enumerate(cases)]
+        # Slow work in a module the guard imports: the deny names that module's line, and the
+        # guard's own line it was reached from, so a lockout points at the code that was slow.
+        helper_run = pool.submit(
+            stuck_run, tmp / "stuck-helper",
+            "import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\n"
+            "import slow_helper\ndef main():\n    slow_helper.spin()\n", env,
+            "def spin():\n    while True:\n        pass\n")
+    for (label, _), run in zip(cases, runs):
+        code, _, err, took = run.result()
         check(code == 2 and "stuck_guard.py" in err,
               "a guard that %s DENIES in %.1fs, naming itself" % (label, took),
               "exit=%s stderr=%r" % (code, err[-400:]))
+        check(took >= TIMEOUT_S - 1,
+              "a guard that %s has the whole budget before the deny" % label, "took %.1fs" % took)
         if "C call" in label:
             # The case must reach the last line of defence, or it proves nothing about it.
             check("most recent call first" in err,
                   "control: the C-call case was ended by the faulthandler backstop",
                   "stderr=%r" % err[-400:])
         else:
-            check("did not decide within" in err,
+            check("did not decide within %ds" % TIMEOUT_S in err,
                   "a guard that %s is ended by the runner's own timeout, not the backstop" % label,
                   "stderr=%r" % err[-400:])
             check(re.search(r"the timer landed at \S*stuck_guard\.py:\d+ in main", err),
                   "a guard that %s: the deny names the line the timer landed on" % label,
                   "stderr=%r" % err[-400:])
-    # Slow work in a module the guard imports: the deny names that module's line, and the guard's
-    # own line it was reached from, so a lockout points at the code that was slow.
-    (tmp / "slow_helper.py").write_text("def spin():\n    while True:\n        pass\n",
-                                        encoding="utf-8")
-    guard = tmp / "stuck_guard.py"
-    guard.write_text("import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\n"
-                     "import slow_helper\ndef main():\n    slow_helper.spin()\n", encoding="utf-8")
-    try:
-        code, out, err = run_line(line([str(guard)]), BENIGN, env, timeout=TIMEOUT_S + SLACK_S)
-    except subprocess.TimeoutExpired:
-        code, out, err = None, "", "no verdict within %ss" % (TIMEOUT_S + SLACK_S)
+    code, _, err, _ = helper_run.result()
     check(code == 2 and re.search(r"landed at \S*slow_helper\.py:[23] in spin, reached from "
                                   r"\S*stuck_guard\.py:5 in main", err),
           "a guard slow inside a module it imports: the deny names both lines",
           "exit=%s stderr=%r" % (code, err[-400:]))
+
+
+# Stops its own process, once the runner's timer runs, until the test continues it. A stopped
+# process makes no progress and its wall timer keeps counting: what starvation or a blocked file
+# read does to the chain, on demand and with no load.
+STALL_GUARD = ("import os, signal\ndef main():\n"
+               "    open(os.environ['STALL_MARK'], 'w').close()\n"
+               "    os.kill(os.getpid(), signal.SIGSTOP)\n"
+               "    return 0\n")
+
+
+def stalled_run(directory, stdin, env, stall):
+    """A chain of the stall guard then every Bash guard, as the settings line runs it, stopped for
+    `stall` seconds: (exit, stdout, stderr)."""
+    directory.mkdir()
+    mark = directory / "stopped"
+    guard = directory / "stall_guard.py"
+    guard.write_text(STALL_GUARD, encoding="utf-8")
+    source = directory / "stdin"
+    source.write_text(stdin, encoding="utf-8")
+    with source.open() as piped:
+        p = subprocess.Popen(["/bin/sh", "-c", on_runner(line([str(guard)] + BASH_GUARDS))],
+                             stdin=piped, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=dict(env, STALL_MARK=str(mark)),
+                             start_new_session=True)
+    try:
+        arrived = time.monotonic() + TIMEOUT_S
+        while not mark.exists() and p.poll() is None and time.monotonic() < arrived:
+            time.sleep(0.02)
+        if not mark.exists():
+            os.killpg(p.pid, signal.SIGCONT)
+            out, err = p.communicate(timeout=SLACK_S)
+            return None, out, "the stall guard never ran: %s" % err
+        time.sleep(stall)
+        os.killpg(p.pid, signal.SIGCONT)
+        out, err = p.communicate(timeout=TIMEOUT_S + SLACK_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        return None, out, "no verdict: %s" % err
+    return p.returncode, out, err
+
+
+def stalls(tmp):
+    """A chain that gets no progress for less than the budget still decides: load must never lock
+    an agent out of the shell. Every guard still judges the call, and past the budget it denies."""
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO))
+    env.pop("CARGO_TARGET_DIR", None)
+    if REAL_SCRATCH is not None:
+        env[SCRATCH_VAR] = REAL_SCRATCH
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        quick = pool.submit(stalled_run, tmp / "stall-none", payload("uptime"), env, 0)
+        within = pool.submit(stalled_run, tmp / "stall-within", payload("uptime"), env, STALL_S)
+        heavy = pool.submit(stalled_run, tmp / "stall-cargo", payload("cargo build"), env, STALL_S)
+        past = pool.submit(stalled_run, tmp / "stall-past", payload("uptime"), env, TIMEOUT_S + 3)
+    code, out, err = quick.result()
+    check(code == 0 and not out.strip(), "control: uptime through the stall guard, unstalled: ALLOWED",
+          "exit=%s out=%r err=%r" % (code, out, err[-400:]))
+    code, out, err = within.result()
+    check(code == 0 and not out.strip(), "uptime stalled %ds: ALLOWED, not locked out" % STALL_S,
+          "exit=%s out=%r err=%r" % (code, out, err[-400:]))
+    code, out, err = heavy.result()
+    # The guard's words, not only a block: a timer's deny blocks too, and proves no guard judged it.
+    check(code == 0 and '"deny"' in out and "CARGO_TARGET_DIR" in out,
+          "cargo build stalled %ds: the guard's own DENY, so the rest still judged it" % STALL_S,
+          "exit=%s out=%r err=%r" % (code, out[-200:], err[-400:]))
+    code, out, err = past.result()
+    check(code == 2, "uptime stalled past the budget: DENIED",
+          "exit=%s out=%r err=%r" % (code, out, err[-400:]))
 
 
 def times_lines(root):
@@ -511,6 +599,17 @@ def real_guards(tmp, python, newer):
     check(code == 2 and "queue_guard.py hook failed" in err and "ValueError" in err,
           "under %s, queue_guard crashing under the runner: DENIES, naming it" % tag,
           "exit=%s out=%r err=%r" % (code, out, err[-300:]))
+    # Python trusts cached bytecode by source size and whole-second time, so a same-size edit right
+    # after a run would keep the old guard running, unseen. Old Pythons re-execute: both paths.
+    fresh = tmp / "no-bytecode"
+    shutil.rmtree(fresh, ignore_errors=True)
+    fresh.mkdir()
+    guard = fresh / "allow_guard.py"
+    guard.write_text("def main():\n    return 0\n", encoding="utf-8")
+    code, _, err = run_line(line([str(guard)]), BENIGN, env)
+    check(code == 0 and not (fresh / "__pycache__").exists(),
+          "under %s, a settings line saves no bytecode" % tag,
+          "exit=%s found=%r err=%r" % (code, sorted(p.name for p in fresh.iterdir()), err[-300:]))
 
 
 def no_capable_interpreter(tmp, python):
@@ -536,6 +635,7 @@ def main():
         settings_wiring()
         synthetic(tmp)
         timeouts(tmp)
+        stalls(tmp)
         timing_log(tmp)
         found = interpreters()
         newer = next((p for p in found if version_of(p)[:2] >= GUARD_PYTHON), None)
