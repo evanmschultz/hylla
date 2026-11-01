@@ -3645,31 +3645,24 @@ impl HyllaServer {
         if matches!(caller, BoardCaller::Agent(_)) {
             return Ok(reach(tool, caller, Some(named))?.to_owned());
         }
-        check_named_key(tool, named)?;
         reach(tool, caller, Some(named))?;
         let mut planned: Vec<&str> = planned.collect();
         if planned.contains(&named) {
             return Ok(named.to_owned());
         }
+        // A whole key is the usual case, and it reads one row. A write's order read must
+        // be the first read of the board's order, so this one reads none.
+        match self.existing_card(work, tool, named).await {
+            Ok(_) => return Ok(named.to_owned()),
+            Err(CardToolError::CardNotFound { .. }) => {}
+            Err(other) => return Err(other),
+        }
         let sight = self.sight(tool).await?;
-        let work_err = |source| CardToolError::work(tool, source);
-        let exact = work
-            .card_facts_of_at(std::slice::from_ref(&work.card_id_named(named)), at)
+        let mut found = work
+            .card_facts_starting_at(named, at)
             .await
-            .map_err(work_err)?;
-        let found = if let Some(fact) = exact
-            .into_iter()
-            .find(|fact| sight.sees_place(place_of_fact(fact)))
-        {
-            vec![fact]
-        } else {
-            let mut starting = work
-                .card_facts_starting_at(named, at)
-                .await
-                .map_err(work_err)?;
-            starting.retain(|fact| sight.sees_place(place_of_fact(fact)));
-            starting
-        };
+            .map_err(|source| CardToolError::work(tool, source))?;
+        found.retain(|fact| sight.sees_place(place_of_fact(fact)));
         planned.extend(found.iter().map(|fact| fact.key.as_str()));
         planned.sort_unstable();
         planned.dedup();
