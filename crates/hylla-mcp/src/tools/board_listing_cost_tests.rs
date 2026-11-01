@@ -17,20 +17,19 @@
 //! The time printed per page holds the place list's cost, so it grows with the cards
 //! while the mapped rows stay flat.
 
-#[path = "../../../hylla-work/tests/support/big_board.rs"]
-mod big_board;
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use big_board::{BoardSize, COMMENTS, RECEIPTS, SettledBoard, settled_board_of};
 use camino::Utf8Path;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkNodeKind};
 
 use super::*;
 use crate::ScopeBinding;
+use crate::tools::card::read_cost_tests::big_board::{
+    BoardSize, COMMENTS, RECEIPTS, SettledBoard, settled_board_of,
+};
 
 const BOARD_CARDS: usize = 4_200;
 const SMALLER_BOARD_CARDS: usize = 2_100;

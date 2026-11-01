@@ -8,7 +8,7 @@
 //! tool's. Under `cargo test` the test refuses, because the count would be every test's.
 
 #[path = "../../../hylla-work/tests/support/big_board.rs"]
-mod big_board;
+pub(in crate::tools) mod big_board;
 
 use std::sync::Arc;
 

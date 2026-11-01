@@ -1186,8 +1186,15 @@ impl WorkGraph {
         let gone = if req.withheld.is_empty() {
             HashSet::new()
         } else {
-            self.gone_private(&places, &kept_ids, (at, high), &decided, req, &mut report)
-                .await?
+            self.gone_private(
+                &places,
+                &kept_ids,
+                (at, high),
+                (&decided, settings),
+                req,
+                &mut report,
+            )
+            .await?
         };
         report.on_board -= gone.len();
         report.decisions_ahead = decided
@@ -1399,7 +1406,7 @@ impl WorkGraph {
         places: &[WorkCardPlace],
         kept: &HashSet<&NodeId>,
         (at, high): (Snapshot, Snapshot),
-        decided: &DecisionsAhead,
+        (decided, settings): (&DecisionsAhead, Option<&SettingsDb>),
         req: &BoardSearch,
         report: &mut BoardSearchReport,
     ) -> Result<HashSet<NodeId>, WorkError> {
@@ -1429,9 +1436,9 @@ impl WorkGraph {
                 Some(place) => listed_column(place).cloned(),
                 None => {
                     let row = self.storage.get_node_at(&self.scope, &id, at).await?;
-                    let (column, reads) = self.last_column(&row).await?;
+                    let (last, reads) = self.last_version(&row).await?;
                     report.board_rows_read += 1 + reads;
-                    column
+                    self.column_when_deleted(&id, &last, settings).await?
                 }
             };
             if decided
@@ -1451,15 +1458,38 @@ impl WorkGraph {
         Ok(gone)
     }
 
-    /// The column a card deleted since `row` was last in, following its
-    /// versions from `row` one at a time, with the rows that read. A move into
-    /// a private column revoked its content, and the delete after it gives
-    /// that back to no one. A run step's column never changes, so a step
-    /// private now was private at the pin and is not asked about.
-    async fn last_column(
+    /// The column deleted card `id` was in when it went, `last` being its last version.
+    /// A move into a private column revoked its content, and the delete after it gives
+    /// that back to no one. A decision recorded and not yet landed does the same, and the
+    /// delete closes its request, so the decisions are read as they stood before it. Work
+    /// writes land on committed bands, so that is the band below the close.
+    ///
+    /// # Errors
+    /// A damaged decision on this card; a `settings.db` or work read failure.
+    async fn column_when_deleted(
+        &self,
+        id: &NodeId,
+        last: &hylla_model::Node,
+        settings: Option<&SettingsDb>,
+    ) -> Result<Option<String>, WorkError> {
+        let column = crate::decode(last)?.column;
+        let (Some(settings), Some(closed)) = (settings, last.version.version_end) else {
+            return Ok(column);
+        };
+        let before = Snapshot::committed(closed.value() / Snapshot::SCALE - 1)?;
+        let pin = self.recipient_items_head_at(Vec::new(), before).await?;
+        let cards = BTreeSet::from([id.clone()]);
+        let ahead = DecisionsAhead::read_on_cards(self, &pin, settings, &cards).await?;
+        Ok(ahead.column_of(id, column.as_deref()).map(str::to_owned))
+    }
+
+    /// The last version of a card deleted since `row`, following its versions from
+    /// `row` one at a time, with the rows that read. A run step's column never
+    /// changes, so a step private now was private at the pin and is not asked about.
+    async fn last_version(
         &self,
         row: &hylla_model::Node,
-    ) -> Result<(Option<String>, usize), WorkError> {
+    ) -> Result<(hylla_model::Node, usize), WorkError> {
         let mut last = row.clone();
         let mut reads = 0;
         while let Some(closed) = last.version.version_end {
@@ -1474,7 +1504,7 @@ impl WorkGraph {
                 Err(other) => return Err(other.into()),
             }
         }
-        Ok((crate::decode(&last)?.column, reads))
+        Ok((last, reads))
     }
 
     /// Keyword ranking: every corpus keyword hit in this board's scope at the

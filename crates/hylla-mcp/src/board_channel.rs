@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_model::{NodeId, Snapshot};
+use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
     WorkNodeKind,
@@ -348,15 +349,22 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 /// Nothing on a card in a column that is the person's alone (`private`) goes
 /// out (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
-/// have changed inside.
+/// have changed inside. A card is in the column `decided` leaves it in: the
+/// person's decision takes effect when it is recorded, before the board holds it.
 pub(crate) fn due_events(
     head: &WorkHead,
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
+    decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
+    let hidden_in = |card: &NodeId, holds: Option<&str>| {
+        decided
+            .column_of(card, holds)
+            .is_some_and(|column| private.contains(column))
+    };
     let mut events = Vec::new();
     for kind in [
         WorkNodeKind::Card,
@@ -395,7 +403,7 @@ pub(crate) fn due_events(
             if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
                 continue;
             }
-            let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
+            let hidden = hidden_in(&card_id, card.column.as_deref());
             let went_in = matches!(
                 item.change,
                 Some(BoardChange::Moved {
@@ -423,9 +431,8 @@ pub(crate) fn due_events(
             // A re-parent line names each parent now, and one in the person's
             // own columns only as a private card (DL-684 items 2-3).
             let sees = |id: &NodeId| {
-                head.node(id).map_or(true, |c| {
-                    !c.column.as_ref().is_some_and(|c| private.contains(c))
-                })
+                head.node(id)
+                    .map_or(true, |c| !hidden_in(id, c.column.as_deref()))
             };
             let said = item.words(|id| head.line_name(id, sees(id)))?;
             // A card the reader was added to later is their one notice, so it
@@ -449,6 +456,25 @@ pub(crate) fn due_events(
     }
     events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
     Ok(events)
+}
+
+/// The decisions on the cards `head` holds, which are all a scan of it can send or name.
+/// A damaged decision on any other card stops nothing this reader is sent. A reader with
+/// no card in its head asks about no request.
+///
+/// # Errors
+/// A damaged decision on a card `head` holds, since nothing then says where that card
+/// is; a `settings.db` or work read failure.
+pub(crate) async fn decisions_on_held_cards(
+    work: &WorkGraph,
+    head: &WorkHead,
+    settings: &hylla_settings::SettingsDb,
+) -> Result<DecisionsAhead, WorkError> {
+    let cards: BTreeSet<NodeId> = head.ids_of(WorkNodeKind::Card).into_iter().collect();
+    if cards.is_empty() {
+        return Ok(DecisionsAhead::default());
+    }
+    DecisionsAhead::read_on_cards(work, head, settings, &cards).await
 }
 
 /// Whether a line sent `card` whole, out of the person's own column, to a
@@ -815,7 +841,11 @@ impl Watcher {
         let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let events = due_events(&head, &self.channel, &names, &self.sent, &private)?;
+        let decided = match &self.settings {
+            Some(db) => decisions_on_held_cards(&self.work, &head, db).await?,
+            None => DecisionsAhead::default(),
+        };
+        let events = due_events(&head, &self.channel, &names, &self.sent, &private, &decided)?;
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1014,6 +1044,7 @@ mod tests {
             &reader,
             &sent,
             &BTreeSet::new(),
+            &DecisionsAhead::default(),
         )
         .expect("the control: the healthy row's item goes out");
         assert!(!healthy.is_empty(), "the control has an item to send");
@@ -1031,6 +1062,7 @@ mod tests {
             &reader,
             &sent,
             &BTreeSet::new(),
+            &DecisionsAhead::default(),
         );
         assert!(
             matches!(&scan, Err(WorkError::Corrupt { id, .. }) if *id == on.id),
@@ -1065,6 +1097,7 @@ mod tests {
             &reader,
             &sent,
             &BTreeSet::new(),
+            &DecisionsAhead::default(),
         )
         .expect("the pinned reader's scan");
         let items: Vec<&NodeId> = pinned.iter().map(|event| &event.item).collect();
@@ -1075,11 +1108,19 @@ mod tests {
             &reader,
             &sent,
             &BTreeSet::from(["todo".to_owned()]),
+            &DecisionsAhead::default(),
         )
         .expect("the private card's row is not the reader's to send");
         assert!(private.is_empty(), "{private:?}");
         // The control: a row this reader would be sent still fails the scan.
-        let whole = due_events(&head, &channel(None), &reader, &sent, &BTreeSet::new());
+        let whole = due_events(
+            &head,
+            &channel(None),
+            &reader,
+            &sent,
+            &BTreeSet::new(),
+            &DecisionsAhead::default(),
+        );
         assert!(
             matches!(&whole, Err(WorkError::Corrupt { id, .. }) if *id == elsewhere.id),
             "{whole:?}"
@@ -1970,7 +2011,7 @@ mod tests {
             .expect("malformed work payload through real storage");
         let head = work.head().await.expect("head reads undecoded rows");
         assert!(matches!(
-            due_events(&head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new()),
+            due_events(&head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()),
             Err(WorkError::Corrupt { id, .. }) if id == on.id
         ));
         for _ in 0..2 {

@@ -6583,12 +6583,21 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            let decided = match &self.settings {
+                Some(settings) => {
+                    crate::board_channel::decisions_on_held_cards(work, &head, settings)
+                        .await
+                        .map_err(|source| CardToolError::work(TOOL, source))?
+                }
+                None => DecisionsAhead::default(),
+            };
             let events = crate::board_channel::due_events(
                 &head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
+                &decided,
             )
             .map_err(|source| CardToolError::work(TOOL, source))?;
             items.extend(
@@ -7286,7 +7295,7 @@ impl HyllaServer {
     ) -> Result<(), CardToolError> {
         for (index, (tool, _, step)) in steps.iter_mut().enumerate() {
             if let Some(links) = step.links_mut() {
-                self.settle_mentions(*tool, links).await.map_err(|source| {
+                self.settle_mentions(tool, links).await.map_err(|source| {
                     CardToolError::BatchItem {
                         batch,
                         index,
@@ -8609,7 +8618,7 @@ mod links_tests;
 
 #[cfg(test)]
 #[path = "card_read_cost_tests.rs"]
-mod read_cost_tests;
+pub(super) mod read_cost_tests;
 
 #[cfg(test)]
 #[path = "card_bulk_read_tests.rs"]
