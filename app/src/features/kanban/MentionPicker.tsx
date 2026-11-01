@@ -124,7 +124,8 @@ function MentionOption({
 
 /**
  * The list of names under the box. A press keeps focus in the box, so the
- * phone's keyboard stays, and picks on its click.
+ * phone's keyboard stays. A finger picks on its lift, since WebKit may hold
+ * the click back; a mouse or a screen reader picks on its click.
  */
 export function MentionList({
   id,

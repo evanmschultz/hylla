@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, test } from "vitest";
 import { recipientConfig } from "./simulator-recipient.ts";
 
@@ -65,6 +67,31 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(fixtureRoot, { recursive: true, force: true });
 });
+
+// The import above goes through vitest's transform, so only a real node launch
+// sees the syntax the recipient's own launch path refuses.
+test("plain node loads the recipient and reaches its own refusal", () => {
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./simulator-recipient.ts", import.meta.url))],
+    {
+      cwd: fixtureRoot,
+      env: { PATH: env.PATH, LANG: env.LANG },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  assert.ifError(result.error);
+  assert.equal(
+    result.stdout.trim(),
+    JSON.stringify({
+      kind: "recipient-error",
+      message: "launch through simulator-recipient.py",
+    }),
+    result.stderr,
+  );
+  assert.equal(result.status, 1, result.stderr);
+}, 30_000);
 
 test("accepts the internal child's owned filesystem configuration", () => {
   const config = recipientConfig(ownedSource);

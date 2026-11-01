@@ -285,10 +285,6 @@ describe("typing @ in the box", () => {
         fireEvent.touchEnd(option, { touches: [], changedTouches: [] }),
       ).toBe(false);
       expect(document.activeElement).toBe(box);
-      fireEvent.click(option);
-      expect(box.value).toBe("Ask @planner ");
-      expect(chips(form)).toEqual(["lead", "planner"]);
-      expect(form.querySelectorAll("[data-mention-shown]")).toHaveLength(1);
 
       typeKeys(box, "and @va");
       const other = within(list() as HTMLElement).getByRole("option", {

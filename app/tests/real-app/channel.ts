@@ -24,8 +24,12 @@ export class Channel {
   private stopping = false;
   private didClose = false;
   private stopPromise?: Promise<void>;
+  private readonly child: ChildProcess;
 
-  private constructor(private readonly child: ChildProcess) {
+  // simulator-recipient.py runs this file through plain node, whose type
+  // stripping refuses a parameter property.
+  private constructor(child: ChildProcess) {
+    this.child = child;
     this.closed = new Promise((resolve) => {
       child.on("error", (error) => this.fail(error));
       child.stdin?.on("error", (error) => this.fail(error));
