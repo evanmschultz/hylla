@@ -26,6 +26,17 @@ fn concept_judge_policy_descriptions_equal_their_registry_summaries() {
     assert_descriptions_mirror_the_registry("concept-judge");
 }
 
+/// The orchestrator's other overrides are worded for it, but this one states
+/// what a read leaves out, so it follows the registry word for word.
+#[test]
+fn orchestrator_card_history_description_equals_its_registry_summary() {
+    let doc = shipped_document("orchestrator");
+    assert_eq!(
+        doc["tools"]["hylla_card_history"]["description"]["override"].as_str(),
+        registry::find("hylla_card_history").map(|spec| spec.summary),
+    );
+}
+
 /// No shipped ceiling keeps an orchestrator-only settings tool: every ceiling
 /// drops what it does not name, so a spawned agent can reach none of them.
 #[test]

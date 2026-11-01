@@ -892,7 +892,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_history",
-        summary: "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at.",
+        summary: "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,

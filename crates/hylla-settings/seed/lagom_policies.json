@@ -251,7 +251,7 @@
         "hylla_card_history": {
           "presence": "keep",
           "description": {
-            "override": "Every stored version of a board card, oldest first."
+            "override": "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
           }
         },
         "hylla_card_move": {

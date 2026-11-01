@@ -1729,3 +1729,90 @@ fn a_private_parent_never_reaches_an_agent() {
     assert_eq!(line["change"]["hidden"], json!(["from"]));
     assert!(line["change"].get("from").is_none(), "{line}");
 }
+
+/// The real serve process moves a card while this test process holds
+/// `work.db`'s write lock, and changes the destination's privacy during that
+/// wait through its own settings connection, or not at all for the control.
+/// Which order is right is a ruling this test does not make: it prints what
+/// landed. A landing shows the move went past its check; a refusal alone shows
+/// nothing, because nothing here proves the serve had passed its check by then.
+fn move_under_a_rival_lock(make_private: bool) -> (Value, String) {
+    let env = env();
+    create(&env.data_dir, "target", None);
+    cli(&env.data_dir, &["column", "add", "secret"], true);
+    let rival = rusqlite::Connection::open(env.data_dir.join("work.db")).expect("rival connection");
+    rival.execute_batch("BEGIN IMMEDIATE").expect("rival lock");
+    let data_dir = env.data_dir.clone();
+    let mover = std::thread::spawn(move || {
+        serve(
+            &data_dir,
+            &[],
+            &[(
+                "hylla_card_move",
+                json!({"card_key": "target", "author": ORCH, "column": "secret"}),
+            )],
+        )
+        .remove(0)
+    });
+    // Time for the serve to reach the lock. The declared wait is far longer.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    if make_private {
+        // Through the settings writer on its own connection: the board command
+        // opens `work.db` first, so it would wait on the rival's lock too.
+        let settings_db =
+            camino::Utf8PathBuf::from_path_buf(env.data_dir.join("settings.db")).expect("utf8");
+        tokio::runtime::Runtime::new()
+            .expect("runtime")
+            .block_on(async {
+                hylla_settings::SettingsDb::open(settings_db)
+                    .await
+                    .expect("settings.db")
+                    .board_column_set_private("secret", true)
+                    .await
+                    .expect("the privacy change lands");
+            });
+    }
+    rival.execute_batch("ROLLBACK").expect("rival release");
+    let answer = mover.join().expect("the serve thread");
+    // Read through the graph, which no privacy rule filters, not a board read
+    // that would hide a card now in a private column.
+    let rows = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async {
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                    .expect("shipped definition"),
+            );
+            let path =
+                camino::Utf8PathBuf::from_path_buf(env.data_dir.join("work.db")).expect("utf8");
+            let work = hylla_work::WorkGraph::open_at(&path, &cascade)
+                .await
+                .expect("work.db");
+            let id = work
+                .id_for(hylla_work::WorkNodeKind::Card, "target")
+                .expect("card id");
+            let columns: Vec<_> = work
+                .history(&id)
+                .await
+                .expect("history")
+                .into_iter()
+                .map(|version| version.node.column)
+                .collect();
+            format!("{columns:?}")
+        });
+    (answer, rows)
+}
+
+#[test]
+fn move_under_a_rival_lock_control_lands() {
+    let (answer, column) = move_under_a_rival_lock(false);
+    eprintln!("OBS witness-control: answered {answer}\nOBS witness-control: column {column}");
+    assert!(answer.get("error").is_none(), "{answer}");
+}
+
+#[test]
+fn move_under_a_rival_lock_with_the_destination_made_private_meanwhile() {
+    let (answer, column) = move_under_a_rival_lock(true);
+    eprintln!("OBS witness: answered {answer}\nOBS witness: column {column}");
+}

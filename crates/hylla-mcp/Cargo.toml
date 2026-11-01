@@ -63,6 +63,8 @@ time = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# A rival writer holding `BEGIN IMMEDIATE` on work.db, for the lock-order probes.
+rusqlite = { workspace = true }
 # `apns`: the loopback server standing in for Apple's push service.
 hylla-test-support = { path = "../hylla-test-support", features = ["apns"] }
 # the real adapter every tool suite runs against; no production edge needs it.

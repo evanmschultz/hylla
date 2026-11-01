@@ -1709,8 +1709,14 @@ pub struct CardVersionDto {
 pub struct CardHistoryOutput {
     /// Card key.
     pub card_id: String,
-    /// Every version, oldest first.
+    /// The versions this read shows, oldest first.
     pub versions: Vec<CardVersionDto>,
+    /// How many stored versions this read left out, each whole, because its
+    /// column is private. Privacy is the column's flag read now, so a column
+    /// made public later shows its old versions. This counts only what this
+    /// read left out: 0 does not mean nothing private was ever written. A
+    /// shown version keeps its own `written_seq` and `replaced_seq`.
+    pub withheld: usize,
 }
 
 /// The question that makes a card answerable once it enters a column declared
@@ -5281,16 +5287,49 @@ impl HyllaServer {
         &self,
         params: CardHistoryParams,
     ) -> Result<CardHistoryOutput, CardToolError> {
+        self.card_history_between_reads(params, || async {}).await
+    }
+
+    /// [`run_card_history`](Self::run_card_history), with `between` run once
+    /// the versions are read and before what the caller sees is read: where a
+    /// column turned private, and a version written in it, could otherwise
+    /// pass a check older than the row.
+    async fn card_history_between_reads<F, Fut>(
+        &self,
+        params: CardHistoryParams,
+        between: F,
+    ) -> Result<CardHistoryOutput, CardToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         const TOOL: &str = "hylla_card_history";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        // With no settings.db no column reads as private, so every version
+        // would pass the check below and the reply would say none was withheld.
+        self.settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool: TOOL })?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
-        let versions = work
+        let rows = work
             .history(&card.id)
             .await
-            .map_err(|source| CardToolError::work(TOOL, source))?
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        between().await;
+        // Read after the rows, so no row is judged by a policy older than it.
+        let sight = self.sight(TOOL).await?;
+        let stored = rows.len();
+        // A version's own column decides, by that column's flag now, and the
+        // version goes whole: text the person replaced before sending was
+        // never sent (DL-574 item 3).
+        let versions: Vec<CardVersionDto> = rows
             .into_iter()
+            .filter(|v| {
+                sight.sees_place(Place::Card {
+                    column: v.node.column.as_deref(),
+                })
+            })
             .map(|v| CardVersionDto {
                 version: v.node.uuid.to_string(),
                 author: v.node.author.as_str().to_owned(),
@@ -5307,6 +5346,7 @@ impl HyllaServer {
             .collect();
         Ok(CardHistoryOutput {
             card_id: card_key,
+            withheld: stored - versions.len(),
             versions,
         })
     }
@@ -7524,10 +7564,10 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Every stored version of a board card.
+    /// A board card's stored versions an agent may read.
     #[tool(
         name = "hylla_card_history",
-        description = "Orch-only: every stored version of a board card, oldest first, with who wrote each and the write it was made at."
+        description = "Orch-only: a board card's stored versions, oldest first, with who wrote each and the write it was made at. A version whose column is private is left out whole, and withheld counts what this read left out. Privacy is the column's flag read now: a column made public later shows its old versions, and withheld 0 does not mean nothing private was ever written."
     )]
     async fn hylla_card_history_tool(
         &self,
@@ -7663,6 +7703,10 @@ impl HyllaServer {
 #[cfg(test)]
 #[path = "card_links_tests.rs"]
 mod links_tests;
+
+#[cfg(test)]
+#[path = "card_source_authority_probe.rs"]
+mod source_authority_probe;
 
 #[cfg(test)]
 mod tests {
