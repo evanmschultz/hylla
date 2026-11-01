@@ -349,6 +349,18 @@ pub(crate) enum CardToolError {
         prefix: String,
         matches: Vec<String>,
     },
+    /// A write names the card it changes whole, so it never lands on a card its caller
+    /// did not spell out. Only keys the caller sees are named, and no count of any
+    /// other, so the reply is the same whatever is out of sight.
+    #[error(
+        "`{tool}` refused: `{named}` is not the whole key of a card you can see; these keys start with it: {}; repeat with the whole key",
+        matches.join(", ")
+    )]
+    CardKeyNotWhole {
+        tool: &'static str,
+        named: String,
+        matches: Vec<String>,
+    },
     /// A channel contributor can archive only its own cards, as itself.
     #[error(
         "`{tool}` refused: channel `{author}` may archive only its own cards as itself; card `{card_key}` is not authorized"
@@ -939,6 +951,7 @@ impl CardToolError {
             Self::CardNotFound { .. } => "card-not-found",
             Self::CardKeyIsNodeId { .. } => "card-key-is-node-id",
             Self::CardKeyAmbiguous { .. } => "card-key-ambiguous",
+            Self::CardKeyNotWhole { .. } => "card-key-not-whole",
             Self::ArchiveNotOwned { .. } => "archive-not-owned",
             Self::OrchOnly { tool, .. } if is_board_state_write(tool) => BOARD_WRITE_FORBIDDEN,
             Self::OrchOnly { .. } => "settings-admin-forbidden",
@@ -1037,7 +1050,9 @@ impl CardToolError {
                     data["node_id"] = serde_json::json!(node_id);
                     data["card_key"] = serde_json::json!(card_key);
                 }
-                if let Self::CardKeyAmbiguous { matches, .. } = self {
+                if let Self::CardKeyAmbiguous { matches, .. }
+                | Self::CardKeyNotWhole { matches, .. } = self
+                {
                     data["matches"] = serde_json::json!(matches);
                 }
                 if let Self::EntryKeyAmbiguous { kinds, ids, .. } = self {
@@ -1058,7 +1073,8 @@ impl CardToolError {
             | Self::NeedsYouRowUnreadable { card_id, .. }
             | Self::CardKeyAmbiguous {
                 prefix: card_id, ..
-            } => Some(("card_id", card_id.clone())),
+            }
+            | Self::CardKeyNotWhole { named: card_id, .. } => Some(("card_id", card_id.clone())),
             Self::QuestionNotFound { question_id, .. } => {
                 Some(("question_id", question_id.clone()))
             }
@@ -1211,10 +1227,11 @@ pub struct CardNoteParams {
     /// A card-pinned agent's author, set by its policy; it must be the agent
     /// this serve is pinned to. The orchestrator leaves it out.
     pub agent_id: Option<String>,
-    /// The card to write on, as `card_id` in `hylla_board_get`, or for a
-    /// card-pinned agent in `hylla_card_get`'s reply. The orchestrator must
-    /// name one. A card-pinned agent may leave it out, and can name only its
-    /// own card.
+    /// The whole key of the card to write on, as `card_id` in `hylla_board_get`,
+    /// or for a card-pinned agent in `hylla_card_get`'s reply. The orchestrator
+    /// must name one; only the start of a key is refused, naming the keys it can
+    /// see that start with it. A card-pinned agent may leave it out, and can
+    /// name only its own card.
     pub card_key: Option<String>,
     /// Who writes. The orchestrator must give it. A card-pinned agent writes
     /// as its pinned agent and can name no one else.
@@ -1241,10 +1258,11 @@ pub struct CardCommentParams {
     /// A card-pinned agent's author, set by its policy; it must be the agent
     /// this serve is pinned to. The orchestrator leaves it out.
     pub agent_id: Option<String>,
-    /// The card to write on, as `card_id` in `hylla_board_get`, or for a
-    /// card-pinned agent in `hylla_card_get`'s reply. The orchestrator must
-    /// name one. A card-pinned agent may leave it out, and can name only its
-    /// own card.
+    /// The whole key of the card to write on, as `card_id` in `hylla_board_get`,
+    /// or for a card-pinned agent in `hylla_card_get`'s reply. The orchestrator
+    /// must name one; only the start of a key is refused, naming the keys it can
+    /// see that start with it. A card-pinned agent may leave it out, and can
+    /// name only its own card.
     pub card_key: Option<String>,
     /// Who writes. The orchestrator must give it. A card-pinned agent writes
     /// as its pinned agent and can name no one else.
@@ -1341,8 +1359,8 @@ pub struct BoardGetParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardMoveParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who moves it.
     pub author: String,
@@ -1359,8 +1377,8 @@ pub struct CardMoveParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardPinParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who pins it.
     pub author: String,
@@ -1372,8 +1390,8 @@ pub struct CardPinParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardEditParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who edits it.
     pub author: String,
@@ -1416,8 +1434,8 @@ const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] re
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardStyleParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who sets it.
     pub author: String,
@@ -1434,13 +1452,13 @@ pub struct CardStyleParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardReparentParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who moves it.
     pub author: String,
-    /// The key of the card to put it under; `""` takes it out from under its
-    /// parent.
+    /// The whole key of the card to put it under, refused as `card_key` is;
+    /// `""` takes it out from under its parent.
     pub parent_card_key: String,
     /// The card's `version` as last read; a card changed since is refused as
     /// `drift`. Omitted: the card as it is now.
@@ -1563,8 +1581,8 @@ pub enum ArchiveReach {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardArchiveParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Who archives or restores it.
     pub author: String,
@@ -1577,8 +1595,8 @@ pub struct CardArchiveParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardDeleteParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
     /// it. A card changed since is refused as `drift`.
@@ -2013,8 +2031,8 @@ pub struct CardCreateParams {
     /// Work node ids it concerns.
     #[serde(default)]
     pub work_refs: Vec<String>,
-    /// Key of the board card this one belongs to, e.g. the decision a lane's
-    /// card carries out. Fixed at creation.
+    /// Whole key of the board card this one belongs to, e.g. the decision a
+    /// lane's card carries out. Fixed at creation.
     pub parent_card_id: Option<String>,
     /// Absolute paths of files on this machine to attach. Each is recorded by
     /// path, size and hash: a file inside the project where it lies, any
@@ -2038,8 +2056,8 @@ pub struct CardCreateParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardAttachParams {
-    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
-    /// exactly one key.
+    /// The card's whole key, as `card_id` in `hylla_board_get`. Only the start
+    /// of a key is refused, naming the keys you can see that start with it.
     pub card_key: String,
     /// Node id of a comment, question, answer or outcome on the card to
     /// attach to; omitted attaches to the card itself.
@@ -2130,7 +2148,7 @@ pub struct CardAttachOutput {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QuestionAskParams {
-    /// Card key the question hangs on.
+    /// Whole key of the card the question hangs on.
     pub card_id: String,
     /// Who asks.
     pub author: String,
@@ -2245,7 +2263,7 @@ pub struct BoardBatchParams {
 }
 
 /// One board write. Each takes the arguments of its single tool, with the
-/// card named `card_key`.
+/// card named `card_key`: its whole key, or the key an earlier item creates.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BoardBatchItem {
@@ -2266,7 +2284,7 @@ pub enum BoardBatchItem {
         /// Work node ids it concerns.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         work_refs: Vec<String>,
-        /// Key of the board card this one belongs to.
+        /// Whole key of the board card this one belongs to.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_card_key: Option<String>,
         /// Who it is for.
@@ -3093,12 +3111,24 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
 
-/// Where a card lives, as far as seeing it goes: a run step's column is its
-/// step's, as every other read of the board has it.
-fn place_of_fact(fact: &hylla_storage::WorkCardFacts) -> Place<'_> {
-    Place::Card {
-        column: fact.column.as_deref().or(fact.step_column.as_deref()),
-    }
+/// The column a card holds: a run step's is its step's, as every other read of the
+/// board has it.
+fn column_of_fact(fact: &hylla_storage::WorkCardFacts) -> Option<&str> {
+    fact.column.as_deref().or(fact.step_column.as_deref())
+}
+
+/// Whether `sight` sees card `id`, holding `holds`, in the column `ahead`'s decisions
+/// leave it. Every other read shows a decision before the board holds it, so a key
+/// that read as stored would name a card the caller cannot see, or hide one it can.
+fn sees_card(sight: &Sight, ahead: &DecisionsAhead, id: &NodeId, holds: Option<&str>) -> bool {
+    sight.sees_place(Place::Card {
+        column: ahead.column_of(id, holds),
+    })
+}
+
+/// [`sees_card`] for a card read as facts.
+fn sees_fact(sight: &Sight, ahead: &DecisionsAhead, fact: &hylla_storage::WorkCardFacts) -> bool {
+    sees_card(sight, ahead, &fact.id, column_of_fact(fact))
 }
 
 /// Every entry a bare `key` names at `at`: each kind of entry on a card holding it,
@@ -3239,11 +3269,29 @@ async fn named_card_facts(
     if let Some(fact) = exact.into_iter().find(|fact| admitted(fact)) {
         return Ok(fact);
     }
+    starting_card_fact(work, tool, named, at, admitted).await
+}
+
+/// The only card among those `admitted`, at the pin, whose key starts with `named`.
+/// The caller has already tried `named` as a whole key. Only those cards are read. A row
+/// named for another card names no card: counted, it would make a name ambiguous and
+/// offer the caller a key that reaches nothing, as a write's refusal never does.
+///
+/// # Errors
+/// As [`resolve_key`], and a row it read that is bad.
+async fn starting_card_fact(
+    work: &WorkGraph,
+    tool: &'static str,
+    named: &str,
+    at: Snapshot,
+    admitted: impl Fn(&hylla_storage::WorkCardFacts) -> bool,
+) -> Result<hylla_storage::WorkCardFacts, CardToolError> {
     let mut starting = work
         .card_facts_starting_at(named, at)
         .await
-        .map_err(work_err)?;
+        .map_err(|source| CardToolError::work(tool, source))?;
     starting.retain(|fact| admitted(fact));
+    starting.retain(|fact| fact.id == work.card_id_named(&fact.key));
     let key = resolve_key(tool, starting.iter().map(|fact| fact.key.as_str()), named)?;
     starting
         .into_iter()
@@ -3479,8 +3527,10 @@ impl HyllaServer {
     }
 
     /// The card node for `card_id`, refusing an id that is not a card, and a
-    /// card in a column whose cards are the person's alone, which no agent
-    /// sees (DL-574 item 3): to an agent it is not there.
+    /// card a decision ahead or its own row leaves in a column whose cards are
+    /// the person's alone, which no agent sees (DL-574 item 3): to an agent it
+    /// is not there. It asks only for the decision on this card, so damage on a
+    /// decision about another stops nothing here.
     async fn existing_card(
         &self,
         work: &WorkGraph,
@@ -3501,12 +3551,65 @@ impl HyllaServer {
             }
             Err(source) => return Err(CardToolError::work(tool, source)),
         };
-        if !self.sight(tool).await?.sees_place(Place::Card {
-            column: node.column.as_deref(),
-        }) {
+        let work_err = |source| CardToolError::work(tool, source);
+        let at = work.high_water().await.map_err(work_err)?;
+        let this_card = BTreeSet::from([id.clone()]);
+        let (sight, ahead) = self
+            .sight_with_decisions_on(tool, work, at, &this_card)
+            .await?;
+        let step_column = if node.column.is_some() {
+            None
+        } else {
+            work.card_at(&id, at)
+                .await
+                .map_err(work_err)?
+                .and_then(|card| card.column)
+        };
+        let holds = node.column.as_deref().or(step_column.as_deref());
+        if !sees_card(&sight, &ahead, &id, holds) {
             return Err(not_found());
         }
         Ok(node)
+    }
+
+    /// What this serve's caller sees at the pin, with the decisions that place a
+    /// card before the board holds them. Reading the decisions asks only the pin.
+    async fn sight_with_decisions(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        at: Snapshot,
+    ) -> Result<(Sight, DecisionsAhead), CardToolError> {
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?;
+        let ahead = self.decisions_ahead(tool, work, &pin).await?;
+        Ok((self.sight(tool).await?, ahead))
+    }
+
+    /// [`sight_with_decisions`](Self::sight_with_decisions) with the decisions on `cards`
+    /// alone: a damaged decision on another card stops nothing this call touches. A serve
+    /// with no `settings.db` holds none.
+    async fn sight_with_decisions_on(
+        &self,
+        tool: &'static str,
+        work: &WorkGraph,
+        at: Snapshot,
+        cards: &BTreeSet<NodeId>,
+    ) -> Result<(Sight, DecisionsAhead), CardToolError> {
+        let work_err = |source| CardToolError::work(tool, source);
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = match self.settings_db() {
+            Ok(db) => DecisionsAhead::read_on_cards(work, &pin, db, cards)
+                .await
+                .map_err(work_err)?,
+            Err(_) => DecisionsAhead::default(),
+        };
+        Ok((self.sight(tool).await?, ahead))
     }
 
     /// What this serve's caller, an agent, sees: the one access check
@@ -3571,9 +3674,9 @@ impl HyllaServer {
                 (params.card_id, fact)
             }
             BoardCaller::Orchestrator => {
-                let sight = self.sight(TOOL).await?;
+                let (sight, ahead) = self.sight_with_decisions(TOOL, work, at).await?;
                 let fact = named_card_facts(work, TOOL, &params.card_id, at, |fact| {
-                    sight.sees_place(place_of_fact(fact))
+                    sees_fact(&sight, &ahead, fact)
                 })
                 .await?;
                 let key = reach(TOOL, BoardCaller::Orchestrator, Some(&fact.key))?.to_owned();
@@ -3611,6 +3714,15 @@ impl HyllaServer {
         between().await;
         let card = head.node(&card.id).map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let sight = self.sight(TOOL).await?;
+        // A decision is read from `settings.db`, which holds no pin, so one recorded
+        // since the name was resolved decides this reply too.
+        if !sees_fact(&sight, &ahead, &fact) {
+            return Err(CardToolError::CardNotFound {
+                tool: TOOL,
+                card_id: key,
+            });
+        }
         let order = work
             .board_order_around_at(std::slice::from_ref(&fact), &ahead, at)
             .await
@@ -3620,7 +3732,6 @@ impl HyllaServer {
             .as_deref()
             .and_then(|column| order.position(column, &card.id));
         let names = self.names_for_links(TOOL).await?;
-        let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
             names.as_ref(),
@@ -3652,63 +3763,24 @@ impl HyllaServer {
         Ok(view)
     }
 
-    /// The card's key `named` means to this serve's caller now. See
-    /// [`reached_card_key_at`](Self::reached_card_key_at).
-    async fn reached_card_key(
-        &self,
-        work: &WorkGraph,
-        tool: &'static str,
-        named: &str,
-    ) -> Result<String, CardToolError> {
-        let at = work
-            .high_water()
-            .await
-            .map_err(|source| CardToolError::work(tool, source))?;
-        self.reached_card_key_at(work, tool, named, at).await
-    }
-
-    /// The card's key `named` means to this serve's caller at the pin: an agent names
-    /// its own card whole; the orchestrator a whole key or the start of exactly one,
-    /// which [`reach`] then answers. A row whose name makes another card's id names no
-    /// card: reading on by that name would answer with the other card.
-    async fn reached_card_key_at(
+    /// The card `named` is the whole key of, when this caller sees it. A whole key is the
+    /// usual case, so this reads only that card's rows, the pending settings requests and
+    /// each one's card edge, the decision on this card, and the declared columns. A
+    /// write's order read must be the first read of the board's order, so this reads none
+    /// of the order and no card facts.
+    ///
+    /// # Errors
+    /// [`CardToolError::CardNotFound`] for a row named for another card: reading on by
+    /// this key would answer with a card that is not the one named.
+    async fn whole_key_in_sight(
         &self,
         work: &WorkGraph,
         tool: &'static str,
         named: &str,
         at: Snapshot,
-    ) -> Result<String, CardToolError> {
-        self.reached_card_key_among(work, tool, named, at, std::iter::empty())
-            .await
-    }
-
-    /// [`reached_card_key_at`](Self::reached_card_key_at), also knowing the cards
-    /// `planned` by a batch's earlier items, which the board does not hold yet. A key
-    /// out of sight neither makes a prefix ambiguous nor appears in a refusal, and only
-    /// the cards sharing that start are read.
-    async fn reached_card_key_among<'k>(
-        &self,
-        work: &WorkGraph,
-        tool: &'static str,
-        named: &str,
-        at: Snapshot,
-        planned: impl Iterator<Item = &'k str>,
-    ) -> Result<String, CardToolError> {
-        let caller = self.board_caller(tool)?;
-        if matches!(caller, BoardCaller::Agent(_)) {
-            return Ok(reach(tool, caller, Some(named))?.to_owned());
-        }
-        reach(tool, caller, Some(named))?;
-        let mut planned: Vec<&str> = planned.collect();
-        if planned.contains(&named) {
-            return Ok(named.to_owned());
-        }
-        // A whole key is the usual case, and it reads one row. A write's order read must
-        // be the first read of the board's order, so this one reads none.
+    ) -> Result<Option<WorkNode>, CardToolError> {
         match self.existing_card(work, tool, named).await {
             Ok(card) => {
-                // A row named for another card names no card: reading on by this key
-                // would answer with a card that is not the one named.
                 let row = work
                     .card_at(&card.id, at)
                     .await
@@ -3719,47 +3791,140 @@ impl HyllaServer {
                         card_id: named.to_owned(),
                     });
                 }
-                return Ok(named.to_owned());
+                Ok(Some(card))
             }
-            Err(CardToolError::CardNotFound { .. }) => {}
-            Err(other) => return Err(other),
+            Err(CardToolError::CardNotFound { .. }) => Ok(None),
+            Err(other) => Err(other),
         }
-        let sight = self.sight(tool).await?;
+    }
+
+    /// The card's key a READ naming `named` means to this serve's caller at the pin: an
+    /// agent names its own card whole; the orchestrator a whole key or the start of
+    /// exactly one key it sees, which [`reach`] then answers. A write takes
+    /// [`written_card`](Self::written_card) instead: a read that shows another
+    /// card harms nothing, and its reply names the card it read.
+    async fn read_card_key_at(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        named: &str,
+        at: Snapshot,
+    ) -> Result<String, CardToolError> {
+        let caller = self.board_caller(tool)?;
+        if matches!(caller, BoardCaller::Agent(_)) {
+            return Ok(reach(tool, caller, Some(named))?.to_owned());
+        }
+        reach(tool, caller, Some(named))?;
+        if self
+            .whole_key_in_sight(work, tool, named, at)
+            .await?
+            .is_some()
+        {
+            return Ok(named.to_owned());
+        }
+        check_named_key(tool, named)?;
+        let (sight, ahead) = self.sight_with_decisions(tool, work, at).await?;
+        let fact = starting_card_fact(work, tool, named, at, |fact| {
+            sees_fact(&sight, &ahead, fact)
+        })
+        .await?;
+        Ok(reach(tool, caller, Some(&fact.key))?.to_owned())
+    }
+
+    /// The card's key a WRITE naming `named` means to this serve's caller: an agent names
+    /// its own card whole; the orchestrator the whole key of a card it sees, or of one
+    /// `planned` by a batch's earlier items. A start never resolves, even to one card:
+    /// a key out of sight could be the one meant, and landing on the card beside it
+    /// would be the worse mistake. So every other name refuses, and no refusal says
+    /// anything of what is out of sight.
+    ///
+    /// The card comes back when finding the key read it, so the caller need not read
+    /// it again.
+    ///
+    /// # Errors
+    /// [`CardToolError::CardKeyNotWhole`] naming the keys it sees that start with
+    /// `named`, in key order; [`CardToolError::CardNotFound`] when there are none.
+    async fn written_card<'k>(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        named: &str,
+        planned: impl Iterator<Item = &'k str>,
+    ) -> Result<(String, Option<WorkNode>), CardToolError> {
+        let caller = self.board_caller(tool)?;
+        if matches!(caller, BoardCaller::Agent(_)) {
+            return Ok((reach(tool, caller, Some(named))?.to_owned(), None));
+        }
+        reach(tool, caller, Some(named))?;
+        let mut matches: Vec<&str> = planned.collect();
+        if matches.contains(&named) {
+            return Ok((named.to_owned(), None));
+        }
+        let work_err = |source| CardToolError::work(tool, source);
+        let at = work.high_water().await.map_err(work_err)?;
+        if let Some(card) = self.whole_key_in_sight(work, tool, named, at).await? {
+            return Ok((named.to_owned(), Some(card)));
+        }
+        check_named_key(tool, named)?;
+        // Facts before their decisions, so only the cards this refusal could name are
+        // asked about. It always refuses, so no order read follows these facts.
         let mut found = work
             .card_facts_starting_at(named, at)
             .await
-            .map_err(|source| CardToolError::work(tool, source))?;
-        found.retain(|fact| sight.sees_place(place_of_fact(fact)));
-        planned.extend(found.iter().map(|fact| fact.key.as_str()));
-        planned.sort_unstable();
-        planned.dedup();
-        let key = resolve_key(tool, planned, named)?;
-        if let Some(fact) = found.iter().find(|fact| fact.key == key)
-            && fact.id != work.card_id_named(&fact.key)
-        {
+            .map_err(work_err)?;
+        found.retain(|fact| fact.id == work.card_id_named(&fact.key));
+        let cards: BTreeSet<NodeId> = found.iter().map(|fact| fact.id.clone()).collect();
+        let (sight, ahead) = self.sight_with_decisions_on(tool, work, at, &cards).await?;
+        found.retain(|fact| sees_fact(&sight, &ahead, fact));
+        matches.retain(|key| key.starts_with(named));
+        matches.extend(found.iter().map(|fact| fact.key.as_str()));
+        matches.sort_unstable();
+        matches.dedup();
+        if matches.is_empty() {
             return Err(CardToolError::CardNotFound {
                 tool,
                 card_id: named.to_owned(),
             });
         }
-        Ok(reach(tool, caller, Some(&key))?.to_owned())
+        Err(CardToolError::CardKeyNotWhole {
+            tool,
+            named: named.to_owned(),
+            matches: matches.into_iter().map(str::to_owned).collect(),
+        })
     }
 
-    /// [`reached_card_key`](Self::reached_card_key) for an item of a batch,
-    /// seeing the cards the items before it leave.
+    /// `card`, when [`written_card`](Self::written_card) already read it; else the card
+    /// `key` names, read now.
+    async fn card_held_or_read(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        key: &str,
+        card: Option<WorkNode>,
+    ) -> Result<WorkNode, CardToolError> {
+        match card {
+            Some(card) => Ok(card),
+            None => self.existing_card(work, tool, key).await,
+        }
+    }
+
+    /// [`written_card`](Self::written_card) for an item of a batch, seeing the cards the
+    /// items before it leave. A card it read goes into the plan, so the item's own check
+    /// takes that one.
     async fn planned_card_key(
         &self,
         work: &WorkGraph,
-        plan: &BoardPlan,
+        plan: &mut BoardPlan,
         tool: &'static str,
         named: &str,
     ) -> Result<String, CardToolError> {
-        let at = work
-            .high_water()
-            .await
-            .map_err(|source| CardToolError::work(tool, source))?;
-        self.reached_card_key_among(work, tool, named, at, plan.cards.keys().map(String::as_str))
-            .await
+        let (key, card) = self
+            .written_card(work, tool, named, plan.cards.keys().map(String::as_str))
+            .await?;
+        if let Some(card) = card {
+            plan.cards.insert(key.clone(), card.into());
+        }
+        Ok(key)
     }
 
     /// Whether the card entry `id` hangs on is one this caller may read at `at`, by
@@ -4018,9 +4183,9 @@ impl HyllaServer {
         // children.
         let at = work.high_water().await.map_err(work_err)?;
         let key = self
-            .reached_card_key_at(work, TOOL, &params.card_key, at)
+            .read_card_key_at(work, TOOL, &params.card_key, at)
             .await?;
-        let sight = self.sight(TOOL).await?;
+        let (sight, ahead) = self.sight_with_decisions(TOOL, work, at).await?;
         let not_found = || CardToolError::CardNotFound {
             tool: TOOL,
             card_id: key.clone(),
@@ -4033,17 +4198,9 @@ impl HyllaServer {
             .await
             .map_err(work_err)?
             .ok_or_else(not_found)?;
-        if !sight.sees_place(Place::Card {
-            column: parent.node.column.as_deref(),
-        }) {
+        if !sees_card(&sight, &ahead, &parent_id, parent.column.as_deref()) {
             return Err(not_found());
         }
-        // Reading the decisions asks only the pin.
-        let pin = work
-            .recipient_items_head_at(Vec::new(), at)
-            .await
-            .map_err(work_err)?;
-        let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
         // A `child_of` edge opens when the child is made or put under this
         // card, so their order is the order the children came under it.
         let mut readable = Vec::new();
@@ -4239,7 +4396,9 @@ impl HyllaServer {
             pin.admit(tool, None, params.author.as_deref())?;
         }
         let named = reach(tool, caller, params.card_key.as_deref())?;
-        let card_key = self.reached_card_key(work, tool, named).await?;
+        let (card_key, read) = self
+            .written_card(work, tool, named, std::iter::empty())
+            .await?;
         let author = match caller {
             BoardCaller::Agent(pin) => writer(tool, pin.agent_id())?,
             BoardCaller::Orchestrator => {
@@ -4254,7 +4413,7 @@ impl HyllaServer {
                 writer(tool, named)?
             }
         };
-        let card = self.existing_card(work, tool, &card_key).await?;
+        let card = self.card_held_or_read(work, tool, &card_key, read).await?;
         let to = self.addressed(tool, &author, to, Some(&card.id)).await?;
         if params.body.trim().is_empty() {
             return Err(CardToolError::refused_or_work(
@@ -4638,14 +4797,7 @@ impl HyllaServer {
         if let Some(card) = plan.cards.get(key) {
             return Ok(card.clone());
         }
-        let node = self.existing_card(work, tool, key).await?;
-        let card = PlannedCard {
-            id: node.id,
-            column: node.column,
-            title: node.title,
-            body: node.body,
-            archived: node.archived,
-        };
+        let card = PlannedCard::from(self.existing_card(work, tool, key).await?);
         plan.cards.insert(key.to_owned(), card.clone());
         Ok(card)
     }
@@ -5612,9 +5764,11 @@ impl HyllaServer {
     ) -> Result<(String, WorkNode, Author), CardToolError> {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
-        let card_key = self.reached_card_key(work, tool, card_key).await?;
+        let (card_key, read) = self
+            .written_card(work, tool, card_key, std::iter::empty())
+            .await?;
         let author = writer(tool, author)?;
-        let card = self.existing_card(work, tool, &card_key).await?;
+        let card = self.card_held_or_read(work, tool, &card_key, read).await?;
         Ok((card_key, card, author))
     }
 
@@ -5765,10 +5919,14 @@ impl HyllaServer {
         let parent = if params.parent_card_key.is_empty() {
             None
         } else {
-            let parent_key = self
-                .reached_card_key(work, TOOL, &params.parent_card_key)
+            let (parent_key, read) = self
+                .written_card(work, TOOL, &params.parent_card_key, std::iter::empty())
                 .await?;
-            Some(self.existing_card(work, TOOL, &parent_key).await?.id)
+            Some(
+                self.card_held_or_read(work, TOOL, &parent_key, read)
+                    .await?
+                    .id,
+            )
         };
         let moved = self
             .board_for(TOOL)?
@@ -5785,7 +5943,13 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_history";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
+        let at = work
+            .high_water()
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let card_key = self
+            .read_card_key_at(work, TOOL, &params.card_key, at)
+            .await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         let versions = work
             .history(&card.id)
@@ -6233,8 +6397,10 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
-        let card = self.existing_card(work, TOOL, &card_key).await?;
+        let (card_key, read) = self
+            .written_card(work, TOOL, &params.card_key, std::iter::empty())
+            .await?;
+        let card = self.card_held_or_read(work, TOOL, &card_key, read).await?;
         // The delete is anchored on the version the caller read, not the one
         // there now, so a card changed since drifts instead of going unread.
         let card = work
@@ -7082,6 +7248,7 @@ impl HyllaServer {
         // before it is read (DL-691 item 3).
         let sight = self.sight(tool).await?;
         let head = work.head().await.map_err(work_err)?;
+        let ahead = self.decisions_ahead(tool, work, &head).await?;
         for LinkWire { key, target } in wire {
             let bad = |reason: String| CardToolError::BadLink {
                 tool,
@@ -7089,7 +7256,7 @@ impl HyllaServer {
                 reason,
             };
             let unseen_as = |subject: Subject<'_>, said: String| -> Result<(), CardToolError> {
-                if sight.sees(&head, None, subject).map_err(work_err)? {
+                if sight.sees(&head, Some(&ahead), subject).map_err(work_err)? {
                     Ok(())
                 } else {
                     Err(bad(said))
@@ -7100,7 +7267,7 @@ impl HyllaServer {
                     let reached = self.reached(tool, Some(&card_id))?.to_owned();
                     if let Ok(id) = work.id_for(WorkNodeKind::Card, &reached)
                         && !sight
-                            .sees(&head, None, Subject::Card(&id))
+                            .sees(&head, Some(&ahead), Subject::Card(&id))
                             .map_err(work_err)?
                     {
                         return Err(CardToolError::CardNotFound {
@@ -7462,6 +7629,18 @@ struct PlannedCard {
     body: String,
     /// Off the default board read.
     archived: bool,
+}
+
+impl From<WorkNode> for PlannedCard {
+    fn from(node: WorkNode) -> Self {
+        Self {
+            id: node.id,
+            column: node.column,
+            title: node.title,
+            body: node.body,
+            archived: node.archived,
+        }
+    }
 }
 
 /// A checked `create`.
@@ -9059,7 +9238,7 @@ mod tests {
         let sight = Sight::new(Reader::Agent, private);
         let at = work.high_water().await.expect("pin");
         let fact = named_card_facts(&work, "guard", "step-", at, |fact| {
-            sight.sees_place(place_of_fact(fact))
+            sees_fact(&sight, &DecisionsAhead::default(), fact)
         })
         .await
         .expect("one left");
@@ -9080,7 +9259,7 @@ mod tests {
         for named in ["card-", "c"] {
             assert!(
                 server
-                    .reached_card_key(work, "hylla_card_comment", named)
+                    .written_card(work, "hylla_card_comment", named, std::iter::empty())
                     .await
                     .is_err(),
                 "{named} must not resolve"
@@ -9088,9 +9267,10 @@ mod tests {
         }
         assert_eq!(
             server
-                .reached_card_key(work, "hylla_card_comment", CARD)
+                .written_card(work, "hylla_card_comment", CARD, std::iter::empty())
                 .await
-                .expect("its own card"),
+                .expect("its own card")
+                .0,
             CARD
         );
     }

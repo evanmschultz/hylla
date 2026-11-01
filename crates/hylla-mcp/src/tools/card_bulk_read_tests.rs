@@ -894,6 +894,26 @@ impl Rig {
 
     /// As [`Self::decided_ahead`]: the request's question id, then that answer id.
     async fn decided_question(&self, key: &str) -> (String, String) {
+        let (question, changes) = self.asked_settings(key).await;
+        self.settings()
+            .settings_request_decide(
+                question.id.as_str(),
+                hylla_settings::SettingsDecision::Approve,
+                &changes,
+            )
+            .await
+            .expect("record only");
+        let answer = self
+            .work()
+            .answer_id_of(&question.id)
+            .await
+            .expect("answer id")
+            .to_string();
+        (question.id.to_string(), answer)
+    }
+
+    /// A settings request on `key`, not decided yet, and the changes it asks.
+    async fn asked_settings(&self, key: &str) -> (WorkNode, hylla_settings::SettingsChangeSet) {
         let settings = self.settings();
         let copy = settings.scratch_copy().await.expect("copy");
         copy.db()
@@ -927,20 +947,7 @@ impl Rig {
             )
             .await
             .expect("ask");
-        settings
-            .settings_request_decide(
-                question.id.as_str(),
-                hylla_settings::SettingsDecision::Approve,
-                &changes,
-            )
-            .await
-            .expect("record only");
-        let answer = work
-            .answer_id_of(&question.id)
-            .await
-            .expect("answer id")
-            .to_string();
-        (question.id.to_string(), answer)
+        (question, changes)
     }
 
     /// A serve pinned to one card that also holds the board's `settings.db`, so
@@ -3919,4 +3926,461 @@ async fn a_thread_row_gone_under_an_open_edge_stops_every_read_of_its_card_and_c
             .await
             .expect("a move that takes no place reads no column");
     }
+}
+
+// ------------------------------------------------- names, as a decision ahead places them
+
+/// The whole refusal as the caller receives it.
+fn wire_of<T>(answer: Result<T, CardToolError>) -> serde_json::Value {
+    match answer {
+        Ok(_) => panic!("no refusal"),
+        Err(err) => serde_json::to_value(rmcp::ErrorData::from(err)).expect("wire json"),
+    }
+}
+
+fn history_of(key: &str) -> CardHistoryParams {
+    CardHistoryParams {
+        card_key: key.into(),
+    }
+}
+
+fn link_to_card(key: &str) -> Vec<LinkWire> {
+    vec![LinkWire {
+        key: "s".into(),
+        target: LinkTargetWire::Card {
+            card_id: key.into(),
+        },
+    }]
+}
+
+/// A recorded move into a private column takes the card from an agent at once, on
+/// every route that names one, though its row still says the open column: no read
+/// shows it, no write lands on it, and no refusal counts or names it.
+#[tokio::test]
+async fn a_decision_into_a_private_column_takes_the_card_from_every_route() {
+    const SECRET: &str = "shared-secret";
+    let rig = Rig::new().await;
+    rig.card("shared-public", "backlog", None).await;
+    rig.card(SECRET, "backlog", None).await;
+    rig.decided_ahead(SECRET).await;
+    rig.set_private("done", true).await;
+
+    assert_eq!(
+        code_of(rig.server.run_card_get(get_card(SECRET)).await),
+        "card-not-found"
+    );
+    assert_eq!(
+        code_of(rig.server.run_board_get(named(&[SECRET])).await),
+        "card-not-found"
+    );
+    assert_eq!(
+        code_of(rig.server.run_card_children(children_of(SECRET)).await),
+        "card-not-found"
+    );
+    assert_eq!(
+        code_of(rig.server.run_card_history(history_of(SECRET)).await),
+        "card-not-found"
+    );
+
+    let own = rig.pinned_with_settings(SECRET).await;
+    assert_eq!(
+        code_of(own.run_card_get(get_card(SECRET)).await),
+        "card-not-found",
+        "an agent pinned to it reads as any other does"
+    );
+    assert_eq!(
+        code_of(own.run_card_children(children_of(SECRET)).await),
+        "card-not-found",
+        "an agent pinned to it reads as any other does"
+    );
+
+    // A start resolves over the visible card alone, on each read's own route.
+    let read = rig
+        .server
+        .run_card_get(get_card("shared-"))
+        .await
+        .expect("the one card in sight");
+    assert_eq!(read.card_id, "shared-public");
+    assert_eq!(
+        read.column.as_deref(),
+        Some("backlog"),
+        "a visible card shows"
+    );
+    let children = rig
+        .server
+        .run_card_children(children_of("shared-"))
+        .await
+        .expect("the one card in sight");
+    assert_eq!(children.card_id, "shared-public");
+    let shown = rig.board_json(named(&["shared-"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "shared-public", "{shown}");
+
+    // Two in sight: the refusal names them and no third.
+    rig.card("shared-third", "backlog", None).await;
+    let ambiguous = wire_of(rig.server.run_card_get(get_card("shared-")).await);
+    assert_eq!(
+        ambiguous["data"]["hylla_error"], "card-key-ambiguous",
+        "{ambiguous}"
+    );
+    assert_eq!(
+        ambiguous["data"]["matches"],
+        serde_json::json!(["shared-public", "shared-third"]),
+        "{ambiguous}"
+    );
+    assert!(!ambiguous.to_string().contains(SECRET), "{ambiguous}");
+
+    // A write finds it nowhere, and a refusal writes nothing.
+    let before = rig.work().high_water().await.expect("pin");
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_card_comment(note_params(SECRET, "lands nowhere", Vec::new()))
+                .await
+        ),
+        "card-not-found"
+    );
+    let start = wire_of(
+        rig.server
+            .run_card_comment(note_params("shared-", "lands nowhere", Vec::new()))
+            .await,
+    );
+    assert_eq!(
+        start["data"]["hylla_error"], "card-key-not-whole",
+        "{start}"
+    );
+    assert_eq!(
+        start["data"]["matches"],
+        serde_json::json!(["shared-public", "shared-third"]),
+        "{start}"
+    );
+    assert!(!start.to_string().contains(SECRET), "{start}");
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_card_comment(note_params(
+                    "shared-public",
+                    "[x](./ref/s)",
+                    link_to_card(SECRET),
+                ))
+                .await
+        ),
+        "card-not-found",
+        "no link reaches it either"
+    );
+    assert_eq!(
+        rig.work().high_water().await.expect("pin"),
+        before,
+        "a refusal wrote"
+    );
+}
+
+/// The reverse: a recorded move out of a private column gives the card back at once,
+/// though its row still says the private column, and only that card comes back.
+#[tokio::test]
+async fn a_decision_out_of_a_private_column_gives_the_card_back_on_every_route() {
+    let rig = Rig::new().await;
+    rig.card("vault-kept", "ready", None).await;
+    rig.card("vault-moved", "ready", None).await;
+    rig.decided_ahead("vault-moved").await;
+    rig.set_private("ready", true).await;
+
+    let read = rig
+        .server
+        .run_card_get(get_card("vault-moved"))
+        .await
+        .expect("the decision leaves it in an open column");
+    assert_eq!(read.column.as_deref(), Some("done"));
+    assert_eq!(
+        code_of(rig.server.run_card_get(get_card("vault-kept")).await),
+        "card-not-found",
+        "the control: its neighbour stays private"
+    );
+    let start = rig
+        .server
+        .run_card_get(get_card("vault-"))
+        .await
+        .expect("the one card in sight");
+    assert_eq!(start.card_id, "vault-moved");
+    rig.server
+        .run_card_children(children_of("vault-moved"))
+        .await
+        .expect("children");
+    rig.server
+        .run_card_history(history_of("vault-moved"))
+        .await
+        .expect("history");
+    let shown = rig.board_json(named(&["vault-moved"])).await;
+    assert_eq!(shown["cards"][0]["column"], "done", "{shown}");
+
+    let written = rig
+        .server
+        .run_card_comment(note_params("vault-moved", "lands", Vec::new()))
+        .await
+        .expect("a whole key of a card in sight");
+    assert_eq!(written.card_id, "vault-moved");
+    let refused = wire_of(
+        rig.server
+            .run_card_comment(note_params("vault-", "lands nowhere", Vec::new()))
+            .await,
+    );
+    assert_eq!(
+        refused["data"]["matches"],
+        serde_json::json!(["vault-moved"]),
+        "{refused}"
+    );
+    rig.server
+        .run_card_comment(note_params(
+            "other",
+            "[x](./ref/s)",
+            link_to_card("vault-moved"),
+        ))
+        .await
+        .expect("a link reaches it");
+}
+
+/// `settings.db` holds no pin, so a decision recorded while a read runs is seen by the
+/// read's later half. Its first half admitted the card, so the check has to be made again.
+#[tokio::test]
+async fn a_decision_recorded_during_a_card_read_hides_the_card_from_it() {
+    let rig = Rig::new().await;
+    rig.card("mover", "backlog", None).await;
+    let (question, changes) = rig.asked_settings("mover").await;
+    rig.set_private("done", true).await;
+    let read = rig
+        .server
+        .card_get_after_view(get_card("mover"), || async {
+            rig.settings()
+                .settings_request_decide(
+                    question.id.as_str(),
+                    hylla_settings::SettingsDecision::Approve,
+                    &changes,
+                )
+                .await
+                .expect("record only");
+        })
+        .await;
+    assert_eq!(code_of(read), "card-not-found");
+}
+
+/// A run's card lives in the column its body holds, so a private one is out of a
+/// write's reach by its whole key, as it is out of a read's.
+#[tokio::test]
+async fn a_run_card_in_a_private_column_takes_no_write_by_its_whole_key() {
+    let rig = Rig::new().await;
+    rig.run_step("stepcard", "ready", None).await;
+    rig.server
+        .run_card_comment(note_params("stepcard", "lands", Vec::new()))
+        .await
+        .expect("the control: while it is public");
+    rig.set_private("ready", true).await;
+    let before = rig.work().high_water().await.expect("pin");
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_card_comment(note_params("stepcard", "lands nowhere", Vec::new()))
+                .await
+        ),
+        "card-not-found"
+    );
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+/// A row named for another card names no card, on a start as on a whole key: a read
+/// answering by that name would show the other card, and a refusal offering it would
+/// send the caller's next write there.
+#[tokio::test]
+async fn a_row_named_for_another_card_answers_no_name_that_reaches_it() {
+    let rig = Rig::new().await;
+    let other = rig.id_of("other");
+    rig.damage(&format!(
+        "UPDATE nodes SET name = 'parent' WHERE node_id = '{other}'"
+    ));
+    let before = rig.work().high_water().await.expect("pin");
+    for name in ["other", "oth"] {
+        assert_eq!(
+            code_of(
+                rig.server
+                    .run_card_comment(note_params(name, "lands nowhere", Vec::new()))
+                    .await
+            ),
+            "card-not-found",
+            "the write naming {name}"
+        );
+        assert_eq!(
+            code_of(rig.server.run_card_children(children_of(name)).await),
+            "card-not-found",
+            "the read naming {name}"
+        );
+    }
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+/// A stored key that starts with the name, on a row whose id says another card, counts
+/// for neither a read nor a write. Beside a healthy card the name means that card. Two
+/// such rows are no ambiguity to report: naming their keys would offer what reaches nothing.
+#[tokio::test]
+async fn a_damaged_key_starting_with_the_name_counts_for_no_read_or_write() {
+    let rig = Rig::new().await;
+    rig.card("other-two", "backlog", None).await;
+    let rename = |key: &str, name: &str| {
+        rig.damage(&format!(
+            "UPDATE nodes SET name = '{name}' WHERE node_id = '{}'",
+            rig.id_of(key)
+        ));
+    };
+    rename("other", "oth-x");
+    let before = rig.work().high_water().await.expect("pin");
+
+    let children = rig
+        .server
+        .run_card_children(children_of("oth"))
+        .await
+        .expect("the one healthy card");
+    assert_eq!(children.card_id, "other-two");
+    let read = rig
+        .server
+        .run_card_get(get_card("oth"))
+        .await
+        .expect("the one healthy card");
+    assert_eq!(read.card_id, "other-two");
+    let history = rig
+        .server
+        .run_card_history(history_of("oth"))
+        .await
+        .expect("the one healthy card");
+    assert_eq!(history.card_id, "other-two");
+    let shown = rig.board_json(named(&["oth"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "other-two", "{shown}");
+    let written = wire_of(
+        rig.server
+            .run_card_comment(note_params("oth", "lands nowhere", Vec::new()))
+            .await,
+    );
+    assert_eq!(
+        written["data"]["hylla_error"], "card-key-not-whole",
+        "{written}"
+    );
+    assert_eq!(
+        written["data"]["matches"],
+        serde_json::json!(["other-two"]),
+        "{written}"
+    );
+
+    rename("other-two", "oth-z");
+    for wire in [
+        wire_of(rig.server.run_card_children(children_of("oth")).await),
+        wire_of(rig.server.run_card_get(get_card("oth")).await),
+        wire_of(rig.server.run_card_history(history_of("oth")).await),
+        wire_of(rig.server.run_board_get(named(&["oth"])).await),
+        wire_of(
+            rig.server
+                .run_card_comment(note_params("oth", "lands nowhere", Vec::new()))
+                .await,
+        ),
+    ] {
+        assert_eq!(wire["data"]["hylla_error"], "card-not-found", "{wire}");
+        for key in ["oth-x", "oth-z"] {
+            assert!(!wire.to_string().contains(key), "{key} in {wire}");
+        }
+    }
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+/// A decision's row is keyed by its request, and the request names its card, so damage
+/// on one stops a write on that card and on no other. A name that resolves to nothing
+/// asks about no card, and a start asks only about the cards it could name.
+#[tokio::test]
+async fn a_bad_decision_stops_a_write_on_its_own_card_and_no_other() {
+    const SECRETS: &[&str] = &["settings_decisions", "invalid type"];
+    let rig = Rig::new().await;
+    rig.decided_ahead("parent").await;
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            rig.settings_path.as_std_path(),
+            "UPDATE settings_decisions SET recipients = '[1]'",
+        ),
+        1,
+        "one decision to damage"
+    );
+
+    let written = rig
+        .server
+        .run_card_comment(note_params("other", "lands", Vec::new()))
+        .await
+        .expect("a comment on a healthy card");
+    assert_eq!(written.card_id, "other");
+    rig.server
+        .run_card_move(move_to("other", "ready", Some(0)))
+        .await
+        .expect("a move of a healthy card");
+    let start = wire_of(
+        rig.server
+            .run_card_comment(note_params("oth", "lands nowhere", Vec::new()))
+            .await,
+    );
+    assert_eq!(
+        start["data"]["hylla_error"], "card-key-not-whole",
+        "{start}"
+    );
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_card_comment(note_params("nothing-here", "lands nowhere", Vec::new()))
+                .await
+        ),
+        "card-not-found"
+    );
+
+    let before = rig.work().high_water().await.expect("pin");
+    for name in ["parent", "par"] {
+        let (answer, lines) = logged_while(rig.server.run_card_comment(note_params(
+            name,
+            "lands nowhere",
+            Vec::new(),
+        )))
+        .await;
+        assert_sealed(answer.expect_err("the decision is on this card"), SECRETS);
+        assert_logged(&lines, "invalid type");
+    }
+    let (moved, lines) =
+        logged_while(rig.server.run_card_move(move_to("parent", "ready", None))).await;
+    assert_sealed(moved.expect_err("the decision is on this card"), SECRETS);
+    assert_logged(&lines, "invalid type");
+    assert_eq!(
+        rig.work().high_water().await.expect("pin"),
+        before,
+        "a refusal wrote"
+    );
+}
+
+/// With nowhere declared for decided work, only the decided card has no column to read.
+#[tokio::test]
+async fn an_undeclared_decided_column_stops_a_write_only_on_the_decided_card() {
+    let rig = Rig::new().await;
+    rig.decided_ahead("parent").await;
+    let event = rig
+        .settings()
+        .vocab_event_get(hylla_work::settings_request::DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("seeded");
+    rig.settings()
+        .vocab_event_declare(&event.name, &event.scope, None)
+        .await
+        .expect("undeclare its column");
+
+    let written = rig
+        .server
+        .run_card_comment(note_params("other", "lands", Vec::new()))
+        .await
+        .expect("a comment on a card with no decision");
+    assert_eq!(written.card_id, "other");
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_card_comment(note_params("parent", "lands nowhere", Vec::new()))
+                .await
+        ),
+        "work-graph-failed"
+    );
 }

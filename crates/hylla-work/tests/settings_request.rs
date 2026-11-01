@@ -1814,6 +1814,86 @@ async fn decision_ahead_reports_corrupt_recipient_removal_history() {
     );
 }
 
+/// Asked about one card, the read opens no decision on another, so damage there stops
+/// nothing. Asked about the damaged card it fails loud, and so does the whole read.
+#[tokio::test]
+async fn a_read_on_one_card_opens_no_decision_on_another() {
+    use hylla_work::settings_request::{DECIDED_EVENT, DecisionsAhead, record};
+    use std::collections::BTreeSet;
+
+    let w = world().await;
+    let (healthy, healthy_question) = ask_on_the_board(&w, "healthy").await;
+    let (damaged, damaged_question) = ask_on_the_board(&w, "damaged").await;
+    let (undecided, _) = ask_on_the_board(&w, "undecided").await;
+    for question in [&healthy_question, &damaged_question] {
+        record(
+            &w.work,
+            &w.settings,
+            &question.id,
+            &who("developer"),
+            SettingsDecision::Deny { comment: None },
+            None,
+        )
+        .await
+        .expect("recorded");
+    }
+    let head = w.work.head().await.expect("head");
+    let on = |card: &WorkNode| BTreeSet::from([card.id.clone()]);
+
+    let only_healthy = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy))
+        .await
+        .expect("a healthy decision");
+    assert!(only_healthy.on_question(&healthy_question.id).is_some());
+    assert!(only_healthy.on_question(&damaged_question.id).is_none());
+    assert!(only_healthy.column.is_some(), "a decision is ahead");
+
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            w.settings_path.as_std_path(),
+            &format!(
+                "UPDATE settings_decisions SET recipients = '[1]' WHERE request = '{}'",
+                damaged_question.id
+            ),
+        ),
+        1,
+        "one decision to damage"
+    );
+    DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy))
+        .await
+        .expect("the damage is on another card");
+    let refused = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&damaged)).await;
+    assert!(
+        matches!(&refused, Err(WorkError::SettingsDecision(_))),
+        "{refused:?}"
+    );
+    let whole = DecisionsAhead::read(&w.work, &head, &w.settings).await;
+    assert!(
+        matches!(&whole, Err(WorkError::SettingsDecision(_))),
+        "the control: the whole read opens it: {whole:?}"
+    );
+
+    let event = w
+        .settings
+        .vocab_event_get(DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("seeded");
+    w.settings
+        .vocab_event_declare(&event.name, &event.scope, None)
+        .await
+        .expect("undeclare its column");
+    let nowhere = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&healthy)).await;
+    assert!(
+        matches!(&nowhere, Err(WorkError::NoDecidedColumn { .. })),
+        "{nowhere:?}"
+    );
+    let no_decision = DecisionsAhead::read_on_cards(&w.work, &head, &w.settings, &on(&undecided))
+        .await
+        .expect("a card with no decision needs no column");
+    assert!(no_decision.is_empty());
+    assert!(no_decision.column.is_none());
+}
+
 /// A default removed from the card must not receive the decision's answer.
 #[tokio::test]
 async fn an_unpicked_decision_leaves_out_a_default_its_card_took_off() {
