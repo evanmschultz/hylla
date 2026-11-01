@@ -952,6 +952,156 @@ async fn a_decision_into_a_private_column_hides_the_card_on_a_paged_read() {
     assert!(!shown(&unpaged), "{unpaged}");
 }
 
+/// A card a recorded decision takes private and that is then deleted, before its answer
+/// lands, stays withheld from a listing pinned before: the delete closes the request, and
+/// gives the reader back nothing the decision took. A request made after the pin counts,
+/// and so does one with a later version of the card between it and the delete. A card with
+/// no decision ahead when it went keeps its old row.
+#[tokio::test]
+async fn a_decided_card_deleted_before_its_answer_lands_stays_withheld() {
+    let w = world().await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let private: std::collections::BTreeSet<String> = [done].into_iter().collect();
+    let read = |asked: serde_json::Value| {
+        let (settings, work, private) = (&w.settings, &w.work, private.clone());
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let held = &w.settings;
+    let record = |question: WorkNode| async move {
+        let changes = match &question.settings_approval {
+            Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+            other => panic!("not a request: {other:?}"),
+        };
+        held.settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+            .await
+            .expect("record only");
+    };
+    let board = hylla_work::Board::new(&w.work, &w.settings);
+    let developer = who("developer");
+
+    let (moved, moved_ask) = ask_on_the_board(&w, "moved").await;
+    let (landed, landed_ask) = ask_on_the_board(&w, "landed").await;
+    let (undecided, _) = ask_on_the_board(&w, "undecided").await;
+    let columns = hylla_work::board_columns(&w.settings)
+        .await
+        .expect("columns");
+    let later = w
+        .work
+        .create_card(
+            NewCard {
+                key: "card-later".to_owned(),
+                author: who("orch"),
+                title: "Asked after the pin".to_owned(),
+                column: "ready".to_owned(),
+                body: "b".to_owned(),
+                to: Vec::new(),
+            },
+            &columns.declared().expect("declared"),
+        )
+        .await
+        .expect("card");
+
+    let first = read(serde_json::json!({"limit": 50})).await;
+    let listing = first["listing"]["token"].clone();
+    let shown = |page: &serde_json::Value, card: &WorkNode| {
+        page["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|row| row["id"] == card.id.as_str())
+    };
+    for card in [&moved, &landed, &undecided, &later] {
+        assert!(shown(&first, card), "at the pin: {first}");
+    }
+
+    // Decided, then a later version of the card, then gone.
+    record(moved_ask).await;
+    let moved = board
+        .place(&moved, &developer, "ready", None)
+        .await
+        .expect("a later version");
+    w.work.delete_card(&moved).await.expect("delete");
+
+    // Asked and decided after the pin, with the delete in the very next write.
+    let changes = asked_change(&w.settings, "probe.later", serde_json::json!(true)).await;
+    let later_ask = w
+        .work
+        .ask_settings(
+            &later.id,
+            NewQuestion {
+                key: "later".to_owned(),
+                author: who("orch"),
+                title: "Approve changing Probe?".to_owned(),
+                body: "One setting.".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            AskedChange {
+                reason: None,
+                calls: Vec::new(),
+                changes,
+            },
+            &w.limits,
+        )
+        .await
+        .expect("ask");
+    record(later_ask).await;
+    let later_now = w.work.node(&later.id).await.expect("card");
+    w.work.delete_card(&later_now).await.expect("delete");
+
+    // Its answer landed and the person took it back out: nothing is ahead when it goes,
+    // so that decision's row revives no request.
+    decide(
+        &w.work,
+        &w.settings,
+        &landed_ask.id,
+        &developer,
+        SettingsDecision::Approve,
+        vec!["orchestrator".to_owned()],
+    )
+    .await
+    .expect("approve");
+    let landed_now = w.work.node(&landed.id).await.expect("card");
+    let landed_back = board
+        .place(&landed_now, &developer, "ready", None)
+        .await
+        .expect("back out");
+    w.work.delete_card(&landed_back).await.expect("delete");
+
+    // No decision at all.
+    let undecided_now = w.work.node(&undecided.id).await.expect("card");
+    w.work.delete_card(&undecided_now).await.expect("delete");
+
+    let page = read(serde_json::json!({"listing": listing})).await;
+    assert!(!shown(&page, &moved), "a later version between: {page}");
+    assert!(!shown(&page, &later), "asked after the pin: {page}");
+    assert!(shown(&page, &landed), "nothing was ahead: {page}");
+    assert!(shown(&page, &undecided), "the control: {page}");
+    assert_eq!(page["filtered"]["withheld"], 2, "{page}");
+    assert_eq!(
+        page["listing"]["positions"], first["listing"]["positions"],
+        "{page}"
+    );
+
+    let fresh = read(serde_json::json!({"limit": 50})).await;
+    for card in [&moved, &later, &landed, &undecided] {
+        assert!(
+            !shown(&fresh, card),
+            "a new read shows no deleted card: {fresh}"
+        );
+    }
+}
+
 /// `decisions_ahead` says how many of this listing's cards hold a decision. A count
 /// of cards the filters left out misleads, and one of a card in a private column
 /// tells a reader that card holds a decision at all.

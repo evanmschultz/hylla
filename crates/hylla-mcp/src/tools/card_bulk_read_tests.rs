@@ -4148,6 +4148,79 @@ async fn a_decision_out_of_a_private_column_gives_the_card_back_on_every_route()
         .expect("a link reaches it");
 }
 
+/// One comment on `key` for `to`, and a serve going by `to` that lists what is pending.
+async fn pending_cards(rig: &Rig, keys: &[&str], to: &str) -> serde_json::Value {
+    let work = rig.work();
+    for key in keys {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("for-{key}"),
+                author: Author::new(ORCH).expect("author"),
+                body: format!("words on {key}"),
+                to: vec![to.into()],
+            },
+            &[(
+                WorkEdgeKind::On,
+                work.id_for(WorkNodeKind::Card, key).expect("id"),
+            )],
+        )
+        .await
+        .expect("item");
+    }
+    let read = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(to).expect("author"),
+            None,
+        ))
+        .run_board_pending(BoardPendingParams::default())
+        .await
+        .expect("pending");
+    serde_json::to_value(read).expect("pending json")
+}
+
+/// The keys `pending` names.
+fn pending_keys(pending: &serde_json::Value) -> Vec<&str> {
+    pending["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["card_id"].as_str().expect("key"))
+        .collect()
+}
+
+/// A recorded move into a private column takes an item off `pending`, though the card's
+/// row still says the open column: its key and its item's id tell a reader it is there.
+#[tokio::test]
+async fn pending_names_no_card_a_decision_takes_private() {
+    let rig = Rig::new().await;
+    rig.card("hush", "backlog", None).await;
+    rig.card("seen", "backlog", None).await;
+    rig.decided_ahead("hush").await;
+    rig.set_private("done", true).await;
+
+    let pending = pending_cards(&rig, &["hush", "seen"], "agent-a").await;
+    assert_eq!(pending_keys(&pending), vec!["seen"], "{pending}");
+    assert!(!pending.to_string().contains("hush"), "{pending}");
+}
+
+/// The reverse: an item on a card a recorded move takes out of a private column is
+/// pending, though the row still says the private column. Only that card comes back.
+#[tokio::test]
+async fn pending_names_a_card_a_decision_brings_out() {
+    let rig = Rig::new().await;
+    rig.card("moved", "ready", None).await;
+    rig.card("kept", "ready", None).await;
+    rig.decided_ahead("moved").await;
+    rig.set_private("ready", true).await;
+
+    let pending = pending_cards(&rig, &["moved", "kept"], "agent-a").await;
+    assert_eq!(pending_keys(&pending), vec!["moved"], "{pending}");
+}
+
 /// `settings.db` holds no pin, so a decision recorded while a read runs is seen by the
 /// read's later half. Its first half admitted the card, so the check has to be made again.
 #[tokio::test]
