@@ -655,6 +655,8 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: the board channel refuses to guess how to send an item.
+    settings.seed_default_board_channel_shape().await?;
     Ok(())
 }
 

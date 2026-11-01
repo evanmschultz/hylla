@@ -366,7 +366,8 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.
-const WITNESS_DECLARATION_REFUSED: [(&str, &str); 17] = [
+const WITNESS_DECLARATION_REFUSED: [(&str, &str); 18] = [
+    ("board-channel-off", "tool"),
     ("not-approved", "approved_by"),
     ("settings-request-refused", "hylla_error"),
     ("invalid-board-search", "field"),

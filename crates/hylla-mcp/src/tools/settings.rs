@@ -6,6 +6,8 @@
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
 //! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_board_channel_shape_{set,get}`, how board items reach this
+//! session over its channel — and
 //! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
 //! and budget, read-only here: an agent writing the row that decides which
 //! links get minted waits on the approval gate a settings write will take.
@@ -83,6 +85,19 @@ pub(crate) enum SettingsModelToolError {
         /// The zero field.
         field: &'static str,
     },
+    /// A channel shape tool on a serve with no board channel: it has no session
+    /// name whose row to read or change, and it takes no name of its own.
+    #[error("`{tool}` refused: this serve was started without --board-channel")]
+    BoardChannelOff {
+        /// The tool refused.
+        tool: &'static str,
+    },
+    /// `default` gives the session's row back, so it holds no length or time.
+    #[error("board channel shape refused: default takes neither {field} nor any other value")]
+    DefaultTakesNoValue {
+        /// The field given.
+        field: &'static str,
+    },
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -106,6 +121,18 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-board-sync", "field": field })),
             ),
+            SettingsModelToolError::BoardChannelOff { tool } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "board-channel-off", "tool": tool })),
+            ),
+            SettingsModelToolError::DefaultTakesNoValue { field } => {
+                rmcp::ErrorData::invalid_params(
+                    err.to_string(),
+                    Some(
+                        serde_json::json!({ "hylla_error": "invalid-declaration", "field": field }),
+                    ),
+                )
+            }
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
             // about their own declaration.
@@ -435,6 +462,63 @@ pub struct BoardSessionsSetOutput {
 #[serde(deny_unknown_fields)]
 pub struct BoardSessionsGetParams {}
 
+/// Which shape `hylla_settings_board_channel_shape_set` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardChannelShapeArg {
+    /// Each item whole.
+    Full,
+    /// Each item's first line, how much is unseen, and how to read the rest.
+    /// Needs `preview_chars`.
+    Preview,
+    /// Removes this session's own row, so it follows the default.
+    Default,
+}
+
+/// `hylla_settings_board_channel_shape_set` input. It takes no name: a session
+/// changes only its own row, the one its channel speaks for.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardChannelShapeSetParams {
+    /// The shape to use.
+    pub shape: BoardChannelShapeArg,
+    /// With `preview`, and only then: the most characters of the first line
+    /// that go out, 1 or more. No length ships, so the caller declares it.
+    #[serde(default)]
+    pub preview_chars: Option<u32>,
+    /// With `full` or `preview`: hold this shape for this many seconds, 1 or
+    /// more, counted from this call. Left out, the shape holds until changed.
+    #[serde(default)]
+    pub for_seconds: Option<u64>,
+}
+
+/// Wire params for `hylla_settings_board_channel_shape_get`; it takes none.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardChannelShapeGetParams {}
+
+/// What holds for this session. Reading it back from `set`, this is what the
+/// call leaves, or would leave once the person approves it, judged at the ask:
+/// a later approval's answer repeats it even after a stated time has ended. When
+/// nothing would change the call asks no one and this is simply what already
+/// holds.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct BoardChannelShapeOutput {
+    /// The session's name, as its row is keyed.
+    pub session: String,
+    /// The key of the session's own row, when it has one.
+    pub row: Option<String>,
+    /// The shape now: `full` or `preview`.
+    pub shape: String,
+    /// The first line's length, for a preview.
+    pub preview_chars: Option<u32>,
+    /// What decided the shape: `name_timed`, `name_base`, `default_timed` or
+    /// `default_base`.
+    pub source: String,
+    /// When a timed shape ends, RFC 3339 in UTC; absent for any other.
+    pub until: Option<String>,
+}
+
 /// One model's concept-link thresholds on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 pub struct ConceptModelThresholdsDto {
@@ -620,6 +704,40 @@ impl HyllaServer {
         self.scope()
             .check_tool("hylla_settings_board_sessions_get")?;
         self.run_board_sessions_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Changes how board items reach this session (orch-only).
+    #[tool(
+        name = "hylla_settings_board_channel_shape_set",
+        description = "Orch-only: changes how board items reach this session over its channel, on its own row only. shape full sends each item whole; preview sends its first line, cut at preview_chars, how much is unseen and a one-call read of the rest; default removes this session's row so it follows the default. for_seconds makes a full or preview shape hold for a stated time, then the earlier shape returns by itself. The time starts at this call, not at the approval. An approval after the end still writes that lapsed value, and the answer still says approved: it replaces any live timed shape, so its base is in force, or the default if it holds none. With no row of this session's own, that write leaves a row holding no base, which follows the default; with only an older name's row, it leaves a new row holding that row's base. Read what holds with hylla_settings_board_channel_shape_get."
+    )]
+    async fn hylla_settings_board_channel_shape_set_tool(
+        &self,
+        Parameters(params): Parameters<BoardChannelShapeSetParams>,
+    ) -> Result<Json<BoardChannelShapeOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_channel_shape_set")?;
+        self.run_board_channel_shape_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads how board items reach this session (orch-only).
+    #[tool(
+        name = "hylla_settings_board_channel_shape_get",
+        description = "Orch-only: reads how board items reach this session over its channel: its own row, the shape now, what decided it (source) and when a timed shape ends."
+    )]
+    async fn hylla_settings_board_channel_shape_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardChannelShapeGetParams>,
+    ) -> Result<Json<BoardChannelShapeOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_settings_board_channel_shape_get")?;
+        self.run_board_channel_shape_get()
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -839,6 +957,111 @@ impl HyllaServer {
             found: sessions.is_some(),
             sessions,
         })
+    }
+
+    /// The session a channel shape call speaks for, under every name it goes by.
+    async fn board_channel_shape_session(
+        &self,
+        tool: &'static str,
+    ) -> Result<(String, Vec<String>), SettingsModelToolError> {
+        let channel = self
+            .board_channel
+            .as_ref()
+            .ok_or(SettingsModelToolError::BoardChannelOff { tool })?;
+        let session = channel.author().as_str().to_owned();
+        let names = self
+            .settings_db()?
+            .board_names()
+            .await?
+            .all_names_of(&session);
+        Ok((session, names))
+    }
+
+    /// What holds for a session going by `names` at `now`.
+    async fn board_channel_shape_now(
+        &self,
+        session: String,
+        names: &[String],
+        now: time::OffsetDateTime,
+    ) -> Result<BoardChannelShapeOutput, SettingsModelToolError> {
+        let read = self
+            .settings_db()?
+            .board_channel_shape_of(names, now)
+            .await?;
+        let (kind, preview_chars) = read.shape.parts();
+        let until = read
+            .until
+            .map(|until| until.format(&time::format_description::well_known::Rfc3339))
+            .transpose()
+            .map_err(|e| {
+                hylla_settings::SettingsError::CorruptRow(format!(
+                    "settings `{}`: its end cannot be written as a time: {e}",
+                    read.row
+                        .as_deref()
+                        .unwrap_or(hylla_settings::BOARD_CHANNEL_SHAPE_KEY)
+                ))
+            })?;
+        Ok(BoardChannelShapeOutput {
+            session,
+            row: read.row,
+            shape: match kind {
+                hylla_settings::ChannelShapeKind::Full => "full",
+                hylla_settings::ChannelShapeKind::Preview => "preview",
+            }
+            .to_owned(),
+            preview_chars,
+            source: read.source.as_str().to_owned(),
+            until,
+        })
+    }
+
+    /// Checks the whole request, then writes this session's own row, then reads
+    /// back what holds. A refused request writes nothing. Over MCP this body
+    /// runs on the approval gate's copy of `settings.db`, so a stated time starts
+    /// when the call is asked, not when the person approves it.
+    async fn run_board_channel_shape_set(
+        &self,
+        params: BoardChannelShapeSetParams,
+    ) -> Result<BoardChannelShapeOutput, SettingsModelToolError> {
+        let (session, names) = self
+            .board_channel_shape_session("hylla_settings_board_channel_shape_set")
+            .await?;
+        let db = self.settings_db()?;
+        let now = time::OffsetDateTime::now_utc();
+        let kind = match params.shape {
+            BoardChannelShapeArg::Default => {
+                let given = params
+                    .for_seconds
+                    .map(|_| "for_seconds")
+                    .or(params.preview_chars.map(|_| "preview_chars"));
+                if let Some(field) = given {
+                    return Err(SettingsModelToolError::DefaultTakesNoValue { field });
+                }
+                db.board_channel_shape_clear(&names).await?;
+                return self.board_channel_shape_now(session, &names, now).await;
+            }
+            BoardChannelShapeArg::Full => hylla_settings::ChannelShapeKind::Full,
+            BoardChannelShapeArg::Preview => hylla_settings::ChannelShapeKind::Preview,
+        };
+        let shape = hylla_settings::ChannelShape::declare(kind, params.preview_chars)?;
+        let write = match params.for_seconds {
+            Some(seconds) => hylla_settings::ChannelShapeWrite::Timed(
+                hylla_settings::TimedShape::for_seconds(shape, seconds, now)?,
+            ),
+            None => hylla_settings::ChannelShapeWrite::Permanent(shape),
+        };
+        db.board_channel_shape_set(&names, write).await?;
+        self.board_channel_shape_now(session, &names, now).await
+    }
+
+    async fn run_board_channel_shape_get(
+        &self,
+    ) -> Result<BoardChannelShapeOutput, SettingsModelToolError> {
+        let (session, names) = self
+            .board_channel_shape_session("hylla_settings_board_channel_shape_get")
+            .await?;
+        self.board_channel_shape_now(session, &names, time::OffsetDateTime::now_utc())
+            .await
     }
 
     /// A stored row that is not a complete, in-range policy is a loud
@@ -1333,6 +1556,108 @@ mod tests {
                 "{wire} is served"
             );
         }
+    }
+
+    /// A channel shape writes only the channel's own row, a refused request
+    /// writes nothing, and a serve with no channel has no row to speak for.
+    #[tokio::test]
+    async fn board_channel_shape_writes_its_own_row_and_refusals_write_nothing() {
+        let off = orch_server().await;
+        off.settings
+            .as_ref()
+            .unwrap()
+            .seed_default_board_channel_shape()
+            .await
+            .expect("seed");
+        let err = off
+            .run_board_channel_shape_get()
+            .await
+            .expect_err("no channel");
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.as_ref().expect("data")["hylla_error"],
+            "board-channel-off"
+        );
+        assert_eq!(
+            wire.data.as_ref().expect("data")["tool"],
+            "hylla_settings_board_channel_shape_get"
+        );
+
+        let server = off.with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_secs(1),
+            hylla_work::Author::new("orch").expect("author"),
+            None,
+        ));
+        let db = server.settings.as_ref().unwrap();
+        let set = |shape, preview_chars, for_seconds| BoardChannelShapeSetParams {
+            shape,
+            preview_chars,
+            for_seconds,
+        };
+        for bad in [
+            set(BoardChannelShapeArg::Preview, None, None),
+            set(BoardChannelShapeArg::Preview, Some(0), None),
+            set(BoardChannelShapeArg::Full, Some(5), None),
+            set(BoardChannelShapeArg::Full, None, Some(0)),
+            set(BoardChannelShapeArg::Full, None, Some(u64::MAX)),
+            set(BoardChannelShapeArg::Default, None, Some(5)),
+            set(BoardChannelShapeArg::Default, Some(5), None),
+        ] {
+            let said = format!("{bad:?}");
+            let err = server
+                .run_board_channel_shape_set(bad)
+                .await
+                .expect_err(&said);
+            let wire: rmcp::ErrorData = err.into();
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{said}");
+            assert_eq!(
+                wire.data.as_ref().expect("data")["hylla_error"],
+                "invalid-declaration",
+                "{said}"
+            );
+            assert_eq!(
+                db.board_channel_shape_name_rows().await.expect("rows"),
+                Vec::new(),
+                "{said}: a refusal wrote"
+            );
+        }
+
+        let got = server
+            .run_board_channel_shape_set(set(BoardChannelShapeArg::Preview, Some(80), Some(600)))
+            .await
+            .expect("timed");
+        assert_eq!(got.session, "orch");
+        assert_eq!(got.row.as_deref(), Some("board.channel_shape.orch"));
+        assert_eq!(
+            (got.shape.as_str(), got.preview_chars, got.source.as_str()),
+            ("preview", Some(80), "name_timed")
+        );
+        assert!(got.until.is_some(), "{got:?}");
+        assert_eq!(
+            db.board_channel_shape_name_rows()
+                .await
+                .expect("rows")
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>(),
+            ["board.channel_shape.orch"],
+            "only its own row"
+        );
+        assert_eq!(
+            server.run_board_channel_shape_get().await.expect("get"),
+            got
+        );
+
+        let back = server
+            .run_board_channel_shape_set(set(BoardChannelShapeArg::Default, None, None))
+            .await
+            .expect("default");
+        assert_eq!(back.row, None);
+        assert_eq!(
+            (back.shape.as_str(), back.source.as_str(), back.until),
+            ("full", "default_base", None)
+        );
     }
 
     /// The thresholds get answers a typed absent, then exactly the row the

@@ -425,6 +425,10 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_sessions()
         .await
         .with_context(|| format!("seed the board sessions window into {path}"))?;
+    // Insert-if-absent: the board channel refuses to guess how to send an item.
+    db.seed_default_board_channel_shape()
+        .await
+        .with_context(|| format!("seed the board channel shape into {path}"))?;
     // Insert-if-absent, as the desktop app seeds it: the terminal tools reach
     // the desktop's terminals under these bounds, whichever host opens first.
     db.seed_default_terminal_sessions()

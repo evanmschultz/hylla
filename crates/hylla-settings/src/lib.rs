@@ -33,6 +33,7 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_channel_shape;
 mod board_claim;
 mod board_control;
 mod board_names;
@@ -100,6 +101,11 @@ pub use attachment_folders::{
     OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_channel_shape::{
+    BOARD_CHANNEL_SHAPE_KEY, BOARD_CHANNEL_SHAPE_KEY_PREFIX, BoardChannelShape, ChannelShape,
+    ChannelShapeKind, ChannelShapeNow, ChannelShapeSource, ChannelShapeWrite, TimedShape,
+    shipped_board_channel_shape,
+};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
     hold_free_board_name,

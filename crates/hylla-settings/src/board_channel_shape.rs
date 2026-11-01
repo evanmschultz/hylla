@@ -1,0 +1,982 @@
+//! How a board item reaches a session over its channel: the whole text, or a
+//! first line with a way to read the rest of that one item (DL-482).
+//!
+//! Declared data, one `settings` row per session plus a default
+//! ([`BOARD_CHANNEL_SHAPE_KEY`]), so two sessions never rewrite one row. A
+//! shape may hold for a stated time and then give way to the one under it
+//! (DL-483 item 1). The time is judged at each read and nothing is written
+//! when it ends, so a session that restarts, or never reads, cannot leave a
+//! timed shape in force past its end.
+
+use std::num::NonZeroU32;
+
+use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
+
+use crate::seed::{SeedRow, seed_set};
+use crate::util;
+use crate::{SettingsDb, SettingsError};
+
+/// The `settings` key holding the default [`BoardChannelShape`].
+pub const BOARD_CHANNEL_SHAPE_KEY: &str = "board.channel_shape";
+/// Every session's own row is this, then its board name.
+pub const BOARD_CHANNEL_SHAPE_KEY_PREFIX: &str = "board.channel_shape.";
+
+const SEED_BOARD_CHANNEL_SHAPE: &str = include_str!("../seed/board_channel_shape.json");
+
+/// The `settings` key of `name`'s own row.
+fn name_key(name: &str) -> String {
+    format!("{BOARD_CHANNEL_SHAPE_KEY_PREFIX}{name}")
+}
+
+fn refused(reason: impl Into<String>) -> SettingsError {
+    SettingsError::InvalidBoardChannelShape {
+        reason: reason.into(),
+    }
+}
+
+/// A stored row that does not parse, naming the way back: until it is reset, the
+/// first item due ends the board channel again at every reconnect.
+fn corrupt_row(key: &str, cause: impl std::fmt::Display) -> SettingsError {
+    SettingsError::CorruptRow(format!(
+        "settings `{key}`: {cause}; reset it with `hylla settings reset {key}`"
+    ))
+}
+
+/// Which shape is asked for, before its length is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelShapeKind {
+    /// The item's whole text.
+    Full,
+    /// Its first line and a way to read the rest.
+    Preview,
+}
+
+/// How one item goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ShapeWire", into = "ShapeWire")]
+pub enum ChannelShape {
+    /// The item's whole text.
+    Full,
+    /// Its first line, cut at `preview_chars`, and a way to read the rest.
+    Preview {
+        /// The most characters of the first line that go out. Always declared
+        /// by whoever asks for a preview: no length ships.
+        preview_chars: NonZeroU32,
+    },
+}
+
+impl ChannelShape {
+    /// The shape `kind` names with `preview_chars`.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardChannelShape`] for a preview with no length
+    /// or a length of 0, and for a length given to the whole text.
+    pub fn declare(
+        kind: ChannelShapeKind,
+        preview_chars: Option<u32>,
+    ) -> Result<Self, SettingsError> {
+        match (kind, preview_chars) {
+            (ChannelShapeKind::Full, None) => Ok(Self::Full),
+            (ChannelShapeKind::Full, Some(_)) => {
+                Err(refused("preview_chars is given, but full cuts nothing"))
+            }
+            (ChannelShapeKind::Preview, None) => Err(refused(
+                "preview needs preview_chars: no length ships, so the caller declares it",
+            )),
+            (ChannelShapeKind::Preview, Some(chars)) => NonZeroU32::new(chars)
+                .map(|preview_chars| Self::Preview { preview_chars })
+                .ok_or_else(|| refused("preview_chars is 0, so nothing of the item would go out")),
+        }
+    }
+
+    /// Which kind this is, and its length when it has one.
+    #[must_use]
+    pub fn parts(self) -> (ChannelShapeKind, Option<u32>) {
+        match self {
+            Self::Full => (ChannelShapeKind::Full, None),
+            Self::Preview { preview_chars } => {
+                (ChannelShapeKind::Preview, Some(preview_chars.get()))
+            }
+        }
+    }
+}
+
+/// A shape as a row holds it, so one flat object is what a person reads in a
+/// request and a length on the whole text is refused rather than ignored.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShapeWire {
+    mode: ChannelShapeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_chars: Option<u32>,
+}
+
+impl TryFrom<ShapeWire> for ChannelShape {
+    type Error = SettingsError;
+
+    fn try_from(wire: ShapeWire) -> Result<Self, SettingsError> {
+        Self::declare(wire.mode, wire.preview_chars)
+    }
+}
+
+impl From<ChannelShape> for ShapeWire {
+    fn from(shape: ChannelShape) -> Self {
+        let (mode, preview_chars) = shape.parts();
+        Self {
+            mode,
+            preview_chars,
+        }
+    }
+}
+
+/// A shape that holds until a stated time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "TimedWire")]
+pub struct TimedShape {
+    /// The shape while it holds.
+    pub shape: ChannelShape,
+    /// The first moment it no longer holds, in UTC.
+    pub until: OffsetDateTime,
+}
+
+impl TimedShape {
+    /// `shape` for `seconds` from `now`.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardChannelShape`] for no time at all, or a
+    /// time past what a stored date can say.
+    pub fn for_seconds(
+        shape: ChannelShape,
+        seconds: u64,
+        now: OffsetDateTime,
+    ) -> Result<Self, SettingsError> {
+        if seconds == 0 {
+            return Err(refused(
+                "for_seconds is 0, so the shape would end as it began; leave it out to change \
+                 the shape for good",
+            ));
+        }
+        let too_long = || refused(format!("for_seconds {seconds} ends past any stored date"));
+        let span = i64::try_from(seconds).map_err(|_| too_long())?;
+        let until = now
+            .checked_to_offset(UtcOffset::UTC)
+            .and_then(|now| now.checked_add(time::Duration::seconds(span)))
+            .ok_or_else(too_long)?;
+        if until.format(&Rfc3339).is_err() {
+            return Err(too_long());
+        }
+        Ok(Self { shape, until })
+    }
+}
+
+/// A timed shape as a row holds it: the shape's own fields and when it ends.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimedWire {
+    mode: ChannelShapeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_chars: Option<u32>,
+    until: String,
+}
+
+impl TryFrom<TimedWire> for TimedShape {
+    type Error = SettingsError;
+
+    fn try_from(wire: TimedWire) -> Result<Self, SettingsError> {
+        let until = OffsetDateTime::parse(&wire.until, &Rfc3339).map_err(|e| {
+            refused(format!(
+                "until {:?} is not an RFC 3339 time: {e}",
+                wire.until
+            ))
+        })?;
+        // A row is hand-editable, so its end can name a moment UTC cannot hold.
+        let until = until.checked_to_offset(UtcOffset::UTC).ok_or_else(|| {
+            refused(format!(
+                "until {:?} is past any time UTC can say",
+                wire.until
+            ))
+        })?;
+        Ok(Self {
+            shape: ChannelShape::declare(wire.mode, wire.preview_chars)?,
+            until,
+        })
+    }
+}
+
+impl Serialize for TimedShape {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (mode, preview_chars) = self.shape.parts();
+        let until = self
+            .until
+            .format(&Rfc3339)
+            .map_err(serde::ser::Error::custom)?;
+        TimedWire {
+            mode,
+            preview_chars,
+            until,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// One `board.channel_shape` row. The default row always holds a base; a
+/// session's own row need not, and then follows the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardChannelShape {
+    /// The shape while no timed one holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<ChannelShape>,
+    /// A shape that holds until its end, over the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed: Option<TimedShape>,
+}
+
+impl BoardChannelShape {
+    fn live_timed(&self, now: OffsetDateTime) -> Option<&TimedShape> {
+        self.timed.as_ref().filter(|timed| now < timed.until)
+    }
+}
+
+/// What a write changes on a session's own row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelShapeWrite {
+    /// The shape from now on: any timed one ends with this write.
+    Permanent(ChannelShape),
+    /// A shape until its end, replacing any timed one. The base stays.
+    Timed(TimedShape),
+}
+
+/// Which part of which row decided a shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelShapeSource {
+    /// The session's own row, while its timed shape holds.
+    NameTimed,
+    /// The session's own row, its base.
+    NameBase,
+    /// The default row, while its timed shape holds.
+    DefaultTimed,
+    /// The default row, its base.
+    DefaultBase,
+}
+
+impl ChannelShapeSource {
+    /// The source's name on the wire.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NameTimed => "name_timed",
+            Self::NameBase => "name_base",
+            Self::DefaultTimed => "default_timed",
+            Self::DefaultBase => "default_base",
+        }
+    }
+}
+
+/// The shape a session's items go out in at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelShapeNow {
+    /// The key of the session's own row, when it has one.
+    pub row: Option<String>,
+    /// The shape.
+    pub shape: ChannelShape,
+    /// What decided it.
+    pub source: ChannelShapeSource,
+    /// When it ends, for a timed shape.
+    pub until: Option<OffsetDateTime>,
+}
+
+/// The shipped default, parsed and checked; a malformed seed is a build defect
+/// surfaced as a typed error.
+///
+/// # Errors
+/// [`SettingsError::Json`] when the seed does not parse;
+/// [`SettingsError::InvalidBoardChannelShape`] when it holds no base.
+pub fn shipped_board_channel_shape() -> Result<BoardChannelShape, SettingsError> {
+    let shipped: BoardChannelShape = serde_json::from_str(SEED_BOARD_CHANNEL_SHAPE)?;
+    if shipped.base.is_none() {
+        return Err(refused("the shipped default holds no base"));
+    }
+    Ok(shipped)
+}
+
+impl SettingsDb {
+    /// Writes the shipped default unless it was seeded before, so a user's edit
+    /// or removal survives every later open. Returns the count inserted.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, timestamp, or driver failures.
+    pub async fn seed_default_board_channel_shape(&self) -> Result<usize, SettingsError> {
+        let value = serde_json::to_string(&shipped_board_channel_shape()?)?;
+        let now = util::now_rfc3339()?;
+        seed_set(
+            self.conn(),
+            "settings",
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO NOTHING",
+            vec![SeedRow {
+                key: BOARD_CHANNEL_SHAPE_KEY.to_owned(),
+                params: vec![
+                    crate::db::Value::Text(BOARD_CHANNEL_SHAPE_KEY.to_owned()),
+                    crate::db::Value::Text(value),
+                    crate::db::Value::Text(now.clone()),
+                ],
+            }],
+            &now,
+        )
+        .await
+    }
+
+    /// The row at `key`, default or a session's own; `None` when absent.
+    ///
+    /// # Errors
+    /// [`SettingsError::CorruptRow`] naming `key` for a row that does not parse;
+    /// driver failures otherwise.
+    pub async fn board_channel_shape_row(
+        &self,
+        key: &str,
+    ) -> Result<Option<BoardChannelShape>, SettingsError> {
+        let Some(entry) = self.setting_get(key).await? else {
+            return Ok(None);
+        };
+        serde_json::from_value(entry.value)
+            .map(Some)
+            .map_err(|e| corrupt_row(key, e))
+    }
+
+    /// Every session's own row, by key.
+    ///
+    /// # Errors
+    /// As [`Self::board_channel_shape_row`].
+    pub async fn board_channel_shape_name_rows(
+        &self,
+    ) -> Result<Vec<(String, BoardChannelShape)>, SettingsError> {
+        let rows = self
+            .setting_list_prefix(BOARD_CHANNEL_SHAPE_KEY_PREFIX)
+            .await?;
+        rows.items
+            .into_iter()
+            .map(|entry| {
+                let row: BoardChannelShape =
+                    serde_json::from_value(entry.value).map_err(|e| corrupt_row(&entry.key, e))?;
+                Ok((entry.key, row))
+            })
+            .collect()
+    }
+
+    /// The row belonging to a session going by `names`, the current name
+    /// first: an older name's row counts only while the current name has none.
+    async fn board_channel_shape_own_row(
+        &self,
+        names: &[String],
+    ) -> Result<Option<(String, BoardChannelShape)>, SettingsError> {
+        for name in names {
+            let key = name_key(name);
+            if let Some(row) = self.board_channel_shape_row(&key).await? {
+                return Ok(Some((key, row)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The shape a session going by `names` gets at `now`: its own live timed
+    /// shape, else its base, else the default's live timed shape, else the
+    /// default's base. Writes nothing, so an ended shape needs no one to end it.
+    ///
+    /// # Errors
+    /// [`SettingsError::Undeclared`] when the default row is absent, whatever
+    /// the session's own row holds, so a removed default never waits for a
+    /// timed shape to end before it is found. [`SettingsError::CorruptRow`] for
+    /// a row that does not parse, or a default with no base; driver failures
+    /// otherwise.
+    pub async fn board_channel_shape_of(
+        &self,
+        names: &[String],
+        now: OffsetDateTime,
+    ) -> Result<ChannelShapeNow, SettingsError> {
+        let default = self
+            .board_channel_shape_row(BOARD_CHANNEL_SHAPE_KEY)
+            .await?
+            .ok_or(SettingsError::Undeclared {
+                key: BOARD_CHANNEL_SHAPE_KEY,
+                what: "the board channel cannot tell whether to send items whole or cut",
+            })?;
+        let Some(default_base) = default.base else {
+            return Err(SettingsError::CorruptRow(format!(
+                "settings `{BOARD_CHANNEL_SHAPE_KEY}`: it holds no base, so a session with no \
+                 shape of its own has none; restore it with `hylla settings reset \
+                 {BOARD_CHANNEL_SHAPE_KEY}`"
+            )));
+        };
+        let own = self.board_channel_shape_own_row(names).await?;
+        let row = own.as_ref().map(|(key, _)| key.clone());
+        let shape_now = |shape, source, until| ChannelShapeNow {
+            row: row.clone(),
+            shape,
+            source,
+            until,
+        };
+        if let Some((_, own)) = &own {
+            if let Some(timed) = own.live_timed(now) {
+                return Ok(shape_now(
+                    timed.shape,
+                    ChannelShapeSource::NameTimed,
+                    Some(timed.until),
+                ));
+            }
+            if let Some(base) = own.base {
+                return Ok(shape_now(base, ChannelShapeSource::NameBase, None));
+            }
+        }
+        if let Some(timed) = default.live_timed(now) {
+            return Ok(shape_now(
+                timed.shape,
+                ChannelShapeSource::DefaultTimed,
+                Some(timed.until),
+            ));
+        }
+        Ok(shape_now(
+            default_base,
+            ChannelShapeSource::DefaultBase,
+            None,
+        ))
+    }
+
+    /// Writes `write` to the current name's row, `names` first being the
+    /// current name. A session whose only row was under an older name keeps
+    /// that row's base, since a timed write leaves the base alone.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardChannelShape`] for no name at all;
+    /// serialization, timestamp or driver failures, or a stored row that does
+    /// not parse.
+    pub async fn board_channel_shape_set(
+        &self,
+        names: &[String],
+        write: ChannelShapeWrite,
+    ) -> Result<(), SettingsError> {
+        let Some(current) = names.first() else {
+            return Err(refused("no session name to write under"));
+        };
+        let row = match write {
+            ChannelShapeWrite::Permanent(shape) => BoardChannelShape {
+                base: Some(shape),
+                timed: None,
+            },
+            ChannelShapeWrite::Timed(timed) => BoardChannelShape {
+                base: self
+                    .board_channel_shape_own_row(names)
+                    .await?
+                    .and_then(|(_, row)| row.base),
+                timed: Some(timed),
+            },
+        };
+        self.setting_set(&name_key(current), &serde_json::to_value(row)?)
+            .await
+    }
+
+    /// Removes the row of every name in `names`, so the session follows the
+    /// default again. Returns how many rows went.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn board_channel_shape_clear(
+        &self,
+        names: &[String],
+    ) -> Result<usize, SettingsError> {
+        let mut removed = 0;
+        for name in names {
+            if self.setting_delete(&name_key(name)).await? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Returns the default row to what Hylla ships, never to no row: with none
+    /// declared, the first item due ends every board channel.
+    ///
+    /// # Errors
+    /// A malformed shipped seed, serialization, timestamp or driver failures.
+    pub async fn board_channel_shape_reset_default(&self) -> Result<(), SettingsError> {
+        self.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::to_value(shipped_board_channel_shape()?)?,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(stamp: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(stamp, &Rfc3339).expect("stamp")
+    }
+
+    fn preview(chars: u32) -> ChannelShape {
+        ChannelShape::Preview {
+            preview_chars: NonZeroU32::new(chars).expect("non-zero"),
+        }
+    }
+
+    fn timed(shape: ChannelShape, until: &str) -> TimedShape {
+        TimedShape {
+            shape,
+            until: at(until),
+        }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    const NOW: &str = "2026-11-01T12:00:00Z";
+    const LATER: &str = "2026-11-01T13:00:00Z";
+
+    async fn seeded() -> SettingsDb {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_channel_shape().await.expect("seed");
+        db
+    }
+
+    /// Exactly what the row holds now, so a test can tell a read wrote nothing.
+    async fn raw(db: &SettingsDb, key: &str) -> Option<(serde_json::Value, OffsetDateTime)> {
+        db.setting_get(key)
+            .await
+            .expect("read")
+            .map(|entry| (entry.value, entry.updated_at))
+    }
+
+    /// The shipped default is the whole text, and a person's own choice stays
+    /// through every later open.
+    #[tokio::test]
+    async fn the_shipped_shape_is_full_and_a_users_row_survives_a_reseed() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(
+            db.seed_default_board_channel_shape().await.expect("seed"),
+            1
+        );
+        assert_eq!(
+            shipped_board_channel_shape().expect("shipped").base,
+            Some(ChannelShape::Full)
+        );
+        assert_eq!(
+            db.board_channel_shape_of(&names(&["orch"]), at(NOW))
+                .await
+                .expect("read")
+                .shape,
+            ChannelShape::Full
+        );
+        let edited = BoardChannelShape {
+            base: Some(preview(40)),
+            timed: None,
+        };
+        db.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::to_value(edited).expect("row"),
+        )
+        .await
+        .expect("edit");
+        db.seed_default_board_channel_shape().await.expect("reseed");
+        assert_eq!(
+            db.board_channel_shape_row(BOARD_CHANNEL_SHAPE_KEY)
+                .await
+                .expect("read"),
+            Some(edited)
+        );
+    }
+
+    /// A timed shape holds strictly before its end, and the end itself reverts
+    /// it with no write at all.
+    #[tokio::test]
+    async fn a_timed_shape_holds_until_its_end_and_reverts_with_no_write() {
+        let db = seeded().await;
+        let who = names(&["orch"]);
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(10), LATER)))
+            .await
+            .expect("timed");
+        let key = name_key("orch");
+        let stored = raw(&db, &key).await;
+        let token = db.change_token().await.expect("token");
+
+        let just_before = db
+            .board_channel_shape_of(&who, at("2026-11-01T12:59:59Z"))
+            .await
+            .expect("read");
+        assert_eq!(just_before.shape, preview(10));
+        assert_eq!(just_before.source, ChannelShapeSource::NameTimed);
+        assert_eq!(just_before.until, Some(at(LATER)));
+
+        let at_the_end = db
+            .board_channel_shape_of(&who, at(LATER))
+            .await
+            .expect("read");
+        assert_eq!(at_the_end.shape, ChannelShape::Full, "the end is exclusive");
+        assert_eq!(at_the_end.source, ChannelShapeSource::DefaultBase);
+        assert_eq!(at_the_end.until, None);
+
+        assert_eq!(raw(&db, &key).await, stored, "a read writes nothing");
+        assert_eq!(db.change_token().await.expect("token"), token);
+    }
+
+    /// No length ships, so a preview with none is refused; each refusal is the
+    /// caller's own to fix, and nothing lands.
+    #[tokio::test]
+    async fn preview_without_declared_chars_is_refused_and_writes_nothing() {
+        let db = seeded().await;
+        for (kind, chars) in [
+            (ChannelShapeKind::Preview, None),
+            (ChannelShapeKind::Preview, Some(0)),
+            (ChannelShapeKind::Full, Some(10)),
+        ] {
+            let e = ChannelShape::declare(kind, chars).expect_err("refused");
+            assert!(
+                matches!(e, SettingsError::InvalidBoardChannelShape { .. }),
+                "{e:?}"
+            );
+            assert!(e.is_declaration_refusal(), "{e:?}");
+        }
+        let now = at(NOW);
+        for (seconds, what) in [(0, "no time"), (u64::MAX, "past any date")] {
+            let e = TimedShape::for_seconds(ChannelShape::Full, seconds, now).expect_err(what);
+            assert!(e.is_declaration_refusal(), "{what}: {e:?}");
+        }
+        assert_eq!(raw(&db, &name_key("orch")).await, None);
+        // A stored row is held to the same rules: a length is never made up.
+        for bad in [
+            serde_json::json!({"base": {"mode": "preview"}}),
+            serde_json::json!({"base": {"mode": "preview", "preview_chars": 0}}),
+            serde_json::json!({"base": {"mode": "full", "preview_chars": 5}}),
+        ] {
+            db.setting_set(&name_key("orch"), &bad).await.expect("raw");
+            let e = db
+                .board_channel_shape_of(&names(&["orch"]), now)
+                .await
+                .expect_err("refused");
+            assert!(matches!(e, SettingsError::CorruptRow(_)), "{bad}: {e:?}");
+        }
+    }
+
+    /// The current name's row wins; an older name's counts only while the
+    /// current name has none.
+    #[tokio::test]
+    async fn a_name_row_wins_and_the_current_name_beats_an_alias() {
+        let db = seeded().await;
+        let who = names(&["orch", "orchestrator", "hylla-main"]);
+        let now = at(NOW);
+        let set = |name: &'static str, shape| {
+            let db = db.clone();
+            async move {
+                db.setting_set(
+                    &name_key(name),
+                    &serde_json::to_value(BoardChannelShape {
+                        base: Some(shape),
+                        timed: None,
+                    })
+                    .expect("row"),
+                )
+                .await
+                .expect("row");
+            }
+        };
+        set("hylla-main", preview(3)).await;
+        let read = db.board_channel_shape_of(&who, now).await.expect("read");
+        assert_eq!(read.shape, preview(3));
+        assert_eq!(read.row.as_deref(), Some("board.channel_shape.hylla-main"));
+        assert_eq!(read.source, ChannelShapeSource::NameBase);
+
+        set("orchestrator", preview(2)).await;
+        let read = db.board_channel_shape_of(&who, now).await.expect("read");
+        assert_eq!(
+            read.shape,
+            preview(2),
+            "aliases are read in their given order"
+        );
+
+        set("orch", ChannelShape::Full).await;
+        let read = db.board_channel_shape_of(&who, now).await.expect("read");
+        assert_eq!(read.shape, ChannelShape::Full);
+        assert_eq!(read.row.as_deref(), Some("board.channel_shape.orch"));
+    }
+
+    /// A row that does not parse is named, never read as the whole text; an
+    /// absent default names the way back.
+    #[tokio::test]
+    async fn a_corrupt_row_is_refused_naming_its_key() {
+        let db = seeded().await;
+        let now = at(NOW);
+        let who = names(&["orch"]);
+        db.setting_set(&name_key("orch"), &serde_json::json!({"bogus": 1}))
+            .await
+            .expect("raw");
+        let e = db
+            .board_channel_shape_of(&who, now)
+            .await
+            .expect_err("corrupt");
+        assert!(
+            matches!(&e, SettingsError::CorruptRow(m) if m.contains("board.channel_shape.orch")),
+            "{e:?}"
+        );
+        assert!(
+            e.to_string()
+                .contains("hylla settings reset board.channel_shape.orch"),
+            "{e}"
+        );
+        db.setting_delete(&name_key("orch")).await.expect("repair");
+
+        db.setting_set(BOARD_CHANNEL_SHAPE_KEY, &serde_json::json!({}))
+            .await
+            .expect("no base");
+        let e = db
+            .board_channel_shape_of(&who, now)
+            .await
+            .expect_err("no base");
+        assert!(
+            matches!(&e, SettingsError::CorruptRow(m) if m.contains(BOARD_CHANNEL_SHAPE_KEY)),
+            "{e:?}"
+        );
+
+        db.setting_delete(BOARD_CHANNEL_SHAPE_KEY)
+            .await
+            .expect("remove");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Permanent(ChannelShape::Full))
+            .await
+            .expect("own row");
+        let e = db
+            .board_channel_shape_of(&who, now)
+            .await
+            .expect_err("absent");
+        assert!(
+            matches!(e, SettingsError::Undeclared { key, .. } if key == BOARD_CHANNEL_SHAPE_KEY),
+            "{e:?}"
+        );
+        assert!(
+            e.to_string()
+                .contains("hylla settings reset board.channel_shape"),
+            "{e}"
+        );
+    }
+
+    /// An end UTC cannot hold is a refusal on every read, never a panic: a row
+    /// is hand-editable, and the watcher reads it while the session runs. The
+    /// last moment UTC can say is the control.
+    #[tokio::test]
+    async fn a_far_end_until_is_a_corrupt_row_naming_its_key() {
+        let db = seeded().await;
+        let key = name_key("orch");
+        db.setting_set(
+            &key,
+            &serde_json::json!({
+                "timed": {"mode": "full", "until": "9999-12-31T23:59:59-01:00"},
+            }),
+        )
+        .await
+        .expect("raw");
+        let refusals = [
+            db.board_channel_shape_row(&key).await.map(|_| ()),
+            db.board_channel_shape_name_rows().await.map(|_| ()),
+            db.board_channel_shape_of(&names(&["orch"]), at(NOW))
+                .await
+                .map(|_| ()),
+        ];
+        for refusal in refusals {
+            let e = refusal.expect_err("past what UTC can say");
+            assert!(
+                matches!(&e, SettingsError::CorruptRow(m) if m.contains(&key)),
+                "{e:?}"
+            );
+        }
+        let last: TimedShape = serde_json::from_value(serde_json::json!({
+            "mode": "full", "until": "9999-12-31T23:59:59Z",
+        }))
+        .expect("the control is in range");
+        assert_eq!(last.until.year(), 9999);
+    }
+
+    /// A timed value ends on the base and the length the base declared, never
+    /// its own.
+    #[tokio::test]
+    async fn a_timed_value_returns_to_the_base_and_its_chars() {
+        let db = seeded().await;
+        let who = names(&["orch"]);
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Permanent(preview(200)))
+            .await
+            .expect("base");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(80), LATER)))
+            .await
+            .expect("timed");
+        let read = |now| db.board_channel_shape_of(&who, now);
+        assert_eq!(read(at(NOW)).await.expect("read").shape, preview(80));
+        let after = read(at(LATER)).await.expect("read");
+        assert_eq!(after.shape, preview(200));
+        assert_eq!(after.source, ChannelShapeSource::NameBase);
+    }
+
+    /// Asking for a shape for good ends a timed one, so it cannot keep cutting
+    /// after someone asked for the whole text.
+    #[tokio::test]
+    async fn a_permanent_write_clears_a_timed_shape() {
+        let db = seeded().await;
+        let who = names(&["orch"]);
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(5), LATER)))
+            .await
+            .expect("timed");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Permanent(ChannelShape::Full))
+            .await
+            .expect("permanent");
+        let read = db
+            .board_channel_shape_of(&who, at(NOW))
+            .await
+            .expect("read");
+        assert_eq!(read.shape, ChannelShape::Full);
+        assert_eq!(read.source, ChannelShapeSource::NameBase);
+        assert_eq!(
+            db.board_channel_shape_row(&name_key("orch"))
+                .await
+                .expect("row")
+                .and_then(|row| row.timed),
+            None
+        );
+    }
+
+    /// `default` removes the row under every name, so no older name's row can
+    /// take over, and the session follows a later change to the default.
+    #[tokio::test]
+    async fn default_gives_the_row_back_for_every_name() {
+        let db = seeded().await;
+        let who = names(&["orch", "orchestrator"]);
+        for name in ["orch", "orchestrator"] {
+            db.board_channel_shape_set(&names(&[name]), ChannelShapeWrite::Permanent(preview(9)))
+                .await
+                .expect("row");
+        }
+        assert_eq!(db.board_channel_shape_clear(&who).await.expect("clear"), 2);
+        let read = db
+            .board_channel_shape_of(&who, at(NOW))
+            .await
+            .expect("read");
+        assert_eq!(read.row, None);
+        assert_eq!(read.source, ChannelShapeSource::DefaultBase);
+        db.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::to_value(BoardChannelShape {
+                base: Some(preview(33)),
+                timed: None,
+            })
+            .expect("row"),
+        )
+        .await
+        .expect("default");
+        assert_eq!(
+            db.board_channel_shape_of(&who, at(NOW))
+                .await
+                .expect("read")
+                .shape,
+            preview(33)
+        );
+        assert_eq!(db.board_channel_shape_clear(&who).await.expect("clear"), 0);
+    }
+
+    /// A first timed write makes no base, so the session follows the default
+    /// after the end; a second replaces the first whole.
+    #[tokio::test]
+    async fn a_timed_write_makes_no_base_and_a_second_replaces_the_first() {
+        let db = seeded().await;
+        let who = names(&["orch"]);
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(5), LATER)))
+            .await
+            .expect("first");
+        let row = db
+            .board_channel_shape_row(&name_key("orch"))
+            .await
+            .expect("row")
+            .expect("written");
+        assert_eq!(row.base, None, "no copy of the default is frozen");
+        let sooner = "2026-11-01T12:30:00Z";
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(7), sooner)))
+            .await
+            .expect("second");
+        let row = db
+            .board_channel_shape_row(&name_key("orch"))
+            .await
+            .expect("row")
+            .expect("written");
+        assert_eq!(row.timed, Some(timed(preview(7), sooner)), "never stacked");
+        assert_eq!(
+            db.board_channel_shape_of(&who, at(sooner))
+                .await
+                .expect("read")
+                .source,
+            ChannelShapeSource::DefaultBase,
+            "the shorter end holds: the first timer does not come back"
+        );
+    }
+
+    /// A session renamed since its row was written keeps that row's base
+    /// through a timed write, as a timed write leaves the base alone.
+    #[tokio::test]
+    async fn a_timed_write_keeps_the_base_an_older_name_held() {
+        let db = seeded().await;
+        db.board_channel_shape_set(
+            &names(&["orchestrator"]),
+            ChannelShapeWrite::Permanent(preview(200)),
+        )
+        .await
+        .expect("old row");
+        let who = names(&["orch", "orchestrator"]);
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(80), LATER)))
+            .await
+            .expect("timed");
+        assert_eq!(
+            db.board_channel_shape_of(&who, at(LATER))
+                .await
+                .expect("read")
+                .shape,
+            preview(200)
+        );
+    }
+
+    /// The row a person reads in a request is flat, and it reads back as what
+    /// was written; a time in another offset is held in UTC.
+    #[test]
+    fn a_row_reads_back_as_written_and_is_flat() {
+        let row = BoardChannelShape {
+            base: Some(ChannelShape::Full),
+            timed: Some(timed(preview(80), LATER)),
+        };
+        let json = serde_json::to_value(row).expect("row");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "base": {"mode": "full"},
+                "timed": {"mode": "preview", "preview_chars": 80, "until": LATER},
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<BoardChannelShape>(json).expect("back"),
+            row
+        );
+        let offset: TimedShape = serde_json::from_value(serde_json::json!({
+            "mode": "full", "until": "2026-11-01T14:00:00+01:00",
+        }))
+        .expect("an offset");
+        assert_eq!(offset.until, at(LATER));
+        assert_eq!(offset.until.offset(), UtcOffset::UTC);
+        for bad in [
+            serde_json::json!({"mode": "full", "until": "soon"}),
+            serde_json::json!({"mode": "full"}),
+            serde_json::json!({"mode": "preview", "until": LATER}),
+            serde_json::json!({"mode": "full", "until": LATER, "extra": 1}),
+        ] {
+            assert!(
+                serde_json::from_value::<TimedShape>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+}

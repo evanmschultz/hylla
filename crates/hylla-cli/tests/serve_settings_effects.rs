@@ -41,6 +41,15 @@ use common::{ServeIo, response_ceiling, send_line};
 /// why. Nothing else may.
 const CHANGES_SETTINGS_WITHOUT_ASKING: &[(&str, &str)] = &[];
 
+/// Gated tools this oracle's serve cannot make act, each with why and where it
+/// is judged instead. [`Serve::spawn`] runs with no board channel, and giving it
+/// one would add a liveness row no call made.
+const ACTS_ONLY_WITH_A_CHANNEL: &[(&str, &str)] = &[(
+    "hylla_settings_board_channel_shape_set",
+    "it writes the row of the session its channel speaks for, so with no channel it refuses; \
+     serve_board_channel_shape.rs proves on a channel serve that it asks and writes nothing first",
+)];
+
 /// The database files the oracle reads on every call; a root missing one
 /// fails the judge, so a check that never ran cannot pass.
 const JUDGED_FILES: [&str; 4] = ["settings.db", "work.db", "hylla.db", "audit.db"];
@@ -1554,7 +1563,11 @@ fn every_advertised_tool_that_changes_a_setting_waits_and_asking_touches_nothing
         .filter(|o| o.kind == "acting")
         .map(|o| (o.tool.as_str(), o))
         .collect();
-    let unwitnessed: Vec<&&str> = gated.iter().filter(|t| !acted.contains_key(**t)).collect();
+    let unwitnessed: Vec<&&str> = gated
+        .iter()
+        .filter(|t| !acted.contains_key(**t))
+        .filter(|t| !ACTS_ONLY_WITH_A_CHANNEL.iter().any(|(name, _)| name == *t))
+        .collect();
     assert!(
         unwitnessed.is_empty(),
         "gated tools with no acting witness: {unwitnessed:?}"

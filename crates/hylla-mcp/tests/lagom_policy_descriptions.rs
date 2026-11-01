@@ -43,13 +43,58 @@ fn no_shipped_ceiling_keeps_an_orchestrator_only_tool() {
                 .unwrap_or_else(|| panic!("`{}` keeps unknown `{wire_name}`", ceiling.name));
             let settings_admin = spec.authority == hylla_mcp::AuthorityClass::Sm
                 && wire_name.starts_with("hylla_settings");
+            let its_own_shape = ceiling.name == "orchestrator"
+                && ORCHESTRATOR_SHAPE_TOOLS.contains(&wire_name.as_str());
             assert!(
-                !settings_admin,
+                !settings_admin || its_own_shape,
                 "`{}` keeps the settings tool `{wire_name}`",
                 ceiling.name
             );
         }
     }
+}
+
+/// The orchestrator changes how its own channel reaches it (DL-482 item 3); the
+/// tools write only its own row, and no other ceiling keeps them.
+const ORCHESTRATOR_SHAPE_TOOLS: [&str; 2] = [
+    "hylla_settings_board_channel_shape_get",
+    "hylla_settings_board_channel_shape_set",
+];
+
+/// The seeded orchestrator reaches the shape tools, and only it does.
+#[test]
+fn the_seeded_orchestrator_keeps_the_shape_tools() {
+    for ceiling in hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse") {
+        let doc = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        for tool in ORCHESTRATOR_SHAPE_TOOLS {
+            assert_eq!(
+                doc["tools"][tool]["presence"] == "keep",
+                ceiling.name == "orchestrator",
+                "`{}` and `{tool}`",
+                ceiling.name
+            );
+        }
+    }
+}
+
+/// A cut item names `hylla_board_entry_get` to read the rest of an entry, so
+/// every ceiling that acknowledges a channel item keeps that one read.
+#[test]
+fn every_policy_that_acks_keeps_the_entry_read() {
+    let mut acking = 0;
+    for ceiling in hylla_settings::shipped_lagom_policies().expect("the shipped ceilings parse") {
+        let doc = serde_json::to_value(&ceiling.policy).expect("a policy serializes");
+        if doc["tools"]["hylla_card_ack"]["presence"] != "keep" {
+            continue;
+        }
+        acking += 1;
+        assert_eq!(
+            doc["tools"]["hylla_board_entry_get"]["presence"], "keep",
+            "`{}` acknowledges an item it could not read the rest of",
+            ceiling.name
+        );
+    }
+    assert!(acking >= 4, "the acking ceilings are read: {acking}");
 }
 
 /// The shipped ceiling `name` as its stored document, read through the same

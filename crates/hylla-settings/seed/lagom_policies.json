@@ -300,6 +300,8 @@
             "override": "Ranks nodes by total edge degree (read-only)."
           }
         },
+        "hylla_settings_board_channel_shape_get": { "presence": "keep" },
+        "hylla_settings_board_channel_shape_set": { "presence": "keep" },
         "hylla_graph_edit": {
           "presence": "drop",
           "description": "passthrough"

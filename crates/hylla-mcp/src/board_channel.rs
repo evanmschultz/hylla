@@ -13,12 +13,18 @@
 //! to the next session. `delivered` cannot be the stop: Claude Code drops
 //! every event from a channel it has not approved, and the gate's probe copy
 //! of this serve may be the one that sent it.
+//!
+//! An item goes out whole, or cut to its first line with a one-call way to read
+//! the rest of that one item, as the declared shape says at the moment of the
+//! send ([`hylla_settings::ChannelShape`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_model::{NodeId, Snapshot};
+use hylla_settings::ChannelShape;
 use hylla_work::{
     Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
     WorkNodeKind,
@@ -101,7 +107,8 @@ impl BoardChannel {
     pub(crate) fn instructions(&self) -> String {
         format!(
             "Board events arrive as <channel kind=\"card|comment|board_change|answer|follow_up|question\" card_id=… item_id=…>.\n\
-             Each one is a board item addressed to you, carried in full.\n\
+             Each one is a board item addressed to you, and it is whole unless it has a CUT line.\n\
+             A CUT line says how much is unseen and how to read the rest of that one item: read the rest before you act on a cut item.\n\
              Read the rest of the card's thread with {}.\n\
              After reading one, call hylla_card_ack with card_key set to its card_id, and its item_id.",
             self.read_hint()
@@ -260,13 +267,174 @@ pub(crate) struct ChannelEvent {
     pub(crate) replay: bool,
     pub(crate) content: String,
     pub(crate) meta: BTreeMap<&'static str, String>,
+    /// Where `content` may be cut; `None` for an item that always goes whole.
+    /// Only offsets are held: every scan builds events the send may never cut,
+    /// and bodies are long.
+    preview: Option<PreviewParts>,
+}
+
+/// How to cut one event's `content`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PreviewParts {
+    /// The head is `content` up to here; a line break follows it.
+    head_end: usize,
+    /// The item's trimmed text runs from after that line break to here.
+    rest_end: usize,
+    /// The one call that reads the rest.
+    read: &'static str,
+    files: usize,
+    links: usize,
+}
+
+/// How an unpinned reader reads the rest of an entry.
+const READ_ENTRY: &str =
+    "hylla_board_entry_get with entry_id = this item_id, or hylla_card_get with this card_id";
+/// How an unpinned reader reads the rest of a card. Both reads are named: a
+/// ceiling may keep either, and a serve cannot see which. The board read covers
+/// an archived card, which a reader may have archived since the send.
+const READ_CARD: &str = "hylla_card_get with this card_id and include_threads false, or \
+                         hylla_board_get with card_ids [this card_id], include_threads false, \
+                         include_archived true";
+/// How a card-pinned reader reads the rest of an entry.
+const READ_ENTRY_PINNED: &str = "hylla_board_entry_get with entry_id = this item_id";
+/// How a card-pinned reader reads the rest of its card. It names no card id: the
+/// gate removes pinned arguments from the schema.
+const READ_CARD_PINNED: &str = "hylla_card_get with include_threads false";
+
+/// The first line of a cut item as it goes out.
+#[derive(Debug, PartialEq, Eq)]
+struct FirstLine {
+    text: String,
+    /// How many characters of the item it shows.
+    shown: usize,
+}
+
+/// The code fence a trimmed line opens: its marker and length. CommonMark lets
+/// no backtick follow a backtick fence, so a line like "```x``` is wrong" is
+/// prose a reader must see.
+fn fence_opened(line: &str) -> Option<(char, usize)> {
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = line.chars().take_while(|c| *c == marker).count();
+    let later_backtick = marker == '`' && line.chars().skip(run).any(|c| c == '`');
+    (run >= 3 && !later_backtick).then_some((marker, run))
+}
+
+/// Whether a trimmed line closes the fence `open`. Anything else inside a fence
+/// is its code, a shorter or different marker included.
+fn fence_closed(line: &str, (marker, run): (char, usize)) -> bool {
+    line.chars().count() >= run && line.chars().all(|c| c == marker)
+}
+
+/// The line that tells a reader most about `rest`: its first line holding a
+/// letter or digit in any script, marked when it is inside a code fence, else
+/// its first line that is not blank, so a body of one glyph or rule still shows
+/// what it says. A body of nothing but fence markers shows its first, as code:
+/// an item with text never goes out with an empty line. Cut at `chars` on a
+/// character boundary.
+fn first_line(rest: &str, chars: usize) -> FirstLine {
+    let mut fence: Option<(char, usize)> = None;
+    let mut chosen = None;
+    let mut no_letters = None;
+    let mut first_marker = None;
+    for line in rest.lines() {
+        let line = line.trim();
+        let moved = match fence {
+            Some(open) if fence_closed(line, open) => Some(None),
+            Some(_) => None,
+            None => fence_opened(line).map(Some),
+        };
+        if let Some(moved) = moved {
+            fence = moved;
+            first_marker = first_marker.or(Some((line, true)));
+            continue;
+        }
+        if line.chars().any(char::is_alphanumeric) {
+            chosen = Some((line, fence.is_some()));
+            break;
+        }
+        if no_letters.is_none() && !line.is_empty() {
+            no_letters = Some((line, fence.is_some()));
+        }
+    }
+    let (line, code) = chosen
+        .or(no_letters)
+        .or(first_marker)
+        .unwrap_or(("", false));
+    let cut: String = line.chars().take(chars).collect();
+    let shown = cut.chars().count();
+    let more = if shown < line.chars().count() {
+        "…"
+    } else {
+        ""
+    };
+    let prefix = if code { "code: " } else { "" };
+    FirstLine {
+        text: format!("{prefix}{cut}{more}"),
+        shown,
+    }
+}
+
+/// `count` of `noun`, in words.
+fn counted(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+impl PreviewParts {
+    /// `content` cut to its head and first line, with how much is unseen and
+    /// how to read it; `None` when the line already shows everything.
+    fn cut(&self, content: &str, chars: usize) -> Option<String> {
+        let rest = &content[self.head_end + 1..self.rest_end];
+        let line = first_line(rest, chars);
+        let unseen = rest.chars().count().saturating_sub(line.shown);
+        if unseen == 0 {
+            return None;
+        }
+        let noun = if unseen == 1 {
+            "character"
+        } else {
+            "characters"
+        };
+        let mut text = format!(
+            "{head}\n{line}\nCUT: {unseen} more {noun} unseen. Read before you act: {read}",
+            head = &content[..self.head_end],
+            line = line.text,
+            read = self.read,
+        );
+        let held: Vec<String> = [(self.files, "file"), (self.links, "link")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, noun)| counted(count, noun))
+            .collect();
+        if !held.is_empty() {
+            text.push_str(&format!("\n{}: {}", held.join(", "), self.read));
+        }
+        Some(text)
+    }
 }
 
 impl ChannelEvent {
-    fn notification(&self) -> ServerNotification {
+    /// What goes out under `shape`. A cut that would not save anything sends
+    /// the whole text: a CUT line dearer than what it hides costs the reader
+    /// more and tells them less.
+    pub(crate) fn text(&self, shape: &ChannelShape) -> Cow<'_, str> {
+        let (ChannelShape::Preview { preview_chars }, Some(parts)) = (shape, &self.preview) else {
+            return Cow::Borrowed(&self.content);
+        };
+        let chars = usize::try_from(preview_chars.get()).unwrap_or(usize::MAX);
+        match parts.cut(&self.content, chars) {
+            Some(cut) if cut.len() < self.content.len() => Cow::Owned(cut),
+            _ => Cow::Borrowed(&self.content),
+        }
+    }
+
+    fn notification(&self, shape: &ChannelShape) -> ServerNotification {
         ServerNotification::CustomNotification(CustomNotification::new(
             CHANNEL_METHOD,
-            Some(serde_json::json!({ "content": self.content, "meta": self.meta })),
+            Some(serde_json::json!({ "content": self.text(shape), "meta": self.meta })),
         ))
     }
 }
@@ -437,6 +605,7 @@ pub(crate) fn due_events(
                 again,
                 files,
                 adder.as_deref(),
+                channel.card.is_some(),
             )?);
         }
     }
@@ -489,8 +658,9 @@ fn added_by(
 }
 
 /// The event for `item` on `card`, which it names as `title`; `said` is what
-/// a board change line says to this reader, and `adder` who added this
-/// reader to the card's own recipients after it was made.
+/// a board change line says to this reader, `adder` who added this reader to
+/// the card's own recipients after it was made, and `pinned` whether the reader
+/// is held to one card.
 #[allow(clippy::too_many_arguments)]
 fn event(
     head: &WorkHead,
@@ -502,6 +672,7 @@ fn event(
     again: bool,
     files: usize,
     adder: Option<&str>,
+    pinned: bool,
 ) -> Result<ChannelEvent, WorkError> {
     let who = item.author.as_str();
     let mut meta = BTreeMap::from([
@@ -509,7 +680,11 @@ fn event(
         ("item_id", item.id.to_string()),
         ("to", item.to.join(",")),
     ]);
-    let (kind, first, rest) = match item.kind {
+    // Some items never go cut, whatever the shape: nothing of a card leaving the
+    // person's own column reached the reader before; a line saying a card went
+    // in must never name a read its reader is refused; and the words of a
+    // decision on a settings request are the decision.
+    let (kind, first, rest, always_whole) = match item.kind {
         WorkNodeKind::Card => (
             "card",
             match adder {
@@ -517,6 +692,7 @@ fn event(
                 None => format!("{who} made card {card_key}: {title}"),
             },
             item.body.clone(),
+            false,
         ),
         // A board change: the line says what changed. A card leaving the
         // person's own column is sent whole, since nothing of it was before.
@@ -524,6 +700,13 @@ fn event(
             let change = item.change.as_ref().map(BoardChange::action);
             meta.insert("action", change.unwrap_or_default().to_owned());
             let revealed = matches!(item.change, Some(BoardChange::Moved { revealed: true, .. }));
+            let concealed = matches!(
+                item.change,
+                Some(BoardChange::Moved {
+                    concealed: true,
+                    ..
+                })
+            );
             let rest = if revealed {
                 format!("{said}\n\n{}", whole_card(card, title))
             } else {
@@ -533,12 +716,14 @@ fn event(
                 "board_change",
                 format!("{who} changed {card_key} \"{title}\":"),
                 rest,
+                revealed || concealed,
             )
         }
         WorkNodeKind::Comment => (
             "comment",
             format!("{who} commented on {card_key} \"{title}\":"),
             item.body.clone(),
+            false,
         ),
         WorkNodeKind::Answer => {
             let question_id = edge_to(head, &item.id, WorkEdgeKind::Answers)?
@@ -550,6 +735,7 @@ fn event(
                 "answer",
                 format!("{who} answered: {}", headline(&question)),
                 item.body.clone(),
+                question.settings_approval.is_some(),
             )
         }
         WorkNodeKind::Question => match followed(head, &item.id)? {
@@ -560,6 +746,7 @@ fn event(
                     "follow_up",
                     format!("{who} asked a follow-up on: {}", headline(&original)),
                     whole(item),
+                    false,
                 )
             }
             None => {
@@ -568,6 +755,7 @@ fn event(
                     "question",
                     format!("{who} asked on {card_key} \"{title}\":"),
                     whole(item),
+                    false,
                 )
             }
         },
@@ -579,7 +767,10 @@ fn event(
     } else {
         first
     };
+    let head_end = first.len();
+    let has_text = !rest.trim().is_empty();
     let mut content = lines(first, &rest);
+    let rest_end = content.len();
     if files > 0 {
         let noun = if files == 1 { "file" } else { "files" };
         content.push_str(&format!("\n{files} {noun}: hylla_card_get"));
@@ -594,12 +785,26 @@ fn event(
         .sent_at
         .as_deref()
         .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+    let read = match (item.kind, pinned) {
+        (WorkNodeKind::Card, false) => READ_CARD,
+        (WorkNodeKind::Card, true) => READ_CARD_PINNED,
+        (_, false) => READ_ENTRY,
+        (_, true) => READ_ENTRY_PINNED,
+    };
+    let preview = (has_text && !always_whole).then_some(PreviewParts {
+        head_end,
+        rest_end,
+        read,
+        files,
+        links: linked,
+    });
     Ok(ChannelEvent {
         item: item.id.clone(),
         order: (sent_at, item.id.to_string()),
         replay: again,
         content,
         meta,
+        preview,
     })
 }
 
@@ -649,6 +854,7 @@ struct ReadCalls {
     high_water: usize,
     head: usize,
     columns: usize,
+    shape: usize,
 }
 
 impl Watcher {
@@ -864,6 +1070,33 @@ impl Watcher {
         }
     }
 
+    /// The shape this tick's sends go out in, read at `now`: a timed shape holds
+    /// until the send, not until the item was found. With nothing to send it
+    /// reads nothing, so an idle session costs no read. A serve with no
+    /// `settings.db` declares no shape, so its items go whole.
+    pub(crate) async fn shape_for_tick(
+        &mut self,
+        pending: &[ChannelEvent],
+        now: OffsetDateTime,
+    ) -> Result<Option<ChannelShape>, BoardChannelError> {
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        let Some(settings) = &self.settings else {
+            return Ok(Some(ChannelShape::Full));
+        };
+        #[cfg(test)]
+        {
+            self.read_calls.shape += 1;
+        }
+        let names = settings
+            .board_names()
+            .await?
+            .all_names_of(self.channel.author.as_str());
+        let shape = settings.board_channel_shape_of(&names, now).await?.shape;
+        Ok(Some(shape))
+    }
+
     /// Polls until the transport closes, which the pinned rmcp reports only
     /// once the session's service loop has ended; the serve then decides how
     /// the session ended. Every other failure is loud.
@@ -888,23 +1121,32 @@ impl Watcher {
             self.replace_pending(&mut pending, before, fresh);
             let mut handed = Vec::new();
             let started = std::time::Instant::now();
-            while !pending.is_empty() {
-                let event = pending.remove(0);
-                let replay = event.replay;
-                match peer.send_notification(event.notification()).await {
-                    Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
-                }
-                // Replay yields at each item so a new message gets the next poll.
-                if replay || started.elapsed() >= self.channel.poll_interval {
-                    break;
+            if let Some(shape) = self
+                .shape_for_tick(&pending, OffsetDateTime::now_utc())
+                .await?
+            {
+                while !pending.is_empty() {
+                    let event = pending.remove(0);
+                    let replay = event.replay;
+                    match peer.send_notification(event.notification(&shape)).await {
+                        Ok(()) => handed.push(event),
+                        Err(ServiceError::TransportClosed) => return Ok(()),
+                        Err(other) => return Err(BoardChannelError::Send(other)),
+                    }
+                    // Replay yields at each item so a new message gets the next poll.
+                    if replay || started.elapsed() >= self.channel.poll_interval {
+                        break;
+                    }
                 }
             }
             self.delivered_batch(&handed).await?;
         }
     }
 }
+
+#[cfg(test)]
+#[path = "board_channel_preview_tests.rs"]
+mod preview_tests;
 
 #[cfg(test)]
 mod tests {

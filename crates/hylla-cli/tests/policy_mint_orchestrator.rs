@@ -29,7 +29,7 @@ const CLIENT_NAME: &str = "orchestrator-policy-test";
 
 /// Every tool the orchestrator ceiling keeps. The corpus reads carry the full authority
 /// triple; the board tools and skill list touch no corpus.
-const KEPT: [&str; 30] = [
+const KEPT: [&str; 32] = [
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -57,11 +57,13 @@ const KEPT: [&str; 30] = [
     "hylla_node_full",
     "hylla_query",
     "hylla_search",
+    "hylla_settings_board_channel_shape_get",
+    "hylla_settings_board_channel_shape_set",
     "hylla_shortest_path",
     "hylla_skill_list",
     "hylla_skill_run",
 ];
-const UNPINNED: [&str; 20] = [
+const UNPINNED: [&str; 22] = [
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_entry_get",
@@ -81,10 +83,12 @@ const UNPINNED: [&str; 20] = [
     "hylla_card_reparent",
     "hylla_card_style",
     "hylla_card_unarchive",
+    "hylla_settings_board_channel_shape_get",
+    "hylla_settings_board_channel_shape_set",
     "hylla_skill_list",
 ];
 /// The kept tools only an unbound serve answers.
-const ORCHESTRATOR_ONLY: [&str; 14] = [
+const ORCHESTRATOR_ONLY: [&str; 16] = [
     "hylla_board_column_change",
     "hylla_board_columns",
     "hylla_board_get",
@@ -99,6 +103,8 @@ const ORCHESTRATOR_ONLY: [&str; 14] = [
     "hylla_card_reparent",
     "hylla_card_style",
     "hylla_card_unarchive",
+    "hylla_settings_board_channel_shape_get",
+    "hylla_settings_board_channel_shape_set",
 ];
 const PINNED_ARGS: [&str; 3] = ["artifact_id", "branch", "version_pin"];
 
@@ -386,6 +392,58 @@ async fn mint_pins_every_kept_read_to_one_branch_and_drops_writes() {
         "the refusal names the run dir: {}",
         String::from_utf8_lossy(&again.stderr)
     );
+}
+
+/// A new mint over the shipped ceiling holds the shape tools. A stored ceiling wins and never
+/// gains them, so a session on one has no way to change its shape until the row is changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stored_orchestrator_ceiling_gets_no_shape_tool_until_it_is_changed() {
+    const SHAPE_TOOLS: [&str; 2] = [
+        "hylla_settings_board_channel_shape_get",
+        "hylla_settings_board_channel_shape_set",
+    ];
+    let fixture = Fixture::new().await;
+    let kept_by = |session: &str| -> Vec<bool> {
+        let record = read_record(&fixture.minted_entry(session));
+        SHAPE_TOOLS
+            .iter()
+            .map(|tool| record["resolved"]["policy"]["tools"][*tool]["presence"] == "keep")
+            .collect()
+    };
+    assert_eq!(kept_by("orch-shipped"), [true, true]);
+
+    let shipped = hylla_settings::shipped_lagom_policies()
+        .expect("shipped ceilings")
+        .into_iter()
+        .find(|p| p.name == CEILING)
+        .expect("the orchestrator ceiling ships")
+        .policy;
+    let mut document = serde_json::to_value(&shipped).expect("policy serializes");
+    document["lagom_policy"] = json!(1);
+    let store = |document: &Value| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hylla"))
+            .env("HYLLA_DATA_DIR", fixture.data_dir())
+            .args(["settings", "set", &format!("lagom.policy.{CEILING}")])
+            .arg(document.to_string())
+            .output()
+            .expect("run hylla settings set");
+        assert!(
+            out.status.success(),
+            "declare the ceiling: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    for tool in SHAPE_TOOLS {
+        document["tools"][tool]["presence"] = json!("drop");
+    }
+    store(&document);
+    assert_eq!(kept_by("orch-stored"), [false, false]);
+
+    for tool in SHAPE_TOOLS {
+        document["tools"][tool]["presence"] = json!("keep");
+    }
+    store(&document);
+    assert_eq!(kept_by("orch-changed"), [true, true]);
 }
 
 /// The probed server runs in the session's own workspace, never in the dir the mint was typed
