@@ -1873,6 +1873,16 @@ function CommentForm({
     keys: string[];
     detail: string;
   } | null>(null);
+  useEffect(() => {
+    setRecheckFailure((previous) => {
+      if (previous === null) return null;
+      const keys = previous.keys.filter((key) =>
+        uncertain.some((attempt) => attempt.key === key),
+      );
+      if (keys.length === previous.keys.length) return previous;
+      return keys.length === 0 ? null : { ...previous, keys };
+    });
+  }, [uncertain]);
   const latest = useRef({
     text,
     to,
@@ -1925,11 +1935,19 @@ function CommentForm({
         }
         const done = new Set(confirmed.map(({ attempt }) => attempt.key));
         const checked = new Set(eligible.map((attempt) => attempt.key));
-        setRecheckFailure((previous) =>
-          previous !== null && previous.keys.every((key) => checked.has(key))
-            ? null
-            : previous,
-        );
+        if (
+          failureAttempt.current !== null &&
+          checked.has(failureAttempt.current)
+        ) {
+          setFailure((previous) =>
+            previous === null ? null : { ...previous, detail: undefined },
+          );
+        }
+        setRecheckFailure((previous) => {
+          if (previous === null) return null;
+          const keys = previous.keys.filter((key) => !checked.has(key));
+          return keys.length === 0 ? null : { ...previous, keys };
+        });
         setUncertain((held) =>
           held
             .filter((attempt) => !done.has(attempt.key))
@@ -2016,8 +2034,7 @@ function CommentForm({
       const failed = sendFailure(err);
       const stillUncertain =
         previousAttempt !== undefined &&
-        (failed.unsure ||
-          (err instanceof HyllaClientError && err.beforeSend === true));
+        !(err instanceof HyllaClientError && err.body?.already_saved === true);
       setFailure(stillUncertain ? { ...failed, unsure: true } : failed);
       failureAttempt.current = attemptedKey;
       const key = attemptedKey;

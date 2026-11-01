@@ -498,7 +498,110 @@ describe("progress and retry evidence", () => {
   });
 });
 
+describe("retry outcomes retain only live uncertainty", () => {
+  it("a landed retry removes its confirmation error notice", async () => {
+    const read = vi.fn(() => {
+      throw "Confirmation read failed.";
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Confirmation read failed."),
+    );
+    await send(form, d);
+    await savedClean(form);
+    expect(form.textContent).not.toContain("cannot tell");
+    expect(form.textContent).not.toContain("Confirmation read failed.");
+  });
+
+  it("a retry validation failure does not disprove an earlier saved write", async () => {
+    let calls = 0;
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      more: {
+        hylla_kanban_card: () => read(),
+        hylla_card_comment: () => {
+          calls += 1;
+          if (calls === 1) throw new RemoteError("disconnected", "reply lost");
+          throw { error: "The linked file is no longer available." };
+        },
+      },
+    });
+    read.mockImplementation(boardOf(() => d.sent().slice(0, 1)));
+    const { form, onAnswered, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await send(form, d);
+    expect(alerts(form).join()).not.toContain("Comment not saved");
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    redraw(1);
+    await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    await savedClean(form);
+  });
+});
+
 describe("confirmation error ownership", () => {
+  it("shows one error for its own alert and clears it after a good read", async () => {
+    let broken = true;
+    const read = vi.fn(() => {
+      if (broken) throw "Owned read failed.";
+      return { card: null, free_card: boardCard() };
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(form).getByRole("button", { name: /more/i }));
+    await waitFor(() =>
+      expect(form.textContent).toContain("Owned read failed."),
+    );
+    expect(within(form).getAllByRole("alert")).toHaveLength(1);
+    broken = false;
+    redraw(2);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(form.textContent).not.toContain("Owned read failed."),
+    );
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+  });
+
+  it("a landed key leaves the other failed confirmation notice intact", async () => {
+    const read = vi.fn(() => {
+      throw "Two attempts could not be checked.";
+    });
+    const d = commentDesk({
+      lostReplies: 2,
+      more: { hylla_kanban_card: read },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await sendUnanswered(form, d, SECOND);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain(
+        "Two attempts could not be checked.",
+      ),
+    );
+    await send(form, d);
+    await waitFor(() => expect(boxOf(form).value).toBe(""));
+    expect(alerts(form).join()).toContain("Two attempts could not be checked.");
+    write(form, FIRST);
+    await send(form, d);
+    await savedClean(form);
+    expect(form.textContent).not.toContain(
+      "Two attempts could not be checked.",
+    );
+  });
   it("has no empty More control", () => {
     render(
       <SendRefused
