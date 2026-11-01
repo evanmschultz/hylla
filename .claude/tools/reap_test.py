@@ -495,12 +495,12 @@ def run_sweep(root, repo, registry, p, **kw):
 
 REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone", "hylla-gate-lane-gone-anything",
           "hylla-gate-mut-DEAD-tauri", "mut2-DEAD", "mut2-DEAD.clippy.log", "cas-old-target",
-          "bage-gate-lane-a", "mut8-LEGACYDEAD", OLD)
+          "bage-gate-lane-a", "mut8-LEGACYDEAD")
 KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-legacy-pfx", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
         "mut9-LIVE1",
         "hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", "hylla-busy", "hylla-gate-mut-HELD",
-        CUR, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
+        CUR, OLD, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
 
 
 def run_sweep_cases():
@@ -549,9 +549,14 @@ def run_sweep_cases():
             os.path.isdir(p[n]) for n in ("hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", NEW))
         res["a dir holding a process cwd is kept"] = os.path.isdir(p["hylla-busy"])
         res["a dir holding an open file is kept"] = os.path.isdir(p["hylla-gate-mut-HELD"])
-        res["idle hylla-/cas-/bage-gate- dirs and old sessions are reaped"] = all(
-            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a", OLD))
+        res["idle hylla-/cas-/bage-gate- dirs are reaped"] = all(
+            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a"))
         res["the current session is kept"] = os.path.isdir(p[CUR])
+        # A running session holds nothing open in its scratch between tool calls and may write
+        # nothing for days, so an idle dir of another session may be a live one.
+        res["a live session that wrote nothing lately keeps its dir, and the sweep says why"] = (
+            os.path.isdir(p[OLD])
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"]))
         res["names outside every pattern, and files at the root, are untouched"] = (
             os.path.isdir(p["other-dir"]) and os.path.isfile(p["hylla-file.log"]))
         res["symlinks are refused and their outside targets survive"] = (
@@ -616,7 +621,7 @@ def run_sweep_cases():
             rep = run_sweep(root, repo, registry, p, session_root=None, dry_run=True)
         planned = {x for x, _, _ in rep["deleted"]}
         res["a session-root marker file sweeps session scratch with no variable declared"] = (
-            p[OLD] in planned and p["mut8-LEGACYDEAD"] in planned and p[CUR] not in planned
+            p["mut8-LEGACYDEAD"] in planned and p[OLD] not in planned and p[CUR] not in planned
             and p[NEW] not in planned)
         with session_marker(session_root_of(root) + "\n"), \
                 declared(reap.SESSION_ROOT_VAR, os.path.join(root, "other-dir")):
@@ -681,9 +686,10 @@ def run_sweep_cases():
             reap.os.path.ismount = saved_ismount
         res["a declared root that is a mount point passes the required mount check"] = err is None
         rep = run_sweep(root, repo, registry, p, env={reap.IDLE_VAR: "6"})
-        res["no session id keeps every session dir and says so"] = (
+        res["with no session id every session dir stays, reported the same way"] = (
             all(os.path.isdir(p[s]) for s in (CUR, OLD, NEW))
-            and any("session undetermined" in n for n in rep["notes"]))
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"])
+            and not any("session undetermined" in n for n in rep["notes"]))
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
