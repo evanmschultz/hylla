@@ -565,9 +565,11 @@ describe("a pinned composer's active picker", () => {
     const picker = list.parentElement;
     if (picker === null) throw new Error("no mention picker");
     const pinnedArea = area;
-    const observer = observers.findLast(
-      (o) => o.targets.includes(picker) && o.targets.includes(pinnedArea),
-    );
+    const observer = [...observers]
+      .reverse()
+      .find(
+        (o) => o.targets.includes(picker) && o.targets.includes(pinnedArea),
+      );
     if (observer === undefined)
       throw new Error("picker has no resize observer");
     expect(list.style.maxHeight).toBe("min(18rem, 200px)");
