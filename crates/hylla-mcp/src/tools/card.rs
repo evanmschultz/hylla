@@ -9690,7 +9690,21 @@ mod tests {
         let mut declared = Cascade::new();
         declared
             .push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
-        let card = work.id_for(WorkNodeKind::Card, CARD).expect("id");
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "asked-on".into(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "t".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &hylla_work::DeclaredColumns::new(["todo"]).expect("columns"),
+            )
+            .await
+            .expect("a board card")
+            .id;
         let asked = work
             .ask(
                 &card,
