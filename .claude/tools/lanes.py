@@ -4848,6 +4848,40 @@ def _stryker_device(cwd, temp):
         raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
 
 
+def stryker_left_backup_refusal(cwd):
+    """Refuse a run in a checkout holding an in-place Stryker backup.
+
+    WHY EVERY COMMAND: while a backup exists, the checkout may hold instrumented files, so any
+    command there reads mutated code and a test run's result is simply wrong. An in-place run
+    removes its backup when it ends, and a new one never removes an old one's, so the backup marks
+    a run that is live or was stopped. Putting the files back is a person's call: a later edit may
+    sit on top of them, and no marker tells an instrumented file from an edited one on every type.
+
+    Sees `.stryker` and `.stryker-tmp`, here and under `app/`; a `tempDirName` declared elsewhere is
+    not seen."""
+    left = []
+
+    def unreadable(error):
+        raise LaneError(f"Stryker: cannot read {error.filename} to look for a left backup: "
+                        f"{error}")
+    for base in (cwd, os.path.join(cwd, "app")):
+        for name in (".stryker", ".stryker-tmp"):
+            top = os.path.join(base, name)
+            if not os.path.lexists(top):
+                continue
+            for folder, dirs, _files in os.walk(top, onerror=unreadable):
+                found = [d for d in dirs if d.startswith("backup-")
+                         and not os.path.islink(os.path.join(folder, d))]
+                left += [os.path.join(folder, d) for d in found]
+                # Below these lie a copy of the checkout, which holds nothing to find.
+                dirs[:] = [d for d in dirs if d not in found and not d.startswith("sandbox-")]
+    if left:
+        raise LaneError(f"Stryker: a backup is left at {', '.join(sorted(left))}, so an in-place "
+                        "run is live or was stopped and this checkout may hold instrumented "
+                        "files. Nothing runs here until a person decides: no restore is automatic, "
+                        "and the dir goes only by their hand")
+
+
 def stryker_refusal(command, cwd):
     """Check effective launch policy without executing config, scripts or filesystem writes."""
     guard = _hook("cargo_target_guard")
@@ -5755,6 +5789,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     f"the most any run's budget can be, {capacity} (budget capacity)")
     if why:
         raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_left_backup_refusal(cwd)
     stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):
