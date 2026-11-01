@@ -1712,7 +1712,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             elif os.path.isdir(path) and not os.path.islink(path):
                 for sid in sorted(s for s in os.listdir(path) if _SESSION.fullmatch(s)):
                     spath = os.path.join(path, sid)
-                    size = du(spath)
+                    size = du_unknown(spath)
                     shown = f"{size / 1024**3:.2f} GiB" if size >= 0 else "size unknown"
                     keep(spath, f"session scratch, {shown}: reported only")
     return report

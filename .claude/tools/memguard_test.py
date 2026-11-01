@@ -951,6 +951,17 @@ class SwapOnTheLines(QueueCase):
         self.assertIn("swap unread", line)
         self.assertIn("swap reader broke", line)
 
+    def test_a_sysctl_that_cannot_start_or_hangs_holds_nothing(self):
+        """Catches: only a reader's own refusal handled, so a missing tool or a hang ends the look,
+        and with it the run."""
+        for failure in (FileNotFoundError("no sysctl"),
+                        subprocess.TimeoutExpired("sysctl", 10)):
+            with self.subTest(failure=repr(failure)):
+                with mock.patch.object(lanes, "read_swap_usage", create=True, side_effect=failure):
+                    seen = self.run_looks([look()])
+                self.assertAdmittedAfter(seen, 0, f"swap read raised {failure!r}")
+                self.assertIn("swap unread", self.admitted_line(seen))
+
     def test_a_failed_memory_read_still_names_swap(self):
         """The look that cannot read memory is the look whose swap reading is most wanted."""
         with mock.patch.object(lanes, "read_swap_usage", create=True, return_value=(300.5, 1024.0)):
@@ -1803,6 +1814,21 @@ class RealSwapReader(Confined):
             with self.subTest(case=label):
                 got = self.read_with(body)
                 self.assertIsInstance(got.error, lanes.LaneError, f"{label}: {got.result!r}")
+
+    def test_a_real_hang_ends_as_swap_unread_within_its_bound(self):
+        """A read with no timeout would hang every look of every run. Catches: the bound dropped.
+        The kill of the timed-out child goes through the fence as a child this test started."""
+        with mock.patch.object(lanes, "SYSCTL", self.script("#!/bin/sh\nexec /bin/sleep 60\n")):
+            began = time.monotonic()
+            said = lanes.swap_words()
+        self.assertLess(time.monotonic() - began, 45, "the read outlasted any sensible timeout")
+        self.assertIn("swap unread", said)
+
+    def test_a_real_failed_spawn_ends_as_swap_unread(self):
+        """Catches: OSError left out, so a missing tool ends the look and the run with it."""
+        with mock.patch.object(lanes, "SYSCTL", os.path.join(self.box, "no-such-sysctl")):
+            said = lanes.swap_words()
+        self.assertIn("swap unread", said)
 
     def test_the_real_read_names_a_reading_within_its_total(self):
         """The one read of this host, which changes nothing."""

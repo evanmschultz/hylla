@@ -557,6 +557,25 @@ def run_sweep_cases():
         res["a live session that wrote nothing lately keeps its dir, and the sweep says why"] = (
             os.path.isdir(p[OLD])
             and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"]))
+        sized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: 3 * 1024 ** 3)
+        res["a session dir's line says its size, so a large one shows"] = any(
+            x == p[OLD] and "3.00 GiB" in why for x, why in sized["kept"])
+        unsized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: -1)
+        res["a size that could not be read says so, never a size"] = any(
+            x == p[OLD] and "size unknown" in why and "GiB" not in why for x, why in unsized["kept"])
+        asked, real_du = [], reap._du_bytes
+
+        def spying_du(path, timeout=None):
+            asked.append((path, timeout))
+            return 0
+        reap._du_bytes = spying_du
+        try:
+            run_sweep(root, repo, registry, p, dry_run=True)
+        finally:
+            reap._du_bytes = real_du
+        # A hung `du` on a session dir would hold an hourly sweep for ever.
+        res["a session dir's size is read under a bound"] = (
+            (p[OLD], reap.UNKNOWN_DU_TIMEOUT_S) in asked and (p[OLD], None) not in asked)
         res["names outside every pattern, and files at the root, are untouched"] = (
             os.path.isdir(p["other-dir"]) and os.path.isfile(p["hylla-file.log"]))
         res["symlinks are refused and their outside targets survive"] = (

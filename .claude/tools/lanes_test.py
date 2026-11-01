@@ -6875,6 +6875,20 @@ def stryker_left_backup_refuses_every_run_until_a_person_decides():
         finally:
             os.chmod(closed, 0o755)
         stryker_queue_probe(app, plain, rejected=False)
+        # A copied sandbox holds the checkout's own tree, so a name inside it says nothing here.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd", ".stryker", "backup-Kk3Ll4"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # A link of that name is no backup, and the walk never follows it.
+        elsewhere = os.path.join(app, "elsewhere")
+        os.makedirs(elsewhere)
+        link = os.path.join(app, ".stryker", "tmp", "backup-link")
+        os.symlink(elsewhere, link)
+        stryker_queue_probe(app, plain, rejected=False)
+        os.remove(link)
+        # Stryker's own default temp dir.
+        default = os.path.join(app, ".stryker-tmp", "backup-Qq1Ww2")
+        os.makedirs(default)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(default,))
 
 
 def stryker_denied_temp_metadata_refuses_before_queue():
