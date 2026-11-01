@@ -432,7 +432,7 @@ PROBE = 'import os; print("CHILD_CWD=" + os.getcwd())'
 def cli_run(tools, cwd, root, words, code=PROBE):
     env = {**os.environ, lanes.reap.SCRATCH_VAR: root}
     return subprocess.run([sys.executable, '-B', os.path.join(tools, 'lanes.py'), *words, '--',
-                           sys.executable, '-c', code], cwd=cwd, env=env, capture_output=True,
+                           sys.executable, '-B', '-c', code], cwd=cwd, env=env, capture_output=True,
                           text=True, timeout=15)
 
 

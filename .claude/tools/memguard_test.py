@@ -2197,7 +2197,7 @@ class RealChildOverItsLimit(Confined):
                               capture_output=True, text=True, timeout=120, env=os.environ)
 
     def watch_python(self, code):
-        return self.verb("--role", "eater", "--", sys.executable, "-c", code)
+        return self.verb("--role", "eater", "--", sys.executable, "-B", "-c", code)
 
     def test_the_child_is_stopped_and_a_sibling_lives(self):
         """Catches: a route that passes only on stand-ins, and a stop that reaches past its pid."""
