@@ -258,6 +258,7 @@ fn five_hundred_card_listing_fits_one_real_stdio_reply() {
          DEFAULT_500={default:?} DEFAULT_200={page:?}"
     );
     assert_eq!(narrow.0, 500);
+    // A tripwire on what these rows measure, so a row that grows shows. No ruling holds it.
     assert!(narrow.1 < 45_000, "narrow rows, as text: {narrow:?}");
     assert_eq!(narrow_range.0, 500);
     assert!(

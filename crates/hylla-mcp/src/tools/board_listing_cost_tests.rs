@@ -36,8 +36,8 @@ const BOARD_CARDS: usize = 4_200;
 const SMALLER_BOARD_CARDS: usize = 2_100;
 const PAGE: u32 = 200;
 const PAGE_ROWS: u64 = PAGE as u64;
-/// What a page's text stays under, so a client shows the page whole. The figure is held
-/// on card 67d51015; DL-710 names none.
+/// A tripwire, so a row that grows shows here: a full page measures about 38,000 characters.
+/// No ruling holds this figure, and it says nothing of what a client takes.
 const TEXT_BOUND: usize = 45_000;
 /// The title length the real-stdio listing test uses.
 const TITLE_CHARS: usize = 90;

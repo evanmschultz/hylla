@@ -814,7 +814,7 @@ pub const REGISTRY: &[ToolSpec] = &[
                   when named. Every match is returned unless limit pages them, and a whole board \
                   is pages: pass limit and read on with next_cursor, or with listing and offset. \
                   A page's size follows its titles: 200 default rows with 90-character titles \
-                  stay under 45,000 characters, longer titles need a smaller limit, and 500 \
+                  are about 38,000 characters, longer titles need a smaller limit, and 500 \
                   default rows are about 95,000, which a client may refuse. filtered counts what \
                   was left out. count_only returns counts per column and per state and no \
                   cards; state counts overlap. An answer with no query carries listing, unless \

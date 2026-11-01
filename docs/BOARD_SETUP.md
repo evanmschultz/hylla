@@ -177,8 +177,8 @@ claude --dangerously-load-development-channels server:hylla_board
   - One comment, question, answer or outcome: `hylla_board_entry_get` with its id.
   - A long list of cards, or counts per column: `hylla_board_search`.
     - A whole board is pages: pass `limit`, then the answer's `next_cursor`.
-    - A page's size follows its titles. `limit: 200` stays under 45,000 characters
-      with 90-character titles. Longer titles need a smaller limit.
+    - A page's size follows its titles. `limit: 200` is about 38,000 characters
+      with 90-character titles, on a test board. Longer titles need a smaller limit.
     - Several agents split one list with `listing`, `offset` and `limit`.
     - `count_only: true` returns counts and no cards.
   - A card's child cards, by key and title: `hylla_card_children`.
