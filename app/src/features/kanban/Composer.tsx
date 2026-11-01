@@ -568,6 +568,7 @@ export interface SendFailure {
    * that means this content was saved only the sender can tell.
    */
   savedAs?: string;
+  retryRefused?: string;
 }
 
 export function sendFailure(err: unknown): SendFailure {
@@ -649,8 +650,19 @@ export function SendRefused({
             <>
               Hylla cannot tell if it was saved.
               <br />
-              {kept} Send it again as it is and it is saved once. Change it
-              first and both may be saved.
+              {failure.retryRefused !== undefined ? (
+                <>
+                  This retry was refused: {failure.retryRefused}
+                  <br />
+                  {kept} The earlier try may still be saved. Check the board
+                  before changing it.
+                </>
+              ) : (
+                <>
+                  {kept} Send it again as it is and it is saved once. Change it
+                  first and both may be saved.
+                </>
+              )}
             </>
           ) : (
             <>

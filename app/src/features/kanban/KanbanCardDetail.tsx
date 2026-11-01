@@ -2035,7 +2035,15 @@ function CommentForm({
       const stillUncertain =
         previousAttempt !== undefined &&
         !(err instanceof HyllaClientError && err.body?.already_saved === true);
-      setFailure(stillUncertain ? { ...failed, unsure: true } : failed);
+      setFailure(
+        stillUncertain
+          ? {
+              ...failed,
+              unsure: true,
+              ...(!failed.unsure ? { retryRefused: failed.message } : {}),
+            }
+          : failed,
+      );
       failureAttempt.current = attemptedKey;
       const key = attemptedKey;
       if (key !== null) {

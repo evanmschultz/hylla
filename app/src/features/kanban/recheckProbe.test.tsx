@@ -539,6 +539,10 @@ describe("retry outcomes retain only live uncertainty", () => {
     await send(form, d);
     expect(alerts(form).join()).not.toContain("Comment not saved");
     expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    expect(
+      within(form).getByText("The linked file is no longer available."),
+    ).toBeTruthy();
+    expect(form.textContent).not.toContain("Send it again as it is");
     redraw(1);
     await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
     await savedClean(form);
