@@ -17,6 +17,9 @@ import focus  # noqa: E402
 
 # The machine's own window hook is never reached from here: every case declares its stand-in.
 os.environ.pop(focus.PARK_HOOK_VAR, None)
+# Many cases watch a fake pid another process may hold on this host. Nothing here is over a limit,
+# so no host's guards can record or stop anything; memguard_test owns the real reader and the stop.
+focus.read_app_footprint = lambda pid: 0
 
 checks = []
 
@@ -1661,6 +1664,8 @@ try:
     for k, v in patched.items():
         setattr(focus, k, v)
     focus.lanetest.record = lambda *a, **kw: None
+    # Guarding open-binary is memguard_test's: this case's subject starts past it.
+    saved_guards, focus.lanetest.run_guards = focus.lanetest.run_guards, lambda root=None: {}
     try:
         with open(os.devnull, "w") as null:
             saved_out, saved_err = sys.stdout, sys.stderr
@@ -1674,6 +1679,7 @@ try:
         for k, v in saved.items():
             setattr(focus, k, v)
         focus.lanetest.record = saved_record
+        focus.lanetest.run_guards = saved_guards
     check("open-binary: a failed owner watch fails the launch and quits the app",
           isinstance(err, focus.FocusError) and quits == [31337], f"{err!r} {quits}")
     check("open-binary: a launch retires the job's earlier owner watch (the A/B relaunch)",

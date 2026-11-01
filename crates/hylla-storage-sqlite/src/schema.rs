@@ -743,7 +743,59 @@ impl SqliteStorage {
     }
 }
 
+/// The column a stored card row holds a place in: its own, or for a run's card the one
+/// its body holds. An archived card holds none, so a column's read never walks them,
+/// and a key of NULL keeps the row in the index for the read of every card. A partial
+/// index cannot say archived: that read needs those rows too. A board read compares
+/// this with a column name, so it must repeat the index's expression exactly. The guard
+/// keeps a row of bad JSON writable and out of every column.
+pub(crate) const WORK_CARD_PLACE: &str = "(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.archived') IS 'true' THEN NULL ELSE COALESCE(json_extract(content, '$.column'), json_extract(content, '$.body')) END END)";
+
+/// The end of a row's window as a pin sees it, so a read seeks past the versions closed
+/// before its pin. A working close counts as no end, because a committed pin still sees
+/// that row. `version_end IS NULL` as a partial index would lose a card moved after the
+/// reader took its pin. The scale must be a literal: an index holds no bound value. A
+/// test holds it to `Snapshot::SCALE`.
+pub(crate) const WORK_LIVE_END: &str = "(CASE WHEN version_end IS NULL OR version_end % 1000000 <> 0 THEN 9223372036854775807 ELSE version_end END)";
+
+/// What makes a question a settings request. A row of bad JSON counts, so it reaches
+/// the reader instead of disappearing as an ordinary question. A read must repeat this
+/// text exactly to be allowed the partial index that holds it.
+pub(crate) const WORK_QUESTION_IS_REQUEST: &str = "CASE WHEN json_valid(content) THEN json_extract(content, '$.settings_approval.state') = 'request' ELSE 1 END";
+
+/// Finds a column's open cards, a card's open windows, a card's thread, a question's
+/// answers and the settings requests with no read of any other card, closed version,
+/// receipt or ordinary question. SQLite maintains these in the same write as the row, so
+/// they have no ready state that could go stale. The edge indexes stay out of the corpus
+/// schema: `idx_edges_into` is shared with every corpus edge write, and only the work
+/// graph asks these.
+fn ensure_work_board_read_indexes(conn: &Connection) -> Result<(), SqliteError> {
+    conn.execute_batch(&format!(
+        "DROP INDEX IF EXISTS idx_work_card_place;
+         CREATE INDEX IF NOT EXISTS idx_work_card_open_place ON nodes
+         (scope_kind, artifact_id, branch, {WORK_CARD_PLACE}, {WORK_LIVE_END}, node_id, version_start, version_end)
+         WHERE kind='work.card';
+         CREATE INDEX IF NOT EXISTS idx_work_card_live ON nodes
+         (scope_kind, artifact_id, branch, node_id, {WORK_LIVE_END}, version_start, version_end)
+         WHERE kind='work.card';
+         CREATE INDEX IF NOT EXISTS idx_work_on_into ON edges
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         WHERE relation_kind = 'on';
+         CREATE INDEX IF NOT EXISTS idx_work_answers_into ON edges
+         (scope_kind, artifact_id, branch, to_id, {WORK_LIVE_END}, from_id, version_start, version_end)
+         WHERE relation_kind = 'answers';
+         CREATE INDEX IF NOT EXISTS idx_work_requests ON nodes
+         (scope_kind, artifact_id, branch, node_id, version_start, version_end)
+         WHERE kind='work.question' AND {WORK_QUESTION_IS_REQUEST};"
+    ))?;
+    Ok(())
+}
+
 fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {
+    // Apart from the check below: a file that lacks only these indexes keeps its
+    // projections valid. The dropped name is a shape nothing reads, which every card
+    // write would otherwise go on paying for.
+    ensure_work_board_read_indexes(conn)?;
     let initialized: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_receipt_recipient') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_work_addressed_recipient') AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_addressed_nodes_INSERT','work_addressed_nodes_UPDATE','work_addressed_nodes_DELETE')) = 3 AND (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name IN ('work_receipt_nodes_INSERT','work_receipt_nodes_UPDATE','work_receipt_nodes_DELETE','work_receipt_edges_INSERT','work_receipt_edges_UPDATE','work_receipt_edges_DELETE')) = 6",
         [], |row| row.get(0),
@@ -1751,7 +1803,7 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         storage.conn.with_read(|conn| {
             let present: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient'))",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name LIKE 'work_receipt_%' OR name LIKE 'work_addressed_%' OR name IN ('idx_work_receipt_recipient','idx_work_addressed_recipient','idx_work_card_open_place','idx_work_card_live','idx_work_on_into','idx_work_answers_into','idx_work_requests'))",
                 [], |row| row.get(0),
             )?;
             assert!(!present, "corpus schema must not acquire Work projection objects");

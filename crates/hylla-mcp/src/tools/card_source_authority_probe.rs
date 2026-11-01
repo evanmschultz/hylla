@@ -477,8 +477,7 @@ async fn case6a_handler_future_dropped_before_forwarding() {
 async fn run_case6b(drop_handler: bool) -> (Rows, Rows, &'static str) {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
-    let rival = rusqlite::Connection::open(rig.db_path.as_std_path()).expect("rival connection");
-    rival.execute_batch("BEGIN IMMEDIATE").expect("rival lock");
+    let rival = hylla_test_support::lock::HeldWriteLock::take(rig.db_path.as_std_path());
     rig.gate.arm();
     let before = rig.rows().await;
     let mut handler = Box::pin(server.run_card_move(move_to("secret")));
@@ -502,11 +501,11 @@ async fn run_case6b(drop_handler: bool) -> (Rows, Rows, &'static str) {
     }
     let answered = if drop_handler {
         drop(handler);
-        rival.execute_batch("ROLLBACK").expect("rival release");
+        rival.release();
         rig.writer_settled(timing.operation_ns).await;
         "dropped"
     } else {
-        rival.execute_batch("ROLLBACK").expect("rival release");
+        rival.release();
         handler.await.expect("the undropped write lands");
         "Ok"
     };

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import SkipTest
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -30,6 +31,8 @@ import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+PERMISSIVE_GUARDS = {"load1_limit": 1000000.0, "pressure_max": 4, "free_memory_min_pct": 1,
+                     "app_memory_limit_bytes": 2 ** 60}
 # Every `new` builds a real graph; its log stays in the box, never the host's shared log. The env
 # carries it to the rebuilds the git hooks start.
 lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
@@ -484,6 +487,7 @@ def preparation_guards_without_reseed_debt():
             with patch.object(lanes.reap, "_root", return_value="/control"), \
                     patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
                     patch.object(lanes, "owed_sets") as owed, \
+                    patch.object(lanes.lanetest, "run_guards"), \
                     patch.object(lanes.worktrees, "lease_from_checkout") as lease:
                 _, err = attempt(lambda: lanes.main([command, "control"]))
                 assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
@@ -1486,6 +1490,12 @@ class FakeXcode:
             p.wait()
 
 
+def permissive_guards(root):
+    """Guards no host reading fails, so a case's admission and launches stay its own subject. A
+    child process reads the real sysctl and this file."""
+    lanes.write_run_guards(root, PERMISSIVE_GUARDS)
+
+
 def fake_xcode_root(name):
     """(Developer dir whose sibling Applications/ holds a Device Hub bundle, scratch root)."""
     import plistlib
@@ -1500,6 +1510,7 @@ def fake_xcode_root(name):
     os.makedirs(root)
     reap.init_root(root, repo="/nonexistent-repo")
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     return dev, root
 
 
@@ -4187,6 +4198,7 @@ def queue_root():
     root = tempfile.mkdtemp(dir=BOX, prefix="queue-")
     reap.init_root(root)
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     lanes.show_queue(root, {"slots": 1, "load_limit": 36.0, "poll_s": 0.02, "wait_s": 15.0},
                      out=lambda _: None)
     return root
@@ -4274,7 +4286,8 @@ def queue_waits_for_load_and_reports_timeout():
     ticks, notes = [0], []
     def sleep(_):
         ticks[0] += 1
-    # Admission reads load5: a load1 burst far over the limit admits, load5 at it waits.
+    # load5 at its limit waits. load1 900 stays under this fixture's declared load1_limit, so it
+    # plays no part here; memguard_test owns the load1 guard itself.
     result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
                               load=lambda: (900, 36 if ticks[0] < 2 else 35, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
@@ -5858,6 +5871,155 @@ def run_applies_the_lane_env_and_its_target_rules():
         and "no lane env applied" in notes[0], (got, notes)
 
 
+def run_mutants_uses_the_shared_target_fence():
+    root = queue_root()
+    baseline = os.path.join(root, "hylla-gate-lane-probe")
+    isolated = baseline + "-mutants"
+    env = {"CARGO_HOME": os.path.join(root, "empty-cargo-home")}
+    for command in (["cargo", "mutants", "--in-place"],
+                    ["cargo-mutants", "mutants", "--in-place"]):
+        why, invocations = lanes.cargo_refusal(
+            command, BOX, {**env, "CARGO_TARGET_DIR": isolated}, root)
+        assert why is None and invocations, (command, why, invocations)
+        why, invocations = lanes.cargo_refusal(
+            command, BOX, {**env, "CARGO_TARGET_DIR": baseline}, root)
+        assert why is not None and "mut" in why.lower(), (command, why, invocations)
+
+
+def run_mutants_refuses_foreign_lane_target():
+    root = queue_root()
+    env = {"CARGO_HOME": os.path.join(root, "empty-cargo-home"),
+           "CARGO_TARGET_DIR": os.path.join(root, "bage-gate-lane-probe-mutants")}
+    why, invocations = lanes.cargo_refusal(["cargo", "mutants", "--in-place"], BOX, env, root)
+    assert why is not None and "mut" in why.lower(), (why, invocations)
+    why, invocations = lanes.cargo_refusal(["cargo", "build"], BOX, env, root)
+    assert why is None and invocations, (why, invocations)
+
+
+def queued_mutation_identity_fixture():
+    """Real worktrees keep a target-identity failure distinct from a missing lane."""
+    repo, root = make_case("queued-mutation-identity")
+    for job in ("muta", "mutb"):
+        git("worktree", "add", "-q", "--detach", lanes._lane_path(repo, job), "HEAD", cwd=repo)
+    permissive_guards(root)
+    return repo, root
+
+
+def queued_mutation_identity_probe(repo, root, command, env, main, rejected):
+    """Keep the target guard real and stop before the exact mutation command can run."""
+    from unittest.mock import patch
+    events, notes = [], []
+    real_state, real_popen = lanes.queue_state, lanes.subprocess.Popen
+
+    class QueueBoundary(RuntimeError):
+        pass
+
+    class LaunchBoundary(RuntimeError):
+        pass
+
+    def state(*args, **kwargs):
+        events.append("queue")
+        if rejected:
+            raise QueueBoundary("mutation reached queue before target identity refusal")
+        return real_state(*args, **kwargs)
+
+    def load():
+        events.append("load")
+        return (0, 0, 0)
+
+    def launch(argv, *args, **kwargs):
+        keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                  and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                  and argv[5:] == command)
+        if argv != command and not keeper:
+            return real_popen(argv, *args, **kwargs)
+        events.append("launch")
+        assert events.index("queue") < events.index("load") < events.index("launch"), events
+        assert any("admitted;" in line for line in notes), notes
+        expected_cwd = repo if main else lanes._lane_path(repo, "muta")
+        assert os.path.realpath(kwargs["cwd"]) == os.path.realpath(expected_cwd), kwargs
+        assert kwargs["env"]["CARGO_TARGET_DIR"] == env["CARGO_TARGET_DIR"], kwargs
+        raise LaunchBoundary("mutation external launch boundary")
+
+    with patch.object(reap, "REPO", repo), \
+            patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), \
+            patch.object(lanes, "queue_state", side_effect=state), \
+            patch.object(lanes.subprocess, "Popen", side_effect=launch):
+        code, error = attempt(lambda: lanes.queued_run(
+            "muta", command, root=root, main=main, load=load, out=notes.append,
+            cores=4, environ=env))
+    detail = (command, main, env, code, error, events, notes)
+    if rejected:
+        assert isinstance(error, lanes.LaneError), ("missing mutation LaneError", detail)
+        assert "mut" in str(error).lower(), detail
+        assert not events, ("mutation refusal came after queue/load/launch", detail)
+        assert not any("admitted;" in line for line in notes), detail
+    else:
+        assert type(error) is LaunchBoundary, detail
+        # Failed-launch cleanup can access the queue after the launch sentinel.
+        assert events.count("launch") == 1, detail
+        assert events.index("queue") < events.index("load") < events.index("launch"), detail
+
+
+def queued_mutation_identity_inputs(root, target_job):
+    target = lanes.lane_target(root, target_job, "workspace") + "-mutants"
+    return {"PATH": os.environ["PATH"],
+            "CARGO_HOME": os.path.join(root, "empty-mutation-cargo-home"),
+            "CARGO_TARGET_DIR": target}
+
+
+def queued_mutation_own_targets_reach_admitted_launch():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    for main in (False, True):
+        for command in (["cargo", "mutants", "--in-place"],
+                        ["cargo-mutants", "mutants", "--in-place"]):
+            queued_mutation_identity_probe(repo, root, command, env, main, rejected=False)
+
+
+def queued_mutation_targets_keep_the_requested_job_identity():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "mutb")
+    errors = []
+    for main in (False, True):
+        for command in (["cargo", "mutants", "--in-place"],
+                        ["cargo-mutants", "mutants", "--in-place"]):
+            _, error = attempt(lambda: queued_mutation_identity_probe(
+                repo, root, command, env, main, rejected=True))
+            if error is not None:
+                errors.append(str(error))
+    assert not errors, "\n".join(errors)
+
+
+def queued_mutation_forwarded_own_targets_reach_admitted_launch():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    target = env["CARGO_TARGET_DIR"]
+    for main in (False, True):
+        for command in (
+                ["cargo", "mutants", "--in-place", "--target-dir", target],
+                ["cargo-mutants", "mutants", "--in-place",
+                 "--cargo-arg=--config", f'--cargo-arg=build.target-dir="{target}"']):
+            queued_mutation_identity_probe(repo, root, command, env, main, rejected=False)
+
+
+def queued_mutation_forwarded_targets_keep_the_requested_job_identity():
+    repo, root = queued_mutation_identity_fixture()
+    env = queued_mutation_identity_inputs(root, "muta")
+    target = queued_mutation_identity_inputs(root, "mutb")["CARGO_TARGET_DIR"]
+    errors = []
+    for main in (False, True):
+        for command in (
+                ["cargo", "mutants", "--in-place", "--target-dir", target],
+                ["cargo-mutants", "mutants", "--in-place",
+                 "--cargo-arg=--config", f'--cargo-arg=build.target-dir="{target}"']):
+            _, error = attempt(lambda: queued_mutation_identity_probe(
+                repo, root, command, env, main, rejected=True))
+            if error is not None:
+                errors.append(str(error))
+    assert not errors, "\n".join(errors)
+
+
 def run_refuses_cargo_outside_the_root_before_it_starts():
     root = queue_root()
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
@@ -5884,6 +6046,7 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
     repo, root = make_case("runtarget")
     lane = lanes._lane_path(repo, "runtarget")
     git("worktree", "add", "-q", "--detach", lane, "HEAD", cwd=repo)
+    permissive_guards(root)
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
     from unittest.mock import patch
     with patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), patch.object(reap, "REPO", repo):
@@ -6238,6 +6401,8 @@ def budget_refuses_a_budget_name_it_cannot_read():
 
 
 def budget_refuses_an_unreadable_command_naming_a_tool():
+    from unittest.mock import patch
+
     root = queue_root()
     lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
     touch, _ = budget_marker(root)
@@ -6245,9 +6410,29 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     refused_before_the_wait(root, "unreadable",
                             ["bash", "-c", f"{touch}; npx playwright test --workers 64 'oops"],
                             "names a tool whose parallelism flags it cannot read")
-    # Control: the same unreadable text naming no tool is not refused for it.
-    _, error, _ = budget_run(root, "unreadable", ["bash", "-c", f"{touch}; echo 'oops"])
+    # Control: queue admission does not make malformed shell text valid.
+    popen = lanes.subprocess.Popen
+    command = ["bash", "-c", f"{touch}; echo 'oops"]
+    captured = []
+    with tempfile.TemporaryFile(mode="w+b") as stderr:
+        def capture_stderr(argv, *args, **kwargs):
+            keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                      and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                      and argv[5:] == command)
+            if argv == command or keeper:
+                assert "stderr" not in kwargs, "queued shell already supplies stderr"
+                kwargs["stderr"] = stderr
+                captured.append(argv[5:] if keeper else argv)
+            return popen(argv, *args, **kwargs)
+
+        with patch.object(lanes.subprocess, "Popen", capture_stderr):
+            code, error, _ = budget_run(root, "unreadable", command)
+        stderr.seek(0)
+        diagnostic = stderr.read().decode("utf-8")
+    assert captured == [command], captured
     assert error is None, error
+    assert code == 2, (code, diagnostic)
+    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
@@ -6370,6 +6555,221 @@ def interrupted_wrapper_with_a_live_child_is_not_ended():
             os.kill(child[0], 9)
 
 
+@contextlib.contextmanager
+def stryker_queue_case():
+    """Keep queue admission real; stop at the external launcher, before any tool runs."""
+    base = tempfile.mkdtemp(dir=BOX, prefix="stryker-fence-")
+    app = os.path.join(base, "app")
+    os.makedirs(app)
+    # These are the actual script definitions, not a second package-runner vocabulary.
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "package.json"),
+                    os.path.join(app, "package.json"))
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "stryker.config.mjs"),
+                    os.path.join(app, "stryker.config.mjs"))
+    os.makedirs(os.path.join(app, "scripts"))
+    shutil.copyfile(os.path.join(CHECKOUT, "app", "scripts", "mutate-changed.mjs"),
+                    os.path.join(app, "scripts", "mutate-changed.mjs"))
+    yield app
+
+
+def stryker_queue_probe(cwd, command, rejected, diagnostic=(), stat_error=None):
+    """A refusal must precede queue access, load reads, admission and external launch."""
+    from unittest.mock import patch
+    root = queue_root()
+    events, notes = [], []
+    real_state, real_stat = lanes.queue_state, os.stat
+    real_popen = lanes.subprocess.Popen
+
+    def state(*args, **kwargs):
+        events.append("queue")
+        return real_state(*args, **kwargs)
+
+    def load():
+        events.append("load")
+        return (0, 0, 0)
+
+    def launch(argv, *args, **kwargs):
+        keeper = (len(argv) >= 6 and argv[0:2] == [sys.executable, '-B']
+                  and argv[2] == os.path.join(TOOLS, 'queued_run_witness.py')
+                  and argv[5:] == command)
+        if argv != command and not keeper:
+            return real_popen(argv, *args, **kwargs)
+        assert "load" in events, ("launch before load", events)
+        assert any("admitted;" in line for line in notes), ("launch before admission", notes)
+        events.append("launch")
+        # This sentinel is after the real admission, not a replacement guard or queue.
+        raise RuntimeError("stryker external launch boundary")
+
+    def stat(path, *args, **kwargs):
+        if stat_error and os.path.abspath(os.fspath(path)) == stat_error:
+            raise PermissionError(13, "test denies temp directory metadata", stat_error)
+        return real_stat(path, *args, **kwargs)
+
+    with patch.object(lanes, "queue_cwd", return_value=cwd), \
+            patch.object(lanes, "queue_state", side_effect=state), \
+            patch.object(lanetest, "identity", return_value=("stryker-test-owner", "test")), \
+            patch.object(lanes.subprocess, "Popen", side_effect=launch), \
+            patch.object(os, "stat", side_effect=stat):
+        code, error = attempt(lambda: lanes.queued_run(
+            "stryker-temp", command, root=root, load=load, out=notes.append, cores=4,
+            environ={"PATH": os.environ["PATH"]}))
+    if rejected:
+        assert isinstance(error, lanes.LaneError), (command, code, error, events, notes)
+        assert not events, ("refusal came after queue/load/launch", command, events, error)
+        assert "stryker" in str(error).lower(), error
+        for text in diagnostic:
+            assert text.lower() in str(error).lower(), (text, error)
+        assert not any("admitted;" in line for line in notes), notes
+    else:
+        assert type(error) is RuntimeError and str(error) == "stryker external launch boundary", \
+            (command, code, error, events, notes)
+        # Polling and failed-launch cleanup can read the queue after admission.
+        assert events.count("launch") == 1, events
+        assert events.index("queue") < events.index("load") < events.index("launch"), events
+        assert any("admitted;" in line for line in notes), notes
+
+
+def stryker_json(app, temp, in_place=True, folder=None):
+    config = os.path.join(folder or app, "stryker.conf.json")
+    write(config, json.dumps({"inPlace": in_place, "tempDirName": temp, "concurrency": 1,
+                              "incremental": False, "mutate": ["src/example.ts"]}))
+    return config
+
+
+def stryker_supported_repo_config_and_command_forms_reach_launch():
+    reviewed = os.path.join(CHECKOUT, "app", "stryker.config.mjs")
+    # The default is relative to the Stryker process cwd, not the config file's folder.
+    with stryker_queue_case() as app:
+        for command in (
+                ["pnpm", "exec", "stryker", "run", reviewed],
+                ["npx", "stryker", "run", reviewed],
+                ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", reviewed],
+                ["pnpm", "exec", "stryker", "run", reviewed, "--mutate", "src/example.ts",
+                 "--inPlace", "--tempDirName", ".stryker/local/nested", "--concurrency", "1",
+                 "--incremental", "false", "--htmlReporter.fileName", ".stryker/report.html",
+                 "--jsonReporter.fileName", ".stryker/report.json"]):
+            stryker_queue_probe(app, command, rejected=False)
+        for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", ".stryker/local"],
+                        ["pnpm", "--dir", app, "mutate:changed", "--", "--tempDirName",
+                         ".stryker/local"],
+                        ["bash", "-c", f"cd {shlex.quote(app)} && pnpm exec stryker run "
+                         "--tempDirName .stryker/local"]):
+            stryker_queue_probe(os.path.dirname(app), command, rejected=False)
+    # Default config discovery uses the actual repository app and reviewed bytes.
+    stryker_queue_probe(os.path.join(CHECKOUT, "app"), ["pnpm", "mutate"], rejected=False)
+
+
+def stryker_missing_temp_parents_and_same_device_symlink_reach_launch():
+    with stryker_queue_case() as app:
+        os.mkdir(os.path.join(app, "local"))
+        os.symlink(os.path.join(app, "local"), os.path.join(app, "redirect"))
+        for temp in (".stryker/not-created/nested", "redirect/not-created/nested"):
+            config = stryker_json(app, temp)
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config], rejected=False)
+
+
+def stryker_invalid_temp_directory_refuses_before_queue():
+    with stryker_queue_case() as app:
+        write(os.path.join(app, "plain-file"), "not a directory")
+        os.symlink(os.path.join(app, "absent-target"), os.path.join(app, "dangling"))
+        for temp in ("plain-file", "plain-file/nested", "dangling", "dangling/nested"):
+            config = stryker_json(app, temp)
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                rejected=True, diagnostic=(temp,))
+
+
+def stryker_denied_temp_metadata_refuses_before_queue():
+    with stryker_queue_case() as app:
+        denied = os.path.join(app, "denied")
+        os.mkdir(denied)
+        config = stryker_json(app, "denied/nested")
+        stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                            rejected=True, diagnostic=("denied",), stat_error=denied)
+
+
+def stryker_unknown_executable_config_is_never_evaluated():
+    with stryker_queue_case() as app:
+        marker = os.path.join(app, "config-was-evaluated")
+        for extension in ("mjs", "cjs", "js"):
+            config = os.path.join(app, f"dynamic.{extension}")
+            # The syntax is valid in all three forms; evaluation has an observable side effect.
+            write(config, f"process.getBuiltinModule('fs').writeFileSync({json.dumps(marker)}, 'bad');\n"
+                  "throw new Error('dynamic config must not execute');\n")
+            try:
+                stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                    rejected=True, diagnostic=("config", "CLI", "stryker.config.mjs"))
+            finally:
+                assert not os.path.exists(marker), "the queue evaluated unreviewed JavaScript"
+
+
+def stryker_reviewed_config_name_does_not_authorize_changed_bytes():
+    with stryker_queue_case() as app:
+        config = os.path.join(app, "stryker.config.mjs")
+        marker = os.path.join(app, "reviewed-name-was-evaluated")
+        write(config, f"process.getBuiltinModule('fs').writeFileSync({json.dumps(marker)}, 'bad');\n"
+              "export default { inPlace: true, tempDirName: '.stryker/tmp' };\n")
+        try:
+            stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
+                                rejected=True, diagnostic=("config", "CLI"))
+        finally:
+            assert not os.path.exists(marker), "a familiar filename authorized arbitrary JS"
+
+
+def stryker_real_cross_device_temp_and_cli_precedence():
+    with stryker_queue_case() as app:
+        # No mocked st_dev and no writes on the second device. Missing leaves need only the
+        # existing directory ancestor; a root that is not mounted is not a second device.
+        candidates = (os.environ.get(reap.SCRATCH_VAR), "/Volumes/HyllaBuild", "/dev/shm")
+        other = next((p for p in candidates if p and os.path.isdir(p)
+                      and os.stat(p).st_dev != os.stat(app).st_dev), None)
+        if other is None:
+            raise SkipTest("no existing directory on a second device")
+        foreign = os.path.join(other, f"stryker-uncreated-{os.getpid()}", "nested", "tmp")
+        config = stryker_json(app, foreign)
+        forms = (["pnpm", "exec", "stryker", "run", config],
+                 ["npx", "stryker", "run", config],
+                 ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", config])
+        for command in forms:
+            stryker_queue_probe(app, command, rejected=True, diagnostic=(foreign,))
+        # In-place is effective configuration too; a CLI enable overrides JSON false.
+        stryker_json(app, foreign, in_place=False)
+        stryker_queue_probe(app, forms[0], rejected=False)
+        stryker_queue_probe(app, [*forms[0], "--inPlace"], rejected=True, diagnostic=(foreign,))
+        stryker_json(app, foreign)
+        # A CLI temp overrides a rejected config temp, and the reverse must refuse.
+        stryker_queue_probe(app, [*forms[0], "--tempDirName", ".stryker/local/nested"], rejected=False)
+        stryker_json(app, ".stryker/local")
+        stryker_queue_probe(app, [*forms[0], f"--tempDirName={foreign}"],
+                            rejected=True, diagnostic=(foreign,))
+        os.symlink(other, os.path.join(app, "foreign-link"))
+        stryker_json(app, "foreign-link/not-created/nested")
+        stryker_queue_probe(app, forms[0], rejected=True, diagnostic=("foreign-link",))
+        # Relative temps belong to process cwd, even with a config on another device. The
+        # repository config is read only, and this test creates no files on that device.
+        reviewed = os.path.join(CHECKOUT, "app", "stryker.config.mjs")
+        if os.stat(os.path.dirname(reviewed)).st_dev != os.stat(other).st_dev:
+            stryker_queue_probe(other, ["pnpm", "exec", "stryker", "run", reviewed], rejected=False)
+        # The real package commands must not hide the cross-device CLI temp.
+        reviewed_command = ["pnpm", "exec", "stryker", "run", reviewed,
+                            "--inPlace", "--tempDirName", foreign, "--concurrency", "1"]
+        stryker_queue_probe(app, reviewed_command, rejected=True, diagnostic=(foreign,))
+        for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", foreign],
+                        ["pnpm", "--dir", app, "mutate:changed", "--", "--tempDirName", foreign],
+                        ["bash", "-c", f"cd {shlex.quote(app)} && pnpm exec stryker run "
+                         f"{shlex.quote(config)} --tempDirName {shlex.quote(foreign)}"]):
+            stryker_queue_probe(os.path.dirname(app), command, rejected=True,
+                                diagnostic=("temp",))
+
+
+STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
+                 stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
+                 stryker_invalid_temp_directory_refuses_before_queue,
+                 stryker_denied_temp_metadata_refuses_before_queue,
+                 stryker_unknown_executable_config_is_never_evaluated,
+                 stryker_reviewed_config_name_does_not_authorize_changed_bytes,
+                 stryker_real_cross_device_temp_and_cli_precedence)
+
+
 BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_caller_value_loudly,
                 budget_refuses_a_value_the_command_raises_itself,
                 budget_refuses_tool_flags_over_the_budget, budget_cap_fires_at_exactly_the_edge,
@@ -6385,6 +6785,12 @@ BUDGET_CASES = (budget_is_a_share_of_the_cores_by_holders, budget_caps_a_higher_
                 interrupted_wrapper_with_a_live_child_is_not_ended,
                 history_records_every_field_and_the_peaks,
                 run_applies_the_lane_env_and_its_target_rules,
+                run_mutants_uses_the_shared_target_fence,
+                run_mutants_refuses_foreign_lane_target,
+                queued_mutation_own_targets_reach_admitted_launch,
+                queued_mutation_forwarded_own_targets_reach_admitted_launch,
+                queued_mutation_targets_keep_the_requested_job_identity,
+                queued_mutation_forwarded_targets_keep_the_requested_job_identity,
                 run_refuses_cargo_outside_the_root_before_it_starts,
                 run_builds_into_the_lanes_dir_never_its_checkout,
                 simulator_boots_take_the_one_boot_slot,
@@ -6398,7 +6804,7 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES}
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
@@ -6410,6 +6816,8 @@ def run_named(names):
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 known[name]()
             print(f"PASS {name}")
+        except SkipTest as e:
+            print(f"SKIP {name}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{name} crashed: {type(e).__name__}: {e}")
     for failure in failures:
@@ -6445,12 +6853,14 @@ def main():
         for failure in failures:
             print(failure)
         return 1 if failures else 0
-    for case in QUEUE_CASES + BUDGET_CASES:
+    for case in QUEUE_CASES + BUDGET_CASES + STRYKER_CASES:
         try:
             from unittest.mock import patch
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 case()
             print(f"PASS {case.__name__}")
+        except SkipTest as e:
+            print(f"SKIP {case.__name__}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
             fail(f"{case.__name__} crashed: {type(e).__name__}: {e}")
     if sys.argv[1:] == ["--queue-only"]:
