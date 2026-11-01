@@ -21,6 +21,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { NewCardPanel } from "./NewCard";
+import type { SendContent, SendKeys } from "./sendKeys";
 
 // The panel, its file picker and Hylla's own client run for real; only the
 // desktop answers, through Tauri's own IPC mock.
@@ -33,6 +34,27 @@ await vi.hoisted(async () => {
   });
 });
 
+// The real hook, with what the panel hands it kept. No person can make the same
+// text hold another target in one panel, so only this sees the links reach the
+// compare.
+const handed = vi.hoisted(() => [] as SendContent[]);
+vi.mock("./sendKeys", async (real) => {
+  const keys = await real<typeof import("./sendKeys")>();
+  return {
+    ...keys,
+    useSendKeys: (first?: string): SendKeys => {
+      const held = keys.useSendKeys(first);
+      return {
+        ...held,
+        send: (content, call) => {
+          handed.push(content);
+          return held.send(content, call);
+        },
+      };
+    },
+  };
+});
+
 /**
  * A new card's send key names one card as sent: its title, Details, people,
  * files, links and column. A send that got no reply may have been saved, so a
@@ -42,6 +64,7 @@ await vi.hoisted(async () => {
  */
 
 beforeEach(() => {
+  handed.length = 0;
   stubDraftStorage();
   useWorkingFolder.getState().set("/work/hylla/app");
   // jsdom lays out nothing; Radix and cmdk scroll their chosen row into view.
@@ -433,9 +456,11 @@ describe("the send key follows what the card holds", () => {
     expect(second.key).not.toBe(first.key);
   });
 
-  // The words the person reads stay the same; the card behind them changes.
-  // Wrong fix: the box's shown words compared rather than the text sent.
-  it("takes a new key when the same words are re-picked to another card", async () => {
+  // A pick takes a key no link in the box holds, so a second pick always moves
+  // the text; the key alone cannot show the links reached the compare, so what
+  // the panel hands the hook is read too. Wrong fix: the box's shown words
+  // compared rather than the text sent, or the links left out.
+  it("takes a new key when a second pick moves the text to a new link", async () => {
     let offered = TARGET;
     const candidates = (): LinkCandidates => ({
       mode: "card",
@@ -464,6 +489,7 @@ describe("the send key follows what the card holds", () => {
     expect(second.links?.[0]?.target).toEqual({ kind: "card", id: OTHER });
     expect(second.key).not.toBe(first.key);
     expect(d.saved).toHaveLength(2);
+    expect(handed[1]?.links).toEqual(second.links);
   });
 });
 
