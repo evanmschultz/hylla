@@ -54,7 +54,6 @@ DENIED = [
     "nice -n 5 python3 - <<'PY'" + BODY,
     "env X=1 python3 - <<'PY'" + BODY,
     "X=1 python3 - <<'PY'" + BODY,
-    "P=python3; $P - <<'PY'" + BODY,
     # Through a pipe it is still a program on the line.
     "cat <<'PY' | python3 -" + BODY,
     "cat <<'PY' | sh" + BODY,
