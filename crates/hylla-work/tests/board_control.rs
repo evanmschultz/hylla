@@ -2724,3 +2724,205 @@ async fn a_sent_draft_never_reaches_a_default_the_person_did_not_pick() {
     );
     assert_eq!(last.to, ["planner"], "the one picked still hears it");
 }
+
+/// Only leaving a private column sends a card. A move between open columns sends
+/// nothing, so the card's later lines still go to the defaults, not to the one it names.
+#[tokio::test]
+async fn a_move_between_open_columns_sends_no_card_so_later_lines_reach_the_defaults() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card_by(&s, "moved-open", "backlog", developer()).await;
+    board
+        .set_recipients(&now(&s, &c).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("pick planner");
+    board
+        .place(&now(&s, &c).await, &developer(), "ready", None)
+        .await
+        .expect("moved between open columns");
+    assert!(
+        lines(&s, &c).await.iter().any(|line| matches!(
+            line.change,
+            Some(BoardChange::Moved {
+                revealed: false,
+                ..
+            })
+        )),
+        "the fixture moved it and did not send it"
+    );
+    board
+        .pin(&now(&s, &c).await, &developer(), true)
+        .await
+        .expect("pinned");
+    let said = lines(&s, &c).await;
+    let pinned = said
+        .iter()
+        .find(|line| line.change == Some(BoardChange::Pinned))
+        .expect("the pin line");
+    assert_eq!(
+        pinned.to,
+        ["orchestrator"],
+        "a later line still reaches the defaults"
+    );
+}
+
+/// What a card took off is judged by the card at HEAD, so a caller holding a copy read
+/// before the name was added back still hears that it is not off.
+#[tokio::test]
+async fn taken_off_reads_the_card_at_head_not_the_copy_it_is_given() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card_by(&s, "stale-off", "backlog", developer()).await;
+    let both = board
+        .set_recipients(
+            &now(&s, &c).await,
+            &developer(),
+            vec!["orchestrator".to_owned(), "planner".to_owned()],
+        )
+        .await
+        .expect("both");
+    let copy = board
+        .set_recipients(&both, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("orchestrator off");
+    let names = s.settings.board_names().await.expect("names");
+    assert_eq!(
+        s.work.taken_off(&copy, &names).await.expect("off"),
+        ["orchestrator"],
+        "the copy is current, and the name is off"
+    );
+    board
+        .set_recipients(
+            &copy,
+            &developer(),
+            vec!["planner".to_owned(), "orchestrator".to_owned()],
+        )
+        .await
+        .expect("orchestrator back");
+    assert_eq!(
+        now(&s, &c).await.to,
+        ["planner", "orchestrator"],
+        "the card holds the name again"
+    );
+    assert!(
+        s.work
+            .taken_off(&copy, &names)
+            .await
+            .expect("off")
+            .is_empty(),
+        "added back since the copy was read"
+    );
+}
+
+/// The list says who is off, not how often: a name taken off twice is on it once.
+#[tokio::test]
+async fn taken_off_names_a_name_removed_twice_once() {
+    let s = stores().await;
+    let board = Board::new(&s.work, &s.settings);
+    let c = card_by(&s, "off-twice", "backlog", developer()).await;
+    for to in [
+        vec!["orchestrator", "planner"],
+        vec!["planner"],
+        vec!["planner", "orchestrator"],
+        vec!["planner"],
+    ] {
+        board
+            .set_recipients(
+                &now(&s, &c).await,
+                &developer(),
+                to.into_iter().map(str::to_owned).collect(),
+            )
+            .await
+            .expect("recipients");
+    }
+    let removals = lines(&s, &c)
+        .await
+        .iter()
+        .filter(|line| {
+            matches!(
+                &line.change,
+                Some(BoardChange::Recipients { removed, .. })
+                    if removed.iter().any(|name| name == "orchestrator")
+            )
+        })
+        .count();
+    assert_eq!(removals, 2, "the fixture removed the name twice");
+    let names = s.settings.board_names().await.expect("names");
+    assert_eq!(
+        s.work
+            .taken_off(&now(&s, &c).await, &names)
+            .await
+            .expect("off"),
+        ["orchestrator"],
+        "once each"
+    );
+}
+
+/// The line adding `builder` back to a card that went to it and that it received, once
+/// the card sits in `column`.
+async fn line_adding_back_one_who_received(s: &Stores, key: &str, column: &str) -> WorkNode {
+    let board = Board::new(&s.work, &s.settings);
+    let c = card_by(s, key, "backlog", developer()).await;
+    board
+        .set_recipients(
+            &now(s, &c).await,
+            &developer(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("both");
+    s.work
+        .record_receipt(
+            &c.id,
+            &Author::new("builder").expect("author"),
+            hylla_work::ReceiptStage::Received,
+        )
+        .await
+        .expect("receipt");
+    board
+        .set_recipients(&now(s, &c).await, &developer(), vec!["planner".to_owned()])
+        .await
+        .expect("builder off");
+    board
+        .place(&now(s, &c).await, &developer(), column, None)
+        .await
+        .expect("into its column");
+    board
+        .set_recipients(
+            &now(s, &c).await,
+            &developer(),
+            vec!["planner".to_owned(), "builder".to_owned()],
+        )
+        .await
+        .expect("builder back");
+    let added_back = Some(BoardChange::Recipients {
+        added: vec!["builder".to_owned()],
+        removed: Vec::new(),
+    });
+    lines(s, &c)
+        .await
+        .into_iter()
+        .find(|line| line.change == added_back)
+        .expect("the line adding builder back")
+}
+
+/// A marked line reaches no one, even a name that already received the card: telling
+/// them would say who the person added while the card was theirs alone. On an open card
+/// the same change tells them, so this cannot pass by the receipt going unread.
+#[tokio::test]
+async fn a_private_recipients_line_reaches_no_one_who_received_the_card() {
+    let s = stores().await;
+    let open = line_adding_back_one_who_received(&s, "back-open", "ready").await;
+    assert!(open.to.iter().any(|n| n == "builder"), "{:?}", open.to);
+    let shut = line_adding_back_one_who_received(&s, "back-shut", "drafts").await;
+    assert_eq!(
+        shut.body,
+        hylla_work::PRIVATE_RECIPIENTS_WORDS,
+        "the fixture"
+    );
+    assert!(
+        shut.to.is_empty(),
+        "a private line reaches no one: {:?}",
+        shut.to
+    );
+}

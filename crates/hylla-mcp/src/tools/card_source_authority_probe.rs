@@ -5396,3 +5396,773 @@ async fn write_route_control_run_card_in_a_public_column_is_delivered() {
     let note = step_card_with_a_note(&rig, "step-run-open", "backlog").await;
     assert_eq!(delivered_to_the_reader(&rig, &note).await, (true, true));
 }
+
+/// Every file a card held stays attached after a swap, so going back to the first one
+/// finds it on the card and reaches the compare of what is linked. One link before and
+/// one after, so a fix that counts them says the wrong words here.
+#[tokio::test]
+async fn private_era_swapping_back_to_a_file_the_card_still_holds_says_files_changed() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("swapback", "Swap back", "drafts", "text", &[KEPT])
+        .await;
+    let (_first_project, _first, first) = person.file_link(&rig).await;
+    let (_second_project, _second, second) = person
+        .named_file_link(&rig, "swappedinquokka.md", b"another file\n")
+        .await;
+    person.link_all(&rig, "swapback", vec![first.clone()]).await;
+    person.link_all(&rig, "swapback", vec![second]).await;
+    let id = person.card("swapback").await.id;
+    assert_eq!(
+        rig.witness.attachments_of(&id).await.expect("files").len(),
+        2,
+        "both files are on the card, or this write attaches one"
+    );
+    let before = lines_of(&rig, "swapback", links_edit).await;
+    person.link_all(&rig, "swapback", vec![first]).await;
+    let line = new_links_line(&rig, "swapback", &before).await;
+    person.move_to("swapback", "ready").await;
+    assert_eq!(
+        line_read(&server, "swapback", &line).await.0,
+        CHANGED_FILES,
+        "going back to a file the card holds changes a file"
+    );
+}
+
+/// A public recipients line says its names, so nothing in its row is hidden and its
+/// score is a real one, where a marked line's says nothing.
+#[tokio::test]
+async fn private_era_control_public_recipient_line_keeps_a_real_score() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    let person = Person::of(&rig);
+    person
+        .made("scoredopen", "Open", "ready", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("scoredopen", &[KEPT]).await;
+    let lines = lines_of(&rig, "scoredopen", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    assert!(
+        score_of(&search(&server, DROPPED).await, line) > 0.0,
+        "a public recipients line keeps a real score"
+    );
+}
+
+/// A name added back is no longer off, though the line that took it off stays in the
+/// thread. The decision ahead reads the compact removals, so a card that never added
+/// it back shows the removal still counts.
+#[tokio::test]
+async fn private_era_default_added_back_goes_on_an_unpicked_settings_decision() {
+    let rig = Rig::new().await;
+    declare_the_defaults(&rig).await;
+    let person = Person::of(&rig);
+    sent_with_a_default_taken_off(&rig, "backon", "ready").await;
+    person.send_to("backon", &[KEPT, TAKEN_OFF]).await;
+    sent_with_a_default_taken_off(&rig, "stilloff", "ready").await;
+    let mut read = Vec::new();
+    for key in ["backon", "stilloff"] {
+        let question = asked_on(&rig, key).await;
+        recorded_denial(&rig, &question.id).await;
+        let head = rig.witness.head().await.expect("head");
+        let ahead = hylla_work::settings_request::DecisionsAhead::read(
+            &rig.witness,
+            &head,
+            &rig.witness_settings,
+        )
+        .await
+        .expect("ahead");
+        read.push(ahead.on_question(&question.id).expect("decided").to.clone());
+    }
+    assert_eq!(
+        read[0],
+        [ASKER, STILL_ON, TAKEN_OFF],
+        "added back, the default hears the decision"
+    );
+    assert_eq!(read[1], [ASKER, STILL_ON], "never added back, it does not");
+}
+
+/// `settings.db` holds this decision on `question`, and the board has not yet written it.
+async fn recorded_denial(rig: &Rig, question: &NodeId) {
+    hylla_work::settings_request::record(
+        &rig.witness,
+        &rig.witness_settings,
+        question,
+        &Person::me(),
+        hylla_settings::SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("recorded with no pick");
+}
+
+/// The column a decision sends a card to, which a fixture relies on being open or not.
+async fn decided(rig: &Rig) -> (String, bool) {
+    let done = hylla_work::settings_request::decided_column(&rig.witness_settings)
+        .await
+        .expect("the decided column");
+    let private = hylla_work::board_columns(&rig.witness_settings)
+        .await
+        .expect("columns")
+        .is_private(&done);
+    (done, private)
+}
+
+/// No write of the person's can make this row, and a store can hold one. It names no
+/// question, so it approves nothing, and it reads as what it is: an id that never was
+/// would send the agent looking for the wrong thing.
+#[tokio::test]
+async fn write_route_approved_by_an_answer_on_no_question_says_it_answers_none() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let orphan = rig
+        .witness
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Answer,
+                key: "orphanyes".into(),
+                author: Person::me(),
+                body: "yes".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("an answer with no edge")
+        .id;
+    let reply = approved_by_reply(&orch, &orphan).await;
+    assert!(
+        reply.contains("the answer <named> answers no question"),
+        "an answer with no question to name: {reply}"
+    );
+}
+
+/// A question on no card is damage, so the claim fails loud where the person's route
+/// can read why. An agent reads only that a check failed, never the row's id or reason.
+#[tokio::test]
+async fn write_route_approved_by_a_question_on_no_card_fails_loud_and_tells_an_agent_nothing() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let question = rig
+        .witness
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "orphanask".into(),
+                author: Author::new(ASKER).expect("author"),
+                body: "May I remove the column secret?".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("a question with no edge");
+    let yes = rig
+        .witness
+        .answer(&question, Person::me(), "yes")
+        .await
+        .expect("the person's yes")
+        .id;
+    let failed = Person::of(&rig)
+        .board
+        .change_column_approved(
+            &hylla_work::ColumnChange::Remove {
+                name: "secret".into(),
+            },
+            &yes,
+            &Author::new(ASKER).expect("author"),
+        )
+        .await
+        .expect_err("a yes on no card approves nothing");
+    let BoardControlError::Work(source) = &failed else {
+        panic!("{failed:?}");
+    };
+    let WorkError::Corrupt { id, reason } = &**source else {
+        panic!("{source:?}");
+    };
+    assert_eq!(id, &question.id);
+    assert_eq!(
+        reason, "a question hangs on no card",
+        "the person's route keeps the reason"
+    );
+
+    let wire = said(removing(&orch, "secret", &yes).await);
+    assert!(wire.contains("read-cannot-complete"), "{wire}");
+    assert!(!wire.contains(question.id.as_str()), "{wire}");
+    assert!(!wire.contains(reason.as_str()), "{wire}");
+}
+
+/// Every board read shows a recorded decision ahead of its write, so a card the
+/// decision takes out of the person's column is seen by that rule, on a write route too.
+#[tokio::test]
+async fn write_route_approved_by_sees_a_private_row_once_a_recorded_decision_takes_it_out() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("aheadout", "Ahead", "backlog", "text", &[KEPT])
+        .await;
+    let question = asked_on(&rig, "aheadout").await;
+    let note = person
+        .comment("aheadout", "aheadoutnote", "A note.", &[KEPT])
+        .await;
+    person.move_to("aheadout", "drafts").await;
+    let (_, done_private) = decided(&rig).await;
+    assert!(!done_private, "the fixture needs an open decided column");
+    let never = rig
+        .witness
+        .id_for(WorkNodeKind::Answer, "neverusedapproval")
+        .expect("id");
+    let missing = approved_by_reply(&orch, &never).await;
+    assert_eq!(
+        approved_by_reply(&orch, &note).await,
+        missing,
+        "the note reads as missing before the decision"
+    );
+    recorded_denial(&rig, &question.id).await;
+    assert_ne!(
+        approved_by_reply(&orch, &note).await,
+        missing,
+        "the recorded decision takes the card out of private"
+    );
+}
+
+/// The same rule the other way: a decision sending a card to a private column hides its
+/// rows from the moment it is recorded, though the card's stored column is still open.
+#[tokio::test]
+async fn write_route_approved_by_hides_a_row_once_a_recorded_decision_takes_it_private() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let person = Person::of(&rig);
+    person
+        .made("aheadin", "Ahead", "backlog", "text", &[KEPT])
+        .await;
+    let question = asked_on(&rig, "aheadin").await;
+    let note = person
+        .comment("aheadin", "aheadinnote", "A note.", &[KEPT])
+        .await;
+    let never = rig
+        .witness
+        .id_for(WorkNodeKind::Answer, "neverusedapproval")
+        .expect("id");
+    let missing = approved_by_reply(&orch, &never).await;
+    assert_ne!(
+        approved_by_reply(&orch, &note).await,
+        missing,
+        "the note answers as itself before the decision"
+    );
+    let (done, _) = decided(&rig).await;
+    rig.make_private(&done, true).await;
+    recorded_denial(&rig, &question.id).await;
+    assert_eq!(
+        approved_by_reply(&orch, &note).await,
+        missing,
+        "the recorded decision takes the card private"
+    );
+}
+
+/// A write naming no id has no use for the decisions, so a decision the board can no longer
+/// read refuses only the write that names one: a card can still be made beside it.
+#[tokio::test]
+async fn write_route_create_naming_no_id_reads_no_decision() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let person = Person::of(&rig);
+    person
+        .made("noread", "Noread", "backlog", "text", &[KEPT])
+        .await;
+    let question = asked_on(&rig, "noread").await;
+    recorded_denial(&rig, &question.id).await;
+    let event = rig
+        .witness_settings
+        .vocab_event_get(hylla_work::settings_request::DECIDED_EVENT)
+        .await
+        .expect("read")
+        .expect("declared");
+    rig.witness_settings
+        .vocab_event_declare(&event.name, &event.scope, None)
+        .await
+        .expect("the decided column is no longer declared");
+    let creating = |work_refs: Vec<String>| CardCreateParams {
+        author: ASKER.into(),
+        column: "ready".into(),
+        title: "Mine".into(),
+        body: "text".into(),
+        work_refs,
+        ..Default::default()
+    };
+    let refused = orch
+        .run_card_create(creating(vec![person.card("noread").await.id.to_string()]))
+        .await
+        .expect_err("naming an id reads the decisions, which cannot be read");
+    assert!(
+        format!("{refused:?}").contains("NoDecidedColumn"),
+        "any other refusal leaves this fixture proving nothing: {refused:?}"
+    );
+    let made = orch
+        .run_card_create(creating(Vec::new()))
+        .await
+        .expect("a create naming no id reads no decision");
+    let made = crate::tools::search::parse_node_id(made.node_id);
+    assert_eq!(
+        rig.witness
+            .node(&made)
+            .await
+            .expect("the card landed")
+            .column
+            .as_deref(),
+        Some("ready")
+    );
+}
+
+/// Limit: a row on no card is seen, as `Sight::sees_stored` says, so a run named as an
+/// approval says what kind it is and a ref to it lands. Such a row is no one's card.
+#[tokio::test]
+async fn write_route_limit_a_run_on_no_card_says_its_kind_and_takes_a_ref() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let run = rig
+        .witness
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "limitrun".into(),
+                author: Author::new(ASKER).expect("author"),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run")
+        .id;
+    let reply = approved_by_reply(&orch, &run).await;
+    assert!(
+        reply.contains("<named> is a work.run, not an answer"),
+        "a run says its kind: {reply}"
+    );
+    let made = orch
+        .run_card_create(CardCreateParams {
+            author: ASKER.into(),
+            column: "ready".into(),
+            title: "Refers".into(),
+            body: "text".into(),
+            work_refs: vec![run.to_string()],
+            ..Default::default()
+        })
+        .await;
+    assert!(made.is_ok(), "{}", said(made));
+}
+
+/// A file or receipt on nothing reads as an id that never was. An agent can guess such
+/// an id, so the read of its card ends in the same reply and never fails the route.
+#[tokio::test]
+async fn write_route_approved_by_answers_alike_for_a_never_used_file_or_receipt() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let never = rig
+        .witness
+        .id_for(WorkNodeKind::Answer, "neverusedapproval")
+        .expect("id");
+    let missing = approved_by_reply(&orch, &never).await;
+    let question = asked_in_public(&rig, "refs-never-row", "Which?").await.id;
+    for kind in [WorkNodeKind::Attachment, WorkNodeKind::Receipt] {
+        let id = rig.witness.id_for(kind, "neverusedrow").expect("id");
+        assert_eq!(approved_by_reply(&orch, &id).await, missing, "{id}");
+        for (route, reply) in work_ref_replies(&orch, &id, &question).await {
+            assert!(reply.contains("ref-not-found"), "{route}: {reply}");
+        }
+    }
+}
+
+/// What the person's own route gets back when the removal of `column` is refused, ahead
+/// of the wire, where no id is read.
+async fn removal_refused(rig: &Rig, column: &str) -> BoardControlError {
+    let yes = yes_to_removing(rig, column).await;
+    Person::of(rig)
+        .board
+        .change_column_approved(
+            &hylla_work::ColumnChange::Remove {
+                name: column.into(),
+            },
+            &yes,
+            &Author::new(ASKER).expect("author"),
+        )
+        .await
+        .expect_err("a column holding a card stays")
+}
+
+/// The error an agent's refusal is built from holds no id of a card in a private
+/// column, so no later field added to the reply can carry one. An open column's keeps
+/// them, so this cannot pass by the error losing its ids everywhere.
+#[tokio::test]
+async fn write_route_private_column_refusal_carries_no_card_id_in_its_error() {
+    let rig = Rig::new().await;
+    let person = Person::of(&rig);
+    declare_column(&rig, "hushedids", true).await;
+    declare_column(&rig, "openids", false).await;
+    person
+        .made("idshidden", "Held", "hushedids", "text", &[KEPT])
+        .await;
+    person
+        .made("idsseen", "Seen", "openids", "text", &[KEPT])
+        .await;
+
+    let hidden = removal_refused(&rig, "hushedids").await;
+    let BoardControlError::ColumnNotEmpty { cards, ids, .. } = &hidden else {
+        panic!("{hidden:?}");
+    };
+    assert!(cards.is_empty(), "{cards:?}");
+    assert!(ids.is_empty(), "the private refusal carries no id: {ids:?}");
+
+    let open = removal_refused(&rig, "openids").await;
+    let BoardControlError::ColumnNotEmpty { ids, .. } = &open else {
+        panic!("{open:?}");
+    };
+    assert_eq!(*ids, vec![person.card("idsseen").await.id]);
+}
+
+/// The refused change takes time, and the person can turn the column private meanwhile.
+/// The refusal goes by what is private when it is said, so a title stays out of it. The
+/// write is held after the claim's reads, so the order is forced, not hoped for.
+#[tokio::test]
+async fn write_route_private_column_refusal_goes_by_the_policy_read_after_the_refused_change() {
+    const COLUMN: &str = "turnedhushed";
+    const TITLE: &str = "turnedtitlewren";
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    declare_column(&rig, COLUMN, false).await;
+    Person::of(&rig)
+        .made("turnedheld", TITLE, COLUMN, "text", &[KEPT])
+        .await;
+    let yes = yes_to_removing(&rig, COLUMN).await;
+    rig.gate.arm();
+    let (refused, ()) = tokio::join!(
+        removing(&server, COLUMN, &yes),
+        rig.while_held(rig.make_private(COLUMN, true))
+    );
+    assert_eq!(rig.gate.reaches(), 1, "the claim is the write held");
+    let refusal = wire_refusal(refused.expect_err("a column holding a card stays"));
+    assert!(refusal.contains("column-not-empty"), "{refusal}");
+    assert!(
+        !refusal.contains(TITLE),
+        "a column turned private meanwhile hides its cards: {refusal}"
+    );
+}
+
+/// On a column agents can see, every card to move is named, in the plural.
+#[tokio::test]
+async fn write_route_control_public_column_refusal_over_two_cards_names_them_all() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let person = Person::of(&rig);
+    declare_column(&rig, "openmany", false).await;
+    let mut held = Vec::new();
+    for (key, title) in [("seenone", "seentitleone"), ("seentwo", "seentitletwo")] {
+        person.made(key, title, "openmany", "text", &[KEPT]).await;
+        held.push((person.card(key).await.id, title));
+    }
+    held.sort();
+    let refusal = column_refusal(&rig, &orch, "openmany").await;
+    let words = format!(
+        "the column openmany still holds cards: “{}”, “{}”. \
+         Move or archive and delete them first; nothing was removed",
+        held[0].1, held[1].1
+    );
+    assert!(
+        refusal.contains(&words),
+        "two cards read as cards: {refusal}"
+    );
+}
+
+/// With nothing it may name, the refusal is these fixed words, and never an empty list
+/// or a word that says nothing refers to the card.
+#[tokio::test]
+async fn write_route_delete_refusal_with_nothing_to_name_says_something_unseen_refers_to_it() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let linked = linked_from(&rig, "delsaid", "hiddensayer", "drafts").await;
+    let refusal = delete_refusal(&orch, "delsaid").await;
+    let words = format!(
+        "{linked} is still pointed at by something the caller cannot see; nothing was deleted"
+    );
+    assert!(
+        refusal.contains(&words),
+        "the fixed words for what it may not name: {refusal}"
+    );
+}
+
+/// A place set while a card moves between the person's columns is theirs, as the
+/// columns are.
+#[tokio::test]
+async fn write_route_move_between_private_columns_at_a_place_holds_no_place() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    assert_drafts_private(&rig).await;
+    declare_column(&rig, HUSHED_COLUMN, true).await;
+    let person = Person::of(&rig);
+    person
+        .made("placedhush", "Placed", "drafts", "text", &[KEPT])
+        .await;
+    person
+        .made("placedbeside", "Beside it", HUSHED_COLUMN, "text", &[KEPT])
+        .await;
+    person
+        .board
+        .place_outcome(
+            &person.card("placedhush").await,
+            &Person::me(),
+            HUSHED_COLUMN,
+            Some(1),
+        )
+        .await
+        .expect("between private columns at a place");
+    person.move_to("placedhush", "ready").await;
+
+    let lines = lines_of(&rig, "placedhush", |change| {
+        matches!(
+            change,
+            BoardChange::Moved {
+                position: Some(_),
+                ..
+            }
+        )
+    })
+    .await;
+    let [line] = lines.as_slice() else {
+        panic!("one move at a place: {lines:?}");
+    };
+    let stored = rig.witness.node(line).await.expect("line");
+    assert_eq!(stored.body, hylla_work::PRIVATE_MOVE_WORDS, "the fixture");
+    let (_, wire) = line_read(&orch, "placedhush", line).await;
+    let wire = wire.expect("a line records its change");
+    assert!(
+        wire.get("position").is_none(),
+        "a place reached the agent: {wire}"
+    );
+    assert_eq!(
+        wire.get("hidden"),
+        Some(&serde_json::json!(["from", "to", "position"]))
+    );
+}
+
+/// A batch is checked whole before any of it lands, so a later item may refer to a card
+/// an earlier one makes, and its edge lands on that card.
+#[tokio::test]
+async fn write_route_batch_item_refers_to_a_card_an_earlier_item_makes() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let first = rig
+        .witness
+        .id_for(WorkNodeKind::Card, "batchfirst")
+        .expect("id");
+    let second = rig
+        .witness
+        .id_for(WorkNodeKind::Card, "batchsecond")
+        .expect("id");
+    let create = |key: &str, work_refs: Vec<String>| BoardBatchItem::Create {
+        card_key: Some(key.into()),
+        column: "ready".into(),
+        title: key.into(),
+        body: "text".into(),
+        refs: Vec::new(),
+        work_refs,
+        parent_card_key: None,
+        to: Vec::new(),
+        links: Vec::new(),
+    };
+    let done = orch
+        .run_board_batch(BoardBatchParams {
+            author: ASKER.into(),
+            items: vec![
+                create("batchfirst", Vec::new()),
+                create("batchsecond", vec![first.to_string()]),
+            ],
+        })
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!(
+                "a later item may refer to a card an earlier one makes: {}",
+                wire_refusal(refusal)
+            )
+        });
+    assert_eq!(done.items.len(), 2);
+    let edges = rig.witness.edges_from(&second).await.expect("edges");
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.kind == WorkEdgeKind::RefersTo && edge.to == first),
+        "{edges:?}"
+    );
+}
+
+/// A run's card has no column of its own, and the column its body holds counts: in the
+/// person's column, no start of its key names it, and in an open one the same start does.
+#[tokio::test]
+async fn write_route_prefix_reads_a_run_card_by_the_column_its_body_holds() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    assert_drafts_private(&rig).await;
+    step_card_with_a_note(&rig, "stepcovert", "drafts").await;
+    step_card_with_a_note(&rig, "stepshown", "backlog").await;
+    let getting = |named: &str| CardGetParams {
+        card_id: named.to_owned(),
+        include_threads: None,
+    };
+    assert_eq!(
+        said(orch.run_card_get(getting("stepcovert")).await).replace("stepcovert", "<named>"),
+        said(orch.run_card_get(getting("stepabsent")).await).replace("stepabsent", "<named>"),
+        "a run card in a private column is named by no start of its key"
+    );
+    let shown = orch
+        .run_card_get(getting("stepshown"))
+        .await
+        .expect("a run card in an open column");
+    assert!(shown.card_id.starts_with("stepshown"), "{}", shown.card_id);
+}
+
+/// A start of a key goes by the column a recorded decision leaves a card in, as the
+/// whole-board read does. The stored column is still open, so without that rule the
+/// private card would come back whole.
+#[tokio::test]
+async fn write_route_prefix_leaves_out_a_card_a_recorded_decision_takes_private() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    let person = Person::of(&rig);
+    person
+        .made("aheadnamed", "Ahead", "backlog", "text", &[KEPT])
+        .await;
+    let question = asked_on(&rig, "aheadnamed").await;
+    let getting = |named: &str| CardGetParams {
+        card_id: named.to_owned(),
+        include_threads: None,
+    };
+    assert_eq!(
+        orch.run_card_get(getting("aheadnam"))
+            .await
+            .expect("the card, before the decision")
+            .card_id,
+        "aheadnamed"
+    );
+    let (done, _) = decided(&rig).await;
+    rig.make_private(&done, true).await;
+    recorded_denial(&rig, &question.id).await;
+    assert_eq!(
+        said(orch.run_card_get(getting("aheadnam")).await).replace("aheadnam", "<named>"),
+        said(orch.run_card_get(getting("absentnam")).await).replace("absentnam", "<named>"),
+        "a recorded decision takes the card out of every start of a key"
+    );
+}
+
+/// A sending line's stored row holds a column its reply leaves out, and a going-in line's
+/// a place, so neither score says anything. A plain comment in the same words hides
+/// nothing, and neither does a going-in line with no place, so both keep theirs.
+#[tokio::test]
+async fn write_route_sending_and_going_in_lines_score_zero_beside_what_hides_nothing() {
+    let rig = Rig::new().await;
+    let orch = rig.rival().await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("sendscored", "Sent", "drafts", "text", &[KEPT])
+        .await;
+    person.move_to("sendscored", "ready").await;
+    let revealed =
+        |change: &BoardChange| matches!(change, BoardChange::Moved { revealed: true, .. });
+    let concealed = |change: &BoardChange| {
+        matches!(
+            change,
+            BoardChange::Moved {
+                concealed: true,
+                ..
+            }
+        )
+    };
+    let sent = lines_of(&rig, "sendscored", revealed).await;
+    let [sent] = sent.as_slice() else {
+        panic!("one sending line: {sent:?}");
+    };
+
+    person
+        .made("goingscored", "Going", "ready", "text", &[KEPT])
+        .await;
+    person
+        .made("goingscoredbeside", "Beside it", "drafts", "text", &[KEPT])
+        .await;
+    person
+        .board
+        .place_outcome(
+            &person.card("goingscored").await,
+            &Person::me(),
+            "drafts",
+            Some(1),
+        )
+        .await
+        .expect("into the person's column at a place");
+    person.move_to("goingscored", "ready").await;
+    let going = lines_of(&rig, "goingscored", concealed).await;
+    let [going] = going.as_slice() else {
+        panic!("one going-in line: {going:?}");
+    };
+
+    person
+        .made("barescored", "Bare", "ready", "text", &[KEPT])
+        .await;
+    person.move_to("barescored", "drafts").await;
+    person.move_to("barescored", "ready").await;
+    let bare = lines_of(&rig, "barescored", concealed).await;
+    let [bare] = bare.as_slice() else {
+        panic!("one bare going-in line: {bare:?}");
+    };
+
+    person
+        .made("plainsent", "Plain", "ready", "text", &[KEPT])
+        .await;
+    let plain = person
+        .comment("plainsent", "plainsentnote", "Moved to Ready.", &[KEPT])
+        .await;
+
+    let reply = search(&orch, "moved").await;
+    assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
+    assert!(score_of(&reply, bare) > 0.0, "{reply:?}");
+    assert_eq!(
+        score_of(&reply, sent),
+        0.0,
+        "the sending line's score says nothing"
+    );
+    assert_eq!(
+        score_of(&reply, going),
+        0.0,
+        "the going-in line's score says nothing"
+    );
+}
+
+/// Limit: a move that loses a race to the person's own move is told what the other writer
+/// did, and that names the column the card went to. The words are read from the row that
+/// won, past every check the write made, and nothing there knows who reads. It takes a
+/// write already past its checks at that moment, and it names a column, not what is in it.
+/// The write is held after its reads, so the race fires every time.
+#[tokio::test]
+async fn write_route_limit_a_move_losing_to_the_person_names_their_private_column() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    declare_column(&rig, HUSHED_COLUMN, true).await;
+    let person = Person::of(&rig);
+    rig.gate.arm();
+    let (moved, ()) = tokio::join!(
+        server.run_card_move(move_to("secret")),
+        rig.while_held(person.move_to(KEY, HUSHED_COLUMN))
+    );
+    assert_eq!(rig.gate.reaches(), 1, "the agent's move is the write held");
+    let refusal = wire_refusal(moved.expect_err("a stale card must not land"));
+    assert!(refusal.contains("drift"), "{refusal}");
+    assert!(
+        refusal.contains(&format!("another writer moved it to {HUSHED_COLUMN} first")),
+        "{refusal}"
+    );
+}

@@ -5,9 +5,11 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_model::NodeId;
 use hylla_settings::SettingsDb;
+use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
-    AttachPolicy, AttachmentFile, Author, NewCard, NewWorkNode, Place, Reader, Sight, Subject,
-    WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind, board_columns,
+    AttachPolicy, AttachmentFile, Author, DraftTarget, DraftText, NewCard, NewWorkNode, Place,
+    Reader, Sight, Subject, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
+    board_columns,
 };
 
 fn cascade() -> Cascade {
@@ -207,6 +209,61 @@ async fn a_file_is_seen_only_by_who_sees_its_card() {
     for id in [&on_open, &on_secret, &on_comment] {
         assert!(sees(&person, id), "the person sees {id:?}");
     }
+}
+
+/// A draft is the person's alone wherever it was written for, so on a card an agent
+/// sees, the person reads the stored draft and the agent does not.
+#[tokio::test]
+async fn a_stored_draft_is_seen_by_the_person_and_by_no_agent() {
+    let s = stores().await;
+    let open = card(&s, "open", "backlog").await;
+    let limits = WorkLimits::resolve(&cascade()).expect("limits");
+    s.work
+        .draft_save(
+            &DraftTarget::Comment {
+                card: open.id.clone(),
+            },
+            DraftText {
+                text: "a draft".to_owned(),
+                ..Default::default()
+            },
+            None,
+            &limits,
+        )
+        .await
+        .expect("saved");
+    let head = s.work.head().await.expect("head");
+    let drafts = head.ids_of(WorkNodeKind::Draft);
+    let [draft] = drafts.as_slice() else {
+        panic!("one draft: {drafts:?}");
+    };
+    let columns = board_columns(&s.settings).await.expect("columns");
+    let ahead = DecisionsAhead::default();
+    let at = s.work.high_water().await.expect("pin");
+    let person = Sight::of(Reader::Person, &columns);
+    let agent = Sight::of(Reader::Agent, &columns);
+
+    assert!(
+        person
+            .sees_stored(&s.work, &ahead, draft, at)
+            .await
+            .expect("check"),
+        "the person reads their own draft"
+    );
+    assert!(
+        !agent
+            .sees_stored(&s.work, &ahead, draft, at)
+            .await
+            .expect("check"),
+        "a draft is no agent's"
+    );
+    assert!(
+        agent
+            .sees_stored(&s.work, &ahead, &open.id, at)
+            .await
+            .expect("check"),
+        "the agent sees the card the draft is for"
+    );
 }
 
 /// Text written on a private card is the person's alone, so a link in it may

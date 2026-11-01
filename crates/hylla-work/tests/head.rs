@@ -835,10 +835,16 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     );
 }
 
-/// The gate's size: a tenth of the measured board, with every row kind on it.
+/// The gate's size: a tenth of the measured board, with every row kind on it. Its scan
+/// has to cross the store's read chunks, which a board of a few cards never does, or the
+/// count says nothing of a drain that loses or repeats a row where two chunks meet.
 #[tokio::test]
 async fn receipt_projection_backfill_scans_a_sized_board_once() {
-    receipt_backfill_over(290).await;
+    let scanned = receipt_backfill_over(290).await;
+    assert!(
+        scanned > 4096,
+        "the scan crosses the store's read chunks: {scanned}"
+    );
 }
 
 /// The measure behind that size. It prints the cost of a realistic board and takes
@@ -851,8 +857,8 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
 
 /// A board of `cards` cards, each with two old versions, its own receipt and ten
 /// comments of three receipts each, on top of the template card: a first refresh
-/// reads every row's payload once, and a second reads none.
-async fn receipt_backfill_over(cards: usize) {
+/// reads every row's payload once, and a second reads none. Returns how many it read.
+async fn receipt_backfill_over(cards: usize) -> u64 {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
@@ -1051,6 +1057,7 @@ async fn receipt_backfill_over(cards: usize) {
         cards * 31 + 1,
         cards * 30,
     );
+    scanned
 }
 
 #[tokio::test]
