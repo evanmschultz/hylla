@@ -970,6 +970,91 @@ class SwapOnTheLines(QueueCase):
         self.assertIn("swap used 300.5 of 1024 M", self.waiting_line(seen))
 
 
+class SimBootWaitsOnTheGuards(QueueCase):
+    """A direct `lanes.py sim` boot takes the queue's look at the machine, since a boot spikes load
+    and memory like any run. One boot slot, the real guards file, a stand-in memory read."""
+
+    def boot(self, looks, wait_s=3):
+        seen = types.SimpleNamespace(entered=False, error=None, sleeps=0, said="")
+
+        def current():
+            return looks[min(seen.sleeps, len(looks) - 1)]
+
+        def load():
+            return (current()["load1"], current()["load5"], 0.0)
+
+        def read(*_args, **_kwargs):
+            if current()["fail"] is not None:
+                raise current()["fail"]
+            return (current()["pressure"], current()["free"])
+
+        def sleep(_seconds):
+            seen.sleeps += 1
+
+        out = io.StringIO()
+        with mock.patch.object(lanes, "read_memory_levels", create=True, side_effect=read), \
+                contextlib.redirect_stdout(out):
+            try:
+                with lanes.sim_boot_slot("memjob", self.root, load=load, wait_s=wait_s, poll_s=1,
+                                         sleep=sleep, clock=lambda: float(seen.sleeps)):
+                    seen.entered = True
+            except lanes.LaneError as e:
+                seen.error = e
+        seen.said = out.getvalue()
+        return seen
+
+    def assertBootedAfter(self, seen, waits, what):
+        self.assertEqual((seen.entered, seen.sleeps, seen.error), (True, waits, None),
+                         f"{what}: {seen.said}")
+
+    def test_a_clear_machine_boots_at_once(self):
+        """The control: every hold below is the guards', not this harness's."""
+        self.assertBootedAfter(self.boot([look()]), 0, "all clear")
+
+    def test_load1_over_its_limit_holds_a_boot(self):
+        over = DECLARED["load1_limit"] + 1
+        seen = self.boot([look(load1=over), look()])
+        self.assertBootedAfter(seen, 1, "load1 over, then under")
+        self.assertIn("load1", seen.said)
+
+    def test_load1_alone_is_compared_so_load5_holds_nothing(self):
+        """The queue's `load_limit` is a 5-minute figure, and this was its 1-minute comparison.
+        Catches: that limit still holding a boot, in either spelling."""
+        lanes.show_queue(self.root, {"load_limit": 1.0}, out=noop)
+        self.assertBootedAfter(self.boot([look(load1=50.0, load5=9999.0)]), 0, "load5 and load_limit")
+
+    def test_pressure_over_its_maximum_holds_a_boot(self):
+        seen = self.boot([look(pressure=DECLARED["pressure_max"] + 1), look()])
+        self.assertBootedAfter(seen, 1, "pressure over, then at")
+        self.assertIn("pressure", seen.said)
+
+    def test_free_memory_under_its_minimum_holds_a_boot(self):
+        seen = self.boot([look(free=DECLARED["free_memory_min_pct"] - 1), look()])
+        self.assertBootedAfter(seen, 1, "free under, then over")
+        self.assertIn("free memory", seen.said)
+
+    def test_a_failed_memory_read_means_no_boot_on_that_look(self):
+        """Catches: a read that cannot answer taken as a healthy machine."""
+        seen = self.boot([look(fail=lanes.LaneError("sysctl broke")), look()])
+        self.assertBootedAfter(seen, 1, "memory unread, then read")
+        self.assertIn("sysctl broke", seen.said)
+
+    def test_a_bad_guards_file_boots_nothing_and_says_so(self):
+        """It ends as the wait's own refusal, so `devices.main` reports it like any other, with no
+        raw error from the guards reader."""
+        self.set_guards(b"not json")
+        seen = self.boot([look()])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertIsInstance(seen.error, lanes.LaneError)
+        self.assertRegex(str(seen.error), "guards")
+
+    def test_a_wait_that_runs_out_names_the_reading_and_frees_the_slot(self):
+        seen = self.boot([look(free=1)])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertRegex(str(seen.error), "free memory 1%")
+        self.assertBootedAfter(self.boot([look()]), 0, "the next boot, after a refusal")
+
+
 class OlderStateShape(QueueCase):
     def test_the_state_keeps_exactly_its_keys_through_a_guarded_admission(self):
         """A running older reader refuses any key it does not know. Read during the hold, when an
