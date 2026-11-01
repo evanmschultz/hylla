@@ -139,14 +139,21 @@ async fn ingested() -> (RealStore, Vec<Node>) {
     let parsed = FileParser::new()
         .parse_file(&root.join("lib.rs"))
         .expect("setup: bage parse");
-    let build = CodeBuilder::new(&Reader(&storage))
-        .build_file(
-            &artifact(),
-            Snapshot::committed(1).expect("setup: committed band"),
-            &parsed,
-        )
-        .await
-        .expect("setup: code builder");
+    let build = CodeBuilder::new(
+        &Reader(&storage),
+        &hylla_settings::shipped_unit_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.language() == "rust")
+            .unwrap(),
+    )
+    .build_file(
+        &artifact(),
+        Snapshot::committed(1).expect("setup: committed band"),
+        &parsed,
+    )
+    .await
+    .expect("setup: code builder");
     let nodes = build.nodes.clone();
     Storage::apply(
         &storage,

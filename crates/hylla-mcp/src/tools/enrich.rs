@@ -1500,6 +1500,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -2830,6 +2831,8 @@ mod tests {
                         },
                     },
                     embeddings: vec![],
+                    retained_nodes: Vec::new(),
+                    authoritative_outbound_sources: Vec::new(),
                     retained_summary_invalidations: invalidations
                         .into_iter()
                         .map(|target| hylla_storage::RetainedSummaryInvalidation {

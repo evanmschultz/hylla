@@ -172,6 +172,7 @@ fn container_node(id: &NodeId, scope: &Scope, kind: &str, name: &str, version: S
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,

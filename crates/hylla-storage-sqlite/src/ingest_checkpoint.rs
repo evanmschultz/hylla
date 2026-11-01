@@ -15,7 +15,7 @@ use hylla_storage::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, TransactionBehavior};
 
-use crate::apply::{prevalidate_apply_batch_at, write_prevalidated_batch};
+use crate::apply::{prevalidate_apply_batch_at, write_candidate_batch};
 use crate::conn::returned_rows;
 use crate::{
     SqliteError, SqliteStorage,
@@ -212,8 +212,15 @@ impl SqliteStorage {
 
                 let batch_version = structural_validation?;
                 vector_validation?;
+                validate_candidate_guards(&tx, &request)?;
                 invalidate_retained_summaries(&tx, &request)?;
-                let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
+                let apply_report = write_candidate_batch(
+                    &tx,
+                    &request.changes,
+                    batch_version,
+                    &request.retained_nodes,
+                    &request.authoritative_outbound_sources,
+                )?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
                     &tx,
                     &request.changes.scope,
@@ -684,6 +691,212 @@ fn embedding_table_in_transaction(tx: &Connection) -> Result<bool, SqliteError> 
     )?;
     let mut rows = stmt.query(())?;
     Ok(rows.next()?.is_some())
+}
+
+fn validate_candidate_generation(
+    tx: &Connection,
+    request: &IngestCandidateApply,
+    guard: &hylla_storage::CandidateGenerationGuard,
+) -> Result<(Option<String>, Option<String>), SqliteError> {
+    use rusqlite::OptionalExtension;
+    if request
+        .expected_base
+        .is_none_or(|base| guard.expected_version_start > base)
+        || guard.expected_version_start >= request.candidate
+        || guard.expected_uuid.is_empty()
+    {
+        return Err(corrupt(
+            &request.artifact,
+            "invalid candidate generation guard",
+        ));
+    }
+    let row = tx
+        .query_row(
+            "SELECT own_content_fingerprint, file_path FROM nodes WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 \
+         AND uuid=?5 AND version_end IS NULL",
+            rusqlite::params![
+                request.artifact.artifact_id.as_str(),
+                request.artifact.branch.as_str(),
+                guard.node_id.as_str(),
+                guard.expected_version_start.value(),
+                guard.expected_uuid
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    row.ok_or_else(|| corrupt(&request.artifact, "candidate generation guard drifted"))
+}
+
+fn candidate_file_contains(
+    request: &IngestCandidateApply,
+    path: &str,
+    id: &hylla_model::NodeId,
+    stored_path: Option<&str>,
+) -> bool {
+    let Some(evicted_path) = request
+        .changes
+        .evict_file_paths
+        .iter()
+        .find(|p| p.as_str() == path)
+    else {
+        return false;
+    };
+    let bounds = hylla_model::scope::evict_id_bounds(&request.artifact, evicted_path);
+    let id = id.as_str();
+    stored_path == Some(path)
+        || id == bounds.exact_primary.as_str()
+        || id == bounds.exact_content_anchor.as_str()
+        || (id >= bounds.primary_children.start.as_str()
+            && id < bounds.primary_children.end.as_str())
+        || (id >= bounds.content_anchor_children.start.as_str()
+            && id < bounds.content_anchor_children.end.as_str())
+}
+
+fn validate_candidate_guards(
+    tx: &Connection,
+    request: &IngestCandidateApply,
+) -> Result<(), SqliteError> {
+    use rusqlite::OptionalExtension;
+    let mut retained = std::collections::HashSet::new();
+    for keep in &request.retained_nodes {
+        let guard = &keep.generation;
+        if !retained.insert(&guard.node_id)
+            || request
+                .changes
+                .nodes
+                .iter()
+                .any(|node| node.core.id == guard.node_id)
+            || !request
+                .changes
+                .evict_file_paths
+                .iter()
+                .any(|path| path.as_str() == keep.file_path)
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "duplicate, conflicting or foreign retained node",
+            ));
+        }
+        let (key, path) = validate_candidate_generation(tx, request, guard)?;
+        let key = key
+            .map(|raw| {
+                serde_json::from_value::<hylla_model::OwnContentFingerprint>(
+                    serde_json::Value::String(raw),
+                )
+            })
+            .transpose()?;
+        if key.as_ref() != Some(&keep.expected_own_content)
+            || !candidate_file_contains(request, &keep.file_path, &guard.node_id, path.as_deref())
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "retained own-content key or file membership drifted",
+            ));
+        }
+    }
+    let mut sources = std::collections::HashSet::new();
+    for guard in &request.authoritative_outbound_sources {
+        if !sources.insert(&guard.node_id) {
+            return Err(corrupt(
+                &request.artifact,
+                "duplicate authoritative outbound source",
+            ));
+        }
+        validate_candidate_generation(tx, request, guard)?;
+        if let Some(keep) = request
+            .retained_nodes
+            .iter()
+            .find(|keep| keep.generation.node_id == guard.node_id)
+            && keep.generation != *guard
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "conflicting candidate generation guards",
+            ));
+        }
+    }
+    let artifact_prefix = request.artifact.to_string();
+    let corpus_prefix = hylla_model::corpus_concept_namespace().to_string();
+    let survives =
+        |id: &hylla_model::NodeId| -> Result<bool, SqliteError> {
+            let in_namespace = |prefix: &str| {
+                id.as_str()
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            if in_namespace(&corpus_prefix) {
+                // Corpus metadata has its own clock; public concept reads use HEAD,
+                // not the member artifact's snapshot.
+                return tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='corpus' \
+                 AND artifact_id='' AND branch='' AND node_id=?1 AND version_end IS NULL)",
+                        [id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .map_err(SqliteError::from);
+            }
+            if !in_namespace(&artifact_prefix) {
+                return Ok(false);
+            }
+            if let Some(node) = request
+                .changes
+                .nodes
+                .iter()
+                .find(|node| &node.core.id == id)
+            {
+                return Ok(node.version.version_end.is_none());
+            }
+            if retained.contains(id) {
+                return Ok(true);
+            }
+            let path: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT file_path FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 \
+             AND branch=?2 AND node_id=?3 AND version_end IS NULL",
+                    rusqlite::params![
+                        request.artifact.artifact_id.as_str(),
+                        request.artifact.branch.as_str(),
+                        id.as_str()
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(path.is_some_and(|path| {
+                !request.changes.evict_file_paths.iter().any(|evict| {
+                    candidate_file_contains(request, evict.as_str(), id, path.as_deref())
+                })
+            }))
+        };
+    for source in &sources {
+        if !survives(source)? {
+            return Err(corrupt(
+                &request.artifact,
+                "authoritative source is absent from candidate",
+            ));
+        }
+    }
+    for edge in &request.changes.edges {
+        if sources.contains(&edge.from)
+            && crate::apply::ingest_owns_edge(edge)
+            && edge.version.version_end.is_some()
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "authoritative outbound set contains a closed owned edge",
+            ));
+        }
+        if (!request.retained_nodes.is_empty() || !sources.is_empty())
+            && (!survives(&edge.from)? || !survives(&edge.to)?)
+        {
+            return Err(corrupt(
+                &request.artifact,
+                "candidate edge endpoint is absent",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn invalidate_retained_summaries(
@@ -1460,6 +1673,8 @@ mod tests {
                 nodes,
             ),
             embeddings,
+            retained_nodes: Vec::new(),
+            authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],
@@ -1702,6 +1917,821 @@ mod tests {
             .await
             .expect("second handle");
         (dir, first, second)
+    }
+
+    async fn candidate_generation(
+        storage: &SqliteStorage,
+        node: &Node,
+    ) -> hylla_storage::CandidateGenerationGuard {
+        let mut rows = storage.conn.query(
+            "SELECT uuid FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+             AND node_id=?3 AND version_start=?4 AND version_end IS NULL",
+            (artifact().artifact_id.as_str(), artifact().branch.as_str(), node.core.id.as_str(), node.version.version_start.value()),
+        ).await.unwrap();
+        hylla_storage::CandidateGenerationGuard {
+            node_id: node.core.id.clone(),
+            expected_uuid: rows.next().await.unwrap().unwrap().get(0).unwrap(),
+            expected_version_start: node.version.version_start,
+        }
+    }
+
+    fn candidate_edge(from: &Node, to: &Node, relation: &str, at: Snapshot) -> Edge {
+        Edge {
+            scope: Scope::Artifact(artifact()),
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(relation.into()),
+            algo_provenance: "contract@1".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(at),
+            span: None,
+        }
+    }
+
+    async fn candidate_contract_fixture() -> (SqliteStorage, Vec<Node>, IngestCandidateApply) {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let nodes: Vec<_> = ["b", "c", "d", "e"]
+            .into_iter()
+            .map(|name| {
+                let mut node = hylla_test_support::fixtures::make_located_node(
+                    &artifact(),
+                    name,
+                    c1.value(),
+                    "0123456789abcdef",
+                );
+                node.core.own_content_fingerprint = Some(
+                    hylla_model::OwnContentFingerprint::from_unit_bytes(name.as_bytes()),
+                );
+                node
+            })
+            .collect();
+        let writes = nodes
+            .iter()
+            .map(|node| embedding_write(node, vec![0.2, 0.3, 0.4]))
+            .collect();
+        let mut first =
+            candidate_request(None, c1, nodes.clone(), writes, digest('a'), digest('b'));
+        first.changes.edges = vec![
+            candidate_edge(&nodes[0], &nodes[2], "calls", c1),
+            candidate_edge(&nodes[0], &nodes[3], "references", c1),
+            candidate_edge(&nodes[0], &nodes[2], "analogous-to", c1),
+        ];
+        storage.apply_ingest_candidate(first).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let mut next = at_epoch(
+            candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d')),
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+        );
+        next.changes.evict_file_paths.push("src/lib.rs".into());
+        for node in [&nodes[0], &nodes[2], &nodes[3]] {
+            next.retained_nodes
+                .push(hylla_storage::RetainedCandidateNode {
+                    generation: candidate_generation(&storage, node).await,
+                    file_path: "src/lib.rs".into(),
+                    expected_own_content: node.core.own_content_fingerprint.clone().unwrap(),
+                });
+        }
+        next.authoritative_outbound_sources
+            .push(candidate_generation(&storage, &nodes[0]).await);
+        next.changes
+            .edges
+            .push(candidate_edge(&nodes[0], &nodes[2], "calls", c2));
+        (storage, nodes, next)
+    }
+
+    async fn candidate_edge_rows(storage: &SqliteStorage) -> Vec<Vec<String>> {
+        let mut rows = storage.conn.query("SELECT * FROM edges ORDER BY from_id,to_id,edge_family,relation_kind,version_start", ()).await.unwrap();
+        let columns = rows.column_count();
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            result.push(
+                (0..columns)
+                    .map(|index| format!("{:?}", row.get_value(index).unwrap()))
+                    .collect(),
+            );
+        }
+        result
+    }
+
+    #[tokio::test]
+    async fn candidate_retained_sibling_deletion_edges_replay_and_abandon() {
+        let c1 = Snapshot::committed(1).unwrap().value();
+        let c2 = Snapshot::committed(2).unwrap().value();
+        let (storage, nodes, request) = candidate_contract_fixture().await;
+        let original_rows: Vec<_> = database_dump(&storage)
+            .await
+            .into_iter()
+            .filter(|(table, _)| ["nodes", "edges", "node_embeddings"].contains(&table.as_str()))
+            .collect();
+        let before_edges = candidate_edge_rows(&storage).await;
+        let b_generation = candidate_generation(&storage, &nodes[0]).await;
+        let before_vectors =
+            node_windows(&storage, "node_embeddings", nodes[0].core.id.as_str()).await;
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        assert_eq!(
+            candidate_generation(&storage, &nodes[0]).await,
+            b_generation
+        );
+        assert_eq!(
+            node_windows(&storage, "nodes", nodes[0].core.id.as_str()).await,
+            vec![(c1, None)]
+        );
+        assert_eq!(
+            node_windows(&storage, "nodes", nodes[1].core.id.as_str()).await,
+            vec![(c1, Some(c2))]
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", nodes[1].core.id.as_str()).await,
+            vec![(c1, Some(c2))]
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", nodes[0].core.id.as_str()).await,
+            before_vectors
+        );
+        let mut edge_rows = storage
+            .conn
+            .query(
+                "SELECT relation_kind,version_start,version_end FROM edges ORDER BY relation_kind",
+                (),
+            )
+            .await
+            .unwrap();
+        let mut edges = Vec::new();
+        while let Some(row) = edge_rows.next().await.unwrap() {
+            edges.push((
+                row.get::<String>(0).unwrap(),
+                row.get::<i64>(1).unwrap(),
+                row.get::<Option<i64>>(2).unwrap(),
+            ));
+        }
+        assert_eq!(
+            edges,
+            vec![
+                ("analogous-to".into(), c1, None),
+                ("calls".into(), c1, None),
+                ("references".into(), c1, Some(c2))
+            ]
+        );
+        drop(edge_rows);
+        let replay = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .unwrap();
+        assert!(!replay.newly_applied);
+        assert_eq!(replay.checkpoint, applied.checkpoint);
+        storage
+            .abandon_ingest_candidate(&artifact(), request.candidate)
+            .await
+            .unwrap();
+        assert_eq!(candidate_edge_rows(&storage).await, before_edges);
+        let restored_rows: Vec<_> = database_dump(&storage)
+            .await
+            .into_iter()
+            .filter(|(table, _)| ["nodes", "edges", "node_embeddings"].contains(&table.as_str()))
+            .collect();
+        assert_eq!(restored_rows, original_rows);
+        for node in &nodes {
+            assert_eq!(
+                node_windows(&storage, "nodes", node.core.id.as_str()).await,
+                vec![(c1, None)]
+            );
+            assert_eq!(
+                node_windows(&storage, "node_embeddings", node.core.id.as_str()).await,
+                vec![(c1, None)]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_authoritative_empty_set_retires_only_owned_edges() {
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        request.changes.edges.clear();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT relation_kind,version_end FROM edges ORDER BY relation_kind",
+                (),
+            )
+            .await
+            .unwrap();
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            found.push((
+                row.get::<String>(0).unwrap(),
+                row.get::<Option<i64>>(1).unwrap(),
+            ));
+        }
+        let c2 = Snapshot::committed(2).unwrap().value();
+        assert_eq!(
+            found,
+            vec![
+                ("analogous-to".into(), None),
+                ("calls".into(), Some(c2)),
+                ("references".into(), Some(c2))
+            ]
+        );
+        assert_eq!(
+            candidate_generation(&storage, &nodes[0])
+                .await
+                .expected_version_start,
+            Snapshot::committed(1).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn candidate_authoritative_target_change_closes_old_and_opens_new() {
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        request.changes.edges[0].to = nodes[3].core.id.clone();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        let mut rows = storage.conn.query(
+            "SELECT to_id,version_start,version_end FROM edges WHERE relation_kind='calls' ORDER BY version_start", ()).await.unwrap();
+        let old = rows.next().await.unwrap().unwrap();
+        assert_eq!(old.get::<String>(0).unwrap(), nodes[2].core.id.as_str());
+        assert_eq!(
+            old.get::<Option<i64>>(2).unwrap(),
+            Some(Snapshot::committed(2).unwrap().value())
+        );
+        let new = rows.next().await.unwrap().unwrap();
+        assert_eq!(new.get::<String>(0).unwrap(), nodes[3].core.id.as_str());
+        assert_eq!(
+            new.get::<i64>(1).unwrap(),
+            Snapshot::committed(2).unwrap().value()
+        );
+        assert_eq!(new.get::<Option<i64>>(2).unwrap(), None);
+        assert!(rows.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn candidate_guards_refuse_drift_duplicates_foreign_and_unknown_without_effects() {
+        for fault in 0..9 {
+            let (storage, _nodes, mut request) = candidate_contract_fixture().await;
+            match fault {
+                0 => request.retained_nodes[0].generation.expected_uuid = "stale".into(),
+                1 => {
+                    request.retained_nodes[0].generation.expected_version_start =
+                        Snapshot::committed(0).unwrap()
+                }
+                2 => {
+                    request.retained_nodes[0].expected_own_content =
+                        hylla_model::OwnContentFingerprint::from_unit_bytes(b"changed")
+                }
+                3 => request
+                    .retained_nodes
+                    .push(request.retained_nodes[0].clone()),
+                4 => request.retained_nodes[0].file_path = "foreign.rs".into(),
+                5 => request
+                    .authoritative_outbound_sources
+                    .push(request.authoritative_outbound_sources[0].clone()),
+                6 => request.authoritative_outbound_sources[0].expected_uuid = "foreign".into(),
+                7 => {
+                    request.changes.edges[0].to = hylla_model::NodeIdBuilder::new(&artifact())
+                        .segment("absent")
+                        .build();
+                }
+                _ => {
+                    storage
+                        .conn
+                        .execute(
+                            "UPDATE nodes SET own_content_fingerprint=NULL WHERE node_id=?1",
+                            [request.retained_nodes[0].generation.node_id.as_str()],
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+            let before = retained_guard_capture(&storage).await;
+            assert!(
+                storage.apply_ingest_candidate(request).await.is_err(),
+                "fault {fault}"
+            );
+            assert_eq!(
+                retained_guard_capture(&storage).await,
+                before,
+                "fault {fault}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_authoritative_metadata_reopens_and_unchanged_edges_keep_uuid() {
+        let c1 = Snapshot::committed(1).unwrap().value();
+        let c2 = Snapshot::committed(2).unwrap().value();
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let mut unchanged = storage
+            .conn
+            .query("SELECT uuid FROM edges WHERE relation_kind='calls'", ())
+            .await
+            .unwrap();
+        let uuid: String = unchanged.next().await.unwrap().unwrap().get(0).unwrap();
+        drop(unchanged);
+        request.changes.edges.push(candidate_edge(
+            &nodes[0],
+            &nodes[3],
+            "references",
+            request.candidate,
+        ));
+        request.changes.edges[1].confidence = 0.5;
+        storage.apply_ingest_candidate(request).await.unwrap();
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT uuid,version_start,version_end FROM edges WHERE relation_kind='calls'",
+                (),
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), uuid);
+        assert_eq!(row.get::<i64>(1).unwrap(), c1);
+        assert_eq!(row.get::<Option<i64>>(2).unwrap(), None);
+        assert!(rows.next().await.unwrap().is_none());
+        drop(rows);
+        let mut rows = storage.conn.query("SELECT version_start,version_end,confidence FROM edges WHERE relation_kind='references' ORDER BY version_start", ()).await.unwrap();
+        let old = rows.next().await.unwrap().unwrap();
+        assert_eq!(
+            (
+                old.get::<i64>(0).unwrap(),
+                old.get::<Option<i64>>(1).unwrap()
+            ),
+            (c1, Some(c2))
+        );
+        let new = rows.next().await.unwrap().unwrap();
+        assert_eq!(
+            (
+                new.get::<i64>(0).unwrap(),
+                new.get::<Option<i64>>(1).unwrap()
+            ),
+            (c2, None)
+        );
+        assert_eq!(new.get::<f64>(2).unwrap(), 0.5);
+    }
+
+    async fn candidate_authority_rows(
+        storage: &SqliteStorage,
+        edge: &Edge,
+    ) -> Vec<(String, i64, Option<i64>, f64)> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT uuid, version_start, version_end, confidence FROM edges \
+             WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+             AND from_id=?3 AND to_id=?4 AND edge_family=?5 AND relation_kind=?6 \
+             ORDER BY version_start",
+                rusqlite::params![
+                    artifact().artifact_id.as_str(),
+                    artifact().branch.as_str(),
+                    edge.from.as_str(),
+                    edge.to.as_str(),
+                    edge.edge_family.as_str(),
+                    edge.relation_kind.as_deref().unwrap_or("")
+                ],
+            )
+            .await
+            .unwrap();
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            found.push((
+                row.get(0).unwrap(),
+                row.get(1).unwrap(),
+                row.get(2).unwrap(),
+                row.get(3).unwrap(),
+            ));
+        }
+        found
+    }
+
+    async fn candidate_authority_control() {
+        let (storage, nodes, request) = candidate_contract_fixture().await;
+        let unchanged = request.changes.edges[0].clone();
+        let before = candidate_authority_rows(&storage, &unchanged).await;
+        assert_eq!(before.len(), 1);
+        let generation = candidate_generation(&storage, &nodes[0]).await;
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("accepted owned-edge control");
+        assert_eq!(candidate_authority_rows(&storage, &unchanged).await, before);
+        assert_eq!(candidate_generation(&storage, &nodes[0]).await, generation);
+    }
+
+    async fn candidate_authority_seed_edge(storage: &SqliteStorage, edge: Edge) {
+        let mut changes =
+            hylla_test_support::fixtures::make_changeset(Scope::Artifact(artifact()), vec![]);
+        changes.edges.push(edge.clone());
+        storage
+            .apply(changes)
+            .await
+            .expect("seed before candidate authority");
+        let rows = candidate_authority_rows(storage, &edge).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].1, rows[0].2),
+            (edge.version.version_start.value(), None)
+        );
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_annotates_complete_set_is_accepted() {
+        candidate_authority_control().await;
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let unchanged = request.changes.edges[0].clone();
+        let before = candidate_authority_rows(&storage, &unchanged).await;
+        let generation = candidate_generation(&storage, &nodes[0]).await;
+        let mut annotation = candidate_edge(&nodes[0], &nodes[2], "annotates", request.candidate);
+        annotation.algo_provenance = "hylla-ingest.code_builder@0.1.0".into();
+        request.changes.edges.push(annotation.clone());
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("builder annotation is ingest-owned");
+        let rows = candidate_authority_rows(&storage, &annotation).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].1, rows[0].2, rows[0].3),
+            (Snapshot::committed(2).unwrap().value(), None, 1.0)
+        );
+        assert_eq!(candidate_authority_rows(&storage, &unchanged).await, before);
+        assert_eq!(candidate_generation(&storage, &nodes[0]).await, generation);
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_dropped_stored_annotates_retires() {
+        candidate_authority_control().await;
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let mut annotation = candidate_edge(
+            &nodes[0],
+            &nodes[2],
+            "annotates",
+            Snapshot::committed(1).unwrap(),
+        );
+        annotation.algo_provenance = "hylla-ingest.code_builder@0.1.0".into();
+        candidate_authority_seed_edge(&storage, annotation.clone()).await;
+        let before = candidate_authority_rows(&storage, &annotation).await;
+        let unchanged = request.changes.edges[0].clone();
+        let unchanged_before = candidate_authority_rows(&storage, &unchanged).await;
+        let generation = candidate_generation(&storage, &nodes[0]).await;
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("accepted complete authority without annotation");
+        assert_eq!(
+            candidate_authority_rows(&storage, &annotation).await,
+            vec![(
+                before[0].0.clone(),
+                Snapshot::committed(1).unwrap().value(),
+                Some(Snapshot::committed(2).unwrap().value()),
+                1.0
+            )]
+        );
+        assert_eq!(
+            candidate_authority_rows(&storage, &unchanged).await,
+            unchanged_before
+        );
+        assert_eq!(candidate_generation(&storage, &nodes[0]).await, generation);
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_supplemental_expresses_is_accepted_and_not_retired() {
+        candidate_authority_control().await;
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let mut concept =
+            hylla_test_support::fixtures::make_node(&artifact(), "concept-target", c1.value());
+        concept.core.id = hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
+            .segment("candidate-authority-concept")
+            .build();
+        concept.core.scope = Scope::Corpus;
+        concept.core.kind = "concept.Concept".into();
+        concept.core.content = Some("a real corpus concept target".into());
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                Scope::Corpus,
+                vec![concept.clone()],
+            ))
+            .await
+            .expect("persist corpus concept endpoint");
+        let mut membership = candidate_edge(&nodes[0], &concept, "expresses", c1);
+        membership.algo_provenance = "human-curated".into();
+        candidate_authority_seed_edge(&storage, membership.clone()).await;
+        let membership_before = candidate_authority_rows(&storage, &membership).await;
+        let unchanged = request.changes.edges[0].clone();
+        let unchanged_before = candidate_authority_rows(&storage, &unchanged).await;
+        let generation = candidate_generation(&storage, &nodes[0]).await;
+        membership.version = SnapshotWindow::open(request.candidate);
+        request.changes.edges.push(membership.clone());
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect("supplemental member-to-concept edge is valid");
+        assert_eq!(
+            candidate_authority_rows(&storage, &unchanged).await,
+            unchanged_before
+        );
+        assert_eq!(candidate_generation(&storage, &nodes[0]).await, generation);
+        let after = candidate_authority_rows(&storage, &membership).await;
+        assert_eq!(after, membership_before);
+        storage
+            .finalize_ingest_candidate(finalize_request(
+                request.candidate,
+                request.request_digest.clone(),
+                vec![2],
+            ))
+            .await
+            .unwrap();
+        let mut next = at_epoch(
+            candidate_request(
+                Some(request.candidate),
+                Snapshot::committed(3).unwrap(),
+                vec![],
+                vec![],
+                digest('e'),
+                digest('f'),
+            ),
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+        );
+        next.authoritative_outbound_sources
+            .push(candidate_generation(&storage, &nodes[0]).await);
+        storage
+            .apply_ingest_candidate(next)
+            .await
+            .expect("omitted supplemental edge is not ingest retirement");
+        assert_eq!(candidate_authority_rows(&storage, &membership).await, after);
+        assert_eq!(
+            (membership_before[0].1, membership_before[0].2),
+            (c1.value(), None)
+        );
+        assert_eq!(candidate_generation(&storage, &nodes[0]).await, generation);
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_closed_supplemental_restatement_is_not_skipped() {
+        candidate_authority_control().await;
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut supplemental = candidate_edge(&nodes[0], &nodes[2], "analogous-to", c1);
+        supplemental.algo_provenance = "human-curated".into();
+        candidate_authority_seed_edge(&storage, supplemental.clone()).await;
+        let before = candidate_authority_rows(&storage, &supplemental).await;
+        assert_eq!(before.len(), 1);
+        assert_eq!((before[0].1, before[0].2), (c1.value(), None));
+        supplemental.version = SnapshotWindow {
+            version_start: request.candidate,
+            version_end: Some(c3),
+        };
+        request.changes.edges.push(supplemental.clone());
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        let applied = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect("explicit closed supplemental restatement is valid");
+        let after = candidate_authority_rows(&storage, &supplemental).await;
+        assert_eq!(
+            after.len(),
+            2,
+            "closed restatement must not be mistaken for unchanged open edge"
+        );
+        assert_eq!(
+            (after[0].1, after[0].2),
+            (c1.value(), Some(request.candidate.value()))
+        );
+        assert_eq!(
+            (after[1].1, after[1].2),
+            (request.candidate.value(), Some(c3.value()))
+        );
+        assert_eq!(applied.checkpoint.apply_report.edges_written, 1);
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_supplemental_endpoints_refuse_absent_and_foreign_scopes() {
+        candidate_authority_control().await;
+        for incoming in [false, true] {
+            for fault in 0..11 {
+                let (storage, nodes, mut request) = candidate_contract_fixture().await;
+                let corpus_id =
+                    hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
+                        .segment("endpoint-control")
+                        .build();
+                let foreign_artifact =
+                    ArtifactRef::new("github.com/hylla-io/foreign", "main").unwrap();
+                let foreign_branch =
+                    ArtifactRef::new(artifact().artifact_id.as_str(), "mainline").unwrap();
+                let local_id = hylla_model::NodeIdBuilder::new(&artifact())
+                    .segment("endpoint-control")
+                    .build();
+                let (id, raw_scope) = match fault {
+                    0 => (local_id, None),
+                    1 => (corpus_id, None),
+                    2 => (
+                        hylla_model::NodeIdBuilder::new(&foreign_artifact)
+                            .segment("endpoint-control")
+                            .build(),
+                        Some(Scope::Artifact(foreign_artifact)),
+                    ),
+                    3 => (
+                        hylla_model::NodeIdBuilder::new(&foreign_branch)
+                            .segment("endpoint-control")
+                            .build(),
+                        Some(Scope::Artifact(foreign_branch)),
+                    ),
+                    4 => (local_id, Some(Scope::Artifact(foreign_artifact))),
+                    5 => (local_id, Some(Scope::Artifact(foreign_branch))),
+                    6 => (local_id, Some(Scope::Corpus)),
+                    7 => (corpus_id, Some(Scope::Artifact(artifact()))),
+                    8 => (corpus_id, Some(Scope::Corpus)),
+                    9 => (
+                        hylla_model::NodeIdBuilder::new(
+                            &ArtifactRef::new("__corpus__", "concepts-other").unwrap(),
+                        )
+                        .segment("endpoint-control")
+                        .build(),
+                        Some(Scope::Corpus),
+                    ),
+                    _ => (
+                        corpus_id,
+                        Some(Scope::Artifact(hylla_model::corpus_concept_namespace())),
+                    ),
+                };
+                if let Some(scope) = raw_scope {
+                    let (kind, artifact_id, branch) = crate::scope_columns(&scope);
+                    storage.conn.execute(
+                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end) \
+                         VALUES (?1,?2,?3,?4,'concept.Concept','endpoint-control',?5,?6)",
+                        rusqlite::params![kind, artifact_id, branch, id.as_str(),
+                            Snapshot::committed(1).unwrap().value(),
+                            (fault == 8).then_some(request.candidate.value())],
+                    ).await.unwrap();
+                }
+                let mut supplemental =
+                    candidate_edge(&nodes[0], &nodes[2], "expresses", request.candidate);
+                if incoming {
+                    supplemental.from = id;
+                } else {
+                    supplemental.to = id;
+                }
+                request.changes.edges.push(supplemental);
+                let before = retained_guard_capture(&storage).await;
+                let error = storage.apply_ingest_candidate(request).await.unwrap_err();
+                assert!(
+                    matches!(error, SqliteError::IngestCheckpointCorrupt { detail, .. }
+                    if detail == "candidate edge endpoint is absent"),
+                    "fault {fault}, incoming {incoming}"
+                );
+                assert_eq!(
+                    retained_guard_capture(&storage).await,
+                    before,
+                    "fault {fault}, incoming {incoming}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_corpus_endpoint_uses_head_not_artifact_clock() {
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        let mut concept = hylla_test_support::fixtures::make_node(
+            &artifact(),
+            "concept-clock",
+            Snapshot::committed(9).unwrap().value(),
+        );
+        concept.core.id = hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
+            .segment("concept-clock")
+            .build();
+        concept.core.scope = Scope::Corpus;
+        concept.core.kind = "concept.Concept".into();
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                Scope::Corpus,
+                vec![concept.clone()],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_node(&Scope::Corpus, &concept.core.id)
+                .await
+                .unwrap(),
+            concept
+        );
+        let membership = candidate_edge(&nodes[0], &concept, "expresses", request.candidate);
+        request.changes.edges.push(membership.clone());
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("corpus HEAD is independent of the artifact snapshot");
+        assert_eq!(
+            candidate_authority_rows(&storage, &membership).await.len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_closed_owned_edge_is_refused_without_effects() {
+        let (storage, _, mut request) = candidate_contract_fixture().await;
+        request.changes.edges[0].version.version_end = Some(Snapshot::committed(3).unwrap());
+        let before = retained_guard_capture(&storage).await;
+        let error = storage.apply_ingest_candidate(request).await.unwrap_err();
+        assert!(
+            matches!(error, SqliteError::IngestCheckpointCorrupt { detail, .. }
+            if detail == "authoritative outbound set contains a closed owned edge")
+        );
+        assert_eq!(retained_guard_capture(&storage).await, before);
+    }
+
+    #[tokio::test]
+    async fn candidate_authority_without_retention_or_eviction_updates_only_edges() {
+        candidate_authority_control().await;
+        let (storage, nodes, mut request) = candidate_contract_fixture().await;
+        request.retained_nodes.clear();
+        request.changes.evict_file_paths.clear();
+        assert!(request.changes.nodes.is_empty());
+        let generations = futures::future::join_all(
+            nodes
+                .iter()
+                .map(|node| candidate_generation(&storage, node)),
+        )
+        .await;
+        let unchanged = request.changes.edges[0].clone();
+        let unchanged_before = candidate_authority_rows(&storage, &unchanged).await;
+        let dropped = candidate_edge(
+            &nodes[0],
+            &nodes[3],
+            "references",
+            Snapshot::committed(1).unwrap(),
+        );
+        let dropped_before = candidate_authority_rows(&storage, &dropped).await;
+        let metadata = candidate_edge(
+            &nodes[0],
+            &nodes[2],
+            "imports",
+            Snapshot::committed(1).unwrap(),
+        );
+        candidate_authority_seed_edge(&storage, metadata.clone()).await;
+        let metadata_before = candidate_authority_rows(&storage, &metadata).await;
+        let mut updated = metadata.clone();
+        updated.version = SnapshotWindow::open(request.candidate);
+        updated.confidence = 0.5;
+        let added = candidate_edge(&nodes[0], &nodes[3], "calls", request.candidate);
+        request.changes.edges.extend([updated, added.clone()]);
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage
+            .apply_ingest_candidate(request)
+            .await
+            .expect("authority does not require retention or eviction");
+        let c1 = Snapshot::committed(1).unwrap().value();
+        let c2 = Snapshot::committed(2).unwrap().value();
+        assert_eq!(
+            candidate_authority_rows(&storage, &unchanged).await,
+            unchanged_before
+        );
+        assert_eq!(
+            candidate_authority_rows(&storage, &dropped).await,
+            vec![(dropped_before[0].0.clone(), c1, Some(c2), 1.0)]
+        );
+        let changed = candidate_authority_rows(&storage, &metadata).await;
+        assert_eq!(changed.len(), 2);
+        assert_eq!(
+            changed[0],
+            (metadata_before[0].0.clone(), c1, Some(c2), 1.0)
+        );
+        assert_eq!((changed[1].1, changed[1].2, changed[1].3), (c2, None, 0.5));
+        assert_ne!(changed[1].0, changed[0].0);
+        let new_rows = candidate_authority_rows(&storage, &added).await;
+        assert_eq!(new_rows.len(), 1);
+        assert_eq!(
+            (new_rows[0].1, new_rows[0].2, new_rows[0].3),
+            (c2, None, 1.0)
+        );
+        for (node, generation) in nodes.iter().zip(generations) {
+            assert_eq!(candidate_generation(&storage, node).await, generation);
+            assert_eq!(
+                node_windows(&storage, "nodes", node.core.id.as_str()).await,
+                vec![(c1, None)]
+            );
+        }
     }
 
     async fn retained_guard_store() -> (tempfile::TempDir, SqliteStorage, Node) {
@@ -4655,15 +5685,12 @@ mod tests {
             storage.get_artifact(&artifact()).await,
             Err(SqliteError::ArtifactNotFound(_))
         ));
-        assert_eq!(
+        assert!(matches!(
             storage
                 .get_node(&Scope::Artifact(artifact()), &node.core.id)
-                .await
-                .expect("candidate node")
-                .version
-                .version_start,
-            candidate
-        );
+                .await,
+            Err(SqliteError::NodeNotFound { .. })
+        ));
 
         // Same logical request replays the first winner even when the retry
         // offers a different write digest.
@@ -6540,6 +7567,8 @@ mod tests {
             write_digest: digest('f'),
             changes,
             embeddings,
+            retained_nodes: Vec::new(),
+            authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
             receipt_seed: vec![1, 2, 3],

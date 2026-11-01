@@ -138,6 +138,7 @@ macro_rules! nodes_columns {
     review_pass INTEGER,
     content TEXT,
     content_source_version INTEGER,
+    own_content_fingerprint TEXT,
     veracity REAL,
     embedding_rejected INTEGER NOT NULL DEFAULT 0,
     external_calls_json TEXT,

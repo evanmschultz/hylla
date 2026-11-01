@@ -50,10 +50,34 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
      CAST(CASE WHEN content_source_version IS NULL THEN content ELSE (SELECT source.content FROM nodes source WHERE source.scope_kind=nodes.scope_kind AND source.artifact_id=nodes.artifact_id AND source.branch=nodes.branch AND source.node_id=nodes.node_id AND source.version_start=nodes.content_source_version) END AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
-     split_label_json, structural_only";
+     split_label_json, structural_only, own_content_fingerprint";
 
 fn historical_enrichment_projection(projection: &str, _at: Option<Snapshot>) -> String {
-    projection.to_owned()
+    let table = if projection == NODE_COLUMNS {
+        "nodes"
+    } else if projection == EDGE_COLUMNS {
+        "edges"
+    } else {
+        return projection.to_owned();
+    };
+    let pending = applied_candidate_exists_sql(table, "version_end");
+    projection.replace(
+        "version_start, version_end,",
+        &format!(
+            "version_start, CASE WHEN {pending} THEN NULL ELSE version_end END AS version_end,"
+        ),
+    )
+}
+
+/// An applied candidate is durable recovery state, not published corpus state.
+fn applied_candidate_exists_sql(table: &str, endpoint: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM ingest_checkpoints pending \
+         WHERE {table}.scope_kind = 'artifact' \
+         AND pending.artifact_id = {table}.artifact_id \
+         AND pending.branch = {table}.branch AND pending.state = 'applied' \
+         AND pending.candidate_snapshot = {table}.{endpoint})"
+    )
 }
 
 /// The stored form of a node's external calls: NULL for none, so a node
@@ -149,18 +173,23 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
+        let (mut clauses, mut params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            ..NodeQuery::default()
+        });
+        clauses.push("node_id = ?".to_owned());
+        params.push(Value::Text(id.to_string()));
         let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND node_id = ?4 AND version_end IS NULL"
+            "SELECT {} FROM nodes WHERE {}",
+            historical_enrichment_projection(NODE_COLUMNS, None),
+            clauses.join(" AND ")
         );
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
             .with_read(move |conn| {
-                let (scope_kind, artifact_id, branch) = scope_columns(&scope);
                 let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 match rows.next()? {
                     Some(row) => {
                         count_payload(&payload_rows);
@@ -865,7 +894,7 @@ impl SqliteStorage {
                 snapshot: Some(SnapshotPredicate::At(at)),
                 ..Default::default()
             },
-            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
+            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint",
         );
         read.clauses
             .push("node_id IN (SELECT value FROM json_each(?))".into());
@@ -876,7 +905,7 @@ impl SqliteStorage {
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
+            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint";
         }
         Box::pin(row_stream(
             self.conn.clone(),
@@ -1570,8 +1599,13 @@ fn push_snapshot_predicate(
     pred: Option<SnapshotPredicate>,
     id: SnapshotIdentity,
 ) {
+    let pending_start = applied_candidate_exists_sql(id.table, "version_start");
+    clauses.push(format!("NOT {pending_start}"));
     match pred {
-        None => clauses.push("version_end IS NULL".to_string()),
+        None => {
+            let pending_close = applied_candidate_exists_sql(id.table, "version_end");
+            clauses.push(format!("(version_end IS NULL OR {pending_close})"));
+        }
         Some(SnapshotPredicate::At(v)) => {
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
@@ -1640,6 +1674,8 @@ fn push_snapshot_predicate(
             push_committed_only(clauses, params);
         }
         Some(SnapshotPredicate::ClosedAfter(v)) => {
+            let pending_close = applied_candidate_exists_sql(id.table, "version_end");
+            clauses.push(format!("NOT {pending_close}"));
             // Only a COMMITTED close counts: a working end-stamp is an
             // in-flight GDD edit that may yet be abandoned.
             clauses.push(
@@ -1901,6 +1937,15 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
     let external_calls_json: Option<String> = row.get(13)?;
     let split_label = split_label_from(row.get(14)?)?;
     let structural_only = structural_only_from(row.get(15)?)?;
+    let own_content_fingerprint = row
+        .get::<_, Option<String>>(16)?
+        .map(|raw| {
+            serde_json::from_value::<hylla_model::OwnContentFingerprint>(serde_json::Value::String(
+                raw,
+            ))
+            .map_err(|error| SqliteError::CorruptRow(error.to_string()))
+        })
+        .transpose()?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -1929,6 +1974,7 @@ fn row_to_node(row: &Row<'_>) -> Result<Node, SqliteError> {
                 .unwrap_or_default(),
             split_label,
             structural_only,
+            own_content_fingerprint,
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -3521,6 +3567,8 @@ mod tests {
                 request_digest: digest.clone(),
                 write_digest: digest.clone(),
                 changes: make_changeset(Scope::Artifact(artifact.clone()), nodes),
+                retained_nodes: Vec::new(),
+                authoritative_outbound_sources: Vec::new(),
                 retained_summary_invalidations: invalidations,
                 embeddings: vec![],
                 payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
@@ -4295,9 +4343,57 @@ mod tests {
         assert!(listed.contains(&(artifact.clone(), meta)), "{listed:?}");
     }
 
-    /// The structural-only label (DL-320 item 4) round-trips on a node through
-    /// apply and both read paths, and on the artifact through upsert, get and
-    /// list; an unlabelled node beside it reads back unlabelled.
+    #[tokio::test]
+    async fn own_content_fingerprint_round_trips_known_and_unknown_exact_rows() {
+        let storage = store().await;
+        let artifact = artifact();
+        let unknown = make_node(&artifact, "unknown-own-content", 1);
+        let mut known = make_node(&artifact, "known-own-content", 1);
+        known.core.own_content_fingerprint = Some(
+            hylla_model::OwnContentFingerprint::from_unit_bytes(b"exact owned bytes"),
+        );
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![unknown.clone(), known.clone()],
+            ),
+        )
+        .await;
+        for expected in [&unknown, &known] {
+            let actual = storage
+                .get_node(&expected.core.scope, &expected.core.id)
+                .await
+                .expect("hydrate exact node row");
+            assert_eq!(&actual, expected);
+        }
+        let rows: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|row| row.expect("hydrate streamed row"))
+            .collect()
+            .await;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.contains(&unknown));
+        assert!(rows.contains(&known));
+
+        known.core.own_content_fingerprint = None;
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact), vec![known.clone()]),
+        )
+        .await;
+        assert_eq!(
+            storage
+                .get_node(&known.core.scope, &known.core.id)
+                .await
+                .expect("hydrate cleared key"),
+            known,
+        );
+    }
+
     #[tokio::test]
     async fn structural_only_labels_round_trip_on_nodes_and_on_the_artifact() {
         let storage = store().await;
@@ -4428,6 +4524,7 @@ mod tests {
                 }),
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,

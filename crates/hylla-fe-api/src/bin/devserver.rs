@@ -1199,6 +1199,7 @@ mod tests {
                         locator: None,
                         content: None,
                         veracity: Some(0.0),
+                        own_content_fingerprint: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
                         split_label: None,

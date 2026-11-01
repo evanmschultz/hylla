@@ -274,6 +274,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -297,6 +298,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot) -> Nod
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -414,6 +416,10 @@ mod file_root_kind_lockstep_tests {
             let outcome = run_file(
                 &parser,
                 &store,
+                &crate::embedding::EmbeddingUnits::new(
+                    hylla_settings::shipped_unit_rules().unwrap(),
+                )
+                .unwrap(),
                 loader,
                 &blobs,
                 &artifact,

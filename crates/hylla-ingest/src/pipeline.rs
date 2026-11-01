@@ -1795,14 +1795,19 @@ where
                             .expect("ingest parse worker panicked")
                         };
                         let res = match parsed {
-                            Ok(parsed) => {
-                                build_bage_file(reader.as_ref(), &artifact, version, &file, &parsed)
-                                    .await
-                                    .map(|built| {
-                                        let kinds = parsed.minted_kinds();
-                                        (built, kinds, parsed.into_facts())
-                                    })
-                            }
+                            Ok(parsed) => build_bage_file(
+                                reader.as_ref(),
+                                &units,
+                                &artifact,
+                                version,
+                                &file,
+                                &parsed,
+                            )
+                            .await
+                            .map(|built| {
+                                let kinds = parsed.minted_kinds();
+                                (built, kinds, parsed.into_facts())
+                            }),
                             Err(e) => Err(e),
                         };
                         out.push((idx, file.path, res));
@@ -1941,6 +1946,7 @@ where
             let outcome = runner::run_file(
                 &self.parser,
                 reader.as_ref(),
+                &self.embedding_units,
                 self.doc_loader.as_deref(),
                 self.blobs.as_ref(),
                 &artifact,
@@ -2681,6 +2687,8 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
+            retained_nodes: &[],
+            authoritative_outbound_sources: &[],
             retained_summary_invalidations: &retained_summary_invalidations,
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
@@ -2884,6 +2892,8 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
+                retained_nodes: Vec::new(),
+                authoritative_outbound_sources: Vec::new(),
                 retained_summary_invalidations,
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,

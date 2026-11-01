@@ -962,6 +962,7 @@ pub async fn record_verdict(
                             serde_json::to_string(&record).expect("a verdict record serializes"),
                         ),
                         veracity: None,
+                        own_content_fingerprint: None,
                         embedding_rejected: false,
                         external_calls: Vec::new(),
                         split_label: None,

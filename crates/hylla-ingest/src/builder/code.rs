@@ -53,7 +53,8 @@ use std::collections::{HashMap, HashSet};
 use camino::Utf8Path;
 use hylla_model::{
     ArtifactRef, ConfidenceTier, ContainsSpan, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, SlugDeduper, Snapshot, SnapshotWindow, evict_id_bounds,
+    NodeIdBuilder, OwnContentError, OwnContentFingerprint, Scope, SlugDeduper, Snapshot,
+    SnapshotWindow, UnitClass, UnitRuleError, UnitRules, declared_spelling, evict_id_bounds,
 };
 use thiserror::Error;
 
@@ -77,6 +78,21 @@ pub enum BuildError<E: std::error::Error + Send + Sync + 'static> {
     /// so this is rejected loudly here instead of ever reaching `apply`.
     #[error("duplicate node id within one file's build output: {0}")]
     DuplicateNodeId(NodeId),
+    /// Code keys require the language's actual declaration, even without embeddings.
+    #[error("missing unit declaration for language `{language}`")]
+    MissingLanguage { language: String },
+    /// A declaration for another language cannot classify this parse.
+    #[error("unit declaration language `{declared}` does not match parsed language `{parsed}`")]
+    LanguageMismatch { declared: String, parsed: String },
+    /// Every emitted source kind must have a declared class.
+    #[error(transparent)]
+    UnitRule(#[from] UnitRuleError),
+    /// Ownership must address checked, non-overlapping source ranges.
+    #[error("invalid ownership range for {kind}: {start}..{end}")]
+    OwnershipRange { kind: String, start: u64, end: u64 },
+    /// Direct semantic boundaries must address the owner's exact bytes.
+    #[error(transparent)]
+    OwnContent(#[from] OwnContentError),
 }
 
 /// The nodes/edges one file's [`CodeBuilder::build_file`] call produces,
@@ -105,12 +121,13 @@ pub struct BuildOutput {
 /// concrete storage type).
 pub struct CodeBuilder<'r, R: NodeLookup> {
     reader: &'r R,
+    rules: &'r UnitRules,
 }
 
 impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
-    /// Builds a `CodeBuilder` reading prior slot state through `reader`.
-    pub fn new(reader: &'r R) -> Self {
-        Self { reader }
+    /// The caller supplies the same declaration used for embedding eligibility.
+    pub fn new(reader: &'r R, rules: &'r UnitRules) -> Self {
+        Self { reader, rules }
     }
 
     /// Builds the file node, one node per declaration block, containment
@@ -132,6 +149,8 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         version: Snapshot,
         parsed: &ParsedFile,
     ) -> Result<BuildOutput, BuildError<R::Error>> {
+        let positions = ids::nest(&parsed.blocks);
+        let keys = source_keys::<R::Error>(parsed, self.rules, &positions)?;
         let scope = Scope::Artifact(artifact.clone());
         let file_segment = parsed.file_path.as_str().to_string();
         let file_id = NodeIdBuilder::new(artifact)
@@ -148,7 +167,11 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             version,
         ));
 
-        let positions = ids::nest(&parsed.blocks);
+        out.nodes
+            .last_mut()
+            .expect("file holder")
+            .core
+            .own_content_fingerprint = keys.file;
         let (block_ordinals, gap_ordinals) =
             piece_ordinals(&parsed.blocks, &positions, &parsed.gaps);
 
@@ -370,7 +393,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             {
                 out.name_starts.push((id.clone(), at));
             }
-            out.nodes.push(decl_node(&id, &scope, block, version));
+            let mut node = decl_node(&id, &scope, block, version);
+            node.core.own_content_fingerprint = keys.blocks[i].clone();
+            out.nodes.push(node);
             out.edges.push(contains_edge(
                 &parent_id,
                 &id,
@@ -399,7 +424,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             let mut own_segments = parent_segments.to_vec();
             own_segments.push(format!("#interstitial:{n}"));
             let id = ids::build_id(artifact, &own_segments);
-            out.nodes.push(interstitial_node(&id, &scope, gap, version));
+            let mut node = interstitial_node(&id, &scope, gap, version);
+            node.core.own_content_fingerprint = keys.gaps[g].clone();
+            out.nodes.push(node);
             out.edges.push(contains_edge(
                 parent_id,
                 &id,
@@ -424,7 +451,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         // Tier-2 nodes deliberately get NEITHER `imports` NOR `renamed-to`/LLM
         // edges — three-tier sourcing routes those to tier-1 decls only.
         let mut tier2_ordinals: HashMap<(Option<usize>, &'static str), u32> = HashMap::new();
-        for site in &parsed.sites {
+        for (site_index, site) in parsed.sites.iter().enumerate() {
             let enclosing = innermost_enclosing_block(&parsed.blocks, site);
             let (parent_segments, parent_id): (&[String], &NodeId) = match enclosing {
                 Some(p) => (&resolved_segments[p], &resolved_ids[p]),
@@ -439,8 +466,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             own_segments.push(format!("#tier2:{family}:{ordinal}"));
             let id = ids::build_id(artifact, &own_segments);
 
-            out.nodes
-                .push(tier2_node(&id, &scope, site, family, version));
+            let mut node = tier2_node(&id, &scope, site, family, version);
+            node.core.own_content_fingerprint = keys.sites[site_index].clone();
+            out.nodes.push(node);
             // `annotates`, never `contains`: a site marks bytes its enclosing
             // piece already holds and sites overlap each other, so it is not a
             // piece of anything and must not appear where a reader tiles a
@@ -462,6 +490,232 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
         Ok(out)
     }
+}
+
+struct SourceKeys {
+    file: Option<OwnContentFingerprint>,
+    blocks: Vec<Option<OwnContentFingerprint>>,
+    gaps: Vec<Option<OwnContentFingerprint>>,
+    sites: Vec<Option<OwnContentFingerprint>>,
+}
+
+/// Keys describe semantic ownership before storage deduplication removes bytes.
+fn source_keys<E: std::error::Error + Send + Sync + 'static>(
+    parsed: &ParsedFile,
+    rules: &UnitRules,
+    positions: &[BlockPos],
+) -> Result<SourceKeys, BuildError<E>> {
+    let language = parsed.lang.name().to_owned();
+    if rules.language() != language {
+        return Err(BuildError::LanguageMismatch {
+            declared: rules.language().to_owned(),
+            parsed: language,
+        });
+    }
+    let file_class = rules.classify(hylla_model::node::SOURCE_FILE_KIND)?;
+    let classes = parsed
+        .blocks
+        .iter()
+        .map(|b| rules.classify(&b.kind))
+        .collect::<Result<Vec<_>, _>>()?;
+    let gap_class = if parsed.gaps.is_empty() {
+        None
+    } else {
+        Some(rules.classify("interstitial")?)
+    };
+    for site in &parsed.sites {
+        rules.classify(&declared_spelling(family_kind(site.family)))?;
+    }
+    let invalid = |kind: &str, start, end| BuildError::OwnershipRange {
+        kind: kind.to_owned(),
+        start,
+        end,
+    };
+    if let Some(locator) = &parsed.locator {
+        if locator.start_byte != 0
+            || parsed
+                .content
+                .as_ref()
+                .is_some_and(|s| locator.end_byte != s.len() as u64)
+        {
+            return Err(invalid(
+                hylla_model::node::SOURCE_FILE_KIND,
+                locator.start_byte,
+                locator.end_byte,
+            ));
+        }
+    }
+    let file_end = parsed
+        .content
+        .as_ref()
+        .map(|s| s.len() as u64)
+        .or_else(|| parsed.locator.as_ref().map(|l| l.end_byte));
+    let bounds = |parent: Option<usize>| -> (u64, u64) {
+        parent
+            .map(|p| {
+                let l = &parsed.blocks[p].locator;
+                (l.start_byte, l.end_byte)
+            })
+            .unwrap_or((0, file_end.unwrap_or(u64::MAX)))
+    };
+    let check = |kind: &str, l: &hylla_model::Locator, text: Option<&str>, parent| {
+        let (start, end) = bounds(parent);
+        if l.start_byte > l.end_byte
+            || l.start_byte < start
+            || l.end_byte > end
+            || text.is_some_and(|s| s.len() as u64 != l.end_byte - l.start_byte)
+        {
+            return Err(invalid(kind, l.start_byte, l.end_byte));
+        }
+        if let Some(source) = &parsed.content {
+            let a = usize::try_from(l.start_byte).ok();
+            let b = usize::try_from(l.end_byte).ok();
+            let slice = a.zip(b).and_then(|(a, b)| source.get(a..b));
+            if slice.is_none() || text.is_some_and(|text| Some(text) != slice) {
+                return Err(invalid(kind, l.start_byte, l.end_byte));
+            }
+        }
+        Ok(())
+    };
+    // Structural siblings cannot overlap; annotations deliberately can.
+    let mut pieces: HashMap<Option<usize>, Vec<(u64, u64)>> = HashMap::new();
+    let mut previous_start = 0;
+    for (i, block) in parsed.blocks.iter().enumerate() {
+        let l = &block.locator;
+        if l.start_byte < previous_start {
+            return Err(invalid(&block.kind, l.start_byte, l.end_byte));
+        }
+        previous_start = l.start_byte;
+        check(
+            &block.kind,
+            l,
+            block.content.as_deref(),
+            positions[i].parent,
+        )?;
+        pieces
+            .entry(positions[i].parent)
+            .or_default()
+            .push((l.start_byte, l.end_byte));
+    }
+    for gap in &parsed.gaps {
+        if gap.parent.is_some_and(|p| p >= parsed.blocks.len()) {
+            return Err(invalid(
+                "interstitial",
+                gap.locator.start_byte,
+                gap.locator.end_byte,
+            ));
+        }
+        check(
+            "interstitial",
+            &gap.locator,
+            gap.content.as_deref(),
+            gap.parent,
+        )?;
+        pieces
+            .entry(gap.parent)
+            .or_default()
+            .push((gap.locator.start_byte, gap.locator.end_byte));
+    }
+    for siblings in pieces.values_mut() {
+        siblings.sort_unstable();
+        for pair in siblings.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(invalid("overlapping pieces", pair[1].0, pair[1].1));
+            }
+        }
+    }
+    for site in &parsed.sites {
+        check(
+            family_kind(site.family),
+            &site.locator,
+            Some(&site.content),
+            None,
+        )?;
+    }
+    // A graph-only wrapper passes semantic boundaries to its nearest owner.
+    // Stopping at a boundary prevents nested units from being subtracted twice.
+    let mut boundaries: HashMap<Option<usize>, Vec<(u64, u64)>> = HashMap::new();
+    for gap in &parsed.gaps {
+        if gap_class != Some(UnitClass::GraphOnly) {
+            boundaries
+                .entry(gap.parent)
+                .or_default()
+                .push((gap.locator.start_byte, gap.locator.end_byte));
+        }
+    }
+    let key = |text: Option<&str>,
+               class: UnitClass,
+               start: u64,
+               children: &[(u64, u64)]|
+     -> Result<Option<OwnContentFingerprint>, BuildError<E>> {
+        let Some(text) = text else { return Ok(None) };
+        if class != UnitClass::Container {
+            return Ok(Some(OwnContentFingerprint::from_unit_bytes(
+                text.as_bytes(),
+            )));
+        }
+        let ranges = children
+            .iter()
+            .map(|&(a, b)| {
+                let a = a.checked_sub(start).and_then(|v| usize::try_from(v).ok());
+                let b = b.checked_sub(start).and_then(|v| usize::try_from(v).ok());
+                match (a, b) {
+                    (Some(a), Some(b)) => Ok(a..b),
+                    _ => Err(invalid("semantic child", start, start)),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(OwnContentFingerprint::from_container_bytes(
+            text.as_bytes(),
+            &ranges,
+        )?))
+    };
+    let mut blocks = vec![None; parsed.blocks.len()];
+    for i in (0..parsed.blocks.len()).rev() {
+        let block = &parsed.blocks[i];
+        let children = boundaries.remove(&Some(i)).unwrap_or_default();
+        blocks[i] = key(
+            block.content.as_deref(),
+            classes[i],
+            block.locator.start_byte,
+            &children,
+        )?;
+        let parent = boundaries.entry(positions[i].parent).or_default();
+        if classes[i] == UnitClass::GraphOnly {
+            parent.extend(children);
+        } else {
+            parent.push((block.locator.start_byte, block.locator.end_byte));
+        }
+    }
+    let file = key(
+        parsed.content.as_deref(),
+        file_class,
+        0,
+        &boundaries.remove(&None).unwrap_or_default(),
+    )?;
+    let gaps = parsed
+        .gaps
+        .iter()
+        .map(|g| {
+            key(
+                g.content.as_deref(),
+                gap_class.expect("nonempty gaps classified"),
+                g.locator.start_byte,
+                &[],
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let sites = parsed
+        .sites
+        .iter()
+        .map(|s| Some(OwnContentFingerprint::from_unit_bytes(s.content.as_bytes())))
+        .collect();
+    Ok(SourceKeys {
+        file,
+        blocks,
+        gaps,
+        sites,
+    })
 }
 
 /// Stable fallback used in place of a block's raw name when bage found none
@@ -881,6 +1135,7 @@ fn file_node(
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -911,6 +1166,7 @@ fn decl_node(
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -1031,6 +1287,7 @@ fn tier2_node(
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -1175,6 +1432,7 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
             external_calls: Vec::new(),
             split_label: None,
             structural_only: false,
+            own_content_fingerprint: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -1248,10 +1506,17 @@ mod content_anchor_bounds_tests {
 
         let store = fresh_store(&artifact).await;
         let started = std::time::Instant::now();
-        let out = CodeBuilder::new(&store)
-            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
-            .await
-            .unwrap();
+        let out = CodeBuilder::new(
+            &store,
+            &hylla_settings::shipped_unit_rules()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.language() == parsed.lang.name().to_owned())
+                .unwrap(),
+        )
+        .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+        .await
+        .unwrap();
         let took = started.elapsed();
         assert!(out.nodes.len() > parsed.blocks.len());
         assert!(
@@ -1274,10 +1539,17 @@ mod content_anchor_bounds_tests {
 
         let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
         let store = fresh_store(&artifact).await;
-        let out = CodeBuilder::new(&store)
-            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
-            .await
-            .unwrap();
+        let out = CodeBuilder::new(
+            &store,
+            &hylla_settings::shipped_unit_rules()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.language() == parsed.lang.name().to_owned())
+                .unwrap(),
+        )
+        .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+        .await
+        .unwrap();
 
         let bounds = evict_id_bounds(&artifact, &parsed.file_path);
         let anchors: Vec<&NodeId> = out

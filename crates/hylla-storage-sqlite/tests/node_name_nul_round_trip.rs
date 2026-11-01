@@ -76,6 +76,7 @@ fn node_named(
             name: name.into(),
             locator: located.then(locator),
             content: Some(String::from("return doThing(\"a\u{0}b\");")),
+            own_content_fingerprint: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),

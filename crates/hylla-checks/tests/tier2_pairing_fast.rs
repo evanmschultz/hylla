@@ -83,6 +83,7 @@ fn node(artifact: &ArtifactRef, seg: &str, kind: &str, loc: Option<Locator>) -> 
             locator: loc,
             content: None,
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,

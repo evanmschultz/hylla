@@ -31,6 +31,8 @@ pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod snapshot_time;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod text;
 pub mod vector;
 mod work_receipts;

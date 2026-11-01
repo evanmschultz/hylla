@@ -12,8 +12,8 @@ use hylla_ingest::StorageNodeLookup;
 use hylla_ingest::builder::CodeBuilder;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
-    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Snapshot,
-    SnapshotPredicate,
+    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery,
+    OwnContentFingerprint, Scope, Snapshot, SnapshotPredicate,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use tempfile::TempDir;
@@ -52,6 +52,14 @@ async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLoo
     StorageNodeLookup::read(storage, &Scope::Artifact(artifact.clone()), None)
         .await
         .expect("read the base")
+}
+
+fn fixture_rules(language: &str) -> hylla_model::UnitRules {
+    hylla_settings::shipped_unit_rules()
+        .expect("fixture declarations")
+        .into_iter()
+        .find(|r| r.language() == language)
+        .expect("fixture language")
 }
 
 async fn store() -> SqliteStorage {
@@ -96,7 +104,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Snapshot 1: `fn foo`.
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -138,7 +146,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     // Snapshot 2: the SAME top-level function, renamed `foo` -> `bar`.
     let path_v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -241,7 +249,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
@@ -257,7 +265,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
         .unwrap();
 
     // Re-ingest the SAME (unchanged) source at a later version.
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed)
         .await
         .unwrap();
@@ -285,7 +293,7 @@ async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is
         "use std::collections::HashMap;\n\nimpl Foo {\n    fn method(&self) {}\n}\n",
     );
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
@@ -346,7 +354,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -376,7 +384,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         "fn baz() -> i32 {\n    3\n}\nfn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2 — must not error on a resolution collision");
@@ -473,7 +481,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     // Snapshot 1: just `widgetHandler`.
     let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -496,7 +504,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
         "fn totallyNewThing() -> i32 {\n    9\n}\nfn widgetHandlerV2() -> i32 {\n    1\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -584,7 +592,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
 
     let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
@@ -604,7 +612,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
         "fn abe() -> i32 {\n    2\n}\nfn abd() -> i32 {\n    1\n}\n",
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
@@ -684,7 +692,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let path = write_fixture(&dir, &source);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("a real multi-declaration file must never raise DuplicateNodeId");
@@ -748,7 +756,7 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
     let src = "fn foo() -> i32 {\n    1\n}\n\nimpl Foo {\n    fn method(&self) {}\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let mut out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let mut out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -851,7 +859,7 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -962,7 +970,7 @@ async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy()
     let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n    return;\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -994,7 +1002,7 @@ async fn builder_code_identical_sibling_sites_get_distinct_ids() {
     let src = "fn work() {\n    let a = 1;\n    let b = 2;\n    drop(a);\n    drop(b);\n}\n";
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -1037,7 +1045,7 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
     let path = write_fixture(&dir, src);
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
-    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v1 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build v1");
@@ -1059,7 +1067,7 @@ async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh
         .await
         .expect("apply v1");
 
-    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out_v2 = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(2), &parsed)
         .await
         .expect("build v2 — deterministic ids, never DuplicateNodeId");
@@ -1109,10 +1117,13 @@ async fn build_and_apply(
     path: &Utf8PathBuf,
 ) -> Vec<Node> {
     let parsed = FileParser::new().parse_file(path).unwrap();
-    let out = CodeBuilder::new(&base(storage, artifact).await)
-        .build_file(artifact, Snapshot::new(version), &parsed)
-        .await
-        .unwrap_or_else(|e| panic!("build v{version}: {e}"));
+    let out = CodeBuilder::new(
+        &base(storage, artifact).await,
+        &fixture_rules(parsed.lang.name()),
+    )
+    .build_file(artifact, Snapshot::new(version), &parsed)
+    .await
+    .unwrap_or_else(|e| panic!("build v{version}: {e}"));
     let decls: Vec<Node> = out
         .nodes
         .iter()
@@ -1266,10 +1277,13 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     for path in [&cpp, &ts] {
         let storage = store().await;
         let parsed = FileParser::new().parse_file(path).unwrap();
-        let out = CodeBuilder::new(&base(&storage, &artifact).await)
-            .build_file(&artifact, Snapshot::new(1), &parsed)
-            .await
-            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        let out = CodeBuilder::new(
+            &base(&storage, &artifact).await,
+            &fixture_rules(parsed.lang.name()),
+        )
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
         let names: std::collections::HashMap<&NodeId, &str> = out
             .nodes
             .iter()
@@ -1364,7 +1378,7 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
 
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed = FileParser::new().parse_file(&path).unwrap();
-    let out = CodeBuilder::new(&base(&storage, &artifact).await)
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
         .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("build");
@@ -1373,4 +1387,409 @@ async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
         out.nodes.iter().all(|n| !is_tier2(n)),
         "a file with no resource/control-flow sites mints no tier-2 nodes"
     );
+}
+
+fn code_own_key_node<'a>(nodes: &'a [Node], kind: &str, name: &str) -> &'a Node {
+    let matches: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.core.kind.as_str() == kind && node.core.name.as_str() == name)
+        .collect();
+    assert_eq!(matches.len(), 1, "one {kind} {name}: {nodes:#?}");
+    matches[0]
+}
+
+// Seed classes are the fixture's contract, not evidence of a user's settings.
+fn code_own_key_seed_class(language: &str, class: &str, kind: &str) {
+    let seed: serde_json::Value = serde_json::from_str(include_str!(
+        "../../hylla-settings/seed/unit_kind_rules.json"
+    ))
+    .expect("valid unit-rule seed");
+    assert!(
+        seed[language][class]
+            .as_array()
+            .expect("seed class array")
+            .iter()
+            .any(|value| value.as_str() == Some(kind)),
+        "fixture requires seed {language}.{class} to include {kind}"
+    );
+}
+
+// Spell retained spans independently; neither locators nor stored content are an oracle.
+fn code_own_key_retained(spans: &[&[u8]]) -> OwnContentFingerprint {
+    let mut framed = b"hylla:container-own-spans:1\0".to_vec();
+    for span in spans {
+        framed.extend_from_slice(&(span.len() as u64).to_le_bytes());
+        framed.extend_from_slice(span);
+    }
+    OwnContentFingerprint::from_unit_bytes(&framed)
+}
+
+async fn code_own_key_build(path: &str, source: &str) -> hylla_ingest::builder::BuildOutput {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/code-own-key", "main").unwrap();
+    let parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new(path), source.as_bytes())
+        .expect("real parser accepts fixture");
+    CodeBuilder::new(
+        &base(&storage, &artifact).await,
+        &fixture_rules(parsed.lang.name()),
+    )
+    .build_file(&artifact, Snapshot::new(1), &parsed)
+    .await
+    .expect("real code builder accepts fixture")
+}
+
+#[tokio::test]
+async fn code_own_key_supplied_class_override_changes_same_bytes() {
+    use hylla_model::{UnitClass, UnitRules};
+    let source = "class Box:\n    def run(self):\n        return 1\n";
+    let parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("box.py"), source.as_bytes())
+        .unwrap();
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/class-override", "main").unwrap();
+    let reader = base(&storage, &artifact).await;
+    let seeded = fixture_rules("python");
+    let mut keys = Vec::new();
+    for class in [UnitClass::Unit, UnitClass::Container] {
+        let rules = UnitRules::new(
+            "python",
+            seeded.iter().map(|(kind, original)| {
+                (
+                    kind.to_owned(),
+                    if kind == "class_definition" {
+                        class
+                    } else {
+                        original
+                    },
+                )
+            }),
+        )
+        .unwrap();
+        let out = CodeBuilder::new(&reader, &rules)
+            .build_file(&artifact, Snapshot::new(1), &parsed)
+            .await
+            .unwrap();
+        let key = code_own_key_node(&out.nodes, "code.class_definition", "Box")
+            .core
+            .own_content_fingerprint
+            .clone()
+            .unwrap();
+        let expected = if class == UnitClass::Unit {
+            OwnContentFingerprint::from_unit_bytes(
+                b"class Box:\n    def run(self):\n        return 1",
+            )
+        } else {
+            code_own_key_retained(&[b"class Box:\n    ", b""])
+        };
+        assert_eq!(key, expected);
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[tokio::test]
+async fn code_own_key_mismatch_and_undeclared_kind_are_typed() {
+    use hylla_ingest::builder::code::BuildError;
+    use hylla_model::{UnitClass, UnitRuleError, UnitRules};
+    let parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("lib.rs"), b"fn f() {}\n")
+        .unwrap();
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/rule-refusal", "main").unwrap();
+    let reader = base(&storage, &artifact).await;
+    let mismatch = fixture_rules("python");
+    assert!(
+        matches!(CodeBuilder::new(&reader, &mismatch).build_file(&artifact, Snapshot::new(1), &parsed).await,
+        Err(BuildError::LanguageMismatch { declared, parsed }) if declared == "python" && parsed == "rust")
+    );
+    let missing = UnitRules::new("rust", [("file.Source".into(), UnitClass::Container)]).unwrap();
+    assert!(
+        matches!(CodeBuilder::new(&reader, &missing).build_file(&artifact, Snapshot::new(1), &parsed).await,
+        Err(BuildError::UnitRule(UnitRuleError::UndeclaredKind { language, kind }))
+            if language == "rust" && kind == "function_item")
+    );
+}
+
+#[tokio::test]
+async fn code_own_key_unavailable_exact_source_stays_unknown() {
+    let mut parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("lib.rs"), b"fn f() {}\n")
+        .unwrap();
+    parsed.content = None;
+    parsed.locator = None;
+    for block in &mut parsed.blocks {
+        block.content = None;
+    }
+    for gap in &mut parsed.gaps {
+        gap.content = None;
+    }
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/unknown-source", "main").unwrap();
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .unwrap();
+    for node in out
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() != hylla_model::SLOT_ANCHOR_KIND)
+    {
+        assert_eq!(
+            node.core.own_content_fingerprint, None,
+            "{}",
+            node.core.kind
+        );
+    }
+}
+
+#[tokio::test]
+async fn code_own_key_invalid_range_is_typed() {
+    use hylla_ingest::builder::code::BuildError;
+    let mut parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("lib.rs"), b"fn f() {}\n")
+        .unwrap();
+    parsed.blocks[0].locator.end_byte = 1000;
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/invalid-range", "main").unwrap();
+    assert!(matches!(
+        CodeBuilder::new(&base(&storage, &artifact).await, &fixture_rules("rust"))
+            .build_file(&artifact, Snapshot::new(1), &parsed)
+            .await,
+        Err(BuildError::OwnershipRange { .. })
+    ));
+}
+
+#[tokio::test]
+async fn code_own_key_container_crosses_graph_only_wrapper_and_stops_at_unit() {
+    use hylla_model::{UnitClass, UnitRules};
+    let source = "class Outer:\n    class Inner:\n        def run(self):\n            def nested():\n                pass\n            return 1\n";
+    let mut parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("box.py"), source.as_bytes())
+        .unwrap();
+    let wrapper = parsed
+        .blocks
+        .iter_mut()
+        .find(|b| b.name == "Inner")
+        .unwrap();
+    wrapper.kind = "fixture_wrapper".into();
+    let seed = fixture_rules("python");
+    let rules = UnitRules::new(
+        "python",
+        seed.iter()
+            .map(|(k, c)| (k.to_owned(), c))
+            .chain([("fixture_wrapper".into(), UnitClass::GraphOnly)]),
+    )
+    .unwrap();
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/wrapper-boundary", "main").unwrap();
+    let out = CodeBuilder::new(&base(&storage, &artifact).await, &rules)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .unwrap();
+    let outer = code_own_key_node(&out.nodes, "code.class_definition", "Outer");
+    assert_eq!(
+        outer.core.own_content_fingerprint,
+        Some(code_own_key_retained(&[
+            b"class Outer:\n    class Inner:\n        ",
+            b""
+        ]))
+    );
+    let run = code_own_key_node(&out.nodes, "code.function_definition", "run");
+    assert_eq!(run.core.own_content_fingerprint,
+        Some(OwnContentFingerprint::from_unit_bytes(b"def run(self):\n            def nested():\n                pass\n            return 1")));
+    let wrapper = code_own_key_node(&out.nodes, "code.fixture_wrapper", "Inner");
+    assert_eq!(wrapper.core.own_content_fingerprint,
+        Some(OwnContentFingerprint::from_unit_bytes(b"class Inner:\n        def run(self):\n            def nested():\n                pass\n            return 1")));
+}
+
+// Undecorated fixtures isolate own keys from attachment-policy prerequisites.
+async fn code_own_key_python(
+    source: &str,
+    retained_prefix: &[u8],
+    method_bytes: &[u8],
+) -> (OwnContentFingerprint, OwnContentFingerprint) {
+    code_own_key_seed_class("python", "container", "class_definition");
+    code_own_key_seed_class("python", "unit", "function_definition");
+    let out = code_own_key_build("box.py", source).await;
+    let owner = code_own_key_node(&out.nodes, "code.class_definition", "Box");
+    let method = code_own_key_node(&out.nodes, "code.function_definition", "run");
+    let expected_class = code_own_key_retained(&[retained_prefix, b""]);
+    let expected_method = OwnContentFingerprint::from_unit_bytes(method_bytes);
+    assert_eq!(
+        owner.core.own_content_fingerprint.as_ref(),
+        Some(&expected_class),
+        "class owns its header and indentation, excluding its method"
+    );
+    assert_eq!(
+        method.core.own_content_fingerprint.as_ref(),
+        Some(&expected_method),
+        "method owns its complete undecorated declaration"
+    );
+    assert!(out.edges.iter().any(|edge| edge.label() == "contains"
+        && edge.from == owner.core.id
+        && edge.to == method.core.id));
+    (
+        owner
+            .core
+            .own_content_fingerprint
+            .clone()
+            .expect("known class key"),
+        method
+            .core
+            .own_content_fingerprint
+            .clone()
+            .expect("known method key"),
+    )
+}
+
+#[tokio::test]
+async fn code_own_key_python_method_body_resize_preserves_class_key() {
+    let before = code_own_key_python(
+        "class Box:\n    def run(self):\n        return 1\n",
+        b"class Box:\n    ",
+        b"def run(self):\n        return 1",
+    )
+    .await;
+    let after = code_own_key_python(
+        "class Box:\n    def run(self):\n        value = 12345\n        return value\n",
+        b"class Box:\n    ",
+        b"def run(self):\n        value = 12345\n        return value",
+    )
+    .await;
+    assert_eq!(before.0, after.0, "method size is not class-owned content");
+    assert_ne!(before.1, after.1, "method body edits change the method key");
+}
+
+#[tokio::test]
+async fn code_own_key_python_same_size_method_edit_changes_only_method_key() {
+    let before = code_own_key_python(
+        "class Box:\n    def run(self):\n        return 1\n",
+        b"class Box:\n    ",
+        b"def run(self):\n        return 1",
+    )
+    .await;
+    let after = code_own_key_python(
+        "class Box:\n    def run(self):\n        return 2\n",
+        b"class Box:\n    ",
+        b"def run(self):\n        return 2",
+    )
+    .await;
+    assert_eq!(
+        before.0, after.0,
+        "method bytes are not class-owned content"
+    );
+    assert_ne!(
+        before.1, after.1,
+        "equal length does not mean equal method content"
+    );
+}
+
+#[tokio::test]
+async fn code_own_key_python_parent_syntax_edit_changes_class_key() {
+    let before = code_own_key_python(
+        "class Box:\n    def run(self):\n        return 1\n",
+        b"class Box:\n    ",
+        b"def run(self):\n        return 1",
+    )
+    .await;
+    let after = code_own_key_python(
+        "class Box(Base):\n    def run(self):\n        return 1\n",
+        b"class Box(Base):\n    ",
+        b"def run(self):\n        return 1",
+    )
+    .await;
+    assert_ne!(before.0, after.0, "the class owns its base-list syntax");
+    assert_eq!(
+        before.1, after.1,
+        "class syntax is not method-owned content"
+    );
+}
+
+const CODE_OWN_KEY_RUST: &str = "fn outer() {\n    let file = File::open(\"x\").ok();\n    fn inner() { drop(0); }\n    drop(file);\n}";
+
+async fn code_own_key_rust(source: &str) -> hylla_ingest::builder::BuildOutput {
+    code_own_key_seed_class("rust", "unit", "function_item");
+    code_own_key_seed_class("rust", "graph_only", "let_declaration");
+    let out = code_own_key_build("lib.rs", source).await;
+    let outer = code_own_key_node(&out.nodes, "code.function_item", "outer");
+    let inner = code_own_key_node(&out.nodes, "code.function_item", "inner");
+    assert!(out.edges.iter().any(|edge| edge.label() == "contains"
+        && edge.from == outer.core.id
+        && edge.to == inner.core.id));
+    let statement = out
+        .nodes
+        .iter()
+        .find(|node| node.core.kind.as_str() == "code.let_declaration")
+        .expect("let declaration is a parsed graph piece");
+    assert!(out.edges.iter().any(|edge| edge.label() == "contains"
+        && edge.from == outer.core.id
+        && edge.to == statement.core.id));
+    let acquisition = out
+        .nodes
+        .iter()
+        .find(|node| node.core.kind.as_str() == "code.ResourceAcquisition")
+        .expect("real parser emits the acquisition annotation");
+    assert!(out.edges.iter().any(|edge| edge.label() == "annotates"
+        && edge.from == acquisition.core.id
+        && edge.to == statement.core.id));
+    let site = acquisition.core.locator.as_ref().expect("site range");
+    let piece = statement.core.locator.as_ref().expect("statement range");
+    assert!(piece.start_byte <= site.start_byte && site.end_byte <= piece.end_byte);
+    out
+}
+
+#[tokio::test]
+async fn code_own_key_rust_unit_includes_let_nested_function_and_overlapping_annotation() {
+    let out = code_own_key_rust(CODE_OWN_KEY_RUST).await;
+    let outer = code_own_key_node(&out.nodes, "code.function_item", "outer");
+    let expected = OwnContentFingerprint::from_unit_bytes(
+        b"fn outer() {\n    let file = File::open(\"x\").ok();\n    fn inner() { drop(0); }\n    drop(file);\n}"
+    );
+    assert_eq!(
+        outer.core.own_content_fingerprint.as_ref(),
+        Some(&expected),
+        "a declared Unit owns its full source, even with contains and annotates overlaps"
+    );
+
+    let edited = code_own_key_rust(
+        "fn outer() {\n    let file = File::open(\"longer\").ok();\n    fn inner() { drop(0); }\n    drop(file);\n}"
+    ).await;
+    let changed = code_own_key_node(&edited.nodes, "code.function_item", "outer");
+    let changed_expected = OwnContentFingerprint::from_unit_bytes(
+        b"fn outer() {\n    let file = File::open(\"longer\").ok();\n    fn inner() { drop(0); }\n    drop(file);\n}"
+    );
+    assert_eq!(
+        changed.core.own_content_fingerprint.as_ref(),
+        Some(&changed_expected)
+    );
+    assert_ne!(
+        expected, changed_expected,
+        "statement edits change the owning unit key"
+    );
+}
+
+#[tokio::test]
+async fn code_own_key_rust_content_stripping_preserves_known_full_unit_key() {
+    let mut out = code_own_key_rust(CODE_OWN_KEY_RUST).await;
+    let expected = OwnContentFingerprint::from_unit_bytes(
+        b"fn outer() {\n    let file = File::open(\"x\").ok();\n    fn inner() { drop(0); }\n    drop(file);\n}"
+    );
+    let before = code_own_key_node(&out.nodes, "code.function_item", "outer");
+    assert!(
+        before.core.content.is_some(),
+        "strip control begins with source content"
+    );
+    assert_eq!(
+        before.core.own_content_fingerprint.as_ref(),
+        Some(&expected),
+        "strip invariance requires a known key, not None == None"
+    );
+    hylla_ingest::builder::code::strip_container_content(&mut out.nodes, &out.edges);
+    let after = code_own_key_node(&out.nodes, "code.function_item", "outer");
+    assert_eq!(
+        after.core.content, None,
+        "the public production strip pass ran"
+    );
+    assert_eq!(after.core.own_content_fingerprint.as_ref(), Some(&expected));
 }

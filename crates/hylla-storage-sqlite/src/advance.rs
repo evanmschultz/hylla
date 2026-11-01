@@ -681,12 +681,12 @@ fn insert_working_row(
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             split_label_json, structural_only)
+             split_label_json, structural_only, own_content_fingerprint)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11, ?12, ?13, ?14)",
+             ?11, ?12, ?13, ?14, ?15)",
         rusqlite::params![
             scope_kind,
             artifact_id,
@@ -702,6 +702,10 @@ fn insert_working_row(
             veracity,
             split_label_json,
             structural_only,
+            node.core
+                .own_content_fingerprint
+                .as_ref()
+                .map(|key| key.as_hash().as_str()),
         ],
     )
     .map_err(|e| {
@@ -827,7 +831,7 @@ fn execute_plan(
             tx.execute(
                 "UPDATE nodes
                     SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
-                        locator_json = ?5, content = ?6
+                        locator_json = ?5, content = ?6, own_content_fingerprint = ?12
                  WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
                    AND version_start = ?11 AND version_end IS NULL",
                 (
@@ -842,6 +846,10 @@ fn execute_plan(
                     branch,
                     node_id,
                     plan.open_start,
+                    node.core
+                        .own_content_fingerprint
+                        .as_ref()
+                        .map(|key| key.as_hash().as_str()),
                 ),
             )?;
             Ok(0)
@@ -1548,6 +1556,7 @@ mod tests {
                 }),
                 content: Some(name.to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -1697,6 +1706,237 @@ mod tests {
             row.get(1).expect("open"),
             row.get(2).expect("working"),
         )
+    }
+
+    fn own_key_node(a: &ArtifactRef, snapshot: Snapshot, key: Option<&str>, name: &str) -> Node {
+        let mut node = located_node(a, "n", snapshot.value(), name, REGION_A);
+        // Literal keys isolate persistence from content hashing.
+        node.core.own_content_fingerprint = key.map(|literal| {
+            serde_json::from_value::<hylla_model::OwnContentFingerprint>(serde_json::Value::String(
+                literal.into(),
+            ))
+            .expect("typed fixture key")
+        });
+        node
+    }
+
+    async fn assert_own_key_row(
+        store: &SqliteStorage,
+        a: &ArtifactRef,
+        start: Snapshot,
+        end: Option<Snapshot>,
+        expected_key: Option<&str>,
+    ) {
+        let scope = Scope::Artifact(a.clone());
+        let id = NodeIdBuilder::new(a).segment("n").build();
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let mut rows = store
+            .conn
+            .query(
+                "SELECT own_content_fingerprint, version_end FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_start = ?5",
+                (scope_kind, artifact_id, branch, id.as_str(), start.value()),
+            )
+            .await
+            .expect("exact own-key row query");
+        let row = rows.next().await.expect("read row").expect("row exists");
+        let actual_key: Option<String> = row.get(0).expect("nullable own-key column");
+        let actual_end: Option<i64> = row.get(1).expect("window end");
+        assert_eq!(actual_end, end.map(Snapshot::value));
+        assert_eq!(actual_key, expected_key.map(str::to_owned));
+        assert!(rows.next().await.expect("no duplicate row").is_none());
+        if end.is_none() {
+            let got = store
+                .get_node(&scope, &id)
+                .await
+                .expect("hydrate open node");
+            assert_eq!(got.version.version_start, start);
+            assert_eq!(
+                got.core
+                    .own_content_fingerprint
+                    .as_ref()
+                    .map(|key| key.as_hash().as_str()),
+                expected_key,
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn working_own_key_open_known() {
+        let (store, a) = fresh().await;
+        let snapshot = Snapshot::working(1, 1).unwrap();
+        let node = own_key_node(&a, snapshot, Some("1111111111111111"), "created");
+        assert_eq!(
+            node.core
+                .own_content_fingerprint
+                .as_ref()
+                .unwrap()
+                .as_hash()
+                .as_str(),
+            "1111111111111111",
+        );
+        let id = node.core.id.clone();
+        let reports = store
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .await
+            .expect("open known key");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].new_snapshot, snapshot);
+        assert!(!reports[0].first_edit);
+        assert!(!reports[0].closed);
+        assert_eq!(reports[0].windows_closed, 0);
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_own_key_row(&store, &a, snapshot, None, Some("1111111111111111")).await;
+    }
+
+    async fn own_key_in_place(seed_key: Option<&str>, successor_key: Option<&str>) {
+        let (store, a) = fresh().await;
+        let before = Snapshot::working(2, 1).unwrap();
+        let after = Snapshot::working(2, 2).unwrap();
+        let seed = own_key_node(&a, before, seed_key, "seed");
+        let id = seed.core.id.clone();
+        store
+            .seed_raw(changeset(&a, seed))
+            .await
+            .expect("raw seed working row");
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_own_key_row(&store, &a, before, None, seed_key).await;
+
+        let reports = store
+            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                node: own_key_node(&a, before, successor_key, "successor"),
+                expected_snapshot: before,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })])
+            .await
+            .expect("in-place advance with stored region guard");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].new_snapshot, after);
+        assert!(!reports[0].first_edit);
+        assert!(!reports[0].closed);
+        assert_eq!(reports[0].windows_closed, 0);
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_eq!(
+            open_row_fields(&store, id.as_str()).await,
+            Some((after.value(), "successor".into(), Some("successor".into()))),
+        );
+        assert_own_key_row(&store, &a, after, None, successor_key).await;
+    }
+
+    #[tokio::test]
+    async fn working_own_key_in_place_replaces_known() {
+        own_key_in_place(Some("1111111111111111"), Some("2222222222222222")).await;
+    }
+
+    #[tokio::test]
+    async fn working_own_key_in_place_clears_known() {
+        own_key_in_place(Some("1111111111111111"), None).await;
+    }
+
+    #[tokio::test]
+    async fn working_own_key_in_place_sets_unknown() {
+        own_key_in_place(None, Some("2222222222222222")).await;
+    }
+
+    #[tokio::test]
+    async fn working_own_key_first_edit_and_promotion() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap();
+        let working = Snapshot::working(2, 1).unwrap();
+        let promoted = Snapshot::committed(3).unwrap();
+        let seed = own_key_node(&a, committed, Some("1111111111111111"), "seed");
+        let id = seed.core.id.clone();
+        store
+            .apply(changeset(&a, seed))
+            .await
+            .expect("apply committed seed");
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 0));
+        assert_own_key_row(&store, &a, committed, None, Some("1111111111111111")).await;
+
+        let reports = store
+            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                node: own_key_node(&a, committed, Some("2222222222222222"), "successor"),
+                expected_snapshot: committed,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })])
+            .await
+            .expect("first edit");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].new_snapshot, working);
+        assert!(reports[0].first_edit);
+        assert!(!reports[0].closed);
+        assert_eq!(reports[0].windows_closed, 1);
+        assert_eq!(row_counts(&store, id.as_str()).await, (2, 1, 1));
+        assert_own_key_row(
+            &store,
+            &a,
+            committed,
+            Some(working),
+            Some("1111111111111111"),
+        )
+        .await;
+        assert_own_key_row(&store, &a, working, None, Some("2222222222222222")).await;
+
+        let report = store
+            .promote_working(hylla_storage::traits::PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote first edit");
+        assert_eq!(report.committed_snapshot, promoted);
+        assert_eq!(report.rows_promoted, 1);
+        assert_eq!(report.residue_deleted, 0);
+        assert_eq!(report.restamped_closes, 1);
+        assert!(report.other_working_bands.is_empty());
+        assert_eq!(row_counts(&store, id.as_str()).await, (2, 1, 0));
+        assert_own_key_row(
+            &store,
+            &a,
+            committed,
+            Some(promoted),
+            Some("1111111111111111"),
+        )
+        .await;
+        assert_own_key_row(&store, &a, promoted, None, Some("2222222222222222")).await;
+    }
+
+    #[tokio::test]
+    async fn working_own_key_isolated_promotion_control() {
+        let (store, a) = fresh().await;
+        seed_committed_head(&store, &a, 2).await;
+        let working = Snapshot::working(2, 1).unwrap();
+        let promoted = Snapshot::committed(3).unwrap();
+        let seed = own_key_node(&a, working, Some("2222222222222222"), "seed");
+        let id = seed.core.id.clone();
+        store
+            .seed_raw(changeset(&a, seed))
+            .await
+            .expect("raw seed working key");
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_own_key_row(&store, &a, working, None, Some("2222222222222222")).await;
+
+        let report = store
+            .promote_working(hylla_storage::traits::PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("isolated promotion");
+        assert_eq!(report.committed_snapshot, promoted);
+        assert_eq!(report.rows_promoted, 1);
+        assert_eq!(report.residue_deleted, 0);
+        assert_eq!(report.restamped_closes, 0);
+        assert!(report.other_working_bands.is_empty());
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 0));
+        assert_own_key_row(&store, &a, promoted, None, Some("2222222222222222")).await;
     }
 
     /// In-place advance NEVER grows the row set: 5 advances over a working row
@@ -3976,6 +4216,7 @@ mod tests {
                 locator: None,
                 content: Some(name.to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,

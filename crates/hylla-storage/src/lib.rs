@@ -23,14 +23,14 @@ pub use error::{
 /// Re-exported beside [`EmbeddingWrite`], whose target identity it completes.
 pub use hylla_model::EmbeddingFacet;
 pub use traits::{
-    AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, ConceptRefineWrite,
-    DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
-    INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
-    IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes,
-    SnapshotTime, SnapshotVersion, Storage, SummarySnapshotSource, VectorIndex, VeracityAnchor,
-    VersionedRowKind, WorkAddressedRoute, WorkCardFacts, WorkReceiptProjectionState,
-    WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose,
-    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
-    edge_content_fingerprint,
+    AbandonReport, Activation, ArtifactMeta, CandidateGenerationGuard, CasExpectation, CasIntent,
+    ConceptRefineWrite, DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite,
+    ExternalFact, GraphHead, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply,
+    IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize,
+    IngestFinalizeOutcome, PromoteReport, PromoteWorking, ReconcileReport, RetainedCandidateNode,
+    RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
+    Storage, SummarySnapshotSource, VectorIndex, VeracityAnchor, VersionedRowKind,
+    WorkAddressedRoute, WorkCardFacts, WorkReceiptProjectionState, WorkReceiptRoute,
+    WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose, WorkingEdgeClose,
+    WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity, edge_content_fingerprint,
 };

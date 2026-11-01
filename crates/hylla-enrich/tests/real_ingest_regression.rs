@@ -347,10 +347,17 @@ async fn real_ingested_tier2_substrate_nodes_classify_graph_only() {
     let parsed = parser
         .parse_file(&file_path)
         .expect("real bage parse of the tier-2 fixture");
-    let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Snapshot::new(1), &parsed)
-        .await
-        .expect("real CodeBuilder::build_file over the parsed fixture");
+    let build = CodeBuilder::new(
+        &shared,
+        &hylla_settings::shipped_unit_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.language() == "rust")
+            .unwrap(),
+    )
+    .build_file(&artifact, Snapshot::new(1), &parsed)
+    .await
+    .expect("real CodeBuilder::build_file over the parsed fixture");
 
     let policy = shipped_policy().await;
 
@@ -431,14 +438,21 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     let parsed = parser
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
-    let build = CodeBuilder::new(&shared)
-        .build_file(
-            &artifact,
-            Snapshot::committed(1).expect("committed fixture snapshot"),
-            &parsed,
-        )
-        .await
-        .expect("real CodeBuilder::build_file over the parsed fixture");
+    let build = CodeBuilder::new(
+        &shared,
+        &hylla_settings::shipped_unit_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.language() == "rust")
+            .unwrap(),
+    )
+    .build_file(
+        &artifact,
+        Snapshot::committed(1).expect("committed fixture snapshot"),
+        &parsed,
+    )
+    .await
+    .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(
         !build.nodes.is_empty() && !build.edges.is_empty(),
         "expected real non-zero node/edge output from the code builder, got {build:?}"

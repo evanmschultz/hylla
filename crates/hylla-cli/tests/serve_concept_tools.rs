@@ -52,6 +52,7 @@ fn member_node(segment: &str, window: SnapshotWindow) -> Node {
             locator: None,
             content: None,
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
@@ -77,6 +78,7 @@ fn concept_node(slug: &str) -> Node {
             // Mint always writes a grounded summary here; a seeded concept carries one too.
             content: Some(format!("what the nodes expressing {slug} share")),
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,

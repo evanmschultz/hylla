@@ -80,6 +80,952 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("temp dir path is valid UTF-8")
 }
 
+const RESTATE_MANIFEST: &str = "[package]\nname = \"content_restate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+const RESTATE_CALLER_FILE: &str =
+    "mod callee;\npub fn caller() -> i32 {\n    callee::target()\n}\n";
+const RESTATE_CALLEE_FILE: &str =
+    "pub fn target() -> i32 {\n    1\n}\npub fn sibling() -> i32 {\n    9\n}\n";
+
+fn restate_vector_bytes(literal: &str) -> Vec<u8> {
+    testing::text_vector(literal)
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect()
+}
+
+fn sort_restate_vectors(rows: &mut [hylla_storage_sqlite::test_support::EmbeddingRowSnapshot]) {
+    rows.sort_by(|left, right| {
+        (
+            left.node_id.as_str(),
+            left.facet.as_str(),
+            left.version_start.value(),
+        )
+            .cmp(&(
+                right.node_id.as_str(),
+                right.facet.as_str(),
+                right.version_start.value(),
+            ))
+    });
+}
+
+#[derive(Clone, Copy)]
+enum ContentRestateEdit {
+    Body,
+    Insert,
+    Comment,
+}
+
+/// Literal source bytes keep the range and text oracles independent of stored hashes.
+fn assert_content_restate_readback(
+    node: &hylla_model::Node,
+    file_path: &str,
+    file: &str,
+    function: &str,
+) {
+    use hylla_ingest::embedding::{
+        EmbeddingCapability, EmbeddingPlan, plan_content_embeddings, resolve_embedding_inputs,
+    };
+
+    let start = file
+        .find(function)
+        .expect("literal function in literal file");
+    assert_eq!(
+        file.matches(function).count(),
+        1,
+        "unambiguous literal oracle"
+    );
+    let end = start + function.len();
+    let position = |offset: usize| {
+        let prefix = &file[..offset];
+        let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = prefix
+            .rfind('\n')
+            .map_or(offset, |newline| offset - newline - 1);
+        (line as u32, column as u32)
+    };
+    let locator = node.core.locator.as_ref().expect("stored function locator");
+    assert_eq!(locator.file_path.as_str(), file_path);
+    assert_eq!(
+        (locator.start_byte, locator.end_byte),
+        (start as u64, end as u64)
+    );
+    assert_eq!((locator.start_line, locator.start_col), position(start));
+    assert_eq!((locator.end_line, locator.end_col), position(end));
+    if let Some(content) = &node.core.content {
+        assert_eq!(
+            content, function,
+            "stored direct content must match literal bytes"
+        );
+    }
+    let plan = plan_content_embeddings(
+        EmbeddingCapability::Configured {
+            dim: testing::dimension(),
+        },
+        &node.core.scope,
+        &testing::shipped_embedding_units(),
+        [node],
+    )
+    .expect("stored function read plan");
+    let EmbeddingPlan::Ready(plan) = plan else {
+        panic!("configured function read must be ready");
+    };
+    let batch = resolve_embedding_inputs(plan, |path| {
+        assert_eq!(path.as_str(), file_path);
+        Ok(file.as_bytes().to_vec())
+    })
+    .expect("real resolver against independently pinned source bytes");
+    assert_eq!(batch.inputs().len(), 1);
+    assert_eq!(batch.inputs()[0].text(), function);
+}
+
+/// The ledger covers every eligible byte source, including the TOML file unit.
+/// Rust files/modules and TOML tables are summary-only under the shipped rules.
+async fn content_restate_case(edit: ContentRestateEdit) {
+    use futures::TryStreamExt;
+    use hylla_ingest::embedding::ContentEmbeddingRuntime;
+    use hylla_llm::{
+        CL100K_BASE, DeclaredWidth, FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter,
+    };
+    use hylla_model::{EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
+    use hylla_test_support::fixture_server::{EmbeddingsReply, spawn_embeddings_server};
+    use std::time::Duration;
+
+    let (changed_file, expected_delta, changed_name) = match edit {
+        ContentRestateEdit::Body => (
+            "pub fn target() -> i32 {\n    2\n}\npub fn sibling() -> i32 {\n    9\n}\n",
+            "pub fn target() -> i32 {\n    2\n}",
+            "target",
+        ),
+        ContentRestateEdit::Insert => (
+            "pub fn target() -> i32 {\n    1\n}\npub fn inserted() -> i32 {\n    7\n}\npub fn sibling() -> i32 {\n    9\n}\n",
+            "pub fn inserted() -> i32 {\n    7\n}",
+            "inserted",
+        ),
+        ContentRestateEdit::Comment => (
+            "pub fn target() -> i32 {\n    // Keep the same value.\n    1\n}\npub fn sibling() -> i32 {\n    9\n}\n",
+            "pub fn target() -> i32 {\n    // Keep the same value.\n    1\n}",
+            "target",
+        ),
+    };
+    let (base_url, history) = spawn_embeddings_server(|call| {
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|text| testing::text_vector(text))
+                .collect(),
+        )
+    });
+    let client = OpenAiCompat::new(
+        format!("{base_url}/v1"),
+        testing::MODEL,
+        None,
+        Duration::from_secs(10),
+        Duration::from_secs(5),
+    )
+    .expect("real provider client")
+    .into_bounded(DeclaredWidth {
+        width: testing::dimension(),
+        request: false,
+    });
+    let runtime = ContentEmbeddingRuntime::new(
+        client,
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            batch: testing::one_request_limits(),
+            flow: testing::shipped_flow(),
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
+        testing::MODEL,
+        testing::dimension(),
+        FallbackPolicy::Reject,
+    )
+    .expect("unchanging embedding declaration");
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let repo = TempDir::new().expect("fresh source tree");
+    let root = utf8_root(&repo);
+    let workspace_dir = TempDir::new().expect("private LSP workspace");
+    std::fs::create_dir(root.join("src")).expect("source directory");
+    for (path, bytes) in [
+        ("Cargo.toml", RESTATE_MANIFEST),
+        ("src/lib.rs", RESTATE_CALLER_FILE),
+        ("src/callee.rs", RESTATE_CALLEE_FILE),
+    ] {
+        std::fs::write(root.join(path), bytes).expect("literal baseline fixture");
+    }
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime)
+        .with_embedding_units(testing::shipped_embedding_units())
+        .with_language_servers(
+            testing::rust_analyzer()
+                .with_language_requirements([("rust".to_owned(), true), ("toml".to_owned(), false)])
+                .in_workspace_root(utf8_root(&workspace_dir))
+                .with_session_bounds(hylla_ingest::SessionBounds {
+                    initialize_timeout: Duration::from_secs(60),
+                    call_timeout: Duration::from_secs(10),
+                    rename_deadline: Duration::from_secs(10),
+                    rename_retry: Duration::from_millis(50),
+                    query_deadline: Duration::from_secs(10),
+                    query_retry: Duration::from_millis(50),
+                    ready_deadline: Duration::from_secs(120),
+                    ready_retry: Duration::from_millis(50),
+                    shutdown_timeout: Duration::from_secs(2),
+                    exit_deadline: Duration::from_secs(2),
+                    exit_poll: Duration::from_millis(20),
+                    ..Default::default()
+                })
+                .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                    idle_timeout: Duration::ZERO,
+                    max_idle: 0,
+                    query_parallelism: std::num::NonZeroUsize::MIN,
+                    query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                }),
+        );
+    let artifact = ArtifactRef::new("example/content-restate", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let s1 = Snapshot::committed(1).unwrap();
+    let s2 = Snapshot::committed(2).unwrap();
+    let s3 = Snapshot::committed(3).unwrap();
+    pipeline
+        .ingest(&root, artifact.clone(), s1)
+        .await
+        .expect("baseline ingest");
+    let mut baseline_inputs: Vec<_> = history
+        .lock()
+        .expect("provider log")
+        .iter()
+        .flat_map(|call| {
+            assert_eq!(
+                call.model,
+                testing::MODEL,
+                "exact declared model on every request"
+            );
+            call.inputs.clone()
+        })
+        .collect();
+    // Independent literal multiset: no planner, locator, split or fingerprint oracle.
+    let mut expected_baseline = vec![
+        RESTATE_MANIFEST.to_owned(),
+        "pub fn caller() -> i32 {\n    callee::target()\n}".to_owned(),
+        "pub fn target() -> i32 {\n    1\n}".to_owned(),
+        "pub fn sibling() -> i32 {\n    9\n}".to_owned(),
+    ];
+    baseline_inputs.sort();
+    expected_baseline.sort();
+    assert_eq!(
+        baseline_inputs, expected_baseline,
+        "complete baseline eligibility ledger; containers without summaries send no content"
+    );
+    let baseline = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(s1)),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("baseline nodes");
+    assert!(!baseline.truncated);
+    let function_id = |name: &str| {
+        baseline
+            .items
+            .iter()
+            .find(|node| node.core.kind.as_str() == "code.function_item" && node.core.name == name)
+            .expect("named baseline function")
+            .core
+            .id
+            .clone()
+    };
+    let caller = function_id("caller");
+    let target = function_id("target");
+    let sibling = function_id("sibling");
+    let manifest = hylla_model::NodeIdBuilder::new(&artifact)
+        .segment("Cargo.toml")
+        .build();
+    let baseline_vectors = storage
+        .embedding_rows_snapshot(&scope)
+        .await
+        .expect("baseline physical vectors");
+    let eligible = [
+        (&manifest, RESTATE_MANIFEST),
+        (&caller, "pub fn caller() -> i32 {\n    callee::target()\n}"),
+        (&target, "pub fn target() -> i32 {\n    1\n}"),
+        (&sibling, "pub fn sibling() -> i32 {\n    9\n}"),
+    ];
+    assert_eq!(
+        baseline_vectors.len(),
+        eligible.len(),
+        "complete vector ledger, with no summary facets or extra owners"
+    );
+    let mut expected_vectors = Vec::new();
+    for (id, literal) in eligible {
+        let rows: Vec<_> = baseline_vectors
+            .iter()
+            .filter(|row| &row.node_id == id)
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "one physical vector for each independently named eligible owner: {id}"
+        );
+        let row = rows[0];
+        assert!(!row.uuid.is_empty());
+        expected_vectors.push(hylla_storage_sqlite::test_support::EmbeddingRowSnapshot {
+            scope: scope.clone(),
+            node_id: id.clone(),
+            facet: hylla_model::EmbeddingFacet::Content,
+            uuid: row.uuid.clone(),
+            version_start: s1,
+            version_end: None,
+            embedding: restate_vector_bytes(literal),
+        });
+    }
+    let vector_uuids: std::collections::HashSet<_> =
+        baseline_vectors.iter().map(|row| &row.uuid).collect();
+    assert_eq!(
+        vector_uuids.len(),
+        eligible.len(),
+        "distinct physical vector identities"
+    );
+    sort_restate_vectors(&mut expected_vectors);
+    assert_eq!(
+        baseline_vectors, expected_vectors,
+        "exact baseline ownership, facet, window and little-endian vector bytes"
+    );
+    let baseline_edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("real LSP edges");
+    assert!(
+        baseline_edges.iter().any(|edge| edge.from == caller
+            && edge.to == target
+            && edge.relation_kind.as_deref() == Some("calls")
+            && edge.algo_provenance.as_str() == "lsp.call_hierarchy@0.1.0"),
+        "baseline caller-to-target edge must come from rust-analyzer"
+    );
+    let baseline_calls = storage
+        .edge_windows(&scope, &caller, &target, "depends_on", Some("calls"))
+        .await
+        .expect("baseline call windows");
+    assert_eq!(baseline_calls.len(), 1);
+    let baseline_call_uuid = baseline_calls[0].uuid.clone();
+    let mut baseline_windows = Vec::new();
+    for id in [&caller, &target, &sibling] {
+        let windows = storage
+            .node_windows(&scope, id)
+            .await
+            .expect("baseline windows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].start.snapshot, s1);
+        assert!(windows[0].end.is_none());
+        baseline_windows.push(windows[0].uuid.clone());
+    }
+    let request_count = history.lock().expect("provider log").len();
+    pipeline
+        .ingest(&root, artifact.clone(), s2)
+        .await
+        .expect("accepted unchanged forward ingest");
+    assert_eq!(
+        history.lock().expect("provider log").len(),
+        request_count,
+        "unchanged control must send no provider inputs"
+    );
+    for (id, uuid) in [&caller, &target, &sibling]
+        .into_iter()
+        .zip(&baseline_windows)
+    {
+        let windows = storage
+            .node_windows(&scope, id)
+            .await
+            .expect("control windows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(&windows[0].uuid, uuid);
+        assert_eq!(windows[0].start.snapshot, s1);
+        assert!(windows[0].end.is_none());
+    }
+    assert_eq!(
+        storage
+            .embedding_rows_snapshot(&scope)
+            .await
+            .expect("unchanged physical vectors"),
+        baseline_vectors,
+        "unchanged control preserves every UUID, window, facet, owner and byte"
+    );
+    std::fs::write(root.join("src/callee.rs"), changed_file).expect("one literal file mutation");
+    pipeline
+        .ingest(&root, artifact, s3)
+        .await
+        .expect("changed ingest under the same declaration");
+    let delta: Vec<_> = history.lock().expect("provider log")[request_count..]
+        .iter()
+        .flat_map(|call| {
+            assert_eq!(call.model, testing::MODEL);
+            call.inputs.clone()
+        })
+        .collect();
+    assert_eq!(
+        delta,
+        vec![expected_delta.to_owned()],
+        "only the changed or new function embeds, once; untouched file neighbours never restate"
+    );
+    for (index, id) in [&caller, &target, &sibling].into_iter().enumerate() {
+        let windows = storage
+            .node_windows(&scope, id)
+            .await
+            .expect("mutation windows");
+        let target_changed = index == 1 && !matches!(edit, ContentRestateEdit::Insert);
+        if target_changed {
+            assert_eq!(windows.len(), 2, "only changed target re-versions");
+            let old = windows
+                .iter()
+                .find(|window| window.uuid == baseline_windows[index])
+                .expect("historical target");
+            assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s3));
+            let new = windows
+                .iter()
+                .find(|window| window.end.is_none())
+                .expect("current target");
+            assert_ne!(new.uuid, old.uuid);
+            assert_eq!(new.start.snapshot, s3);
+        } else {
+            assert_eq!(
+                windows.len(),
+                1,
+                "unchanged function keeps its complete window"
+            );
+            assert_eq!(windows[0].uuid, baseline_windows[index]);
+            assert_eq!(windows[0].start.snapshot, s1);
+            assert!(windows[0].end.is_none());
+        }
+    }
+    let current = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("current nodes");
+    assert!(!current.truncated);
+    let changed = current
+        .items
+        .iter()
+        .find(|node| {
+            node.core.kind.as_str() == "code.function_item" && node.core.name == changed_name
+        })
+        .expect("changed or inserted function");
+    if matches!(edit, ContentRestateEdit::Insert) {
+        assert!(
+            !baseline
+                .items
+                .iter()
+                .any(|node| node.core.id == changed.core.id)
+        );
+        let windows = storage
+            .node_windows(&scope, &changed.core.id)
+            .await
+            .expect("inserted windows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].start.snapshot, s3);
+        assert!(windows[0].end.is_none());
+    }
+    let mutation_vectors = storage
+        .embedding_rows_snapshot(&scope)
+        .await
+        .expect("mutation physical vector history");
+    let changed_vectors: Vec<_> = mutation_vectors
+        .iter()
+        .filter(|row| row.node_id == changed.core.id && row.version_end.is_none())
+        .collect();
+    assert_eq!(
+        changed_vectors.len(),
+        1,
+        "one current vector owned by the changed or inserted function"
+    );
+    let new_uuid = &changed_vectors[0].uuid;
+    assert!(!new_uuid.is_empty());
+    assert!(
+        baseline_vectors.iter().all(|row| &row.uuid != new_uuid),
+        "mutation vector has a fresh identity, distinct from all baseline rows"
+    );
+    if !matches!(edit, ContentRestateEdit::Insert) {
+        let old = expected_vectors
+            .iter_mut()
+            .find(|row| row.node_id == target)
+            .expect("independently named baseline target vector");
+        assert_ne!(
+            old.embedding,
+            restate_vector_bytes(expected_delta),
+            "mutation distinguishes the literal vector oracle"
+        );
+        old.version_end = Some(s3);
+    }
+    expected_vectors.push(hylla_storage_sqlite::test_support::EmbeddingRowSnapshot {
+        scope: scope.clone(),
+        node_id: changed.core.id.clone(),
+        facet: hylla_model::EmbeddingFacet::Content,
+        uuid: new_uuid.clone(),
+        version_start: s3,
+        version_end: None,
+        embedding: restate_vector_bytes(expected_delta),
+    });
+    sort_restate_vectors(&mut expected_vectors);
+    assert_eq!(
+        mutation_vectors, expected_vectors,
+        "complete physical history: only the changed target closes; retained owners keep exact UUIDs, windows and bytes; no summary facets or extra vectors"
+    );
+    if matches!(edit, ContentRestateEdit::Insert) {
+        for pin in [s1, s2] {
+            assert!(
+                matches!(storage.get_node_at(&scope, &changed.core.id, pin).await,
+                Err(hylla_storage_sqlite::SqliteError::NodeNotFound { scope: missing_scope, id })
+                    if missing_scope == scope && id == changed.core.id),
+                "inserted function must not exist before its insertion"
+            );
+        }
+    }
+    let baseline_target = "pub fn target() -> i32 {\n    1\n}";
+    let current_target = if matches!(edit, ContentRestateEdit::Insert) {
+        baseline_target
+    } else {
+        expected_delta
+    };
+    for (id, path, baseline_file, current_file, baseline_text, current_text) in [
+        (
+            &caller,
+            "src/lib.rs",
+            RESTATE_CALLER_FILE,
+            RESTATE_CALLER_FILE,
+            "pub fn caller() -> i32 {\n    callee::target()\n}",
+            "pub fn caller() -> i32 {\n    callee::target()\n}",
+        ),
+        (
+            &target,
+            "src/callee.rs",
+            RESTATE_CALLEE_FILE,
+            changed_file,
+            baseline_target,
+            current_target,
+        ),
+        (
+            &sibling,
+            "src/callee.rs",
+            RESTATE_CALLEE_FILE,
+            changed_file,
+            "pub fn sibling() -> i32 {\n    9\n}",
+            "pub fn sibling() -> i32 {\n    9\n}",
+        ),
+    ] {
+        for pin in [s1, s2] {
+            let historical = storage
+                .get_node_at(&scope, id, pin)
+                .await
+                .expect("pinned function");
+            assert_content_restate_readback(&historical, path, baseline_file, baseline_text);
+        }
+        let pinned_current = storage
+            .get_node_at(&scope, id, s3)
+            .await
+            .expect("mutation pin");
+        assert_content_restate_readback(&pinned_current, path, current_file, current_text);
+        let open = storage.get_node(&scope, id).await.expect("open function");
+        assert_content_restate_readback(&open, path, current_file, current_text);
+    }
+    if matches!(edit, ContentRestateEdit::Insert) {
+        assert_content_restate_readback(changed, "src/callee.rs", changed_file, expected_delta);
+        let pinned = storage
+            .get_node_at(&scope, &changed.core.id, s3)
+            .await
+            .expect("pinned insertion");
+        assert_content_restate_readback(&pinned, "src/callee.rs", changed_file, expected_delta);
+    }
+    for pin in [s1, s2, s3] {
+        let edges: Vec<hylla_model::Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(pin)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("pinned call provenance");
+        let calls: Vec<_> = edges
+            .iter()
+            .filter(|edge| {
+                edge.from == caller
+                    && edge.to == target
+                    && edge.relation_kind.as_deref() == Some("calls")
+            })
+            .collect();
+        assert_eq!(calls.len(), 1, "one call at each temporal pin");
+        assert_eq!(
+            calls[0].algo_provenance.as_str(),
+            "lsp.call_hierarchy@0.1.0"
+        );
+    }
+    let calls = storage
+        .edge_windows(&scope, &caller, &target, "depends_on", Some("calls"))
+        .await
+        .expect("incident call windows");
+    if matches!(edit, ContentRestateEdit::Insert) {
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].uuid, baseline_call_uuid);
+        assert_eq!(calls[0].start.snapshot, s1);
+        assert!(calls[0].end.is_none());
+    } else {
+        assert_eq!(calls.len(), 2);
+        let historical = calls
+            .iter()
+            .find(|edge| edge.uuid == baseline_call_uuid)
+            .expect("original call edge UUID remains historical");
+        assert_eq!(historical.start.snapshot, s1);
+        assert_eq!(historical.end.as_ref().map(|end| end.snapshot), Some(s3));
+        let current_call = calls
+            .iter()
+            .find(|edge| edge.end.is_none())
+            .expect("current call edge");
+        assert_ne!(current_call.uuid, baseline_call_uuid);
+        assert_eq!(current_call.start.snapshot, s3);
+        assert!(calls.iter().any(|edge| edge.start.snapshot == s1
+            && edge.end.as_ref().map(|end| end.snapshot) == Some(s3)));
+        assert!(
+            calls
+                .iter()
+                .any(|edge| edge.start.snapshot == s3 && edge.end.is_none())
+        );
+    }
+    assert!(
+        open_edge_endpoint_violations(&storage, &scope)
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn content_restate_body_edit_embeds_only_target() {
+    content_restate_case(ContentRestateEdit::Body).await;
+}
+
+#[tokio::test]
+async fn content_restate_insertion_preserves_shifted_sibling() {
+    content_restate_case(ContentRestateEdit::Insert).await;
+}
+
+#[tokio::test]
+async fn content_restate_comment_edit_embeds_only_target() {
+    content_restate_case(ContentRestateEdit::Comment).await;
+}
+
+#[tokio::test]
+async fn edge_only_unchanged_caller_reexport_switch_preserves_node_window() {
+    use std::{num::NonZeroU32, time::Duration};
+
+    use futures::TryStreamExt;
+    use hylla_model::{Edge, EdgeFamily, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
+
+    const MANIFEST: &str = "[package]\nname = \"edge_only_reexport\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n";
+    const CALLER_FILE: &str =
+        "pub mod targets;\npub mod route;\npub fn caller() -> i32 {\n    route::selected()\n}\n";
+    const CALLER: &str = "pub fn caller() -> i32 {\n    route::selected()\n}";
+    const TARGETS: &str = "pub fn old_target() -> i32 { 11 }\npub fn new_target() -> i32 { 22 }\n";
+    const OLD_ROUTE: &str = "pub use crate::targets::old_target as selected;\n";
+    const NEW_ROUTE: &str = "pub use crate::targets::new_target as selected;\n";
+
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let repo = TempDir::new().expect("fresh corpus");
+    let root = utf8_root(&repo);
+    let workspace = TempDir::new().expect("private LSP workspace");
+    std::fs::create_dir(root.join("src")).expect("source directory");
+    for (path, source) in [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", CALLER_FILE),
+        ("src/targets.rs", TARGETS),
+        ("src/route.rs", OLD_ROUTE),
+    ] {
+        std::fs::write(root.join(path), source).expect("literal baseline fixture");
+    }
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(testing::content_embedding_runtime())
+        .with_embedding_units(testing::shipped_embedding_units())
+        .with_language_servers(
+            testing::rust_analyzer()
+                .with_language_requirements([("rust".to_owned(), true), ("toml".to_owned(), false)])
+                .in_workspace_root(utf8_root(&workspace))
+                .with_session_bounds(hylla_ingest::SessionBounds {
+                    initialize_timeout: Duration::from_secs(60),
+                    call_timeout: Duration::from_secs(10),
+                    ready_deadline: Duration::from_secs(120),
+                    ready_retry: Duration::from_millis(50),
+                    query_deadline: Duration::from_secs(10),
+                    query_retry: Duration::from_millis(50),
+                    ..Default::default()
+                })
+                .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                    idle_timeout: Duration::ZERO,
+                    max_idle: 0,
+                    query_parallelism: std::num::NonZeroUsize::MIN,
+                    query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                }),
+        );
+    let artifact = ArtifactRef::new("example/edge-only-reexport", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let s1 = Snapshot::committed(1).unwrap();
+    let s2 = Snapshot::committed(2).unwrap();
+    let s3 = Snapshot::committed(3).unwrap();
+    pipeline
+        .ingest(&root, artifact.clone(), s1)
+        .await
+        .expect("accepted real-LSP baseline");
+    let baseline = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("complete baseline nodes");
+    assert!(!baseline.truncated);
+    let mut functions: Vec<_> = baseline
+        .items
+        .iter()
+        .filter(|node| node.core.kind.as_str() == "code.function_item")
+        .map(|node| node.core.name.as_str())
+        .collect();
+    functions.sort();
+    assert_eq!(functions, ["caller", "new_target", "old_target"]);
+    let named = |name: &str| {
+        baseline
+            .items
+            .iter()
+            .find(|node| node.core.kind.as_str() == "code.function_item" && node.core.name == name)
+            .expect("independent named function")
+            .core
+            .id
+            .clone()
+    };
+    let caller = named("caller");
+    let old_target = named("old_target");
+    let new_target = named("new_target");
+    assert_ne!(old_target, new_target);
+    let original = storage
+        .get_node(&scope, &caller)
+        .await
+        .expect("baseline caller");
+    assert_content_restate_readback(&original, "src/lib.rs", CALLER_FILE, CALLER);
+    let original_windows = storage
+        .node_windows(&scope, &caller)
+        .await
+        .expect("baseline caller history");
+    assert_eq!(original_windows.len(), 1);
+    assert_eq!(original_windows[0].start.snapshot, s1);
+    assert!(original_windows[0].end.is_none());
+    let original_uuid = original_windows[0].uuid.clone();
+    let baseline_edges: Vec<Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("baseline call hierarchy");
+    let baseline_calls: Vec<_> = baseline_edges
+        .iter()
+        .filter(|edge| edge.from == caller && edge.relation_kind.as_deref() == Some("calls"))
+        .collect();
+    assert_eq!(
+        baseline_calls.len(),
+        1,
+        "re-export resolves to exactly one real target"
+    );
+    assert_eq!(baseline_calls[0].to, old_target);
+    assert_eq!(baseline_calls[0].edge_family, EdgeFamily::DependsOn);
+    assert_eq!(
+        baseline_calls[0].algo_provenance.as_str(),
+        "lsp.call_hierarchy@0.1.0"
+    );
+    let baseline_call_windows = storage
+        .edge_windows(&scope, &caller, &old_target, "depends_on", Some("calls"))
+        .await
+        .expect("baseline call UUID");
+    assert_eq!(baseline_call_windows.len(), 1);
+    let baseline_call_uuid = baseline_call_windows[0].uuid.clone();
+
+    pipeline
+        .ingest(&root, artifact.clone(), s2)
+        .await
+        .expect("accepted identical replay");
+    let replay_windows = storage
+        .node_windows(&scope, &caller)
+        .await
+        .expect("replay caller history");
+    assert_eq!(replay_windows.len(), 1);
+    assert_eq!(replay_windows[0].uuid, original_uuid);
+    assert_eq!(replay_windows[0].start.snapshot, s1);
+    assert!(replay_windows[0].end.is_none());
+    let replay_call_windows = storage
+        .edge_windows(&scope, &caller, &old_target, "depends_on", Some("calls"))
+        .await
+        .expect("replay call history");
+    assert_eq!(replay_call_windows.len(), 1);
+    assert_eq!(replay_call_windows[0].uuid, baseline_call_uuid);
+    assert_eq!(replay_call_windows[0].start.snapshot, s1);
+    assert!(replay_call_windows[0].end.is_none());
+
+    // Only name resolution changes; the caller's entire file and both targets stay fixed.
+    assert_eq!(OLD_ROUTE.len(), NEW_ROUTE.len());
+    std::fs::write(root.join("src/route.rs"), NEW_ROUTE).expect("switch the re-export only");
+    assert_eq!(
+        std::fs::read(root.join("src/lib.rs")).unwrap(),
+        CALLER_FILE.as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(root.join("src/targets.rs")).unwrap(),
+        TARGETS.as_bytes()
+    );
+    pipeline
+        .ingest(&root, artifact, s3)
+        .await
+        .expect("accepted re-export transition");
+
+    // Prove the LSP transition before the node-window assertion can claim this red.
+    for (pin, expected) in [(s1, &old_target), (s2, &old_target), (s3, &new_target)] {
+        let edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(pin)),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("drained pinned edge set");
+        let calls: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge.from == caller && edge.relation_kind.as_deref() == Some("calls"))
+            .collect();
+        assert_eq!(calls.len(), 1, "exact caller endpoint set at {pin:?}");
+        assert_eq!(&calls[0].to, expected);
+        assert_eq!(calls[0].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(
+            calls[0].algo_provenance.as_str(),
+            "lsp.call_hierarchy@0.1.0"
+        );
+        let node = storage
+            .get_node_at(&scope, &caller, pin)
+            .await
+            .expect("pinned unchanged caller");
+        assert_content_restate_readback(&node, "src/lib.rs", CALLER_FILE, CALLER);
+        assert_eq!(
+            node.core.locator, original.core.locator,
+            "geometry, region and whole-file hashes stay identical; this is not file drift"
+        );
+    }
+    let current = storage
+        .get_node(&scope, &caller)
+        .await
+        .expect("HEAD caller");
+    assert_content_restate_readback(&current, "src/lib.rs", CALLER_FILE, CALLER);
+    assert_eq!(current.core.locator, original.core.locator);
+    let head_edges: Vec<Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("HEAD edge set");
+    let head_calls: Vec<_> = head_edges
+        .iter()
+        .filter(|edge| edge.from == caller && edge.relation_kind.as_deref() == Some("calls"))
+        .collect();
+    assert_eq!(head_calls.len(), 1);
+    assert_eq!(head_calls[0].to, new_target);
+    assert_eq!(
+        head_calls[0].algo_provenance.as_str(),
+        "lsp.call_hierarchy@0.1.0"
+    );
+
+    let history: Vec<Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(s1)),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("full history from baseline opening, not transition");
+    let calls: Vec<_> = history
+        .iter()
+        .filter(|edge| edge.from == caller && edge.relation_kind.as_deref() == Some("calls"))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        2,
+        "one retired old call and one current new call, no replay churn"
+    );
+    let old = calls
+        .iter()
+        .find(|edge| edge.to == old_target)
+        .expect("old call remains historical");
+    let new = calls
+        .iter()
+        .find(|edge| edge.to == new_target)
+        .expect("new call opens");
+    assert_eq!(old.version.version_start, s1);
+    assert_eq!(old.version.version_end, Some(s3));
+    assert_eq!(new.version.version_start, s3);
+    assert_eq!(new.version.version_end, None);
+    for edge in &calls {
+        assert_eq!(edge.algo_provenance.as_str(), "lsp.call_hierarchy@0.1.0");
+    }
+    let old_windows = storage
+        .edge_windows(&scope, &caller, &old_target, "depends_on", Some("calls"))
+        .await
+        .expect("complete old edge UUID history");
+    let new_windows = storage
+        .edge_windows(&scope, &caller, &new_target, "depends_on", Some("calls"))
+        .await
+        .expect("complete new edge UUID history");
+    assert_eq!(old_windows.len(), 1);
+    assert_eq!(old_windows[0].uuid, baseline_call_uuid);
+    assert_eq!(old_windows[0].start.snapshot, s1);
+    assert_eq!(
+        old_windows[0].end.as_ref().map(|end| end.snapshot),
+        Some(s3)
+    );
+    assert_eq!(new_windows.len(), 1);
+    assert_ne!(new_windows[0].uuid, baseline_call_uuid);
+    assert_eq!(new_windows[0].start.snapshot, s3);
+    assert!(new_windows[0].end.is_none());
+
+    let windows = storage
+        .node_windows(&scope, &caller)
+        .await
+        .expect("complete caller UUID history");
+    assert_eq!(
+        windows.len(),
+        1,
+        "changed outbound resolution must not re-version byte-identical caller via same_outbound or whole-file coupling"
+    );
+    assert_eq!(windows[0].uuid, original_uuid);
+    assert_eq!(windows[0].start.snapshot, s1);
+    assert!(windows[0].end.is_none());
+}
+
 #[derive(Clone, Copy)]
 enum RetainedCallerRoute {
     Full,

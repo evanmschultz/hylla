@@ -321,6 +321,8 @@ mod tests {
                 Scope::Artifact(artifact.clone()),
                 vec![node(artifact, segment, candidate)],
             ),
+            retained_nodes: Vec::new(),
+            authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             embeddings: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,

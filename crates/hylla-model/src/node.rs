@@ -382,6 +382,9 @@ pub struct NodeCore {
     /// `Some(summary)` and a `doc.Section` with `None` both validate; presence
     /// is a per-kind producer convention, not an invariant.
     pub content: Option<String>,
+    /// Own-byte identity is independent of source placement. Unknown is not unchanged.
+    #[serde(default)]
+    pub own_content_fingerprint: Option<crate::OwnContentFingerprint>,
     /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
     /// 2026-07-12; DL-33 OQ1) — `veracity` ≠ `confidence` (provenance trust)
     /// ≠ `activation` (usage). `None` = NO external fact asserted, the ONLY
@@ -505,6 +508,7 @@ impl Default for NodeCore {
             name: SmolStr::default(),
             locator: None,
             content: None,
+            own_content_fingerprint: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -743,6 +747,7 @@ mod tests {
             name: SmolStr::from("do_thing"),
             locator: Some(locator()),
             content: None,
+            own_content_fingerprint: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -1196,6 +1201,7 @@ mod tests {
             name: SmolStr::from("do_thing"),
             locator: Some(locator()),
             content: None,
+            own_content_fingerprint: None,
             veracity: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
@@ -1209,6 +1215,18 @@ mod tests {
     /// The structural-only label (DL-320 item 4) is on the wire when set and
     /// absent otherwise, so JSON written before the field existed still reads
     /// as an unlabelled node and an embedded node's JSON does not change.
+    #[test]
+    fn missing_own_content_fingerprint_deserializes_as_unknown() {
+        let original = node_core();
+        let mut wire = serde_json::to_value(&original).expect("serialize node");
+        wire.as_object_mut()
+            .expect("node object")
+            .remove("own_content_fingerprint");
+        let decoded: NodeCore = serde_json::from_value(wire).expect("read pre-field node");
+        assert_eq!(decoded, original);
+        assert_eq!(decoded.own_content_fingerprint, None);
+    }
+
     #[test]
     fn structural_only_label_serializes_only_when_set() {
         let plain = node_core();

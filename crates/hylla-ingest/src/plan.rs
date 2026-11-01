@@ -267,6 +267,8 @@ mod tests {
             ("macro_definition", UnitClass::Unit),
             ("struct_item", UnitClass::Container),
             ("interstitial", UnitClass::GraphOnly),
+            ("file.Source", UnitClass::Container),
+            ("let_declaration", UnitClass::GraphOnly),
         ]
         .iter()
         .map(|(k, c)| ((*k).to_owned(), *c))
@@ -354,7 +356,7 @@ mod tests {
             Vec::new(),
         )
         .await;
-        let built = CodeBuilder::new(&store)
+        let built = CodeBuilder::new(&store, units.language("rust").expect("fixture rules"))
             .build_file(
                 &artifact,
                 Snapshot::committed(1).expect("snapshot"),

@@ -715,6 +715,7 @@ mod tests {
                 locator: Some(locator(start, end)),
                 content: content.map(str::to_owned),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,

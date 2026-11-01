@@ -17,6 +17,7 @@ use crate::builder::doc::{DocBuildError, DocBuilder, MarkdownSection};
 use crate::builder::docload::{DocLoadBuildError, DocLoadBuilder};
 use crate::builder::plain::{self, TextRouteError};
 use crate::builder::registry::NodeLookup;
+use crate::embedding::EmbeddingUnits;
 use crate::parser::{FileFacts, FileParser, ParseFileError, ParsedFile};
 use crate::plan::MintedKinds;
 use crate::router::Route;
@@ -170,6 +171,7 @@ pub enum FileOutcome {
 pub async fn run_file<R, L, B>(
     parser: &FileParser,
     code_reader: &R,
+    units: &EmbeddingUnits,
     doc_loader: Option<&L>,
     blobs: &B,
     artifact: &ArtifactRef,
@@ -210,7 +212,16 @@ where
             }))
         }
         FileBuilder::Section | FileBuilder::Code => Ok(FileOutcome::Built(
-            run_bage_file(parser, code_reader, artifact, version, source, walked).await?,
+            run_bage_file(
+                parser,
+                code_reader,
+                units,
+                artifact,
+                version,
+                source,
+                walked,
+            )
+            .await?,
         )),
         text_route @ (FileBuilder::PlainText | FileBuilder::Jsonl | FileBuilder::Dotenv) => {
             let src = source
@@ -339,6 +350,7 @@ where
 pub async fn run_bage_file<R>(
     parser: &FileParser,
     code_reader: &R,
+    units: &EmbeddingUnits,
     artifact: &ArtifactRef,
     version: Snapshot,
     source: &SourceTree,
@@ -347,8 +359,10 @@ pub async fn run_bage_file<R>(
 where
     R: NodeLookup,
 {
-    let parsed = parse_bage_file(parser, source, walked, |_| None)?;
-    build_bage_file(code_reader, artifact, version, walked, &parsed).await
+    let parsed = parse_bage_file(parser, source, walked, |language| {
+        units.re_export_rule(language)
+    })?;
+    build_bage_file(code_reader, units, artifact, version, walked, &parsed).await
 }
 
 /// One `Route::Bage` file read and parsed: the CPU half of
@@ -466,6 +480,7 @@ where
 /// to.
 pub(crate) async fn build_bage_file<R>(
     code_reader: &R,
+    units: &EmbeddingUnits,
     artifact: &ArtifactRef,
     version: Snapshot,
     walked: &WalkedFile,
@@ -487,7 +502,11 @@ where
             })
         }
         ParsedBage::Code { parsed, .. } => {
-            let out = CodeBuilder::new(code_reader)
+            let language = parsed.lang.name().to_owned();
+            let rules = units
+                .language(&language)
+                .ok_or_else(|| BuildError::MissingLanguage { language })?;
+            let out = CodeBuilder::new(code_reader, rules)
                 .build_file(artifact, version, parsed)
                 .await?;
             Ok(FileBuildOutput {
@@ -540,6 +559,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn code_own_key_serial_missing_language_is_typed() {
+        let (dir, root) = root();
+        std::fs::write(dir.path().join("lib.rs"), "fn f() {}\n").unwrap();
+        let reader = fresh_store().await;
+        let walked = WalkedFile {
+            path: "lib.rs".into(),
+            route: Route::Bage(Lang::Rust),
+        };
+        let error = run_bage_file(
+            &FileParser::new(),
+            &reader,
+            &EmbeddingUnits::default(),
+            &artifact(),
+            Snapshot::new(1),
+            &SourceTree::dir(root),
+            &walked,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, BageBuildError::Code(BuildError::MissingLanguage { language }) if language == "rust")
+        );
+    }
+
+    #[tokio::test]
     async fn bage_code_route_builds_via_code_builder() {
         let (dir, root) = root();
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n").unwrap();
@@ -556,6 +600,10 @@ mod tests {
         let outcome = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
+            &EmbeddingUnits::new(
+                hylla_settings::shipped_unit_rules().expect("fixture declarations"),
+            )
+            .unwrap(),
             None,
             &blobs,
             &artifact(),
@@ -596,6 +644,10 @@ mod tests {
         let outcome = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
+            &EmbeddingUnits::new(
+                hylla_settings::shipped_unit_rules().expect("fixture declarations"),
+            )
+            .unwrap(),
             None,
             &blobs,
             &artifact(),
@@ -642,6 +694,10 @@ mod tests {
         let error = run_file::<_, NoLoader, _>(
             &parser,
             &reader,
+            &EmbeddingUnits::new(
+                hylla_settings::shipped_unit_rules().expect("fixture declarations"),
+            )
+            .unwrap(),
             None,
             &blobs,
             &artifact(),

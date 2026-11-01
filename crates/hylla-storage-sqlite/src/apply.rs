@@ -920,9 +920,9 @@ impl SqliteStorage {
         tx.execute(
             "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, file_path, \
              locator_json, version_start, version_end, enrichment_json, enrichment_status, review_due, \
-             review_pass, content, content_source_version, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only) \
+             review_pass, content, content_source_version, veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint) \
              SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path, locator_json, ?4, NULL, \
-             ?5, ?6, ?7, ?8, NULL, COALESCE(content_source_version, version_start), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only \
+             ?5, ?6, ?7, ?8, NULL, COALESCE(content_source_version, version_start), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint \
              FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?9",
             rusqlite::params![artifact.artifact_id.as_str(), artifact.branch.as_str(), expect.node_id.as_str(),
                 publication.value(), serde_json::to_string(enrichment)?, enrichment_status_str(enrichment.status),
@@ -2432,8 +2432,40 @@ pub(crate) fn write_prevalidated_batch(
     cs: &ChangeSet,
     batch_version: Option<Snapshot>,
 ) -> Result<ApplyReport, SqliteError> {
+    write_candidate_batch(tx, cs, batch_version, &[], &[])
+}
+
+pub(crate) fn write_candidate_batch(
+    tx: &Connection,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+    retained: &[hylla_storage::RetainedCandidateNode],
+    authoritative: &[hylla_storage::CandidateGenerationGuard],
+) -> Result<ApplyReport, SqliteError> {
     let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version, true)?;
+    let mut preserved_edges = 0;
+    for edge in &cs.edges {
+        if authoritative.iter().any(|guard| guard.node_id == edge.from)
+            && !cs
+                .nodes
+                .iter()
+                .any(|node| node.core.id == edge.from || node.core.id == edge.to)
+            && unchanged_candidate_edge(tx, scope_kind, artifact_id, branch, edge)?
+        {
+            preserved_edges += 1;
+        }
+    }
+    let outcome = write_batch_guarded(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        true,
+        retained,
+        authoritative,
+    )?;
     crate::vector::close_retired_embedding_windows(
         tx,
         scope_kind,
@@ -2450,6 +2482,7 @@ pub(crate) fn write_prevalidated_batch(
         crate::vector::sweep_orphan_embedding_windows(tx, scope_kind, artifact_id, branch)?;
     }
     let mut report = ApplyReport::for_changeset(cs);
+    report.edges_written -= preserved_edges;
     report.windows_closed = outcome.windows_closed;
     Ok(report)
 }
@@ -2478,6 +2511,31 @@ fn write_batch(
     batch_version: Option<Snapshot>,
     enforce_non_overlap: bool,
 ) -> Result<BatchWriteOutcome, SqliteError> {
+    write_batch_guarded(
+        tx,
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        batch_version,
+        enforce_non_overlap,
+        &[],
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_batch_guarded(
+    tx: &Connection,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+    enforce_non_overlap: bool,
+    retained: &[hylla_storage::RetainedCandidateNode],
+    authoritative: &[hylla_storage::CandidateGenerationGuard],
+) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
@@ -2486,7 +2544,17 @@ fn write_batch(
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version, probes)?;
+        let eviction = evict_paths(
+            tx,
+            cs,
+            scope_kind,
+            artifact_id,
+            branch,
+            version,
+            probes,
+            retained,
+            authoritative,
+        )?;
         outcome.windows_closed += eviction.windows_closed;
         outcome.committed_node_closes.extend(
             eviction
@@ -2533,6 +2601,17 @@ fn write_batch(
         }
     }
     for edge in &cs.edges {
+        let authoritative_source = authoritative.iter().any(|guard| guard.node_id == edge.from);
+        let endpoint_replaced = cs
+            .nodes
+            .iter()
+            .any(|node| node.core.id == edge.from || node.core.id == edge.to);
+        if authoritative_source
+            && !endpoint_replaced
+            && unchanged_candidate_edge(tx, scope_kind, artifact_id, branch, edge)?
+        {
+            continue;
+        }
         outcome.windows_closed += apply_edge(
             tx,
             scope_kind,
@@ -2627,6 +2706,7 @@ pub(crate) const APPLY_STATEMENTS: usize = 28;
 ///   strictly forward of the open row is a LOUD [`SqliteError::Snapshot`], never a
 ///   corrupt backward window (forward-guarded on BOTH the MAX and the restated
 ///   path, AF7(b) probe6).
+#[allow(clippy::too_many_arguments)]
 fn evict_paths(
     tx: &Connection,
     cs: &ChangeSet,
@@ -2635,6 +2715,8 @@ fn evict_paths(
     branch: &str,
     version: Snapshot,
     probes: ProbePlan,
+    retained: &[hylla_storage::RetainedCandidateNode],
+    authoritative: &[hylla_storage::CandidateGenerationGuard],
 ) -> Result<BatchWriteOutcome, SqliteError> {
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
@@ -2683,12 +2765,17 @@ fn evict_paths(
     // batch with no `evict_file_paths` is an incremental write (GDD/concept/
     // enrichment), NOT an authoritative per-file restatement, and must never
     // retire non-restated edges.
-    let readded_present: BTreeSet<String> = if cs.evict_file_paths.is_empty() {
+    let mut readded_present: BTreeSet<String> = if cs.evict_file_paths.is_empty() {
         BTreeSet::new()
     } else {
         readded_open.iter().map(|id| (*id).to_string()).collect()
     };
 
+    readded_present.extend(authoritative.iter().map(|guard| guard.node_id.to_string()));
+    let retained_ids: BTreeSet<_> = retained
+        .iter()
+        .map(|keep| keep.generation.node_id.as_str())
+        .collect();
     let (locator_sql, union_sql) = evict_drain_sql();
     // Corpus scope carries no artifact id root, so no path-derived bounds exist
     // for it and it keeps the locator arm alone.
@@ -2741,7 +2828,7 @@ fn evict_paths(
                 "evict",
                 ClobberRemedy::Ingest,
             )?;
-            if readded_open.contains(node_id.as_str()) {
+            if readded_open.contains(node_id.as_str()) || retained_ids.contains(node_id.as_str()) {
                 // apply_node owns closing this identity's prior NODE window at its
                 // OWN new version (closing here at the batch MAX would open the
                 // AF7(a) overlap). Its DROPPED outbound edges close via the
@@ -2865,10 +2952,8 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 /// DROP the readded-open incident close must retire (fixB QA-MAJOR + fixB4). `""`
 /// relation_kind = the family's null verb ([`EdgeFamily::Contains`]).
 ///
-/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals);
-/// hylla-test-support's self-test keeps a byte-identical
-/// `INGEST_OWNED_OUTBOUND_KINDS_MIRROR` (DL-43 M4 faithful port double) — the two
-/// MUST move together.
+/// The ownership gate is shared by ordinary and candidate writes. The storage
+/// port contract tests dropped and restated producer verbs against the adapter.
 ///
 /// # COMPLETENESS — EXHAUSTIVE classification of EVERY outbound
 /// `(edge_family, relation_kind)` any structural-ingest-folded surface authors FROM
@@ -2882,6 +2967,8 @@ fn open_rows_in_scope<P: rusqlite::Params>(
 ///   authored FROM the file node.
 /// - `("depends_on","references")` — cross-file reference edges (builder `code.rs`),
 ///   authored FROM the decl node.
+/// - `("depends_on","annotates")` — a tier-2 marker binds to its enclosing unit;
+///   the code builder emits the current binding on each ingest.
 /// - `("depends_on", "calls"|"implements"|"re-exports")` — language-server edges
 ///   (hylla-ingest `lsp/`), authored FROM a unit, type or re-exporting node every
 ///   ingest re-states and re-asked every ingest: an answer that no longer comes is
@@ -2928,6 +3015,7 @@ const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
     ("contains", ""),
     ("depends_on", "imports"),
     ("depends_on", "references"),
+    ("depends_on", "annotates"),
     ("depends_on", "calls"),
     ("depends_on", "implements"),
     ("depends_on", "re-exports"),
@@ -4916,8 +5004,8 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
              enrichment_status, review_due, review_pass, content, veracity,
-             embedding_rejected, external_calls_json, split_label_json, structural_only)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -4933,7 +5021,8 @@ const NODE_UPSERT_SQL: &str = "INSERT INTO nodes
             embedding_rejected = excluded.embedding_rejected,
             external_calls_json = excluded.external_calls_json,
             split_label_json = excluded.split_label_json,
-            structural_only = excluded.structural_only";
+            structural_only = excluded.structural_only,
+            own_content_fingerprint = excluded.own_content_fingerprint";
 
 /// The edge row write, as [`NODE_UPSERT_SQL`] is the node's.
 const EDGE_UPSERT_SQL: &str = "INSERT INTO edges
@@ -5018,7 +5107,7 @@ fn apply_node(
 const FRESH_NODE_ROWS: usize = 500;
 
 /// The columns of one node row, as [`NODE_UPSERT_SQL`] binds them.
-const NODE_COLUMNS: usize = 20;
+const NODE_COLUMNS: usize = 21;
 
 /// The node row write for `rows` rows in one statement: the same columns and
 /// the same conflict rule as [`NODE_UPSERT_SQL`], whose text it is built from.
@@ -5144,6 +5233,12 @@ fn node_row(
         opt_text(external_calls_json),
         opt_text(split_label_json),
         Value::Integer(structural_only),
+        opt_text(
+            node.core
+                .own_content_fingerprint
+                .as_ref()
+                .map(|key| key.as_hash().as_str().to_owned()),
+        ),
     ])
 }
 
@@ -5218,6 +5313,50 @@ fn reject_closed_edge_window_overlap(
 /// [`write_batch`] for why `enforce_non_overlap` exists, and [`ProbePlan`] for
 /// `probe`.
 #[allow(clippy::too_many_arguments)]
+fn unchanged_candidate_edge(
+    tx: &Connection,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    edge: &Edge,
+) -> Result<bool, SqliteError> {
+    if edge.version.version_end.is_some() {
+        return Ok(false);
+    }
+    let (ordinal, start, end) = span_columns(edge)?;
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM edges WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 \
+         AND from_id=?4 AND to_id=?5 AND edge_family=?6 AND relation_kind=?7 \
+         AND version_end IS NULL AND algo_provenance=?8 AND confidence=?9 \
+         AND confidence_tier=?10 AND veracity IS ?11 AND span_ordinal IS ?12 \
+         AND span_start IS ?13 AND span_end IS ?14)",
+        rusqlite::params![
+            scope_kind,
+            artifact_id,
+            branch,
+            edge.from.as_str(),
+            edge.to.as_str(),
+            edge.edge_family.as_str(),
+            edge.relation_kind.as_deref().unwrap_or(""),
+            edge.algo_provenance.as_str(),
+            f64::from(edge.confidence),
+            confidence_tier_str(edge.confidence_tier),
+            edge.veracity.map(f64::from),
+            ordinal,
+            start,
+            end
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn ingest_owns_edge(edge: &Edge) -> bool {
+    INGEST_OWNED_OUTBOUND_KINDS.contains(&(
+        edge.edge_family.as_str(),
+        edge.relation_kind.as_deref().unwrap_or(""),
+    ))
+}
+
 fn apply_edge(
     tx: &Connection,
     scope_kind: &str,
@@ -5640,6 +5779,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -6743,6 +6883,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -6886,6 +7027,7 @@ mod tests {
                 }),
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -6927,6 +7069,7 @@ mod tests {
                 locator: None,
                 content: Some(content.to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -7146,6 +7289,7 @@ mod tests {
                 locator: None,
                 content: Some("grounded race concept".to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -7188,6 +7332,7 @@ mod tests {
                 locator: None,
                 content: Some(format!("grounded {segment}")),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -7210,6 +7355,7 @@ mod tests {
                 locator: None,
                 content: Some(target.as_str().to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -9215,6 +9361,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -10085,6 +10232,7 @@ mod tests {
                 }),
                 content: Some(segment.to_string()),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -10184,6 +10332,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,

@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 7;
+const DIGEST_SCHEMA_VERSION: u32 = 9;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -35,6 +35,8 @@ pub(crate) struct RequestDigestInput<'a> {
     pub(crate) candidate: Snapshot,
     pub(crate) publication_mapping: Option<&'a SnapshotVersion>,
     pub(crate) changes: &'a ChangeSet,
+    pub(crate) retained_nodes: &'a [hylla_storage::RetainedCandidateNode],
+    pub(crate) authoritative_outbound_sources: &'a [hylla_storage::CandidateGenerationGuard],
     pub(crate) retained_summary_invalidations: &'a [hylla_storage::RetainedSummaryInvalidation],
     pub(crate) embedding: EmbeddingRequest<'a>,
 }
@@ -93,6 +95,32 @@ pub(crate) fn request_digest(
     encode_snapshot(&mut encoder, &input.candidate);
     encode_publication_mapping(&mut encoder, input.publication_mapping);
     encode_changeset(&mut encoder, input.changes)?;
+    let mut retained: Vec<_> = input.retained_nodes.iter().collect();
+    retained.sort_by(|a, b| a.generation.node_id.cmp(&b.generation.node_id));
+    encoder.count(retained.len(), "retained candidate nodes")?;
+    let mut seen = BTreeSet::new();
+    for keep in retained {
+        if !seen.insert(&keep.generation.node_id) {
+            return Err(CanonicalDigestError::DuplicateNode {
+                node_id: keep.generation.node_id.clone(),
+            });
+        }
+        encode_generation_guard(&mut encoder, &keep.generation);
+        encoder.string(keep.file_path.as_str());
+        encoder.string(keep.expected_own_content.as_hash().as_str());
+    }
+    let mut sources: Vec<_> = input.authoritative_outbound_sources.iter().collect();
+    sources.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    encoder.count(sources.len(), "authoritative outbound sources")?;
+    let mut seen = BTreeSet::new();
+    for guard in sources {
+        if !seen.insert(&guard.node_id) {
+            return Err(CanonicalDigestError::DuplicateNode {
+                node_id: guard.node_id.clone(),
+            });
+        }
+        encode_generation_guard(&mut encoder, guard);
+    }
     let mut invalidations: Vec<_> = input.retained_summary_invalidations.iter().collect();
     invalidations.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     encoder.count(invalidations.len(), "retained summary invalidations")?;
@@ -208,6 +236,15 @@ impl CanonicalEncoder {
         }
         IngestDigest::new(encoded).expect("SHA-256 lowercase hex is a valid ingest digest")
     }
+}
+
+fn encode_generation_guard(
+    encoder: &mut CanonicalEncoder,
+    guard: &hylla_storage::CandidateGenerationGuard,
+) {
+    encoder.string(guard.node_id.as_str());
+    encoder.string(&guard.expected_uuid);
+    encode_snapshot(encoder, &guard.expected_version_start);
 }
 
 fn encode_changeset(
@@ -389,6 +426,7 @@ fn encode_node_core(
         name,
         locator,
         content,
+        own_content_fingerprint,
         veracity,
         embedding_rejected,
         external_calls,
@@ -402,6 +440,9 @@ fn encode_node_core(
     encode_option(encoder, locator.as_ref(), encode_locator);
     encode_option(encoder, content.as_ref(), |encoder, value| {
         encoder.string(value);
+    });
+    encode_option(encoder, own_content_fingerprint.as_ref(), |encoder, key| {
+        encode_hash(encoder, key.as_hash());
     });
     encode_optional_f32(encoder, *veracity, "node.veracity")?;
     encoder.bool(*embedding_rejected);
@@ -805,6 +846,7 @@ mod tests {
                 locator: None,
                 content: content.map(str::to_owned),
                 veracity: None,
+                own_content_fingerprint: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
                 split_label: None,
@@ -877,6 +919,8 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes,
+            retained_nodes: &[],
+            authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
@@ -895,6 +939,82 @@ mod tests {
     }
 
     #[test]
+    fn own_content_fingerprint_is_bound_to_the_request() {
+        let artifact = artifact();
+        let mut changes = change_set(vec![node("n", Some("text"))], vec![], &[]);
+        let unknown = vectorless_digest(&artifact, &changes).unwrap();
+        changes.nodes[0].core.own_content_fingerprint = Some(
+            hylla_model::OwnContentFingerprint::from_unit_bytes(b"owned"),
+        );
+        let known = vectorless_digest(&artifact, &changes).unwrap();
+        assert_ne!(unknown, known);
+        changes.nodes[0].core.own_content_fingerprint = Some(
+            hylla_model::OwnContentFingerprint::from_unit_bytes(b"other"),
+        );
+        assert_ne!(known, vectorless_digest(&artifact, &changes).unwrap());
+        changes.nodes[0].core.own_content_fingerprint = None;
+        assert_eq!(unknown, vectorless_digest(&artifact, &changes).unwrap());
+    }
+
+    #[test]
+    fn retained_and_authoritative_guards_bind_canonical_request_and_write_identity() {
+        let artifact = artifact();
+        let changes = change_set(vec![], vec![], &["src/lib.rs"]);
+        let guard = hylla_storage::CandidateGenerationGuard {
+            node_id: node("b", Some("b")).core.id,
+            expected_uuid: "generation-b".into(),
+            expected_version_start: Snapshot::new(0),
+        };
+        let keep = hylla_storage::RetainedCandidateNode {
+            generation: guard.clone(),
+            file_path: "src/lib.rs".into(),
+            expected_own_content: hylla_model::OwnContentFingerprint::from_unit_bytes(b"b"),
+        };
+        let digest = |retained: &[_], sources: &[_]| {
+            request_digest(RequestDigestInput {
+                artifact: &artifact,
+                expected_base: Some(Snapshot::new(0)),
+                candidate: Snapshot::new(1),
+                publication_mapping: None,
+                changes: &changes,
+                retained_nodes: retained,
+                authoritative_outbound_sources: sources,
+                retained_summary_invalidations: &[],
+                embedding: EmbeddingRequest::Vectorless { nodes_seen: 0 },
+            })
+            .unwrap()
+        };
+        let initial = digest(&[], &[]);
+        let retained = digest(std::slice::from_ref(&keep), &[]);
+        let authoritative = digest(&[], std::slice::from_ref(&guard));
+        assert_ne!(initial, retained);
+        assert_ne!(initial, authoritative);
+        let mut changed = keep.clone();
+        changed.generation.expected_uuid = "other".into();
+        assert_ne!(retained, digest(&[changed], &[]));
+        let mut changed = keep.clone();
+        changed.expected_own_content =
+            hylla_model::OwnContentFingerprint::from_unit_bytes(b"other");
+        assert_ne!(retained, digest(&[changed], &[]));
+        let mut changed = keep.clone();
+        changed.file_path = "other.rs".into();
+        assert_ne!(retained, digest(&[changed], &[]));
+        let mut changed = guard.clone();
+        changed.expected_version_start = Snapshot::new(-1);
+        assert_ne!(authoritative, digest(&[], &[changed]));
+        assert_ne!(
+            write_digest(&initial, &[], 1, b"seed").unwrap(),
+            write_digest(&retained, &[], 1, b"seed").unwrap()
+        );
+        let mut second = keep.clone();
+        second.generation.node_id = node("d", Some("d")).core.id;
+        assert_eq!(
+            digest(&[keep.clone(), second.clone()], &[]),
+            digest(&[second, keep], &[])
+        );
+    }
+
+    #[test]
     fn retained_summary_invalidations_are_bound_to_the_request() {
         let artifact = artifact();
         let changes = change_set(vec![node("n", Some("text"))], vec![], &[]);
@@ -910,6 +1030,8 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changes,
+                retained_nodes: &[],
+                authoritative_outbound_sources: &[],
                 retained_summary_invalidations: invalidations,
                 embedding: EmbeddingRequest::Vectorless { nodes_seen: 1 },
             })
@@ -950,6 +1072,8 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: mapping,
             changes,
+            retained_nodes: &[],
+            authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Vectorless {
                 nodes_seen: changes.nodes.len(),
@@ -1375,6 +1499,8 @@ mod tests {
                 candidate,
                 publication_mapping: None,
                 changes: &changes,
+                retained_nodes: &[],
+                authoritative_outbound_sources: &[],
                 retained_summary_invalidations: &[],
                 embedding: EmbeddingRequest::Vectorless { nodes_seen },
             })
@@ -1433,6 +1559,8 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            retained_nodes: &[],
+            authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,
@@ -1464,6 +1592,8 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changed,
+                retained_nodes: &[],
+                authoritative_outbound_sources: &[],
                 retained_summary_invalidations: &[],
                 embedding: EmbeddingRequest::Configured {
                     runtime: &runtime,
@@ -1547,6 +1677,8 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            retained_nodes: &[],
+            authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
             embedding: EmbeddingRequest::Configured {
                 runtime: &runtime,

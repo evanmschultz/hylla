@@ -2288,6 +2288,7 @@ fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
             locator: None,
             content: Some(format!("grounded {segment}")),
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
@@ -5529,6 +5530,7 @@ where
             locator: None,
             content: None,
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
@@ -5575,6 +5577,7 @@ where
             locator: None,
             content: None,
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
@@ -5628,6 +5631,7 @@ where
             locator: None,
             content: None,
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,
@@ -7492,11 +7496,9 @@ async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_throug
     );
 }
 
-/// Port invariant: every language-server verb a re-ingest re-asks — `calls`,
-/// `implements`, `re-exports` — is ingest-owned, so an answer that no longer
-/// comes CLOSES the edge from the re-stated node. Left open, a type would keep
-/// waiting on a trait it no longer implements, and a barrel on a name it no
-/// longer forwards. The restated edge of each verb stays open. Both backends.
+/// Re-ingest owns language-server dependencies and marker annotations. A dropped
+/// binding must close so dependency and annotation reads use the current graph.
+/// A restated binding must stay open.
 async fn eviction_reingest_readded_node_drops_language_server_edges_closes_them_through_the_port<
     S,
     F,
@@ -7533,7 +7535,7 @@ async fn eviction_reingest_readded_node_drops_language_server_edges_closes_them_
         span: None,
         version: SnapshotWindow::open(Snapshot::new(at)),
     };
-    const VERBS: [&str; 3] = ["calls", "implements", "re-exports"];
+    const VERBS: [&str; 4] = ["calls", "implements", "re-exports", "annotates"];
     let mut seed = make_changeset(
         scope.clone(),
         vec![kept.clone(), dropped.clone(), restated.clone()],

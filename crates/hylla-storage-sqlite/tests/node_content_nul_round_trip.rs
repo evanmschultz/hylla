@@ -47,6 +47,7 @@ fn node_with_content(a: &ArtifactRef, segment: &str, content: &str, snapshot: i6
             }),
             content: Some(content.to_owned()),
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,

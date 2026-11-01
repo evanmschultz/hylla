@@ -49,6 +49,7 @@ fn located_node(a: &ArtifactRef, segment: &str, file: &str, snapshot: Snapshot) 
             }),
             content: Some(format!("eligible content for {segment}")),
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,

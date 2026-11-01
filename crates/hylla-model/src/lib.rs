@@ -19,6 +19,7 @@ pub mod ids;
 pub mod locator;
 pub mod never_ingested;
 pub mod node;
+pub mod own_content;
 pub mod page;
 pub mod query;
 pub mod release;
@@ -49,6 +50,7 @@ pub use node::{
     EmbeddingEligibility, EmbeddingIneligibleReason, ExternalCall, Node, NodeCore, NodeError,
     PLAIN_TEXT_LABEL, SLOT_ANCHOR_KIND, SplitLabel, Validate, content_fingerprint, validate_all,
 };
+pub use own_content::{OwnContentError, OwnContentFingerprint};
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
 pub use release::{

@@ -1558,6 +1558,25 @@ pub struct RetainedSummaryInvalidation {
     pub expected_content_fingerprint: hylla_model::HashHex,
 }
 
+/// Exact existing generation authorized by a candidate planning read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateGenerationGuard {
+    /// Artifact-scoped path identity.
+    pub node_id: NodeId,
+    /// Exact durable version-row UUID; a path identity alone cannot authorize retention.
+    pub expected_uuid: String,
+    /// Snapshot start of that same durable generation.
+    pub expected_version_start: Snapshot,
+}
+
+/// A known own-content identity that survives eviction of its candidate file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedCandidateNode {
+    pub generation: CandidateGenerationGuard,
+    pub file_path: String,
+    pub expected_own_content: hylla_model::OwnContentFingerprint,
+}
+
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
@@ -1585,6 +1604,10 @@ pub struct IngestCandidateApply {
     pub write_digest: IngestDigest,
     /// Complete structural graph mutation.
     pub changes: ChangeSet,
+    /// Guarded existing generations exempt from candidate file eviction.
+    pub retained_nodes: Vec<RetainedCandidateNode>,
+    /// Existing sources whose complete ingest-owned outbound set is in `changes.edges`.
+    pub authoritative_outbound_sources: Vec<CandidateGenerationGuard>,
     /// Summary invalidations on generations retained by the structural batch.
     pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
@@ -3632,6 +3655,8 @@ mod tests {
                     request_digest: digest.clone(),
                     write_digest: digest.clone(),
                     changes,
+                    retained_nodes: Vec::new(),
+                    authoritative_outbound_sources: Vec::new(),
                     retained_summary_invalidations: Vec::new(),
                     embeddings: Vec::new(),
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
@@ -3740,6 +3765,7 @@ mod tests {
                     locator: None,
                     content: None,
                     veracity: None,
+                    own_content_fingerprint: None,
                     embedding_rejected: false,
                     external_calls: Vec::new(),
                     split_label: None,

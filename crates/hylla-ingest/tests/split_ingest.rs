@@ -288,6 +288,7 @@ fn re_splitting_already_split_pieces_changes_nothing() {
             locator: Some(locator),
             content: Some(text.to_owned()),
             veracity: None,
+            own_content_fingerprint: None,
             embedding_rejected: false,
             external_calls: Vec::new(),
             split_label: None,

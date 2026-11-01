@@ -760,14 +760,6 @@ mod tests {
             Vec::new(),
         )
         .await;
-        let built = crate::builder::CodeBuilder::new(&store)
-            .build_file(
-                &artifact,
-                Snapshot::committed(1).expect("snapshot"),
-                &parsed,
-            )
-            .await
-            .expect("build");
         let rules: Vec<UnitRules> = hylla_settings::shipped_unit_rules()
             .expect("shipped seed parses")
             .into_iter()
@@ -790,6 +782,17 @@ mod tests {
             })
             .collect();
         let units = EmbeddingUnits::new(rules).expect("units");
+        let built = crate::builder::CodeBuilder::new(
+            &store,
+            units.language("rust").expect("fixture rules"),
+        )
+        .build_file(
+            &artifact,
+            Snapshot::committed(1).expect("snapshot"),
+            &parsed,
+        )
+        .await
+        .expect("build");
         let name_starts: HashMap<NodeId, u64> = built.name_starts.iter().cloned().collect();
         let gates = ReadyGates::plan(
             &[SessionScope::language_wide("rust")],
