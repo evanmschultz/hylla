@@ -4757,11 +4757,11 @@ def _stryker_options(args, cwd):
         flag, eq, value = word.partition("=")
         if flag == "--inPlace" and not eq:
             overrides["inPlace"] = True
-        elif flag == "--incremental" and not eq:
-            if args[i + 1:i + 2] == ["false"]:
-                i += 1
-            else:
-                raise LaneError(f"Stryker: only --incremental false is supported; {fix}")
+        elif flag in ("--incremental", "--no-incremental"):
+            # Stryker's switch has no off form, and it reads the next word as its config file.
+            raise LaneError(f"Stryker: {word} cannot turn incremental off and is not supported; "
+                            "for a full run, use --incrementalFile <new file>, "
+                            "which also keeps the existing baseline")
         elif flag in values:
             if not eq:
                 i += 1

@@ -65,6 +65,8 @@ CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
 # Where this checkout's xtask builds when a case asks the real gate map: the caller's own dir, as
 # the gate's `tool-suites` step passes it.
 MAP_TARGET = os.environ.get("CARGO_TARGET_DIR")
+# The cases point this variable at box roots, so the host's own declaration is only readable here.
+DECLARED_SCRATCH = os.environ.get(reap.SCRATCH_VAR)
 CFG_IF = "=1.0.4"
 PAST = 946684800  # 2000-01-01: older than any seed output
 
@@ -6806,7 +6808,8 @@ def stryker_supported_repo_config_and_command_forms_reach_launch():
                 ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", reviewed],
                 ["pnpm", "exec", "stryker", "run", reviewed, "--mutate", "src/example.ts",
                  "--inPlace", "--tempDirName", ".stryker/local/nested", "--concurrency", "1",
-                 "--incremental", "false", "--htmlReporter.fileName", ".stryker/report.html",
+                 "--incrementalFile", ".stryker/full.json",
+                 "--htmlReporter.fileName", ".stryker/report.html",
                  "--jsonReporter.fileName", ".stryker/report.json"]):
             stryker_queue_probe(app, command, rejected=False)
         for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", ".stryker/local"],
@@ -6875,13 +6878,72 @@ def stryker_reviewed_config_name_does_not_authorize_changed_bytes():
             assert not os.path.exists(marker), "a familiar filename authorized arbitrary JS"
 
 
+def second_device_dir(near, declared=DECLARED_SCRATCH, volumes="/Volumes", shm="/dev/shm",
+                      device=lambda path: os.stat(path).st_dev):
+    """A directory on another device than `near`, or None.
+
+    A shell may declare no root, and the suite's own runs need not inherit one, so a volume that
+    carries reap's marker counts as declared too: `init-root` wrote it deliberately. A root that
+    is not mounted shares the boot device, so it never qualifies.
+    """
+    try:
+        names = sorted(os.listdir(volumes))
+    except OSError:
+        names = []
+    marked = (os.path.realpath(os.path.join(volumes, name)) for name in names)
+    candidates = (declared, *(p for p in marked if reap._marker_refusal(p) is None), shm)
+    return next((p for p in candidates if p and os.path.isdir(p)
+                 and device(p) != device(near)), None)
+
+
+def stryker_second_device_is_a_marked_volume_never_an_unmarked_one():
+    base = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="two-devices-"))
+    absent = os.path.join(base, "absent")
+    both = os.path.join(base, "both")
+    only_unmarked = os.path.join(base, "only-unmarked")
+    # The unmarked volume sorts first, so a scan that ignored the marker would pick it.
+    marked = os.path.join(both, "marked")
+    unmarked = os.path.join(both, "a-unmarked")
+    lone = os.path.join(only_unmarked, "lone")
+    for path in (marked, unmarked, lone):
+        os.makedirs(path)
+    reap.init_root(marked)
+    foreign = {marked, unmarked, lone}
+
+    def device(path):
+        # One real file system holds this case, so only a faked id can make a second device.
+        return 2 if os.path.realpath(path) in foreign else 1
+
+    assert second_device_dir(base, declared=None, volumes=both, shm=absent,
+                             device=device) == marked
+    assert second_device_dir(base, declared=None, volumes=only_unmarked, shm=absent,
+                             device=device) is None
+
+
+def stryker_second_device_absent_reports_skip_never_pass():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="one-device-")
+    volume = os.path.join(base, "volumes", "marked")
+    os.makedirs(volume)
+    reap.init_root(os.path.realpath(volume))
+    assert reap._marker_refusal(os.path.realpath(volume)) is None
+    assert second_device_dir(base, declared=base, volumes=os.path.dirname(volume),
+                             shm=os.path.join(base, "absent")) is None
+    assert second_device_dir(base, declared=None, volumes=os.path.join(base, "absent"),
+                             shm=os.path.join(base, "absent")) is None
+    with patch.dict(globals(), {"second_device_dir": lambda near: None}):
+        try:
+            stryker_real_cross_device_temp_and_cli_precedence()
+        except SkipTest:
+            return
+    raise AssertionError("a host with no second device did not report SKIP")
+
+
 def stryker_real_cross_device_temp_and_cli_precedence():
     with stryker_queue_case() as app:
         # No mocked st_dev and no writes on the second device. Missing leaves need only the
-        # existing directory ancestor; a root that is not mounted is not a second device.
-        candidates = (os.environ.get(reap.SCRATCH_VAR), "/dev/shm")
-        other = next((p for p in candidates if p and os.path.isdir(p)
-                      and os.stat(p).st_dev != os.stat(app).st_dev), None)
+        # existing directory ancestor.
+        other = second_device_dir(app)
         if other is None:
             raise SkipTest("no existing directory on a second device")
         foreign = os.path.join(other, f"stryker-uncreated-{os.getpid()}", "nested", "tmp")
@@ -6921,7 +6983,141 @@ def stryker_real_cross_device_temp_and_cli_precedence():
                                 diagnostic=("temp",))
 
 
+STRYKER_JS = os.path.join(CHECKOUT, "app", "node_modules", "@stryker-mutator", "core", "bin",
+                          "stryker.js")
+# Set by `cargo xtask tool-suites` (xtask/src/tool_suites.rs): the gate selected this suite, so a
+# real tier it cannot run is a failure.
+REQUIRE_REAL_VAR = "XTASK_TOOL_SUITES_REQUIRE_REAL"
+INCREMENTAL_FORMS = (["--incremental", "false"], ["--incremental=false"], ["--no-incremental"],
+                     ["--incremental"])
+
+
+def stryker_or_skip(stryker, environ):
+    """The installed Stryker. Its absence fails where a gate requires the real tier, else skips."""
+    if os.path.isfile(stryker):
+        return stryker
+    why = "no installed Stryker in this checkout's app/node_modules"
+    if environ.get(REQUIRE_REAL_VAR):
+        raise AssertionError(f"the real Stryker tier must run here ({REQUIRE_REAL_VAR} is set), "
+                             f"but {why}")
+    raise SkipTest(why)
+
+
+def incremental_refusal_probes(app, config):
+    """Each spelling, on each route to `stryker run`: the queue decides these without Stryker."""
+    parent = os.path.dirname(app)
+    for form in INCREMENTAL_FORMS:
+        for cwd, command in ((app, ["pnpm", "exec", "stryker", "run", config, *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", "--", *form])):
+            stryker_queue_probe(cwd, command, rejected=True,
+                                diagnostic=(form[0], "--incrementalFile <new file>"))
+    stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config,
+                              "--incrementalFile", "full.json"], rejected=False)
+
+
+def stryker_missing_tool_fails_under_the_gate_and_refusals_still_run():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="stryker-choice-")
+    absent = os.path.join(base, "absent.js")
+    present = os.path.join(base, "present.js")
+    write(present, "")
+    required = {REQUIRE_REAL_VAR: "1"}
+    assert stryker_or_skip(present, {}) == present
+    assert stryker_or_skip(present, required) == present
+    code, error = attempt(lambda: stryker_or_skip(absent, {}))
+    assert type(error) is SkipTest, (code, error)
+    code, error = attempt(lambda: stryker_or_skip(absent, required))
+    assert type(error) is AssertionError and REQUIRE_REAL_VAR in str(error), (code, error)
+
+    real_probe = stryker_queue_probe
+
+    def outcome(environ):
+        """What the whole case does with no Stryker, and the refusals it reached first."""
+        refused = []
+
+        def probe(cwd, command, rejected, **kwargs):
+            if rejected:
+                refused.append(command)
+            real_probe(cwd, command, rejected, **kwargs)
+
+        with patch.dict(globals(), {"STRYKER_JS": absent, "stryker_queue_probe": probe}), \
+                patch.dict(os.environ, environ):
+            if not environ:
+                os.environ.pop(REQUIRE_REAL_VAR, None)
+            return attempt(stryker_incremental_flag_refused_and_named_route_runs_every_mutant)[1], \
+                refused
+
+    routes = 4
+    for environ, kind in (({}, SkipTest), (required, AssertionError)):
+        error, refused = outcome(environ)
+        assert type(error) is kind and (kind is SkipTest or REQUIRE_REAL_VAR in str(error)), \
+            (environ, error)
+        assert len(refused) == routes * len(INCREMENTAL_FORMS), (environ, refused)
+
+
+def stryker_incremental_flag_refused_and_named_route_runs_every_mutant():
+    """The real Stryker shows why the queue refuses, and that the route it names is a full run."""
+    with stryker_queue_case() as app:
+        os.remove(os.path.join(app, "stryker.config.mjs"))
+        runs = os.path.join(app, "runs.log")
+        write(os.path.join(app, "src", "add.cjs"),
+              "module.exports = (a, b) => a + b;\n")
+        # Appends outside the sandbox, so the count is of test runs that really happened.
+        write(os.path.join(app, "check.cjs"),
+              "const fs = require('fs');\n"
+              f"fs.appendFileSync({json.dumps(runs)}, 'run\\n');\n"
+              "process.exit(require('./src/add.cjs')(1, 2) === 3 ? 0 : 1);\n")
+        config = os.path.join(app, "stryker.conf.json")
+        write(config, json.dumps({
+            "testRunner": "command", "commandRunner": {"command": "node check.cjs"},
+            "mutate": ["src/add.cjs"], "reporters": ["clear-text"], "concurrency": 1,
+            "plugins": [], "incremental": True, "incrementalFile": "baseline.json"}))
+
+        incremental_refusal_probes(app, config)
+        stryker = stryker_or_skip(STRYKER_JS, os.environ)
+
+        def real(*args):
+            return subprocess.run(["node", stryker, "run", *args], cwd=app, text=True,
+                                  capture_output=True, timeout=300)
+
+        def counted(*args):
+            """Mutant runs for one Stryker run: the dry run is the one that is not a mutant's."""
+            before = os.path.getsize(runs) if os.path.exists(runs) else 0
+            done = real(*args)
+            assert done.returncode == 0, (args, done.stdout[-2000:], done.stderr[-2000:])
+            return (os.path.getsize(runs) - before) // len("run\n") - 1
+
+        # No value form reaches the option: Stryker refuses each, or reads the word as its config.
+        refused = real("--incremental", "false")
+        assert refused.returncode != 0 and 'Invalid config file "false"' in refused.stdout \
+            + refused.stderr, (refused.stdout, refused.stderr)
+        for form in (["--incremental=false"], ["--no-incremental"],
+                     [config, "--incremental", "false"]):
+            done = real(*form)
+            assert done.returncode != 0, (form, done.stdout[-2000:])
+        assert not os.path.exists(runs), "a refused form ran the tests"
+
+        every = counted(config)
+        assert every >= 1, every
+        # The control: without the route, the same config reuses the baseline.
+        assert counted(config) < every, "incremental reused nothing, so this proves no full run"
+        baseline = os.path.join(app, "baseline.json")
+        with open(baseline, "rb") as fh:
+            kept = fh.read()
+        route = ["--incrementalFile", "full.json"]
+        assert counted(config, *route) == every, "the named route was not a full run"
+        assert os.path.isfile(os.path.join(app, "full.json"))
+        with open(baseline, "rb") as fh:
+            assert fh.read() == kept, "the named route changed the baseline"
+
+
 STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
+                 stryker_second_device_is_a_marked_volume_never_an_unmarked_one,
+                 stryker_second_device_absent_reports_skip_never_pass,
+                 stryker_missing_tool_fails_under_the_gate_and_refusals_still_run,
+                 stryker_incremental_flag_refused_and_named_route_runs_every_mutant,
                  stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
                  stryker_invalid_temp_directory_refuses_before_queue,
                  stryker_denied_temp_metadata_refuses_before_queue,
