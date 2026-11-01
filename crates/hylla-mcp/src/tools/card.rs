@@ -402,7 +402,8 @@ pub(crate) enum CardToolError {
     /// that cannot be read, an id with no row where it was looked up, or a
     /// record that cannot encode or breaks a write's contract. It holds no id
     /// and no row text, because the row may be on a card the caller has no
-    /// access to. Every MCP caller gets this same reply. The log has the detail.
+    /// access to. Every caller of a card tool gets this same reply. The log has
+    /// the detail.
     #[error("`{tool}` cannot complete: {}", BOARD_DATA_FAILED)]
     ReadCannotComplete { tool: &'static str },
     /// The id names no comment, question, answer or outcome this caller may
@@ -777,7 +778,8 @@ impl CardToolError {
     /// Known routes that are not sealed, on card
     /// 327d6bc3-03db-4103-a8d9-ca1531ecc917: the `{e}` in `push_question`'s
     /// reply, the `Err(e)` arm of `push_if_wanted`, whose text reaches the same
-    /// reply, and [`Self::settings`].
+    /// reply, [`Self::settings`], and `hylla_board_search`, which has its own
+    /// error type.
     ///
     /// The person's screens call the work graph directly and keep the id.
     fn work(tool: &'static str, source: WorkError) -> Self {
