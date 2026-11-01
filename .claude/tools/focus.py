@@ -1027,11 +1027,11 @@ def spawn_parker(job, root=None, spawn=None, stop=None, environ=None):
     return (spawn or lanetest.spawn)(job, parker_argv(job, root), "parker", root)
 
 
-def end_app(pid, ident):
+def end_app(pid, ident, role="app"):
     """TERM `pid`, then KILL after lanetest's grace, each only while it is still the process
     `ident` names (`lanetest._stop`). Returns lanetest's release-shaped report."""
     report = {"killed": [], "gone": [], "kept": [], "failed": []}
-    lanetest._stop({"pid": pid, "start": ident[0], "comm": ident[1], "role": "app"}, report,
+    lanetest._stop({"pid": pid, "start": ident[0], "comm": ident[1], "role": role}, report,
                    False)
     return report
 
@@ -1190,26 +1190,43 @@ class RecordedGuard(MemoryGuard):
     """A process recorded under a job, which LaunchServices never lists. The record and its start
     identity are what make it ours, so no test-app check applies, and stable Hylla never matches."""
 
-    def _armed(self):
-        return True
-
     def _changed(self):
         now = (self.identity or lanetest.identity)(self.pid)
         return None if now == self.ident else f"it is now another process: {now}"
 
 
-def watch_recorded(pid, ident, role, job, root=None, sleep=None, poll_s=ALIVE_POLL_S):
-    """Polls one recorded process until it ends or is stopped over its memory limit: 0 when it ended
-    or stopped being that process, 1 when stopped. A failed stop stays loud and is tried again."""
-    guard = RecordedGuard(pid, f"recorded {role}", ident, job=job, root=root)
+# A number of its own, so a runner can tell this stop from a command that failed: 1 is what commands
+# commonly exit with, and 3 is a refusal.
+MEMORY_STOPPED_EXIT = 90
+
+
+def exit_as_a_shell_says(returncode):
+    """`returncode` as a runner reads it: a signal N is 128 + N, never a negative number."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def watch_recorded(pid, ident, role, job, root=None, child=None, sleep=None, poll_s=ALIVE_POLL_S):
+    """Polls one recorded process until it ends or is stopped over its memory limit. Returns
+    MEMORY_STOPPED_EXIT when stopped. When it ended by itself, the exit of `child`, its Popen; with
+    none, 0, saying so, since only the process that started it can read how it ended. A failed stop
+    stays loud and is tried again."""
+    guard = RecordedGuard(pid, f"recorded {role}", ident, job=job, root=root,
+                          stop=lambda p, i: end_app(p, i, role))
     while True:
         if guard.poll() == "stopped":
-            return 1
+            return MEMORY_STOPPED_EXIT
         try:
             if lanetest.identity(pid) != ident:
-                print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process",
+                if child is None:
+                    print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process, exit "
+                          "unknown: this watch did not start it", flush=True)
+                    return 0
+                code = exit_as_a_shell_says(child.wait(timeout=lanetest.PS_TIMEOUT_S))
+                print(f"{_stamp()} pid {pid} (recorded {role}) ended by itself, exit {code}",
                       flush=True)
-                return 0
+                return code
+        except subprocess.TimeoutExpired:
+            pass  # Its `ps` entry went before its exit could be read; the next poll asks again.
         except (lanetest.LaneTestError, OSError) as e:
             # A slow `ps` says nothing of the process, and the footprint read needs no spawn, so the
             # limit still holds while `ps` cannot answer.
