@@ -53,6 +53,7 @@ import type {
   GraphView,
   GraphViewEdge,
   GraphViewQuery,
+  HandwritingSettings,
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
@@ -301,6 +302,19 @@ function parseMaxBytes(wire: AttachmentLimitsWire): number {
   throw new HyllaClientError(
     "decode",
     `attachment limit came back as ${JSON.stringify(wire)}, not a positive whole number of bytes`,
+  );
+}
+
+/**
+ * `input.handwriting` as declared, fail-loud on anything else: the ruling
+ * allows no default for where the keep switch starts.
+ */
+function parseHandwritingSettings(raw: unknown): HandwritingSettings {
+  const keep = (raw as Partial<HandwritingSettings> | null)?.keep_ink;
+  if (typeof keep === "boolean") return { keep_ink: keep };
+  throw new HyllaClientError(
+    "decode",
+    `input.handwriting came back as ${JSON.stringify(raw) ?? String(raw)}, not {keep_ink: true or false}`,
   );
 }
 
@@ -993,6 +1007,11 @@ export interface HyllaClient {
   attachmentLimitsGet(): Promise<number | null>;
   /** Declares that limit; a zero is refused. Resolves to the stored value. */
   attachmentLimitsSet(maxBytes: number): Promise<number>;
+  /**
+   * The declared `input.handwriting`. An absent or malformed declaration
+   * rejects, naming it; there is no default to fall back to.
+   */
+  handwritingSettings(): Promise<HandwritingSettings>;
   /**
    * How many days a session stays in the recipient picker after it last
    * connected, or `null` when none is declared (the picker then refuses to
@@ -2063,6 +2082,17 @@ class HyllaTransportClient implements HyllaClient {
             { body: limits },
           );
     return parseMaxBytes(wire);
+  }
+
+  async handwritingSettings(): Promise<HandwritingSettings> {
+    const t = this.transport;
+    return parseHandwritingSettings(
+      await refusedInWords(() =>
+        t.kind === "tauri"
+          ? tauriInvoke<unknown>("hylla_handwriting_settings")
+          : httpRequest<unknown>(t.baseUrl, "/handwriting_settings"),
+      ),
+    );
   }
 
   async boardSessionsGet(): Promise<number | null> {

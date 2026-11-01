@@ -254,6 +254,8 @@ const run = async (name, args) => { step = name; return call(name, args); };
   // The lazy board: how often to ask, the light list whole, then only what
   // changed since it.
   out.sync = await run('hylla_board_sync_settings', undefined);
+  // Where the ink pad's keep switch starts, as declared.
+  out.handwriting = await run('hylla_handwriting_settings', undefined);
   out.whole = await run('hylla_kanban_board_since', { request: { since: 0, store_id: null } });
   out.read = await run('hylla_kanban_card', { cardId: card });
   const answer = { card_id: card, question_id: question, to: ['orchestrator'] };
@@ -413,6 +415,7 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
 
     assert!(out["mark"]["mark"].is_string(), "{out}");
     assert!(out["sync"]["mark_poll_ms"].as_u64() > Some(0), "{out}");
+    assert_eq!(out["handwriting"], json!({"keep_ink": false}), "{out}");
     // The light list carries the card, its thread's texts left for the read
     // of the card itself.
     let listed = &out["whole"]["free_cards"][0];

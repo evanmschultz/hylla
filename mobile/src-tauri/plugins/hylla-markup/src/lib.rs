@@ -116,29 +116,63 @@ impl From<InkError> for InvokeError {
 
 /// Whether this device can take handwriting: an iPad whose Vision reads text.
 /// Off iOS, `false`: there is nothing to ask.
+///
+/// # Errors
+/// [`InkError`]: on iOS, the pad failed to say, in its own code and words, so
+/// the page can show why rather than hide the button with nothing to say.
 #[tauri::command]
-async fn ink_available<R: Runtime>(app: AppHandle<R>) -> bool {
+async fn ink_available<R: Runtime>(app: AppHandle<R>) -> Result<bool, InkError> {
     available(&app).await
 }
 
+/// Reads the native answer apart from the call, as the call itself compiles
+/// only for a device.
+#[cfg(any(target_os = "ios", test))]
+fn availability(answer: Result<Value, InkError>) -> Result<bool, InkError> {
+    let answer = answer?;
+    answer
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| InkError::Pad {
+            code: "badAnswer".to_owned(),
+            message: format!("The ink pad did not say whether it can take handwriting: {answer}"),
+        })
+}
+
+/// One rule for every native failure, so a failed check and a failed write
+/// reach the page by the same code and words.
 #[cfg(target_os = "ios")]
-async fn available<R: Runtime>(app: &AppHandle<R>) -> bool {
+fn pad_error(e: tauri::plugin::mobile::PluginInvokeError) -> InkError {
+    match e {
+        tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r) => InkError::Pad {
+            code: r.code.unwrap_or_else(|| "failed".to_owned()),
+            message: r
+                .message
+                .unwrap_or_else(|| "The ink pad failed and said nothing.".to_owned()),
+        },
+        other => InkError::Pad {
+            code: "failed".to_owned(),
+            message: other.to_string(),
+        },
+    }
+}
+
+#[cfg(target_os = "ios")]
+async fn available<R: Runtime>(app: &AppHandle<R>) -> Result<bool, InkError> {
     use tauri::Manager;
-    let Some(viewer) = app.try_state::<Viewer<R>>() else {
-        return false;
-    };
-    let answer: Result<Value, _> = viewer
-        .handle
-        .run_mobile_plugin_async("inkAvailable", json!({}))
-        .await;
-    // A pad that cannot say whether it works does not work: the page offers
-    // no button it would then have to refuse.
-    matches!(answer, Ok(v) if v.get("available") == Some(&Value::Bool(true)))
+    let viewer = app.try_state::<Viewer<R>>().ok_or(InkError::NotHere)?;
+    availability(
+        viewer
+            .handle
+            .run_mobile_plugin_async::<Value>("inkAvailable", json!({}))
+            .await
+            .map_err(pad_error),
+    )
 }
 
 #[cfg(not(target_os = "ios"))]
-async fn available<R: Runtime>(_app: &AppHandle<R>) -> bool {
-    false
+async fn available<R: Runtime>(_app: &AppHandle<R>) -> Result<bool, InkError> {
+    Ok(false)
 }
 
 /// Opens the ink pad full screen, and answers once the person's writing is
@@ -170,18 +204,7 @@ async fn write<R: Runtime>(app: &AppHandle<R>, keep_ink: bool) -> Result<Value, 
             json!({ "keepInk": keep_ink, "saveDir": dir }),
         )
         .await
-        .map_err(|e| match e {
-            tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r) => InkError::Pad {
-                code: r.code.unwrap_or_else(|| "failed".to_owned()),
-                message: r
-                    .message
-                    .unwrap_or_else(|| "The ink pad failed and said nothing.".to_owned()),
-            },
-            other => InkError::Pad {
-                code: "failed".to_owned(),
-                message: other.to_string(),
-            },
-        })
+        .map_err(pad_error)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -212,9 +235,18 @@ mod tests {
     use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
     fn webview() -> (tauri::App<MockRuntime>, tauri::WebviewWindow<MockRuntime>) {
+        // The phone's capability files grant these; the mock context carries
+        // none. The absent name is granted too, so its refusal is the plugin's.
+        let mut context = mock_context(noop_assets());
+        for cmd in ["ink_available", "ink_write", "ink_nothing"] {
+            context.runtime_authority_mut().__allow_command(
+                format!("plugin:hylla-markup|{cmd}"),
+                tauri::utils::acl::ExecutionContext::Local,
+            );
+        }
         let app = mock_builder()
             .plugin(super::init())
-            .build(mock_context(noop_assets()))
+            .build(context)
             .expect("mock app");
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
@@ -270,6 +302,56 @@ mod tests {
                 json!("Handwriting opens on an iPad only."),
                 "{refused}"
             );
+        }
+    }
+
+    /// What the native side answers is read by one host-testable step, as
+    /// the iOS arm of the command is compiled only for a device.
+    #[test]
+    fn the_native_answer_says_whether_ink_is_available() {
+        assert_eq!(
+            super::availability(Ok(json!({"available": true}))),
+            Ok(true)
+        );
+        assert_eq!(
+            super::availability(Ok(json!({"available": false}))),
+            Ok(false)
+        );
+    }
+
+    /// A native failure is never "not available": the page hears why, by the
+    /// same code and words as a refused write, and can show it.
+    #[test]
+    fn a_native_failure_reaches_the_page_by_its_code_and_words() {
+        let failed = super::InkError::Pad {
+            code: "noRecognition".to_owned(),
+            message: "Vision cannot read handwriting here: no text model.".to_owned(),
+        };
+        let refused =
+            super::availability(Err(failed.clone())).expect_err("a failure is never false");
+        assert_eq!(refused, failed);
+        assert_eq!(
+            tauri::ipc::InvokeError::from(refused).0,
+            json!({
+                "code": "noRecognition",
+                "message": "Vision cannot read handwriting here: no text model.",
+            })
+        );
+    }
+
+    /// An answer that does not say is a defect to report, never "no": the page
+    /// would otherwise hide the button with nothing to say why.
+    #[test]
+    fn a_native_answer_that_does_not_say_is_a_typed_failure() {
+        for answer in [
+            json!({}),
+            json!(null),
+            json!({"available": "yes"}),
+            json!({"available": 1}),
+        ] {
+            let refused =
+                super::availability(Ok(answer.clone())).expect_err("an unread answer is not false");
+            assert_eq!(refused.code(), "badAnswer", "{answer}");
         }
     }
 

@@ -330,7 +330,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_handwriting_set",
-        summary: "Orch-only: declares input.handwriting, the iPad ink pad's per-use keep_ink start state.",
+        summary: "Orch-only: declares input.handwriting, the keep_ink start state of the iPad ink \
+                  pad's per-use Keep handwriting switch.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -338,7 +339,8 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_handwriting_get",
-        summary: "Orch-only: reads input.handwriting without replacing an absent declaration.",
+        summary: "Orch-only: reads input.handwriting, the iPad ink pad's declared keep_ink start \
+                  state; absence is reported, never replaced with a default.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -1534,6 +1536,8 @@ mod tests {
             "hylla_settings_enrichment_claim_policy_get",
             "hylla_settings_attachment_limits_set",
             "hylla_settings_attachment_limits_get",
+            "hylla_settings_handwriting_set",
+            "hylla_settings_handwriting_get",
             "hylla_settings_board_sync_set",
             "hylla_settings_board_sync_get",
             "hylla_settings_board_sessions_set",
@@ -1705,6 +1709,8 @@ mod tests {
             ("hylla_settings_enrichment_claim_policy_get", Sm),
             ("hylla_settings_attachment_limits_set", Sm),
             ("hylla_settings_attachment_limits_get", Sm),
+            ("hylla_settings_handwriting_set", Sm),
+            ("hylla_settings_handwriting_get", Sm),
             ("hylla_settings_board_sync_set", Sm),
             ("hylla_settings_board_sync_get", Sm),
             ("hylla_settings_board_sessions_set", Sm),

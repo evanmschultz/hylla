@@ -6,6 +6,8 @@
 //! may attach — and `hylla_settings_board_sync_{set,get}`, how an open board
 //! view keeps up with the board — and `hylla_settings_board_sessions_{set,get}`,
 //! how long a session stays in the board's recipient picker — and
+//! `hylla_settings_handwriting_{set,get}`, the start state of the iPad ink
+//! pad's Keep handwriting switch — and
 //! `hylla_settings_concept_analogy_policy_get`, the concept-link thresholds
 //! and budget, read-only here: an agent writing the row that decides which
 //! links get minted waits on the approval gate a settings write will take.

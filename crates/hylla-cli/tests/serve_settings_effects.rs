@@ -1407,6 +1407,7 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
             "hylla_settings_board_sessions_set",
             json!({"shown_days": 9}),
         ),
+        Call::acting("hylla_settings_handwriting_set", json!({"keep_ink": true})),
         Call::acting(
             "hylla_settings_query_set",
             json!({"key": "query.k", "value": 37}),

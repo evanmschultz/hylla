@@ -37,6 +37,10 @@ pub mod card_write;
 #[cfg(feature = "work-board")]
 pub mod drafts;
 pub mod dto;
+/// Where the ink pad's keep switch starts; feature-gated with the settings
+/// store it reads.
+#[cfg(feature = "work-board")]
+pub mod handwriting;
 /// What the `[[` picker offers and what a card's links read as today.
 #[cfg(feature = "work-board")]
 pub mod links;

@@ -26,6 +26,11 @@ export interface InkTarget {
   insert(text: string): void;
   /** Attaches the file at `path`, a picture the phone holds. */
   addFile(path: string): void;
+  /**
+   * Called at the press, before anything is awaited: a read crossing the link
+   * and the sheet itself can both take the selection the text must replace.
+   */
+  saveCaret?(): void;
 }
 
 export interface InkRunOptions {
@@ -96,7 +101,11 @@ export const handwriting: TextAbility = {
 
   async available() {
     if (!onIpad()) return false;
-    return (await invoke<boolean>(INK_AVAILABLE)) === true;
+    try {
+      return (await invoke<boolean>(INK_AVAILABLE)) === true;
+    } catch (e) {
+      throw refusal(e);
+    }
   },
 
   async run(target, options = {}) {

@@ -1,5 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { LeftInkAlerts } from "@/features/ink/InkSays";
 import { hasSavedBoard, keepBoardCopiesIn } from "@/lib/boardReader";
 import { endPairing } from "@/lib/remote/linkStatus";
 import { useApplyZoom } from "@/lib/useZoom";
@@ -266,6 +267,7 @@ function PairedPhone({
           inert={hideTerminal}
           className="flex min-h-0 flex-1 flex-col"
         >
+          <LeftInkAlerts />
           <PhoneDesktop
             desktop={desktop}
             onForget={onForget}

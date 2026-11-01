@@ -1,4 +1,4 @@
-use hylla_settings::{Handwriting, SettingsDb, shipped_handwriting};
+use hylla_settings::{Handwriting, SettingsDb, shipped_full_app_commands, shipped_handwriting};
 
 #[tokio::test]
 async fn handwriting_start_state_is_seeded_data_and_keeps_user_edits() {
@@ -31,4 +31,15 @@ async fn malformed_handwriting_is_not_a_default_or_absent_declaration() {
         db.setting_set("input.handwriting", &value).await.unwrap();
         assert!(db.handwriting().await.is_err(), "accepted {value}");
     }
+}
+
+/// The phone reads the declaration from the computer, so a phone given the
+/// whole app must be allowed to start that read.
+#[test]
+fn the_whole_app_list_lets_a_phone_read_the_handwriting_start_state() {
+    let full = shipped_full_app_commands().unwrap();
+    assert!(
+        full.iter().any(|c| c == "hylla_handwriting_settings"),
+        "{full:?}"
+    );
 }

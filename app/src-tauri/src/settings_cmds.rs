@@ -513,6 +513,17 @@ pub async fn hylla_board_sync_settings(
         .map_err(|e| e.to_string())
 }
 
+/// The Tauri leg of the devserver's `GET /handwriting_settings`: where the ink
+/// pad's keep switch starts, as `input.handwriting` declares it.
+#[tauri::command]
+pub async fn hylla_handwriting_settings(
+    state: State<'_, HyllaState>,
+) -> Result<hylla_settings::Handwriting, String> {
+    hylla_fe_api::handwriting::handwriting_decl(state.settings())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The Tauri leg of the devserver's `POST /board_search`: the one board search
 /// the MCP and the devserver run too, under the declared `board.search`
 /// setting. The phone reaches it through the same command. A refusal carries

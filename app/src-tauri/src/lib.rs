@@ -2852,6 +2852,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_kanban_board_since,
         settings_cmds::hylla_kanban_archived,
         settings_cmds::hylla_board_sync_settings,
+        settings_cmds::hylla_handwriting_settings,
         settings_cmds::hylla_board_search,
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,

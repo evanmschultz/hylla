@@ -4,6 +4,7 @@
  */
 
 import { Button } from "@/components/ui/button";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import { type ReactElement, useState } from "react";
 
 export function CopyText({
@@ -21,6 +22,22 @@ export function CopyText({
 }): ReactElement {
   const [copied, setCopied] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  // iOS WebKit can hold a finger's click back, and a Copy waiting for it does
+  // nothing while the person believes it copied.
+  const tap = useTap(() => {
+    const said = (why: string | null) => {
+      setCopied(why === null);
+      setRefused(why);
+    };
+    const done = navigator.clipboard?.writeText(text);
+    if (done === undefined) said("this view has no clipboard");
+    else
+      done.then(
+        () => said(null),
+        (e: unknown) =>
+          said(e instanceof Error ? e.message || e.name : String(e)),
+      );
+  });
   return (
     <>
       <Button
@@ -28,20 +45,7 @@ export function CopyText({
         variant="outline"
         size={size}
         aria-label={name}
-        onClick={() => {
-          const said = (why: string | null) => {
-            setCopied(why === null);
-            setRefused(why);
-          };
-          const done = navigator.clipboard?.writeText(text);
-          if (done === undefined) said("this view has no clipboard");
-          else
-            done.then(
-              () => said(null),
-              (e: unknown) =>
-                said(e instanceof Error ? e.message || e.name : String(e)),
-            );
-        }}
+        {...tap}
       >
         {words}
       </Button>

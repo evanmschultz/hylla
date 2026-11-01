@@ -430,6 +430,11 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_terminal_sessions()
         .await
         .with_context(|| format!("seed the terminal session bounds into {path}"))?;
+    // Insert-if-absent, as the desktop app seeds it: the ink pad refuses to open
+    // without a declared start for its keep switch.
+    db.seed_default_handwriting()
+        .await
+        .with_context(|| format!("seed the handwriting start state into {path}"))?;
     Ok(db)
 }
 

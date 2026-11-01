@@ -1123,6 +1123,39 @@ describe("mobile entry", () => {
     expect(frame.closest("[inert]")).toBe(null);
   });
 
+  // The words stand over the whole app, and the app switcher snapshots what is
+  // on screen: outside this block they would show in the snapshot.
+  it("handwriting left by a box that has gone goes behind the privacy cover, and comes back", async () => {
+    const link = new FakeNativeLink();
+    link.paired = PINNED;
+    mockPhone({}, link);
+    const MobileApp = await freshMobileApp();
+    // From the same fresh module the app just loaded.
+    const { leaveInk } = await import("@/features/ink/leftInk");
+    render(<MobileApp />);
+    await screen.findByLabelText("Encrypted link");
+
+    act(() => leaveInk({ words: "private words" }));
+    const left = await screen.findByTestId("ink-left");
+    expect(left.closest("[hidden]")).toBe(null);
+    expect(left.closest("[inert]")).toBe(null);
+    const wordsName = { name: "Your handwriting" };
+    expect(screen.getByRole("textbox", wordsName)).toBeTruthy();
+
+    act(() => setVisibility("hidden"));
+    expect(screen.getByTestId("privacy-cover")).toBeTruthy();
+    expect(left.closest("[hidden]")).not.toBe(null);
+    expect(left.closest("[inert]")).not.toBe(null);
+    expect(screen.queryByRole("textbox", wordsName)).toBe(null);
+
+    act(() => setVisibility("visible"));
+    expect(screen.queryByTestId("privacy-cover")).toBe(null);
+    expect(left.closest("[hidden]")).toBe(null);
+    expect(
+      (screen.getByRole("textbox", wordsName) as HTMLTextAreaElement).value,
+    ).toBe("private words");
+  });
+
   // Reading the lock takes a native round trip. Rendering nothing meanwhile is
   // a blank screen a person cannot tell from a hung app.
   it("says it is checking the lock rather than painting nothing", async () => {

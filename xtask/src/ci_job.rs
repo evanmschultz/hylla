@@ -43,10 +43,12 @@ pub const SCANNED_LOCKFILES: &[&str] = &[
     "Cargo.lock",
     "app/src-tauri/Cargo.lock",
     "mobile/src-tauri/Cargo.lock",
+    "mobile/src-tauri/plugins/hylla-markup/Cargo.lock",
     "app/pnpm-lock.yaml",
     "mobile/pnpm-lock.yaml",
 ];
-/// The Cargo graphs behind the Cargo lockfiles above, for cargo-deny.
+/// The Cargo graphs cargo-deny judges, each behind a lockfile above. The phone plugin's is not
+/// among them.
 pub const DENY_MANIFESTS: &[&str] = &[
     "Cargo.toml",
     "app/src-tauri/Cargo.toml",
@@ -179,6 +181,15 @@ pub const TAURI_MANIFESTS: &[(&str, &str)] = &[
     ("mobile/src-tauri/Cargo.toml", "-mobile"),
     ("app/src-tauri/Cargo.toml", "-tauri"),
 ];
+
+/// The phone's plugins with tests, each on the phone's `CARGO_TARGET_DIR` suffix. A plugin is a
+/// path dependency of the phone and no member of its workspace, so the phone's own test run never
+/// selects its tests. Kept apart from [`TAURI_MANIFESTS`], whose other readers assume the two
+/// Tauri crates.
+pub const PHONE_PLUGIN_MANIFESTS: &[(&str, &str)] = &[(
+    "mobile/src-tauri/plugins/hylla-markup/Cargo.toml",
+    "-mobile",
+)];
 
 /// Each [`TAURI_MANIFESTS`] entry's formatting check, in the same order, behind the rustfmt proof.
 /// A task takes only the root, so each manifest needs its own; the length is the manifests' own,
@@ -937,6 +948,19 @@ fn with_sibling_target(mut step: Step, suffix: &str) -> Step {
     step
 }
 
+/// One manifest's suite, built and run as separate steps so a log tells a build-phase death from a
+/// hang.
+fn suite_steps(root: &Path, manifest: &str, suffix: &str) -> Vec<Step> {
+    [&["--no-run"][..], &["--no-fail-fast"][..]]
+        .into_iter()
+        .map(|tail| {
+            let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
+            args.extend_from_slice(tail);
+            with_sibling_target(cmd(root, "cargo", &args), suffix)
+        })
+        .collect()
+}
+
 fn foundation_locked(root: &Path) -> Result<()> {
     foundation::check(root, &["--locked".to_owned()])
 }
@@ -1237,11 +1261,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                     with_env(cmd(root, "cargo", doc), "RUSTDOCFLAGS", RUSTDOC_FLAGS),
                     suffix,
                 ));
-                for tail in [&["--no-run"][..], &["--no-fail-fast"][..]] {
-                    let mut args = vec!["nextest", "run", "--locked", "--manifest-path", manifest];
-                    args.extend_from_slice(tail);
-                    out.push(with_sibling_target(cmd(root, "cargo", &args), suffix));
-                }
+                out.extend(suite_steps(root, manifest, suffix));
+            }
+            for (manifest, suffix) in PHONE_PLUGIN_MANIFESTS {
+                out.extend(suite_steps(root, manifest, suffix));
             }
             out.push(task("tree leaks", tree_leaks::check));
             out
@@ -2963,6 +2986,85 @@ pub(crate) mod tests {
                 "tauri-suites never runs `{wants}`: {l:?}"
             );
         }
+    }
+
+    /// Every `Cargo.toml` under the phone's plugin folder, root-relative and read from the real
+    /// tree, so a new plugin is seen without anyone listing it. Build output is skipped: it is not
+    /// a package of ours. A plugin carries no `[workspace]` and is no member of the phone's, so the
+    /// phone's own test run never runs its tests.
+    pub(crate) fn phone_plugin_manifests() -> Vec<String> {
+        fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {rel}: {e}")) {
+                let entry = entry.unwrap_or_else(|e| panic!("read an entry of {rel}: {e}"));
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = format!("{rel}/{name}");
+                let kind = entry
+                    .file_type()
+                    .unwrap_or_else(|e| panic!("read the type of {path}: {e}"));
+                if kind.is_dir() {
+                    if !["target", ".build", ".tauri", "node_modules"].contains(&name.as_str()) {
+                        walk(&entry.path(), &path, out);
+                    }
+                } else if name == "Cargo.toml" {
+                    out.push(path);
+                }
+            }
+        }
+        const PLUGINS: &str = "mobile/src-tauri/plugins";
+        let mut out = Vec::new();
+        walk(&root().join(PLUGINS), PLUGINS, &mut out);
+        out.sort();
+        // A walk that finds nothing would pass every check over its result.
+        assert!(
+            out.iter()
+                .any(|m| m == "mobile/src-tauri/plugins/hylla-markup/Cargo.toml"),
+            "the walk did not find the markup plugin: {out:?}"
+        );
+        out
+    }
+
+    /// The command that runs a plugin's suite. `--locked` refuses a lock its manifest has moved
+    /// past, the same refusal the phone's own run has.
+    fn plugin_suite_command(manifest: &str) -> String {
+        format!("cargo nextest run --locked --manifest-path {manifest} --no-fail-fast")
+    }
+
+    /// The markup plugin's tests guard its ink commands, and the hosted suites are the only gate
+    /// that runs the phone's tier by default.
+    #[test]
+    fn the_hosted_suites_run_the_markup_plugin_tests_on_its_own_lock() {
+        let l = labels("tauri-suites");
+        let wants = plugin_suite_command("mobile/src-tauri/plugins/hylla-markup/Cargo.toml");
+        assert!(
+            l.contains(&wants),
+            "tauri-suites never runs `{wants}`: {l:?}"
+        );
+    }
+
+    /// A plugin added later is reached with no edit to this test, and its lock is tracked because
+    /// a hosted checkout holds nothing else and `--locked` fails without one.
+    #[test]
+    fn every_phone_plugin_manifest_runs_in_the_hosted_suites() {
+        let manifests = phone_plugin_manifests();
+        assert!(!manifests.is_empty(), "the walk found no plugin");
+        let l = labels("tauri-suites");
+        let unreached = |m: &String| !l.contains(&plugin_suite_command(m));
+        // The control: the check reads its input, so a manifest no step names is reported.
+        assert!(unreached(
+            &"mobile/src-tauri/plugins/no-such-plugin/Cargo.toml".to_owned()
+        ));
+        for m in &manifests {
+            let lock = m.replace("Cargo.toml", "Cargo.lock");
+            let tracked = git(&root(), &["ls-files", "--", &lock]).unwrap().unwrap();
+            assert_eq!(tracked.trim(), lock, "{m} has no tracked lock");
+        }
+        let missed: Vec<&String> = manifests.iter().filter(|m| unreached(m)).collect();
+        assert!(
+            missed.is_empty(),
+            "{} of {} plugin manifests run in no hosted step: {missed:?}",
+            missed.len(),
+            manifests.len()
+        );
     }
 
     /// The pty daemon tests build `hylla-sessions` from the root workspace with `--frozen`, so

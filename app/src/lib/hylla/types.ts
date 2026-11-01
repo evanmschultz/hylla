@@ -1907,6 +1907,12 @@ export interface BoardSyncDecl {
   archived_page_bytes: number;
 }
 
+/** `input.handwriting` as the desktop declares it. */
+export interface HandwritingSettings {
+  /** Where the ink pad's "Keep handwriting" switch starts. */
+  keep_ink: boolean;
+}
+
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */
 export interface KanbanTag {
   /** The id a card or an entry stores. */

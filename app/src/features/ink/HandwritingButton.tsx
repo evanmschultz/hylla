@@ -1,17 +1,39 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useTap } from "@/modules/terminal/lib/useTap";
 import { Pen01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   handwriting,
   InkRefused,
   type InkRunOptions,
   type InkTarget,
 } from "./handwriting";
+import { leaveInk } from "./leftInk";
 
 interface Props extends InkRunOptions {
   target: InkTarget;
+  /**
+   * Reads where the pad's keep switch starts, at each press, so a read that
+   * failed is tried again by the next press. When it fails no pad opens: the
+   * switch has no default to open at.
+   */
+  readKeepInk?: () => Promise<boolean>;
+  /** Hides the control and keeps the run in flight and its words alive. */
+  held?: boolean;
+  /** Where its refusal is said, so a row with no room for words stays whole. */
+  alertsIn?: HTMLElement | null;
+}
+
+interface Refused {
+  title: string;
+  words: string;
+}
+
+function wordsOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }
 
 /**
@@ -19,67 +41,105 @@ interface Props extends InkRunOptions {
  * where the device does not offer it, so a host can place it unconditionally.
  * A type="button", so pressing it inside a form never submits the form.
  */
-export function HandwritingButton({ target, keepInk }: Props) {
+export function HandwritingButton({
+  target,
+  keepInk,
+  readKeepInk,
+  held = false,
+  alertsIn,
+}: Props) {
   const [offered, setOffered] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefused] = useState<Refused | null>(null);
+  const running = useRef(false);
+  const live = useRef(true);
 
   useEffect(() => {
-    let live = true;
+    live.current = true;
     handwriting.available().then(
-      (yes) => live && setOffered(yes),
+      (yes) => live.current && setOffered(yes),
       (e: unknown) => {
-        if (live) {
-          setRefused(
-            `Handwriting is unavailable: ${e instanceof Error ? e.message : String(e)}`,
-          );
+        if (live.current) {
+          setRefused({
+            title: "Handwriting is unavailable",
+            words: wordsOf(e),
+          });
         }
       },
     );
     return () => {
-      live = false;
+      live.current = false;
     };
   }, []);
 
-  if (!offered && refused === null) return null;
-
-  const write = async () => {
+  const write = async (): Promise<void> => {
+    if (running.current) return;
+    running.current = true;
     setRefused(null);
     setBusy(true);
+    target.saveCaret?.();
     try {
-      await handwriting.run(target, { keepInk });
+      let start = keepInk;
+      if (readKeepInk !== undefined) {
+        try {
+          start = await readKeepInk();
+        } catch (e) {
+          const words = wordsOf(e);
+          // With the control gone its own alert would never draw.
+          if (live.current) {
+            setRefused({ title: "Handwriting did not open", words });
+          } else leaveInk({ says: `Handwriting did not open: ${words}` });
+          return;
+        }
+        if (!live.current) return;
+      }
+      await handwriting.run(target, { keepInk: start });
     } catch (e) {
-      setRefused(
+      const words =
         e instanceof InkRefused
           ? e.message
-          : `Handwriting failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
+          : `Handwriting failed: ${wordsOf(e)}`;
+      // With the control gone its own alert would never draw.
+      if (live.current) {
+        setRefused({ title: "Hylla could not read the handwriting", words });
+      } else leaveInk({ says: words });
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
+  const tap = useTap(() => void write());
+
+  if (!offered && refused === null) return null;
+
+  const alert = refused !== null && (
+    <Alert variant="destructive" data-tone="error">
+      <AlertTitle>{refused.title}</AlertTitle>
+      <AlertDescription>{refused.words}</AlertDescription>
+    </Alert>
+  );
 
   return (
     <>
-      {offered && (
+      {offered && !held && (
         <Button
           type="button"
           variant="ghost"
           size="touch"
-          disabled={busy}
-          onClick={() => void write()}
+          // Never disabled: a disabled button lets a press through to what is
+          // under it, and that press takes focus and the selection off the box.
+          aria-disabled={busy || undefined}
+          aria-busy={busy || undefined}
+          // A press keeps focus and the selection in the box being written in.
+          onMouseDown={(e) => e.preventDefault()}
+          {...tap}
           data-ability="handwriting"
         >
           <HugeiconsIcon icon={Pen01Icon} strokeWidth={2} aria-hidden="true" />
           Write by hand
         </Button>
       )}
-      {refused !== null && (
-        <Alert variant="destructive" data-tone="error">
-          <AlertTitle>Hylla could not read the handwriting</AlertTitle>
-          <AlertDescription>{refused}</AlertDescription>
-        </Alert>
-      )}
+      {alert !== false && alertsIn ? createPortal(alert, alertsIn) : alert}
     </>
   );
 }

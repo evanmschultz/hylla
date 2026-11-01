@@ -2930,6 +2930,84 @@ mod tests {
         }
     }
 
+    /// What the recipe runs under `runs mobile-test`, either as one guarded line or an `if` block,
+    /// with each command on one line so a wrapped argument still matches.
+    fn mobile_test_block() -> String {
+        let flat: Vec<String> = recipe()
+            .replace("\\\n", " ")
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        let flat = flat.join("\n");
+        let at = flat
+            .find("runs mobile-test")
+            .expect("the recipe asks for the mobile-test tier");
+        let rest = &flat[at..];
+        if rest.starts_with("runs mobile-test;") {
+            rest.split("\nfi\n").next().unwrap().to_owned()
+        } else {
+            rest.lines().next().unwrap().to_owned()
+        }
+    }
+
+    /// The tier's step in the local gate for one manifest, on the phone's own build dir.
+    fn mobile_test_step(manifest: &str) -> String {
+        format!(
+            "env CARGO_TARGET_DIR=\"$GATE_MOBILE\" cargo nextest run --locked \
+             --manifest-path {manifest} --no-fail-fast"
+        )
+    }
+
+    /// A plugin is a path dependency of the phone and no member of its workspace, so selecting the
+    /// tier is not enough: the tier has to name the plugin's manifest, or its tests never run.
+    #[test]
+    fn a_markup_plugin_change_selects_a_tier_that_runs_its_tests() {
+        let pkgs = real();
+        let p = of(&pkgs, &["mobile/src-tauri/plugins/hylla-markup/src/lib.rs"]);
+        let runs = run_set(&p);
+        assert!(runs.contains("mobile-test"), "{runs:?}");
+        assert_eq!(outputs(&pkgs, &p)["tauri_suites"], "true");
+        let block = mobile_test_block();
+        // Control: the phone's own suite stays in the tier.
+        let phone = mobile_test_step("mobile/src-tauri/Cargo.toml");
+        assert!(block.contains(&phone), "no `{phone}`:\n{block}");
+        let wants = mobile_test_step("mobile/src-tauri/plugins/hylla-markup/Cargo.toml");
+        assert!(
+            block.contains(&wants),
+            "the `mobile-test` tier does not run `{wants}`:\n{block}"
+        );
+    }
+
+    /// A plugin added later is reached with no edit to this test: its source, manifest and lock
+    /// each select the tier, and the tier names its manifest.
+    #[test]
+    fn every_phone_plugin_manifest_is_reached_by_the_mobile_test_tier() {
+        let manifests = crate::ci_job::tests::phone_plugin_manifests();
+        assert!(!manifests.is_empty(), "the walk found no plugin");
+        let pkgs = real();
+        for m in &manifests {
+            let dir = m.strip_suffix("Cargo.toml").unwrap();
+            for f in ["src/lib.rs", "Cargo.toml", "Cargo.lock"] {
+                let path = format!("{dir}{f}");
+                let runs = run_set(&of(&pkgs, &[path.as_str()]));
+                assert!(runs.contains("mobile-test"), "{path}: {runs:?}");
+            }
+        }
+        let block = mobile_test_block();
+        let unreached = |m: &String| !block.contains(&mobile_test_step(m));
+        // The control: the check reads its input, so a manifest no step names is reported.
+        assert!(unreached(
+            &"mobile/src-tauri/plugins/no-such-plugin/Cargo.toml".to_owned()
+        ));
+        let missed: Vec<&String> = manifests.iter().filter(|m| unreached(m)).collect();
+        assert!(
+            missed.is_empty(),
+            "{} of {} plugin manifests run in no `mobile-test` step: {missed:?}\n{block}",
+            missed.len(),
+            manifests.len()
+        );
+    }
+
     /// Embedded-only requirements must reach the runner so shared checks cannot hide their skips.
     #[test]
     fn embedded_origin_requirements_reach_the_shared_runner() {

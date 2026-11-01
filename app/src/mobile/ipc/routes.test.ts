@@ -157,6 +157,8 @@ describe("mobile invoke routing", () => {
       "plugin:hylla-markup|ink_writex",
       "plugin:hylla-markup|ink",
       "ink_write",
+      // The start state of the keep switch is the computer's declaration.
+      "hylla_handwriting_settings",
       "phone_unlockx",
       "phone_lock_statex",
       "phone_lock",

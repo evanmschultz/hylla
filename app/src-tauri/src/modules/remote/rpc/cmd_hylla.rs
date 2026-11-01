@@ -209,6 +209,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_kanban_board_since("request"),
         settings_cmds::hylla_kanban_archived("request"),
         settings_cmds::hylla_board_sync_settings(),
+        // The iPad's keep switch starts where this computer's settings say.
+        settings_cmds::hylla_handwriting_settings(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
         settings_cmds::hylla_card_delete("request"),
@@ -1567,6 +1569,9 @@ mod tests {
         let r = p.call("hylla_board_sync_settings", json!({})).await;
         let d = seen(settings_cmds::hylla_board_sync_settings(st()).await);
         pairs.push(("hylla_board_sync_settings", r, d));
+        let r = p.call("hylla_handwriting_settings", json!({})).await;
+        let d = seen(settings_cmds::hylla_handwriting_settings(st()).await);
+        pairs.push(("hylla_handwriting_settings", r, d));
         // The phone's board search is the desktop's: one command, one answer,
         // and the same refusal naming the setting while embeddings are off.
         let words = json!({"query": "name", "states": ["active"]});
@@ -3128,6 +3133,69 @@ mod tests {
         println!(
             "pinned-link card over the link (part {part_bytes} B, frame {bound} B; comments, \
              pins, card B, of it pins B, board B, write s): {sizes:?}"
+        );
+    }
+
+    /// The iPad reads the keep switch's start state from the computer over the
+    /// link: what is declared crosses as stored, and a row that is absent or
+    /// does not read crosses as a refusal naming it, never as a default.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_phone_reads_the_handwriting_start_state_and_each_refusal() {
+        const COMMAND: &str = "hylla_handwriting_settings";
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+
+        let server = testing::serve(&declaration(COMMAND), &handle)
+            .await
+            .expect("a whole declaration starts")
+            .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        assert_eq!(
+            p.call(COMMAND, json!({})).await,
+            Ok(json!({"keep_ink": false})),
+            "the seeded start"
+        );
+        st().settings()
+            .handwriting_set(&hylla_settings::Handwriting { keep_ink: true })
+            .await
+            .expect("edit");
+        assert_eq!(
+            p.call(COMMAND, json!({})).await,
+            Ok(json!({"keep_ink": true})),
+            "the declared start"
+        );
+
+        st().settings()
+            .setting_set(
+                hylla_settings::HANDWRITING_KEY,
+                &json!({"keep_ink": "false"}),
+            )
+            .await
+            .expect("store the row as written");
+        let malformed = p.call(COMMAND, json!({})).await;
+        assert!(
+            matches!(&malformed, Err(m) if m.contains(hylla_settings::HANDWRITING_KEY)),
+            "{malformed:?}"
+        );
+
+        st().settings()
+            .setting_delete(hylla_settings::HANDWRITING_KEY)
+            .await
+            .expect("remove");
+        let absent = p.call(COMMAND, json!({})).await;
+        assert!(
+            matches!(&absent, Err(m) if m.contains(hylla_settings::HANDWRITING_KEY)),
+            "{absent:?}"
         );
     }
 

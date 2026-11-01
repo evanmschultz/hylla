@@ -840,6 +840,9 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_search().await?;
     // Insert-if-absent: a board view refuses to keep up without it.
     settings.seed_default_board_sync().await?;
+    // Insert-if-absent: the ink pad refuses to open without a declared start
+    // for its keep switch.
+    settings.seed_default_handwriting().await?;
     let donor = settings
         .harness_list(Some(1))
         .await?
@@ -1255,6 +1258,30 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, storage) = test_state(dir.path()).await;
         (state, storage, dir)
+    }
+
+    /// The real on-disk open the app takes: the first seeds the keep switch's
+    /// start state, and the next never seeds over the person's choice.
+    #[tokio::test]
+    async fn the_desktop_seeds_the_handwriting_start_state_and_a_reopen_keeps_an_edit() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+
+        let first = build_state_with(Some(base.clone())).await.expect("open 1");
+        assert_eq!(
+            first.settings.handwriting().await.expect("read"),
+            Some(hylla_settings::shipped_handwriting().expect("the seed parses")),
+        );
+        let edited = hylla_settings::Handwriting { keep_ink: true };
+        first.settings.handwriting_set(&edited).await.expect("edit");
+        drop(first);
+
+        let second = build_state_with(Some(base)).await.expect("open 2");
+        assert_eq!(
+            second.settings.handwriting().await.expect("read"),
+            Some(edited),
+        );
     }
 
     /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with an

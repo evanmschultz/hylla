@@ -2,20 +2,24 @@
 
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HandwritingButton } from "./HandwritingButton";
 import {
   handwriting,
   INK_AVAILABLE,
   INK_WRITE,
   type InkTarget,
 } from "./handwriting";
-import { HandwritingButton } from "./HandwritingButton";
+import { LeftInkAlerts } from "./InkSays";
+import { leaveInk, useLeftInk } from "./leftInk";
 
 await vi.hoisted(async () => {
   const mocks = await import("@tauri-apps/api/mocks");
@@ -23,12 +27,21 @@ await vi.hoisted(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   clearMocks();
+  useLeftInk.setState({ left: [] });
+  Reflect.deleteProperty(navigator, "clipboard");
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+/** A refusal in the code and words the plugin's Swift rejects with. */
+const NO_RECOGNITION = {
+  code: "noRecognition",
+  message: "Vision cannot read handwriting here: no text model.",
+};
 
 /** The device the page says it runs on, as `navigator` tells it. */
 function onDevice(platform: string, maxTouchPoints = 5): void {
@@ -173,6 +186,18 @@ describe("the handwriting ability", () => {
     expect(target.inserted).toEqual([]);
   });
 
+  it("a native failure while asking keeps its code and words", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    mockIPC(() => {
+      throw NO_RECOGNITION;
+    });
+    await expect(handwriting.available()).rejects.toMatchObject({
+      name: "InkRefused",
+      ...NO_RECOGNITION,
+    });
+  });
+
   it("off an iPad it refuses by name without asking the plugin", async () => {
     onDevice("iPhone");
     const ipc = plugin({ write: () => ({ text: "x" }) });
@@ -181,6 +206,146 @@ describe("the handwriting ability", () => {
       code: "notHere",
     });
     expect(ipc.calls).toEqual([]);
+  });
+});
+
+describe("what the shell keeps of a box that has gone", () => {
+  /** jsdom has no clipboard; this stand-in is the only one a test touches. */
+  function clipboard(writeText: (text: string) => Promise<void>): void {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+  }
+
+  const wordsBox = () =>
+    screen.getByRole("textbox", {
+      name: "Your handwriting",
+    }) as HTMLTextAreaElement;
+
+  it("draws nothing while nothing is left", () => {
+    render(<LeftInkAlerts />);
+    expect(screen.queryByTestId("ink-left")).toBeNull();
+  });
+
+  it("shows the words, read-only, and Copy hands them to the clipboard", async () => {
+    const writeText = vi.fn(async (_: string) => {});
+    clipboard(writeText);
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ words: "on paper" }));
+    expect(wordsBox().value).toBe("on paper");
+    expect(wordsBox().readOnly).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText("Copied.")).toBeTruthy();
+    expect(writeText.mock.calls).toEqual([["on paper"]]);
+    // Only the person's own Close ends the one copy there is.
+    expect(wordsBox().value).toBe("on paper");
+  });
+
+  it("says when the clipboard refuses, and the words stay to select", async () => {
+    clipboard(async () => {
+      throw new Error("clipboard denied");
+    });
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ words: "on paper" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByText(/clipboard denied/)).toBeTruthy();
+    expect(screen.queryByText("Copied.")).toBeNull();
+    expect(wordsBox().value).toBe("on paper");
+  });
+
+  it("says what it was told, with no words to copy", () => {
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ says: "The picture stays on this iPad." }));
+    const left = screen.getByTestId("ink-left");
+    expect(left.textContent).toContain("Your handwriting needs a look");
+    expect(left.textContent).toContain("The picture stays on this iPad.");
+    expect(within(left).queryByRole("textbox")).toBeNull();
+    expect(within(left).queryByRole("button", { name: "Copy" })).toBeNull();
+  });
+
+  it("Close ends only its own alert, and the last one ends the block", () => {
+    render(<LeftInkAlerts />);
+    act(() => {
+      leaveInk({ words: "first words" });
+      leaveInk({ words: "second words" });
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+    expect(wordsBox().value).toBe("second words");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("ink-left")).toBeNull();
+    expect(useLeftInk.getState().left).toEqual([]);
+  });
+
+  it("Close on the second alert leaves the first", () => {
+    render(<LeftInkAlerts />);
+    act(() => {
+      leaveInk({ words: "first words" });
+      leaveInk({ words: "second words" });
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[1]);
+    expect(wordsBox().value).toBe("first words");
+  });
+
+  // Two alerts sharing an id would end together, and take the only copy of the
+  // words the person had not closed.
+  it("an alert added after a Close is ended by its own Close alone", () => {
+    render(<LeftInkAlerts />);
+    act(() => {
+      leaveInk({ words: "first words" });
+      leaveInk({ words: "second words" });
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+    act(() => leaveInk({ words: "third words" }));
+    expect(screen.getAllByRole("button", { name: "Close" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+    expect(wordsBox().value).toBe("third words");
+  });
+
+  // Only the person's own Close ends the one copy there is: no time does, and
+  // no copying does, as a toast's would.
+  it("the words stay over time, copied or not", async () => {
+    vi.useFakeTimers();
+    const writeText = vi.fn(async (_: string) => {});
+    clipboard(writeText);
+    const day = 24 * 60 * 60 * 1000;
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ words: "on paper" }));
+    await act(() => vi.advanceTimersByTimeAsync(day));
+    expect(wordsBox().value).toBe("on paper");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await act(() => vi.advanceTimersByTimeAsync(day));
+    expect(writeText.mock.calls).toEqual([["on paper"]]);
+    expect(wordsBox().value).toBe("on paper");
+    expect(useLeftInk.getState().left).toHaveLength(1);
+  });
+
+  // iOS WebKit can hold a finger's click back.
+  it("Close acts on a finger's lift, with no click", () => {
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ words: "on paper" }));
+    const close = screen.getByRole("button", { name: "Close" });
+    const finger = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+    fireEvent.pointerDown(close, finger);
+    fireEvent.pointerUp(close, finger);
+    expect(screen.queryByTestId("ink-left")).toBeNull();
+  });
+
+  // The same held click beside Close, on the only copy of the words: a Copy
+  // that waits for it does nothing, while the person believes it copied.
+  it("Copy acts on a finger's lift with no click, and once if the click follows", async () => {
+    const writeText = vi.fn(async (_: string) => {});
+    clipboard(writeText);
+    render(<LeftInkAlerts />);
+    act(() => leaveInk({ words: "on paper" }));
+    const copy = screen.getByRole("button", { name: "Copy" });
+    const finger = { pointerType: "touch", isPrimary: true, pointerId: 7 };
+    fireEvent.pointerDown(copy, finger);
+    fireEvent.pointerUp(copy, finger);
+    expect(writeText.mock.calls).toEqual([["on paper"]]);
+    expect(await screen.findByText("Copied.")).toBeTruthy();
+    fireEvent.click(copy);
+    expect(writeText).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -203,6 +368,18 @@ describe("the handwriting button", () => {
     expect(target.inserted).toEqual([]);
     expect(target.files).toEqual([]);
     expect(screen.queryByRole("button", { name: /write by hand/i })).toBeNull();
+  });
+
+  it("shows the plugin's typed availability failure in its own words", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    mockIPC(() => {
+      throw NO_RECOGNITION;
+    });
+    render(<HandwritingButton target={host()} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(NO_RECOGNITION.message);
+    expect(alert.textContent).not.toContain("[object Object]");
   });
 
   it("is not shown where the ability is not available", async () => {
@@ -254,6 +431,106 @@ describe("the handwriting button", () => {
     expect(alert.textContent).toContain(
       "Handwriting cannot be read in Klingon.",
     );
+    expect(target.inserted).toEqual([]);
+  });
+
+  // The control's own alert goes with the box, so nothing else would say it.
+  it("says a refusal that comes after the box has gone in the shell", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    let refuse: (why: unknown) => void = () => {};
+    const ipc = plugin({
+      write: () =>
+        new Promise((_, no) => {
+          refuse = no;
+        }),
+    });
+    const target = host();
+    const view = render(<HandwritingButton target={target} />);
+    render(<LeftInkAlerts />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /write by hand/i }),
+    );
+    await waitFor(() =>
+      expect(ipc.calls.map((c) => c.cmd)).toContain(INK_WRITE),
+    );
+    view.unmount();
+    await act(async () => {
+      refuse({
+        code: "unsupportedLanguages",
+        message: "Handwriting cannot be read in Klingon.",
+      });
+    });
+    const left = await screen.findByTestId("ink-left");
+    expect(left.textContent).toContain(
+      "Handwriting cannot be read in Klingon.",
+    );
+    expect(target.inserted).toEqual([]);
+  });
+
+  // A pad opened now could only write to nowhere, and take the screen to do it.
+  it("opens no pad for a box gone before the setting read returns", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    const ipc = plugin({ write: () => ({ text: "on paper" }) });
+    let answer: (keep: boolean) => void = () => {};
+    const target = host();
+    const view = render(
+      <HandwritingButton
+        target={target}
+        readKeepInk={() =>
+          new Promise((resolve) => {
+            answer = resolve;
+          })
+        }
+      />,
+    );
+    render(<LeftInkAlerts />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /write by hand/i }),
+    );
+    view.unmount();
+    await act(async () => {
+      answer(false);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(ipc.calls.map((c) => c.cmd)).not.toContain(INK_WRITE);
+    expect(target.inserted).toEqual([]);
+    expect(screen.queryByTestId("ink-left")).toBeNull();
+  });
+
+  // The person pressed the pen and no pad came: with the control gone, nothing
+  // else would say why.
+  it("says a refused setting read that comes after the box has gone in the shell", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    const ipc = plugin({ write: () => ({ text: "on paper" }) });
+    let refuse: (why: unknown) => void = () => {};
+    const target = host();
+    const view = render(
+      <HandwritingButton
+        target={target}
+        readKeepInk={() =>
+          new Promise<boolean>((_, no) => {
+            refuse = no;
+          })
+        }
+      />,
+    );
+    render(<LeftInkAlerts />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /write by hand/i }),
+    );
+    view.unmount();
+    await act(async () => {
+      refuse(new Error("settings declare no `input.handwriting`"));
+    });
+    const left = await screen.findByTestId("ink-left");
+    expect(left.textContent).toContain(
+      "Handwriting did not open: settings declare no `input.handwriting`",
+    );
+    expect(useLeftInk.getState().left).toHaveLength(1);
+    expect(ipc.calls.map((c) => c.cmd)).not.toContain(INK_WRITE);
     expect(target.inserted).toEqual([]);
   });
 });

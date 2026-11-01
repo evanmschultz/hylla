@@ -31,6 +31,15 @@ import { Label } from "@/components/ui/label";
 import { RemovableChip } from "@/components/ui/removable-chip";
 import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
+import { HandwritingButton } from "@/features/ink/HandwritingButton";
+import type { InkTarget } from "@/features/ink/handwriting";
+import {
+  HeldWordsAlert,
+  KeptPictureAlert,
+  PICTURE_HOLDS_SEND,
+  PICTURE_LEFT,
+} from "@/features/ink/InkSays";
+import { leaveInk } from "@/features/ink/leftInk";
 import {
   type HyllaClient,
   HyllaClientError,
@@ -89,6 +98,7 @@ import { HELD_SEND } from "./heldSend";
 import {
   type ComposerLinking,
   LinkPicker,
+  landInBox,
   linkMarkdown,
   linksInText,
   nextKey,
@@ -1605,6 +1615,17 @@ export interface ComposerProps {
   linking?: ComposerLinking;
 }
 
+/** A selection in the box, and the text it was a selection of. */
+interface BoxRange {
+  shown: string;
+  from: number;
+  to: number;
+}
+
+function rangeIn(b: HTMLTextAreaElement): BoxRange {
+  return { shown: b.value, from: b.selectionStart, to: b.selectionEnd };
+}
+
 export function Composer({
   client,
   testId,
@@ -1631,7 +1652,7 @@ export function Composer({
   shortcutLine = "Ctrl+Enter or ⌘+Enter sends.",
   closed = false,
   notices,
-  heldWhy,
+  heldWhy: callerHeldWhy,
   refused,
   footer,
   previewOf,
@@ -1646,6 +1667,12 @@ export function Composer({
   linking,
 }: ComposerProps): ReactElement {
   const boxId = useId();
+  // A kept picture the box has not attached. Where the box could send a file,
+  // Send waits on it: going without it reads as losing what the switch promised.
+  const [keptPicture, setKeptPicture] = useState<string | null>(null);
+  const pictureHolds = keptPicture !== null && !withoutFiles && !closed;
+  const heldWhy =
+    callerHeldWhy ?? (pictureHolds ? PICTURE_HOLDS_SEND : undefined);
   // Only who is picked is sent to: nothing is read out of the text (DL-681
   // item 2). Never while a send is on its way: Send stays pressable then
   // (`aria-disabled`), and a second press must send nothing.
@@ -1775,6 +1802,14 @@ export function Composer({
   // one edited into plain words takes it off again, while a name on "To" by
   // default or by hand stays (DL-681).
   const pickAdded = useRef(new Set<string>());
+  // The selection handwriting replaces. The sheet takes it, and WebKit may
+  // report that as a collapse while the box still has focus, so what the press
+  // saw is held apart from what is tracked (`caretAt`, read at the press when
+  // focus has already gone).
+  const caretAt = useRef<BoxRange | null>(null);
+  const pressedAt = useRef<BoxRange | null>(null);
+  const landing = useRef(false);
+  const [heldInk, setHeldInk] = useState<string | null>(null);
   const mentionChoices = recipients?.choices ?? NO_NAMES;
   // Older names find the one they lead to, as the "To" list's names do.
   const mentionAliases = useBoardNames().aliases;
@@ -1814,6 +1849,7 @@ export function Composer({
     const next = e.target.value;
     const caret = e.target.selectionStart;
     const typedKey =
+      !landing.current &&
       !closed &&
       !composing.current &&
       (e.nativeEvent as Partial<InputEvent>).isComposing !== true;
@@ -1885,9 +1921,97 @@ export function Composer({
   };
   const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
     const b = e.currentTarget;
+    // Unfocused, what moved the selection is not the person.
+    if (document.activeElement === b) caretAt.current = rangeIn(b);
     if (mention !== null && b.selectionStart !== mention.caret)
       followMention(b.value, b.selectionStart);
   };
+  // Handwriting lands through the box's own input handler (`onBoxChange`), so
+  // it ends exactly as typing there does, with the pickers kept shut: written
+  // words are only words.
+  const landWritten = useCallback((words: string): void => {
+    const b = box.current;
+    if (b === null) return;
+    const pressed = pressedAt.current;
+    pressedAt.current = null;
+    // A range read from other text means nothing here, so the caret decides.
+    const [from, to] =
+      pressed !== null && pressed.shown === b.value
+        ? [pressed.from, pressed.to]
+        : [b.selectionStart, b.selectionEnd];
+    landing.current = true;
+    try {
+      landInBox(b, from, to, words);
+    } finally {
+      landing.current = false;
+    }
+  }, []);
+  const heldInkNow = useRef<string | null>(null);
+  const keptPictureNow = useRef<string | null>(null);
+  const sendingNow = useRef(sending);
+  sendingNow.current = sending;
+  const boxGone = useRef(false);
+  // A send holds the box and takes no edit: what returns meanwhile waits, in
+  // sight, and goes in as the send ends. By a timer, never in the effect: React
+  // would not flush the handler's write in a commit, and would restore the box
+  // to its old value, losing the words with nothing said.
+  useEffect(() => {
+    if (sending || heldInk === null) return;
+    const words = heldInk;
+    const later = setTimeout(() => {
+      heldInkNow.current = null;
+      setHeldInk(null);
+      // A commit detaches the box before its cleanup runs: this may fire between.
+      if (box.current === null) leaveInk({ words });
+      else landWritten(words);
+    }, 0);
+    return () => clearTimeout(later);
+  }, [sending, heldInk, landWritten]);
+  // The person accepted these words and the pad has dropped the ink, so a box
+  // going takes nothing with it: the shell keeps them to copy. A picture still
+  // waiting for its answer is said there too: its alert goes with the box, and
+  // the person would believe it went with the text.
+  useEffect(() => {
+    boxGone.current = false;
+    return () => {
+      boxGone.current = true;
+      const words = heldInkNow.current;
+      heldInkNow.current = null;
+      if (words !== null) leaveInk({ words });
+      const picture = keptPictureNow.current;
+      keptPictureNow.current = null;
+      if (picture !== null) leaveInk({ says: PICTURE_LEFT });
+    };
+  }, []);
+  // One object for the box's life: a run awaits across renders, so what it
+  // holds must read the box as it is when the words return.
+  const inkTarget = useMemo<InkTarget>(
+    () => ({
+      saveCaret: () => {
+        const b = box.current;
+        if (b === null) return;
+        pressedAt.current =
+          document.activeElement === b ? rangeIn(b) : caretAt.current;
+      },
+      insert: (words) => {
+        if (boxGone.current || box.current === null) leaveInk({ words });
+        else if (sendingNow.current) {
+          heldInkNow.current = words;
+          setHeldInk(words);
+        } else landWritten(words);
+      },
+      addFile: (path) => {
+        if (boxGone.current) leaveInk({ says: PICTURE_LEFT });
+        else {
+          keptPictureNow.current = path;
+          setKeptPicture(path);
+        }
+      },
+    }),
+    [landWritten],
+  );
+  const readKeepInk = async (): Promise<boolean> =>
+    (await client.handwritingSettings()).keep_ink;
   const pickMention = (name: string): void => {
     const b = box.current;
     if (b === null || mention === null || linking === undefined) return;
@@ -2126,7 +2250,7 @@ export function Composer({
   // Measured again the moment a refusal shows, before it is drawn: what is
   // held leaves it and the box room, or the first frame puts the box out of
   // sight.
-  const refusing = Boolean(refused);
+  const refusing = Boolean(refused) || heldInk !== null || keptPicture !== null;
   // Measured again as writing starts or ends and as who it goes to's list
   // opens or shuts: folded into the label line, the row is kept there only
   // while one of them lasts, and its end resizes nothing, so no observer
@@ -2727,6 +2851,17 @@ export function Composer({
           className={`flex flex-col gap-1.5 empty:hidden ${saidMax === null ? "" : CAPPED_SCROLL}`}
         >
           {refused}
+          {heldInk !== null && <HeldWordsAlert />}
+          {keptPicture !== null && (
+            <KeptPictureAlert
+              takesFiles={!withoutFiles}
+              holdsSend={pictureHolds}
+              onDone={() => {
+                keptPictureNow.current = null;
+                setKeptPicture(null);
+              }}
+            />
+          )}
         </div>
       </div>
       <div
@@ -2775,6 +2910,10 @@ export function Composer({
                 : undefined
             }
             onSelect={onBoxSelect}
+            onBlur={(e) => {
+              // The last time the range is sure: focus gone, it can collapse.
+              caretAt.current = rangeIn(e.currentTarget);
+            }}
             onKeyDown={onKeyDown}
             aria-readonly={sending || undefined}
             aria-busy={sending || undefined}
@@ -2930,6 +3069,26 @@ export function Composer({
                   sit past the pinned area's foot, a sliver of it in sight. */}
               {lineShown && shownAs}
             </span>
+            {/* Its own place in the row, which may wrap, never in the part
+                that must not: its words would push Send past a narrow pane.
+                Held while the box is doing something else, and mounted: a run
+                in flight ends here, and so do its words. Held too while a kept
+                picture waits for its answer, as one alert answers for one
+                picture. */}
+            {!closed && (
+              <HandwritingButton
+                target={inkTarget}
+                readKeepInk={readKeepInk}
+                held={
+                  previewing ||
+                  sending ||
+                  mentionOpen ||
+                  linkOpen ||
+                  keptPicture !== null
+                }
+                alertsIn={alerts}
+              />
+            )}
             {!filesInFull && (
               // Beside Send where its row has room. Where files go, with the
               // way to change it, takes a line of its own under Send: beside

@@ -316,6 +316,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/kanban_board_since", post(kanban_board_since_route))
         .route("/kanban_archived", post(kanban_archived_route))
         .route("/board_sync_settings", get(board_sync_settings_route))
+        .route("/handwriting_settings", get(handwriting_settings_route))
         .route("/board_search", post(board_search_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
@@ -679,6 +680,16 @@ async fn board_sync_settings_route(
 ) -> Result<Json<crate::dto::BoardSyncDecl>, SettingsHttpError> {
     Ok(Json(
         crate::board_sync::board_sync_decl(&state.settings).await?,
+    ))
+}
+
+/// `GET /handwriting_settings`: where the ink pad's keep switch starts, as
+/// declared. An absent or unreadable row is a 500 naming it, never a default.
+async fn handwriting_settings_route(
+    State(state): State<RouterState>,
+) -> Result<Json<hylla_settings::Handwriting>, SettingsHttpError> {
+    Ok(Json(
+        crate::handwriting::handwriting_decl(&state.settings).await?,
     ))
 }
 
@@ -1835,6 +1846,17 @@ impl From<KanbanBoardError> for SettingsHttpError {
             | KanbanBoardError::Work(_)
             | KanbanBoardError::Storage(_)
             | KanbanBoardError::Model(_)) => SettingsHttpError::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<crate::handwriting::HandwritingError> for SettingsHttpError {
+    fn from(e: crate::handwriting::HandwritingError) -> Self {
+        use crate::handwriting::HandwritingError as E;
+        match e {
+            E::Settings(inner) => SettingsHttpError::Settings(inner),
+            // No request supplied the row and none can correct its absence.
+            e @ E::Undeclared => SettingsHttpError::Internal(e.to_string()),
         }
     }
 }

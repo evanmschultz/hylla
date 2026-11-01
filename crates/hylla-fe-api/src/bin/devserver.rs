@@ -655,6 +655,9 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_board_sync().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    // Insert-if-absent: the ink pad refuses to open without a declared start
+    // for its keep switch.
+    settings.seed_default_handwriting().await?;
     Ok(())
 }
 

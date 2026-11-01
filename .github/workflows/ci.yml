@@ -344,13 +344,15 @@ jobs:
                   # is the only one they get.
                   components: clippy
 
-            # Each excluded crate is its own workspace root with its own target/.
+            # Each excluded crate and phone plugin is its own workspace root
+            # with its own target/.
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   key: tauri-suites
                   workspaces: |
                       mobile/src-tauri -> target
+                      mobile/src-tauri/plugins/hylla-markup -> target
                       app/src-tauri -> target
                   cache-on-failure: true
 

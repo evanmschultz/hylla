@@ -135,15 +135,51 @@ export function putInBox(
   to: number,
   insert: string,
 ): string {
-  box.setSelectionRange(from, to);
-  const typed =
-    typeof document.execCommand === "function" &&
-    document.activeElement === box &&
-    document.execCommand("insertText", false, insert);
-  if (!typed) box.setRangeText(insert, from, to, "end");
+  if (!typedInBox(box, from, to, insert)) {
+    box.setRangeText(insert, from, to, "end");
+  }
   const end = from + insert.length;
   box.setSelectionRange(end, end);
   return box.value;
+}
+
+/** Tries the one typed edit, which WebKit takes only where focus is. */
+function typedInBox(
+  box: HTMLTextAreaElement,
+  from: number,
+  to: number,
+  insert: string,
+): boolean {
+  box.setSelectionRange(from, to);
+  return (
+    typeof document.execCommand === "function" &&
+    document.activeElement === box &&
+    document.execCommand("insertText", false, insert)
+  );
+}
+
+/**
+ * Puts `insert` in `box` so the box's input handler hears it on every path.
+ * For text from outside the box, whose caller holds no text of its own to set.
+ *
+ * `setRangeText` passes React's record of the value, so without the input
+ * event a later edit back to the old value fires no change, and Send sends
+ * words the box no longer shows. The focus is left where it is: iOS raises no
+ * keyboard for focus given outside a press.
+ */
+export function landInBox(
+  box: HTMLTextAreaElement,
+  from: number,
+  to: number,
+  insert: string,
+): void {
+  const before = box.value;
+  if (!typedInBox(box, from, to, insert) || box.value === before) {
+    box.setRangeText(insert, from, to, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  const end = from + insert.length;
+  box.setSelectionRange(end, end);
 }
 
 const ENTRY_WORD: Record<string, string> = {

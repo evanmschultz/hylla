@@ -609,8 +609,14 @@ if runs mobile-clippy; then
     --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
   step mobile-rustdoc env CARGO_TARGET_DIR="$GATE_MOBILE" RUSTDOCFLAGS="-D warnings --document-private-items -A rustdoc::private_intra_doc_links" cargo doc --locked --manifest-path mobile/src-tauri/Cargo.toml --no-deps
 fi
-runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
-  --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
+# A phone plugin is a path dependency of the phone and no member of its workspace, so the phone's
+# run never selects its tests. Each plugin with tests is named here, on its own lock.
+if runs mobile-test; then
+  step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
+    --manifest-path mobile/src-tauri/Cargo.toml --no-fail-fast
+  step mobile-plugin-markup-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo nextest run --locked \
+    --manifest-path mobile/src-tauri/plugins/hylla-markup/Cargo.toml --no-fail-fast
+fi
 # THE REAL-APP FILES TIER (DL-435 item 4): the front end's boundary fakes (`FakeDisk`,
 # `FakeAttachments`) checked call for call against the real desktop, and a real AppKit mouse
 # drag. `real_app_files` starts the app IN THE BACKGROUND on a throwaway home and data dir and
@@ -783,6 +789,8 @@ from every crate it depends on, so the gate itself covers this.
 `--workspace --all-features` reports neither.
 **The recipe reaches all three by the map:** a change reaching either Tauri crate through its path
 dependencies runs that crate's clippy and suite, and one reaching hylla-fe-api runs `e2e`.
+A phone plugin's tests are outside the phone's own run, so `mobile-test` and `tauri-suites` each
+name the plugin's manifest (`PHONE_PLUGIN_MANIFESTS` in `xtask/src/ci_job.rs`).
 
 **`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` type-checks the e2e project
 and then runs `playwright test`, `playwright test -c playwright.quiet.config.ts`, and

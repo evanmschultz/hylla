@@ -15,7 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { desktop } from "./desktop.test-support";
+import { desktop, type TestDesktop } from "./desktop.test-support";
 import KanbanPage from "./KanbanPage";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
@@ -151,6 +151,8 @@ function board(): KanbanBoard {
       card({
         id: THERE,
         title: "There",
+        // A pick reads its card first, so a card archived since is never linked.
+        archived: false,
         comments: [
           {
             id: THERE_COMMENT,
@@ -237,10 +239,27 @@ function board(): KanbanBoard {
 /** Says somebody else wrote on the board `openCard` opened, moving its mark. */
 let wrote: () => void = () => {};
 
+/** What the page sent the desktop `openCard` opened, by command. */
+let sent: TestDesktop["calls"] = () => [];
+
 async function openCard(title: string, read: () => KanbanBoard = board) {
-  const d = desktop({ hylla_kanban_board: () => read() });
+  const d = desktop({
+    hylla_kanban_board: () => read(),
+    hylla_link_candidates: () => ({
+      mode: "card",
+      items: [{ kind: "card", id: THERE, title: "There", column: "backlog" }],
+      start: 0,
+      total: 1,
+    }),
+    hylla_card_comment: () => ({
+      node_id: "hylla.work@main/comment/sent",
+      card_id: HERE,
+      attached: 0,
+    }),
+  });
   const { client } = d;
   wrote = d.wrote;
+  sent = d.calls;
   render(<KanbanPage client={client} />);
   fireEvent.click(
     await screen.findByRole("button", { name: new RegExp(`^Open ${title}`) }),
@@ -256,6 +275,17 @@ function unfoldAll(panel: HTMLElement): void {
   for (const b of within(panel).queryAllByRole("button", { name: /^Show / })) {
     if (b.getAttribute("aria-expanded") === "false") fireEvent.click(b);
   }
+}
+
+/** The comment form's text, as the card will show it. */
+function draftPreview(form: HTMLElement): HTMLElement {
+  const choice = within(form).getByRole("group", {
+    name: "Show your comment as",
+  });
+  act(() => {
+    fireEvent.click(within(choice).getByRole("button", { name: "Rendered" }));
+  });
+  return screen.getByRole("region", { name: "Preview of your comment" });
 }
 
 describe("a link in card text", () => {
@@ -395,22 +425,82 @@ describe("a link in card text", () => {
     ).not.toBeNull();
   });
 
+  // Only a pick makes a link in a draft: typed syntax stays literal.
   it("in a draft's preview is only words: nothing to press until it is sent", async () => {
+    // cmdk keeps the chosen row in sight; jsdom draws nothing to scroll.
+    Element.prototype.scrollIntoView = () => {};
+    // cmdk sizes its list by one; jsdom lays nothing out, so none ever fires.
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
     await openHere();
     openPinnedBox();
     const form = screen.getByTestId("kanban-comment-form");
-    const box = within(form).getByRole("textbox");
-    fireEvent.change(box, { target: { value: "[their reply](./ref/r1)" } });
-    const choice = within(form).getByRole("group", {
-      name: "Show your comment as",
-    });
-    act(() => {
-      fireEvent.click(within(choice).getByRole("button", { name: "Rendered" }));
-    });
-    const preview = screen.getByRole("region", {
-      name: "Preview of your comment",
-    });
-    expect(within(preview).getByText("their reply")).toBeTruthy();
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    box.focus();
+    for (const value of ["[", "[["]) {
+      fireEvent.change(box, {
+        target: { value, selectionStart: value.length },
+      });
+    }
+    const input = (await within(form).findByRole("combobox", {
+      name: "Link to",
+    })) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "There" } });
+    await waitFor(() =>
+      expect(
+        document.getElementById(
+          input.getAttribute("aria-activedescendant") ?? "",
+        )?.textContent,
+      ).toContain("There"),
+    );
+    fireEvent.keyDown(input, { key: "Enter" });
+    // The box shows the link as its words, marked; the text sent keeps the link.
+    await waitFor(() =>
+      expect(
+        [...form.querySelectorAll("[data-link-shown]")].map(
+          (m) => m.textContent,
+        ),
+      ).toContain("There"),
+    );
+
+    const preview = draftPreview(form);
+    expect(within(preview).getByText("There")).toBeTruthy();
+    expect(preview.textContent).not.toContain("./ref/");
+    expect(
+      preview.querySelectorAll(
+        "a, button, [role=link], [role=button], [tabindex]",
+      ),
+    ).toHaveLength(0);
+
+    // Words in the preview, yet still the link once it is sent.
+    fireEvent.click(within(form).getByRole("button", { name: "Send comment" }));
+    await waitFor(() => expect(sent("hylla_card_comment")).toHaveLength(1));
+    const request = sent("hylla_card_comment")[0].request as {
+      text: string;
+      links?: unknown;
+    };
+    expect(request.text).toBe("[There](./ref/r1)");
+    expect(request.links).toEqual([
+      { key: "r1", target: { kind: "card", id: THERE } },
+    ]);
+  });
+
+  it("typed in a draft stays as written, in the box and its preview", async () => {
+    await openHere();
+    openPinnedBox();
+    const form = screen.getByTestId("kanban-comment-form");
+    const box = within(form).getByRole("textbox") as HTMLTextAreaElement;
+    const typed = "[their reply](./ref/r1)";
+    fireEvent.change(box, { target: { value: typed } });
+    expect(box.value).toBe(typed);
+    const preview = draftPreview(form);
+    expect(preview.textContent).toContain(typed);
     expect(
       preview.querySelectorAll("a, button, [role=link], [role=button]"),
     ).toHaveLength(0);
