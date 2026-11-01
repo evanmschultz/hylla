@@ -6,6 +6,7 @@ must recompile. Nothing here touches the real scratch root: every root is under 
 CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
+import ast
 import atexit
 import contextlib
 import fcntl
@@ -64,6 +65,8 @@ CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
 # Where this checkout's xtask builds when a case asks the real gate map: the caller's own dir, as
 # the gate's `tool-suites` step passes it.
 MAP_TARGET = os.environ.get("CARGO_TARGET_DIR")
+# The cases point this variable at box roots, so the host's own declaration is only readable here.
+DECLARED_SCRATCH = os.environ.get(reap.SCRATCH_VAR)
 CFG_IF = "=1.0.4"
 PAST = 946684800  # 2000-01-01: older than any seed output
 
@@ -231,7 +234,7 @@ assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
 '''
     env = dict(os.environ)
     env[reap.MIN_FREE_VAR] = "35"
-    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+    result = subprocess.run([sys.executable, "-B", "-c", child, TOOLS], env=env,
                             capture_output=True, text=True)
     assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
     assert result.returncode == 0, (result.stdout, result.stderr)
@@ -4231,6 +4234,164 @@ def queue_process(root, job, code, gap=None, path=None):
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def _is_sys_executable(node):
+    return (isinstance(node, ast.Attribute) and node.attr == "executable"
+            and isinstance(node.value, ast.Name) and node.value.id == "sys")
+
+
+def _strings(node):
+    return "\n".join(n.value for n in ast.walk(node)
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str))
+
+
+def _literal_text(node):
+    """The text of a string written out in the source, or None when any part is computed, since a
+    computed part may hold the import. An f-string's `!r` value is quoted data in the child's code,
+    never a statement, so it adds no text and costs no read."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_text(node.left), _literal_text(node.right)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = ["" if isinstance(part, ast.FormattedValue) and part.conversion == ord("r")
+                 and part.format_spec is None else _literal_text(part) for part in node.values]
+        return None if None in parts else "".join(parts)
+    return None
+
+
+def bytecode_writers(source, modules):
+    """The lines of `source` that start a Python with no `-B` on code that may import one of
+    `modules`. `-B` is not inherited, and such a child leaves bytecode beside the guards, where a
+    later run reads it. Stdlib-only code writes nothing here. Code that cannot be read counts,
+    so a `-c` value with a computed part is flagged, and so is a list that holds only
+    `sys.executable`, since what it is added to cannot be read here.
+
+    It reads `sys.executable` only. It does not see a child started through an alias of it, a
+    literal `python3`, or a script whose own shebang starts Python (`#!/usr/bin/env python3`); nor
+    a script path passed through a call, or child code held inside another string."""
+    tree = ast.parse(source)
+    names = "|".join(map(re.escape, modules))
+    repo_code = re.compile(r"sys\.path|runpy|\bimport\s+[^;\n]*\b(?:%s)\b|\bfrom\s+(?:%s)\s+import"
+                           % (names, names))
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+    def known_code(name):
+        """The text a name holds where it is used, read from the innermost scope, or None."""
+        around = [f for f in functions if f.lineno <= name.lineno <= f.end_lineno]
+        scope = max(around, key=lambda f: f.lineno, default=tree)
+        writes = [n for n in ast.walk(scope) if isinstance(n, (ast.Assign, ast.AugAssign))
+                  and n.lineno <= name.lineno
+                  and any(isinstance(t, ast.Name) and t.id == name.id
+                          for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+        last = max(writes, key=lambda n: n.lineno, default=None)
+        return _literal_text(last.value) if isinstance(last, ast.Assign) else None
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for value, after in zip(node.values, node.values[1:] + [None]):
+                if not (isinstance(value, ast.FormattedValue) and _is_sys_executable(value.value)):
+                    continue
+                tail = after.value if isinstance(after, ast.Constant) else ""
+                if not re.match(r"""["']?\s*-B\b""", tail) and repo_code.search(_strings(node)):
+                    found.append(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if (node.value.startswith("#!{python}") and not node.value.startswith("#!{python} -B")
+                    and repo_code.search(node.value)):
+                found.append(node.lineno)
+        elif isinstance(node, (ast.List, ast.Call)):
+            items = node.elts if isinstance(node, ast.List) else node.args
+            for at, item in enumerate(items):
+                if not _is_sys_executable(item):
+                    continue
+                rest = items[at + 1:]
+                flags = []
+                while rest and isinstance(rest[0], ast.Constant) and rest[0].value in (
+                        "-B", "-I", "-E", "-s", "-u"):
+                    flags.append(rest[0].value)
+                    rest = rest[1:]
+                if "-B" in flags:
+                    continue
+                if not rest:
+                    if isinstance(node, ast.List):
+                        found.append(node.lineno)
+                    continue
+                if isinstance(rest[0], ast.Constant) and rest[0].value == "-c" and len(rest) > 1:
+                    code = (known_code(rest[1]) if isinstance(rest[1], ast.Name)
+                            else _literal_text(rest[1]))
+                    if code is None or repo_code.search(code):
+                        found.append(node.lineno)
+                elif isinstance(node, ast.List):
+                    # A script path: whatever it imports is cached.
+                    found.append(node.lineno)
+    return found
+
+
+def no_child_python_writes_bytecode_beside_the_guards():
+    """Every suite's child Python that can reach this repository's modules runs with `-B`."""
+    modules = ["lanes", "reap"]
+    for label, source, want in (
+            ("a repo import", 'run([sys.executable, "-c", "import os, lanes"])', [1]),
+            ("a from import", 'run([sys.executable, "-c", "from reap import x"])', [1]),
+            ("a path insert in a variable",
+             'code = "import sys; sys.path.insert(0, x)"\nrun([sys.executable, "-c", code])', [2]),
+            ("a parameter it cannot read", 'def f(code):\n    run([sys.executable, "-c", code])\n',
+             [2]),
+            ("an argument run through a call", 'verb("x", sys.executable, "-c", "import lanes")',
+             [1]),
+            ("a script path", 'run([sys.executable, LANES])', [1]),
+            ("a shebang", 'x = f"#!{sys.executable}\\nimport lanes\\n"', [1]),
+            ("a templated shebang", 'x = "#!{python}\\nimport lanes\\n"', [1]),
+            ("a computed value", 'code = make()\nrun([sys.executable, "-c", code])', [2]),
+            ("a value read from an object", 'run([sys.executable, "-c", CODE.x])', [1]),
+            ("a formatted value", 'run([sys.executable, "-c", CODE.format(x)])', [1]),
+            ("a computed part of a value", 'run([sys.executable, "-c", "import json;" + more])',
+             [1]),
+            ("a value grown after it is set",
+             'code = "import json"\ncode += more\nrun([sys.executable, "-c", code])', [3]),
+            ("a value set twice, the last computed",
+             'code = "import json"\ncode = make()\nrun([sys.executable, "-c", code])', [3]),
+            ("a command built by adding lists", 'run([sys.executable] + ["-c", "import lanes"])',
+             [1]),
+            ("a value interpolated as text", 'run([sys.executable, "-c", f"import json; {more}"])',
+             [1]),
+            ("a repo import beside quoted data",
+             'run([sys.executable, "-c", f"import lanes; x = {path!r}"])', [1]),
+            ("control: stdlib code holding quoted data",
+             'run([sys.executable, "-c", f"import json; x = {path!r}"])', []),
+            ("control: a stdlib value in a variable",
+             'code = "import json"\nrun([sys.executable, "-c", code])', []),
+            ("control: stdlib parts joined", 'run([sys.executable, "-c", "import json;" "x=1"])',
+             []),
+            ("control: stdlib parts added", 'run([sys.executable, "-c", "import json;" + "x=1"])',
+             []),
+            ("control: -B before a computed value", 'run([sys.executable, "-B", "-c", make()])',
+             []),
+            ("control: -B", 'run([sys.executable, "-B", "-c", "import lanes"])', []),
+            ("control: -B after -I", 'run([sys.executable, "-I", "-B", "-c", "import lanes"])', []),
+            ("control: stdlib only", 'run([sys.executable, "-c", "import json"])', []),
+            ("control: another scope's value",
+             'def g():\n    code = "import json"\ndef f(code):\n    run([sys.executable, "-B", code])\n',
+             []),
+            ("control: a shebang with -B", 'x = f"#!{sys.executable} -B\\nimport lanes\\n"', []),
+            ("control: a stdlib shebang", 'x = f"#!{sys.executable}\\nimport json\\n"', [])):
+        got = bytecode_writers(source, modules)
+        assert got == want, f"{label}: {got} != {want}"
+    dirs = [TOOLS, os.path.join(CHECKOUT, ".claude", "hooks"), os.path.join(CHECKOUT, ".githooks")]
+    modules = sorted(name[:-3] for d in dirs[:2] for name in os.listdir(d) if name.endswith(".py"))
+    writers = []
+    suites = 0
+    for directory in dirs:
+        for name in sorted(os.listdir(directory)):
+            if name.endswith("_test.py"):
+                suites += 1
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    writers += [f"{name}:{n}" for n in bytecode_writers(fh.read(), modules)]
+    assert suites > 40, f"the scan found only {suites} suites"
+    assert not writers, f"child Python with no -B reaching this repository's code: {writers}"
+
+
 def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     root = queue_root()
     # This test replaces only the external load reader, never queue admission or locking.
@@ -4246,7 +4407,8 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     processes = []
     child_pid = None
     try:
-        first = subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root, "first", first_code],
+        first = subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, "first",
+                                  first_code],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(first)
         queue_wait(lambda: os.path.exists(child), "first child")
@@ -4254,7 +4416,7 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
             child_pid = int(fh.read())
         for job in ("second", "third"):
             code = f"with open({output!r}, 'a') as f: f.write({job!r}+'\\n')"
-            processes.append(subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root,
+            processes.append(subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root,
                                                 job, code], stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE, text=True))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 1,
@@ -5665,7 +5827,7 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
                queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load,
-               a_named_case_runs_alone)
+               a_named_case_runs_alone, no_child_python_writes_bytecode_beside_the_guards)
 
 
 REAL_QUEUE_CWD = lanes.queue_cwd
@@ -6646,7 +6808,8 @@ def stryker_supported_repo_config_and_command_forms_reach_launch():
                 ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", reviewed],
                 ["pnpm", "exec", "stryker", "run", reviewed, "--mutate", "src/example.ts",
                  "--inPlace", "--tempDirName", ".stryker/local/nested", "--concurrency", "1",
-                 "--incremental", "false", "--htmlReporter.fileName", ".stryker/report.html",
+                 "--incrementalFile", ".stryker/full.json",
+                 "--htmlReporter.fileName", ".stryker/report.html",
                  "--jsonReporter.fileName", ".stryker/report.json"]):
             stryker_queue_probe(app, command, rejected=False)
         for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", ".stryker/local"],
@@ -6715,13 +6878,72 @@ def stryker_reviewed_config_name_does_not_authorize_changed_bytes():
             assert not os.path.exists(marker), "a familiar filename authorized arbitrary JS"
 
 
+def second_device_dir(near, declared=DECLARED_SCRATCH, volumes="/Volumes", shm="/dev/shm",
+                      device=lambda path: os.stat(path).st_dev):
+    """A directory on another device than `near`, or None.
+
+    A shell may declare no root, and the suite's own runs need not inherit one, so a volume that
+    carries reap's marker counts as declared too: `init-root` wrote it deliberately. A root that
+    is not mounted shares the boot device, so it never qualifies.
+    """
+    try:
+        names = sorted(os.listdir(volumes))
+    except OSError:
+        names = []
+    marked = (os.path.realpath(os.path.join(volumes, name)) for name in names)
+    candidates = (declared, *(p for p in marked if reap._marker_refusal(p) is None), shm)
+    return next((p for p in candidates if p and os.path.isdir(p)
+                 and device(p) != device(near)), None)
+
+
+def stryker_second_device_is_a_marked_volume_never_an_unmarked_one():
+    base = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="two-devices-"))
+    absent = os.path.join(base, "absent")
+    both = os.path.join(base, "both")
+    only_unmarked = os.path.join(base, "only-unmarked")
+    # The unmarked volume sorts first, so a scan that ignored the marker would pick it.
+    marked = os.path.join(both, "marked")
+    unmarked = os.path.join(both, "a-unmarked")
+    lone = os.path.join(only_unmarked, "lone")
+    for path in (marked, unmarked, lone):
+        os.makedirs(path)
+    reap.init_root(marked)
+    foreign = {marked, unmarked, lone}
+
+    def device(path):
+        # One real file system holds this case, so only a faked id can make a second device.
+        return 2 if os.path.realpath(path) in foreign else 1
+
+    assert second_device_dir(base, declared=None, volumes=both, shm=absent,
+                             device=device) == marked
+    assert second_device_dir(base, declared=None, volumes=only_unmarked, shm=absent,
+                             device=device) is None
+
+
+def stryker_second_device_absent_reports_skip_never_pass():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="one-device-")
+    volume = os.path.join(base, "volumes", "marked")
+    os.makedirs(volume)
+    reap.init_root(os.path.realpath(volume))
+    assert reap._marker_refusal(os.path.realpath(volume)) is None
+    assert second_device_dir(base, declared=base, volumes=os.path.dirname(volume),
+                             shm=os.path.join(base, "absent")) is None
+    assert second_device_dir(base, declared=None, volumes=os.path.join(base, "absent"),
+                             shm=os.path.join(base, "absent")) is None
+    with patch.dict(globals(), {"second_device_dir": lambda near: None}):
+        try:
+            stryker_real_cross_device_temp_and_cli_precedence()
+        except SkipTest:
+            return
+    raise AssertionError("a host with no second device did not report SKIP")
+
+
 def stryker_real_cross_device_temp_and_cli_precedence():
     with stryker_queue_case() as app:
         # No mocked st_dev and no writes on the second device. Missing leaves need only the
-        # existing directory ancestor; a root that is not mounted is not a second device.
-        candidates = (os.environ.get(reap.SCRATCH_VAR), "/Volumes/HyllaBuild", "/dev/shm")
-        other = next((p for p in candidates if p and os.path.isdir(p)
-                      and os.stat(p).st_dev != os.stat(app).st_dev), None)
+        # existing directory ancestor.
+        other = second_device_dir(app)
         if other is None:
             raise SkipTest("no existing directory on a second device")
         foreign = os.path.join(other, f"stryker-uncreated-{os.getpid()}", "nested", "tmp")
@@ -6761,7 +6983,141 @@ def stryker_real_cross_device_temp_and_cli_precedence():
                                 diagnostic=("temp",))
 
 
+STRYKER_JS = os.path.join(CHECKOUT, "app", "node_modules", "@stryker-mutator", "core", "bin",
+                          "stryker.js")
+# Set by `cargo xtask tool-suites` (xtask/src/tool_suites.rs): the gate selected this suite, so a
+# real tier it cannot run is a failure.
+REQUIRE_REAL_VAR = "XTASK_TOOL_SUITES_REQUIRE_REAL"
+INCREMENTAL_FORMS = (["--incremental", "false"], ["--incremental=false"], ["--no-incremental"],
+                     ["--incremental"])
+
+
+def stryker_or_skip(stryker, environ):
+    """The installed Stryker. Its absence fails where a gate requires the real tier, else skips."""
+    if os.path.isfile(stryker):
+        return stryker
+    why = "no installed Stryker in this checkout's app/node_modules"
+    if environ.get(REQUIRE_REAL_VAR):
+        raise AssertionError(f"the real Stryker tier must run here ({REQUIRE_REAL_VAR} is set), "
+                             f"but {why}")
+    raise SkipTest(why)
+
+
+def incremental_refusal_probes(app, config):
+    """Each spelling, on each route to `stryker run`: the queue decides these without Stryker."""
+    parent = os.path.dirname(app)
+    for form in INCREMENTAL_FORMS:
+        for cwd, command in ((app, ["pnpm", "exec", "stryker", "run", config, *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", "--", *form])):
+            stryker_queue_probe(cwd, command, rejected=True,
+                                diagnostic=(form[0], "--incrementalFile <new file>"))
+    stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config,
+                              "--incrementalFile", "full.json"], rejected=False)
+
+
+def stryker_missing_tool_fails_under_the_gate_and_refusals_still_run():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="stryker-choice-")
+    absent = os.path.join(base, "absent.js")
+    present = os.path.join(base, "present.js")
+    write(present, "")
+    required = {REQUIRE_REAL_VAR: "1"}
+    assert stryker_or_skip(present, {}) == present
+    assert stryker_or_skip(present, required) == present
+    code, error = attempt(lambda: stryker_or_skip(absent, {}))
+    assert type(error) is SkipTest, (code, error)
+    code, error = attempt(lambda: stryker_or_skip(absent, required))
+    assert type(error) is AssertionError and REQUIRE_REAL_VAR in str(error), (code, error)
+
+    real_probe = stryker_queue_probe
+
+    def outcome(environ):
+        """What the whole case does with no Stryker, and the refusals it reached first."""
+        refused = []
+
+        def probe(cwd, command, rejected, **kwargs):
+            if rejected:
+                refused.append(command)
+            real_probe(cwd, command, rejected, **kwargs)
+
+        with patch.dict(globals(), {"STRYKER_JS": absent, "stryker_queue_probe": probe}), \
+                patch.dict(os.environ, environ):
+            if not environ:
+                os.environ.pop(REQUIRE_REAL_VAR, None)
+            return attempt(stryker_incremental_flag_refused_and_named_route_runs_every_mutant)[1], \
+                refused
+
+    routes = 4
+    for environ, kind in (({}, SkipTest), (required, AssertionError)):
+        error, refused = outcome(environ)
+        assert type(error) is kind and (kind is SkipTest or REQUIRE_REAL_VAR in str(error)), \
+            (environ, error)
+        assert len(refused) == routes * len(INCREMENTAL_FORMS), (environ, refused)
+
+
+def stryker_incremental_flag_refused_and_named_route_runs_every_mutant():
+    """The real Stryker shows why the queue refuses, and that the route it names is a full run."""
+    with stryker_queue_case() as app:
+        os.remove(os.path.join(app, "stryker.config.mjs"))
+        runs = os.path.join(app, "runs.log")
+        write(os.path.join(app, "src", "add.cjs"),
+              "module.exports = (a, b) => a + b;\n")
+        # Appends outside the sandbox, so the count is of test runs that really happened.
+        write(os.path.join(app, "check.cjs"),
+              "const fs = require('fs');\n"
+              f"fs.appendFileSync({json.dumps(runs)}, 'run\\n');\n"
+              "process.exit(require('./src/add.cjs')(1, 2) === 3 ? 0 : 1);\n")
+        config = os.path.join(app, "stryker.conf.json")
+        write(config, json.dumps({
+            "testRunner": "command", "commandRunner": {"command": "node check.cjs"},
+            "mutate": ["src/add.cjs"], "reporters": ["clear-text"], "concurrency": 1,
+            "plugins": [], "incremental": True, "incrementalFile": "baseline.json"}))
+
+        incremental_refusal_probes(app, config)
+        stryker = stryker_or_skip(STRYKER_JS, os.environ)
+
+        def real(*args):
+            return subprocess.run(["node", stryker, "run", *args], cwd=app, text=True,
+                                  capture_output=True, timeout=300)
+
+        def counted(*args):
+            """Mutant runs for one Stryker run: the dry run is the one that is not a mutant's."""
+            before = os.path.getsize(runs) if os.path.exists(runs) else 0
+            done = real(*args)
+            assert done.returncode == 0, (args, done.stdout[-2000:], done.stderr[-2000:])
+            return (os.path.getsize(runs) - before) // len("run\n") - 1
+
+        # No value form reaches the option: Stryker refuses each, or reads the word as its config.
+        refused = real("--incremental", "false")
+        assert refused.returncode != 0 and 'Invalid config file "false"' in refused.stdout \
+            + refused.stderr, (refused.stdout, refused.stderr)
+        for form in (["--incremental=false"], ["--no-incremental"],
+                     [config, "--incremental", "false"]):
+            done = real(*form)
+            assert done.returncode != 0, (form, done.stdout[-2000:])
+        assert not os.path.exists(runs), "a refused form ran the tests"
+
+        every = counted(config)
+        assert every >= 1, every
+        # The control: without the route, the same config reuses the baseline.
+        assert counted(config) < every, "incremental reused nothing, so this proves no full run"
+        baseline = os.path.join(app, "baseline.json")
+        with open(baseline, "rb") as fh:
+            kept = fh.read()
+        route = ["--incrementalFile", "full.json"]
+        assert counted(config, *route) == every, "the named route was not a full run"
+        assert os.path.isfile(os.path.join(app, "full.json"))
+        with open(baseline, "rb") as fh:
+            assert fh.read() == kept, "the named route changed the baseline"
+
+
 STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
+                 stryker_second_device_is_a_marked_volume_never_an_unmarked_one,
+                 stryker_second_device_absent_reports_skip_never_pass,
+                 stryker_missing_tool_fails_under_the_gate_and_refusals_still_run,
+                 stryker_incremental_flag_refused_and_named_route_runs_every_mutant,
                  stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
                  stryker_invalid_temp_directory_refuses_before_queue,
                  stryker_denied_temp_metadata_refuses_before_queue,
