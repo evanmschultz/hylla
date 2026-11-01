@@ -943,6 +943,31 @@ describe.skipIf(!declared)(
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         await typeKeys("in my order.");
         await send();
+        const afterSend = await wd.run<{
+          draft: string | null;
+          busy: string | null;
+          card: string | null;
+          button: { disabled: boolean | null; ariaDisabled: string | null };
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           const button = document.querySelector(arguments[1] + ' button[type="submit"]');
+           return {
+             draft: box?.value ?? null,
+             busy: box?.getAttribute('aria-busy') ?? null,
+             card: document.querySelector(arguments[2])?.dataset.cardId ?? null,
+             button: {
+               disabled: button?.disabled ?? null,
+               ariaDisabled: button?.getAttribute('aria-disabled') ?? null,
+             },
+           };`,
+          BOX,
+          FORM,
+          DETAIL,
+        );
+        expect(
+          afterSend.draft === "" || afterSend.busy === "true",
+          `Send must clear the draft or start sending: ${JSON.stringify(afterSend)}`,
+        ).toBe(true);
         await wd.until("the comment sent", () => entry("in my order."));
         expect((await cardRead(card.id)).comments.at(-1)?.to).toEqual([
           ORCH,
@@ -1407,7 +1432,9 @@ describe.skipIf(!declared)(
         await typeKeys("yes ship");
         await wd.click(
           await wd.until("Send reply", () =>
-            wd.find(`${ANSWER_FORM} button[type="submit"]`),
+            wd.find(
+              `${ANSWER_FORM} button[type="submit"]:not([aria-disabled="true"])`,
+            ),
           ),
         );
         const answer = await wd.until("the reply on the card", async () => {
@@ -1486,6 +1513,22 @@ describe.skipIf(!declared)(
         ]),
       );
       await openCard(card.id);
+      // Respond all exposes the card writers without opening another picker.
+      await wd.until(
+        "all fourteen writers in the rendered recipient choices",
+        () =>
+          wd.run<boolean | null>(
+            `const detail = document.querySelector(arguments[0]);
+           const ready = [...(detail?.querySelectorAll('button[aria-label^="Respond all: "]') ?? [])]
+             .some((b) => {
+               const names = b.getAttribute("aria-label").slice("Respond all: ".length).split(", ");
+               return arguments[1].every((name) => names.includes(name));
+             });
+           return ready || null;`,
+            DETAIL,
+            many,
+          ),
+      );
       await typeKeys("@realapp-m");
       await wd.until("the long list", async () => {
         const o = await offered();

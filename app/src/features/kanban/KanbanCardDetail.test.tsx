@@ -3133,9 +3133,26 @@ describe("card text as Markdown (DL-464)", () => {
 describe("a growing dock keeps the thread's reading place", () => {
   for (const question of [true, false]) {
     for (const away of [false, true]) {
-      it(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}`, () => {
+      it.each(
+        away
+          ? ["resize only"]
+          : [
+              "resize only",
+              "same-position resize scroll before observer",
+              "mechanical clamp with scroll event",
+              "mechanical clamp without scroll event",
+              "programmatic reveal with scroll event",
+              "programmatic reveal without scroll event",
+              "body unchanged while dock grows",
+              "body grows while dock grows",
+              "body shrinks while dock unchanged",
+              "body shrinks while dock shrinks",
+            ],
+      )(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}: %s`, (change) => {
         let height = 101;
         let dockHeight = 167;
+        let scrollHeight = 603;
+        let headingOffset = 89;
         let body: HTMLElement | null = null;
         const callbacks: (() => void)[] = [];
         vi.stubGlobal(
@@ -3169,7 +3186,7 @@ describe("a growing dock keeps the thread's reading place", () => {
             if (this.hasAttribute("data-card-dock"))
               return rect(45 + height, dockHeight);
             if (this.matches("[data-question-id] h3"))
-              return rect(134 - (body?.scrollTop ?? 0), 40);
+              return rect(45 + headingOffset - (body?.scrollTop ?? 0), 40);
             return rect(0, 0);
           });
         const client = vi
@@ -3180,7 +3197,9 @@ describe("a growing dock keeps the thread's reading place", () => {
         const scroll = vi
           .spyOn(HTMLElement.prototype, "scrollHeight", "get")
           .mockImplementation(function (this: HTMLElement) {
-            return this.dataset.testid === "kanban-card-body" ? 603 : 0;
+            return this.dataset.testid === "kanban-card-body"
+              ? scrollHeight
+              : 0;
           });
         try {
           renderPanel(vi.fn(), {
@@ -3188,20 +3207,93 @@ describe("a growing dock keeps the thread's reading place", () => {
             questions: question ? boardCard().questions : [],
           });
           body = screen.getByTestId("kanban-card-body");
+          let scrollTop = 0;
+          Object.defineProperty(body, "scrollTop", {
+            configurable: true,
+            get: () => scrollTop,
+            set: (top: number) => {
+              scrollTop = Math.max(0, Math.min(top, scrollHeight - height));
+            },
+          });
           body.scrollTop = question ? (away ? 200 : 28) : away ? 120 : 502;
           fireEvent.scroll(body);
           const before = body.scrollTop;
-          height = 81;
-          dockHeight = 187;
+          const noCorrection = change.startsWith("body ");
+          height = change.startsWith("body unchanged")
+            ? 101
+            : change.startsWith("body grows")
+              ? 121
+              : 81;
+          dockHeight = change.endsWith("dock unchanged")
+            ? 167
+            : change.endsWith("dock shrinks")
+              ? 147
+              : 187;
+          if (
+            change.startsWith("body unchanged") ||
+            change.startsWith("body grows")
+          ) {
+            // Reflow leaves room for a wrong correction, not a clamped no-op.
+            headingOffset += 40;
+            scrollHeight += 40;
+          }
+          const revealBeforeDelivery = change.startsWith("programmatic reveal");
+          const clamped = change.startsWith("mechanical clamp");
+          if (revealBeforeDelivery) {
+            body.scrollTop = 120;
+          } else if (clamped) {
+            // Reflow shortens content above and below the visible heading.
+            // The heading remains inside the content, but its first line is
+            // clipped after the browser clamps to the shorter scroll range.
+            scrollHeight = question ? 99 : 550;
+            if (question) headingOffset = 10;
+            body.scrollTop = body.scrollTop;
+            expect(body.scrollTop).toBe(question ? 18 : 469);
+          }
+          if (
+            change === "same-position resize scroll before observer" ||
+            ((revealBeforeDelivery || clamped) &&
+              change.endsWith("with scroll event"))
+          ) {
+            fireEvent.scroll(body);
+          }
+          const expected = noCorrection
+            ? before
+            : revealBeforeDelivery
+              ? 120
+              : clamped
+                ? question
+                  ? 10
+                  : 469
+                : away
+                  ? before
+                  : question
+                    ? 48
+                    : 522;
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
-          // A repeated resize delivery must not walk farther past the question.
+          expect(body.scrollTop).toBe(expected);
+          if (!away && !revealBeforeDelivery && !noCorrection) {
+            if (question) {
+              const heading = body.querySelector("[data-question-id] h3");
+              if (heading === null) throw new Error("no question heading");
+              const visible = body.getBoundingClientRect();
+              const accepted = heading.getBoundingClientRect();
+              expect(accepted.top).toBeGreaterThanOrEqual(visible.top);
+              expect(accepted.bottom).toBeLessThanOrEqual(visible.bottom);
+              if (clamped) expect(accepted.top).toBe(visible.top);
+            } else {
+              expect(body.scrollTop + body.clientHeight).toBe(
+                body.scrollHeight,
+              );
+            }
+          }
+          // A repeated delivery must keep the same reading place.
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+          expect(body.scrollTop).toBe(expected);
         } finally {
           bounds.mockRestore();
           client.mockRestore();
