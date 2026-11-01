@@ -673,16 +673,23 @@ def format_orphans(report, execute=False):
     return "\n".join(lines)
 
 
-def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
-    """Launch `argv` detached, in its own session, and record it. Returns the pid."""
+def start(job, argv, role, root=None, env=None, log=None, cwd=None):
+    """Launch `argv` detached, in its own session, logging to the job's dir. Returns the Popen,
+    not yet recorded."""
     root = reap._root(root)
     path, _ = ensure(job, root)
     out = open(log or os.path.join(path, f"{role}.log"), "ab")
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                start_new_session=True, env=env, cwd=cwd)
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True, env=env, cwd=cwd)
     finally:
         out.close()
+
+
+def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
+    """Launch `argv` detached, in its own session, and record it. Returns the pid."""
+    root = reap._root(root)
+    proc = start(job, argv, role, root, env=env, log=log, cwd=cwd)
     record(job, proc.pid, role, root)
     return proc.pid
 
