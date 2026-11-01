@@ -6866,6 +6866,15 @@ def stryker_left_backup_refuses_every_run_until_a_person_decides():
         nested = os.path.join(app, ".stryker", "local", "nested", "backup-Zz9Yy8")
         os.makedirs(nested)
         stryker_queue_probe(app, plain, rejected=True, diagnostic=(nested,))
+        shutil.rmtree(os.path.dirname(nested))
+        # A dir it cannot read might hold a backup, so it refuses rather than reads as none.
+        closed = os.path.join(app, ".stryker", "local")
+        os.chmod(closed, 0)
+        try:
+            stryker_queue_probe(app, plain, rejected=True, diagnostic=(closed, "cannot read"))
+        finally:
+            os.chmod(closed, 0o755)
+        stryker_queue_probe(app, plain, rejected=False)
 
 
 def stryker_denied_temp_metadata_refuses_before_queue():
