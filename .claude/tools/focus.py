@@ -1128,6 +1128,16 @@ class MemoryGuard:
                 "limit_bytes": cap, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "testdir": tie, "told": False}
 
+    def _changed(self):
+        """Why the pid is no longer the process this guard armed on, or None."""
+        listed = running_test_apps(self.runner, LSAPPINFO_TIMEOUT_S).get(self.pid)
+        now = (self.identity or lanetest.identity)(self.pid)
+        if listed != self.bundle:
+            return f"LaunchServices now lists it as {listed}"
+        if now != self.ident:
+            return f"it is now another process: {now}"
+        return None
+
     def _over(self, used, cap):
         """The record first, then a fresh look, then the stop of that exact pid. A stop that did not
         end the app is the case the record exists for: said, recorded, tried again next poll."""
@@ -1138,13 +1148,8 @@ class MemoryGuard:
         print(f"{_stamp()} MEMORY: pid {self.pid} ({self.bundle}) footprint {used} bytes is over "
               f"its limit {cap} bytes; stopping that pid", flush=True)
         try:
-            listed = running_test_apps(self.runner, LSAPPINFO_TIMEOUT_S).get(self.pid)
-            now = (self.identity or lanetest.identity)(self.pid)
-            if listed != self.bundle:
-                why = f"LaunchServices now lists it as {listed}"
-            elif now != self.ident:
-                why = f"it is now another process: {now}"
-            else:
+            why = self._changed()
+            if not why:
                 report = self.stop(self.pid, self.ident)
                 why = report["failed"] or report["kept"]
         except (FocusError, lanetest.LaneTestError, OSError) as e:
@@ -1179,6 +1184,37 @@ class MemoryGuard:
             return None
         self.said = None
         return self._over(used, cap) if used > cap else None
+
+
+class RecordedGuard(MemoryGuard):
+    """A process recorded under a job, which LaunchServices never lists. The record and its start
+    identity are what make it ours, so no test-app check applies, and stable Hylla never matches."""
+
+    def _armed(self):
+        return True
+
+    def _changed(self):
+        now = (self.identity or lanetest.identity)(self.pid)
+        return None if now == self.ident else f"it is now another process: {now}"
+
+
+def watch_recorded(pid, ident, role, job, root=None, sleep=None, poll_s=ALIVE_POLL_S):
+    """Polls one recorded process until it ends or is stopped over its memory limit: 0 when it ended
+    or stopped being that process, 1 when stopped. A failed stop stays loud and is tried again."""
+    guard = RecordedGuard(pid, f"recorded {role}", ident, job=job, root=root)
+    while True:
+        if guard.poll() == "stopped":
+            return 1
+        try:
+            if lanetest.identity(pid) != ident:
+                print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process",
+                      flush=True)
+                return 0
+        except (lanetest.LaneTestError, OSError) as e:
+            # A slow `ps` says nothing of the process, and the footprint read needs no spawn, so the
+            # limit still holds while `ps` cannot answer.
+            print(f"{_stamp()} pid {pid} (recorded {role}): cannot tell if it runs: {e}", flush=True)
+        (sleep or time.sleep)(poll_s)
 
 
 def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=ALIVE_POLL_S,
