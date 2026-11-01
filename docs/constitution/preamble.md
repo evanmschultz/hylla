@@ -157,6 +157,8 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 ## 13. Recovery after session restart
 
 1. `git status` + `git log --oneline -20`. 2. `git worktree list` — the open lanes.
-3. Re-read HYLLA.md + the board (running and waiting columns, the newest order card) +
+3. Re-read the loaded constitution + the board (running and waiting columns, the newest order card) +
 `docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.
+5. Run `python3 -B .claude/tools/scheduled_runs.py`. A scheduled run that failed since the last
+check becomes a card at once. Exit 2 means it could not read, never "all clear".

@@ -64,6 +64,9 @@
                                   [--source native|web]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
+    python3 -B lanes.py memory-watch <job> --role R -- <argv>
+    python3 -B lanes.py memory-watch <job> --pid P     hold one process recorded under the job to the
+                                                       declared memory limit, by exact pid
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -246,6 +249,19 @@ into the phone's paste field by idb, the request allowed on the desktop, a new e
 seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
+
+`memory-watch` HOLDS A PROCESS OF THE JOB TO `app_memory_limit_bytes`. `--role R -- <argv>` starts
+the command detached and recorded under the job (log `<testdir>/R.log`); `--pid P` takes one already
+recorded, with its start identity unchanged. Nothing else is accepted, so stable Hylla and other
+jobs' work cannot be named, a recorded `app` is refused since its owner watch holds it, and a role the
+tools read from the records is refused. Over the limit it writes the record, looks again, then sends
+TERM and KILL to that pid alone. The figure is that one pid's footprint, so its children are outside
+it. It runs until the process ends. Exit: the command's own in the `--role` form (a signal N is
+128 + N); 0 for a `--pid` that ended, whose real exit only its starter can read, and it says so; 90
+when stopped over the limit; 3 on a refusal, with nothing started or watched, or with a command that
+could not be recorded ended again and said so. If the watch itself is killed, the process runs on
+unwatched until `release` ends it by its record. Run it through `lanes.py run`, which holds the slot
+while it lives.
 
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
@@ -3650,6 +3666,84 @@ def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     return {"udid": sim["udid"], "at": at, "element": got[0]}
 
 
+class MemoryWatchRefused(LaneError):
+    """Nothing was started or watched, or what was started is ended again, and the words say so."""
+
+
+# Roles a release, an owner watch or a simulator verb reads from a job's records: a child recorded
+# under one would change what they do.
+RESERVED_ROLES = ("app", "owner", "keeper", "parker", "frontend", "viewer")
+
+
+def _start_recorded(job, command, role, root):
+    """The started command's Popen, recorded unless it already ended. A child it cannot record is
+    ended by that Popen: a release finds what it ends by record, so it would outlive everyone."""
+    proc = lanetest.start(job, list(command), role, root)
+    try:
+        lanetest.record(job, proc.pid, role, root)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        if proc.poll() is not None:
+            return proc
+        proc.terminate()
+        try:
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        if code >= 0:
+            return proc  # It ended by itself, before that signal could reach it.
+        raise MemoryWatchRefused(f"its command started and was ended again, since it could not be "
+                                 f"recorded: {e}") from None
+    return proc
+
+
+def memory_watch(job, pid=None, role=None, command=(), root=None):
+    """Hold one process of `job` to the declared memory limit (module docstring). Returns its exit:
+    the command's own when this started it, 0 for a --pid that ended, focus.MEMORY_STOPPED_EXIT when
+    stopped."""
+    if pid is None and not (role and command):
+        raise MemoryWatchRefused("name a recorded --pid, or start one with --role R -- <argv>")
+    if pid is not None and (role or command):
+        raise MemoryWatchRefused("--pid watches what is recorded: it takes no --role or command")
+    if role and not lanetest.valid_job(role):
+        raise MemoryWatchRefused(f"--role {role!r} names its log file: lowercase [a-z0-9] words")
+    if role in RESERVED_ROLES:
+        raise MemoryWatchRefused(f"--role {role!r} is a name the lane tools read from a job's "
+                                 f"records; take another. Reserved: {', '.join(RESERVED_ROLES)}")
+    child = None
+    try:
+        lanetest.check_job(job)
+        root = reap._root(root)
+        # A limit that cannot be read refuses before anything starts: it would watch nothing.
+        lanetest.run_guards(root)
+        if role:
+            child = _start_recorded(job, command, role, root)
+            pid = child.pid
+        path = lanetest.testdir(job, root)
+        recs = [r for r in lanetest.records(path) if r.get("pid") == pid]
+        now = lanetest.identity(pid)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        raise MemoryWatchRefused(str(e)) from None
+    if child is not None and (now is None or child.poll() is not None):
+        code = focus.exit_as_a_shell_says(child.wait(timeout=lanetest.PS_TIMEOUT_S))
+        print(f"memory-watch {job}: pid {pid} ({role}) ended before any watch, exit {code}",
+              flush=True)
+        return code
+    if not recs:
+        raise MemoryWatchRefused(f"pid {pid} is not recorded under {job}; start it with "
+                                 f"`lanes.py memory-watch {job} --role R -- <argv>`")
+    rec = recs[-1]
+    if rec.get("role") == "app":
+        raise MemoryWatchRefused(f"pid {pid} is {job}'s app, which its owner watch already holds "
+                                 "to the limit")
+    if now != (rec.get("start"), rec.get("comm")):
+        raise MemoryWatchRefused(f"pid {pid} is not the process recorded under {job}: now {now}, "
+                                 f"recorded {(rec.get('start'), rec.get('comm'))}")
+    print(f"memory-watch {job}: holding pid {pid} ({rec.get('role')}) to the declared limit, by "
+          "that pid's footprint alone", flush=True)
+    return focus.watch_recorded(pid, now, rec.get("role"), job, root, child=child)
+
+
 class ClickRefused(LaneError):
     """Nothing was clicked: the desktop is not provably the job's own lane test app on the port
     its launch minted, or the selector names no one element a click there would reach."""
@@ -6392,6 +6486,12 @@ def main(argv):
     t.add_argument("--source", choices=("native", "web"),
                    help="web: what only the walk meets, inside a web view; native: every "
                         "other element (a keyboard key, a system prompt, a Home-screen icon)")
+    w = sub.add_parser("memory-watch", help="hold one process recorded under the job to the "
+                                            "declared memory limit, by exact pid")
+    w.add_argument("job")
+    w.add_argument("--pid", type=int, help="a process already recorded under the job")
+    w.add_argument("--role", help="starts the command after -- under this name, recorded")
+    w.add_argument("command", nargs="*")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -6638,6 +6738,8 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
+    if args.cmd == "memory-watch":
+        return memory_watch(args.job, pid=args.pid, role=args.role, command=args.command)
     if args.cmd == "click":
         click(args.job, args.selector, words=args.words, port=args.port)
         return 0
@@ -6672,6 +6774,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except ClickRefused as e:
         print(f"lanes: click refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except MemoryWatchRefused as e:
+        print(f"lanes: memory-watch refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:
