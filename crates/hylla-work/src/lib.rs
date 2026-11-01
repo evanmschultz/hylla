@@ -51,8 +51,8 @@ pub use link::{
 };
 pub use notice::{NewNotice, Notice, NoticeKind, NoticeRecord, NoticeSource};
 pub use search::{
-    BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
-    MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
+    BoardListing, BoardQuery, BoardSearch, BoardSearchCounts, BoardSearchPage, BoardSearchReport,
+    CardHit, CardKind, CardState, MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
 };
 pub use settings_request::{AskedChange, SettingsApproval, SettingsCall};
 pub use sight::{Place, Reader, Sight, Subject};
@@ -1752,6 +1752,18 @@ pub enum WorkError {
         /// The write the board is at now.
         board_at: i64,
     },
+    /// Paging parts of a board search that cannot mean anything together.
+    #[error("{reason}")]
+    BoardListingRequest {
+        /// What is wrong, and what to give instead.
+        reason: &'static str,
+    },
+    /// The board's private columns changed since a listing began, which would
+    /// move its positions.
+    #[error(
+        "the board's private columns changed since this listing began, which would move its positions; list again from the start"
+    )]
+    ListingPrivacyChanged,
     /// A search query longer than the embedding model's declared input cap.
     #[error("the search text is over the embedding model's input cap of {cap} tokens{}", tokens.map(|t| format!(" ({t} tokens)")).unwrap_or_default())]
     QueryTooLong {

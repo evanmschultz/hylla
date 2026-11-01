@@ -9,8 +9,8 @@
 
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings};
 use hylla_work::{
-    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, CardKind, CardState, MatchField,
-    MatchVia, SearchMode, WorkError,
+    BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, CardHit, CardKind, CardState,
+    MatchField, MatchVia, SearchMode, WorkError,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -121,8 +121,108 @@ pub struct BoardSearchParams {
     /// The most cards one page returns; more are reported as `truncated` with
     /// a `next_cursor`. Omitted: every match.
     pub limit: Option<u32>,
-    /// The `next_cursor` of the page before. A board changed since refuses it.
+    /// The `next_cursor` of the page before, with the same query and filters.
+    /// A listing's goes on working while the board changes; a query's is
+    /// refused once the board changes, since its ranking cannot be read again.
     pub cursor: Option<String>,
+    /// The fields each card returns, exactly these. Omitted: `card_id`,
+    /// `title`, `column`, `updated_seq`, and `score` with a query. `reasons`
+    /// come only when named. A name not listed here is refused.
+    #[schemars(with = "Option<Vec<BoardSearchField>>")]
+    pub fields: Option<Vec<String>>,
+    /// `listing.token` from an answer with no query: reads that same listing,
+    /// by card id, at the write it pins, however the board changed since.
+    /// Several agents can split one listing with `offset` and `limit`. A change
+    /// to the person's private columns refuses it.
+    pub listing: Option<String>,
+    /// Where in `listing` a range starts, counted from 0; `listing.positions`
+    /// says how many there are.
+    pub offset: Option<usize>,
+    /// `true`: return `counts` per column and per state after the filters and
+    /// any query, and no cards. A card is in every state that holds for it, so
+    /// state counts overlap. Takes no `limit`, `offset`, `cursor` or `fields`.
+    pub count_only: Option<bool>,
+}
+
+/// A field one card of a search can return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardSearchField {
+    /// Card key.
+    CardId,
+    /// Card node id.
+    NodeId,
+    /// `board` or `run_step`.
+    Kind,
+    /// A board card's title.
+    Title,
+    /// Its column.
+    Column,
+    /// Every state it is in.
+    States,
+    /// Rank score; null without a query.
+    Score,
+    /// Why it matched, best first.
+    Reasons,
+    /// The latest write to the card or its thread.
+    UpdatedSeq,
+}
+
+/// Why a search's `fields` were refused.
+#[derive(Debug, thiserror::Error)]
+pub enum BoardSearchFieldsError {
+    /// A name that is not a field.
+    #[error("`{field}` is not a board search field")]
+    Unknown {
+        /// The name given.
+        field: String,
+    },
+    /// `fields` shape rows, and a count returns none.
+    #[error("count_only returns no cards, so it takes no fields")]
+    WithCountOnly,
+    /// A row of no fields says nothing about a card.
+    #[error("fields names no field; leave it out for the default row")]
+    Empty,
+}
+
+/// The fields a search returns: those named, each checked, or the compact row
+/// a listing needs.
+///
+/// # Errors
+/// [`BoardSearchFieldsError`] naming what is wrong.
+pub fn board_search_fields(
+    named: Option<&[String]>,
+    has_query: bool,
+    count_only: bool,
+) -> Result<Vec<BoardSearchField>, BoardSearchFieldsError> {
+    let Some(named) = named else {
+        let mut row = vec![
+            BoardSearchField::CardId,
+            BoardSearchField::Title,
+            BoardSearchField::Column,
+            BoardSearchField::UpdatedSeq,
+        ];
+        if has_query {
+            row.push(BoardSearchField::Score);
+        }
+        return Ok(row);
+    };
+    if count_only {
+        return Err(BoardSearchFieldsError::WithCountOnly);
+    }
+    if named.is_empty() {
+        return Err(BoardSearchFieldsError::Empty);
+    }
+    named
+        .iter()
+        .map(|field| {
+            serde_json::from_value(serde_json::Value::String(field.clone())).map_err(|_| {
+                BoardSearchFieldsError::Unknown {
+                    field: field.clone(),
+                }
+            })
+        })
+        .collect()
 }
 
 /// Why one card matched.
@@ -141,25 +241,37 @@ pub struct MatchReasonDto {
     pub terms: Vec<String>,
 }
 
-/// One card a search returned.
+/// One card a search returned: the fields asked for. A key is absent when its
+/// field was not asked for, and null when it was and the card has no value.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchCardDto {
     /// Card key, as `card_id` in `hylla_board_get`.
-    pub card_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
     /// Card node id.
-    pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
     /// `board` or `run_step`.
-    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// A board card's title.
-    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<Option<String>>,
     /// Its column.
-    pub column: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<Option<String>>,
     /// Every state it is in.
-    pub states: Vec<CardStateWire>,
-    /// Rank score: bm25, similarity, or fused; absent without a query.
-    pub score: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<CardStateWire>>,
+    /// Rank score: bm25, similarity, or fused; null without a query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<Option<f64>>,
     /// Why it matched, best first.
-    pub reasons: Vec<MatchReasonDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasons: Option<Vec<MatchReasonDto>>,
+    /// The latest write to the card or its thread, comparable with `at_seq`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_seq: Option<i64>,
 }
 
 /// What the search left out, and why.
@@ -191,6 +303,32 @@ pub struct BoardSearchReportDto {
     /// Cards whose nearest piece is under the model's declared similarity
     /// threshold, so meaning did not return them.
     pub below_threshold: usize,
+    /// Cards a listing held at its pin that are in a private column now: on
+    /// this page, or in the whole listing for `count_only`. Each keeps its
+    /// position, so no other card moves.
+    pub withheld: usize,
+    /// Cards with a settings decision the board does not hold yet. A paged
+    /// listing shows them as the board holds them.
+    pub decisions_ahead: usize,
+}
+
+/// A listing others can read by range while the board changes.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardListingDto {
+    /// Pass as `listing`.
+    pub token: String,
+    /// The positions a range can read, withheld cards included.
+    pub positions: usize,
+}
+
+/// Totals after the filters and any query, before paging.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardSearchCountsDto {
+    /// Cards per column; a card on no column is under the empty name.
+    pub columns: std::collections::BTreeMap<String, usize>,
+    /// Cards per state. A card is in every state that holds for it, so these
+    /// overlap and need not add up to `matched`.
+    pub states: std::collections::BTreeMap<String, usize>,
 }
 
 /// `hylla_board_search` output.
@@ -200,8 +338,14 @@ pub struct BoardSearchOutput {
     pub at_seq: i64,
     /// This page's cards, best first.
     pub cards: Vec<BoardSearchCardDto>,
-    /// Every card that matched, across all pages.
+    /// Every card that matched, across all pages, leaving out any `withheld`.
     pub matched: usize,
+    /// The listing an answer with no query belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listing: Option<BoardListingDto>,
+    /// Totals, for `count_only`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counts: Option<BoardSearchCountsDto>,
     /// `true` when `limit` cut matches that follow.
     pub truncated: bool,
     /// Pass as `cursor` for the next page.
@@ -292,6 +436,9 @@ pub(crate) enum BoardSearchToolError {
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
+    /// The fields asked for were refused.
+    #[error("`{TOOL}`: {0}")]
+    Fields(#[from] BoardSearchFieldsError),
     /// settings.db is not wired on this serve.
     #[error(transparent)]
     Settings(#[from] SettingsModelToolError),
@@ -303,6 +450,10 @@ impl BoardSearchToolError {
         match self {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
+            Self::Fields(
+                BoardSearchFieldsError::Unknown { .. } | BoardSearchFieldsError::Empty,
+            ) => "field-invalid",
+            Self::Fields(BoardSearchFieldsError::WithCountOnly) => "listing-request-invalid",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
@@ -316,6 +467,8 @@ impl BoardSearchToolError {
                 WorkError::EmptyQuery => "query-empty",
                 WorkError::BadSearchCursor { .. } => "cursor-invalid",
                 WorkError::SearchCursorStale { .. } => "cursor-stale",
+                WorkError::BoardListingRequest { .. } => "listing-request-invalid",
+                WorkError::ListingPrivacyChanged => "listing-privacy-changed",
                 WorkError::QueryTooLong { .. } => "query-too-long",
                 WorkError::Embedding { .. } => "board-embedding-failed",
                 WorkError::VectorWidthMismatch { .. } => "board-vector-width-mismatch",
@@ -356,7 +509,7 @@ impl BoardSearchToolError {
         match self {
             Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
-            Self::OrchOnly { .. } => false,
+            Self::OrchOnly { .. } | Self::Fields(_) => false,
         }
     }
 }
@@ -401,6 +554,14 @@ fn settings_dto(s: &BoardSearchSettings) -> BoardSearchSettingsDto {
     }
 }
 
+fn state_name(state: CardState) -> &'static str {
+    match state {
+        CardState::Active => "active",
+        CardState::Archived => "archived",
+        CardState::Waiting => "waiting",
+    }
+}
+
 fn field_name(field: MatchField) -> &'static str {
     match field {
         MatchField::Title => "title",
@@ -414,41 +575,69 @@ fn field_name(field: MatchField) -> &'static str {
     }
 }
 
-fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
+/// One card as `fields` asks for it.
+fn card_row(card: CardHit, fields: &[BoardSearchField]) -> BoardSearchCardDto {
+    let asked = |field| fields.contains(&field);
+    BoardSearchCardDto {
+        card_id: asked(BoardSearchField::CardId).then_some(card.key),
+        node_id: asked(BoardSearchField::NodeId).then(|| card.id.to_string()),
+        kind: asked(BoardSearchField::Kind).then(|| {
+            match card.kind {
+                CardKind::Board => "board",
+                CardKind::RunStep => "run_step",
+            }
+            .to_owned()
+        }),
+        title: asked(BoardSearchField::Title).then_some(card.title),
+        column: asked(BoardSearchField::Column).then_some(card.column),
+        states: asked(BoardSearchField::States)
+            .then(|| card.states.into_iter().map(CardStateWire::of).collect()),
+        score: asked(BoardSearchField::Score).then_some(card.score),
+        reasons: asked(BoardSearchField::Reasons).then(|| {
+            card.reasons
+                .into_iter()
+                .map(|r| MatchReasonDto {
+                    via: match r.via {
+                        MatchVia::Keyword => "keyword",
+                        MatchVia::Vector => "vector",
+                    }
+                    .to_owned(),
+                    field: field_name(r.field).to_owned(),
+                    node_id: r.node.to_string(),
+                    score: r.score,
+                    terms: r.terms,
+                })
+                .collect()
+        }),
+        updated_seq: asked(BoardSearchField::UpdatedSeq).then_some(card.updated_seq),
+    }
+}
+
+/// A board search's answer as agents read it, on every agent surface.
+#[must_use]
+pub fn board_search_output(
+    page: BoardSearchAnswer,
+    fields: &[BoardSearchField],
+) -> BoardSearchOutput {
     BoardSearchOutput {
         at_seq: page.at_seq,
         cards: page
             .cards
             .into_iter()
-            .map(|card| BoardSearchCardDto {
-                card_id: card.key,
-                node_id: card.id.to_string(),
-                kind: match card.kind {
-                    CardKind::Board => "board",
-                    CardKind::RunStep => "run_step",
-                }
-                .to_owned(),
-                title: card.title,
-                column: card.column,
-                states: card.states.into_iter().map(CardStateWire::of).collect(),
-                score: card.score,
-                reasons: card
-                    .reasons
-                    .into_iter()
-                    .map(|r| MatchReasonDto {
-                        via: match r.via {
-                            MatchVia::Keyword => "keyword",
-                            MatchVia::Vector => "vector",
-                        }
-                        .to_owned(),
-                        field: field_name(r.field).to_owned(),
-                        node_id: r.node.to_string(),
-                        score: r.score,
-                        terms: r.terms,
-                    })
-                    .collect(),
-            })
+            .map(|card| card_row(card, fields))
             .collect(),
+        listing: page.listing.map(|listing| BoardListingDto {
+            token: listing.token,
+            positions: listing.positions,
+        }),
+        counts: page.counts.map(|counts| BoardSearchCountsDto {
+            columns: counts.columns,
+            states: counts
+                .states
+                .into_iter()
+                .map(|(state, n)| (state_name(state).to_owned(), n))
+                .collect(),
+        }),
         matched: page.matched,
         truncated: page.truncated,
         next_cursor: page.next_cursor,
@@ -473,6 +662,8 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
                 .map(ToString::to_string)
                 .collect(),
             below_threshold: page.filtered.below_threshold,
+            withheld: page.filtered.withheld,
+            decisions_ahead: page.filtered.decisions_ahead,
         },
         modes: page.modes.into_iter().map(BoardSearchMode::of).collect(),
     }
@@ -483,7 +674,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card returns card_id, title, column and updated_seq, and score with a query, unless fields names others; reasons says why it matched, only when named. Every match is returned unless limit pages them, so to list a whole board pass limit 200 or name fewer fields: 500 default rows are about 95,000 characters, which a client may refuse; filtered counts what was left out. count_only returns counts per column and per state and no cards; state counts overlap. An answer with no query carries listing, unless it shows a settings decision not yet written (limit starts one then): pass its token with offset and limit to read the same cards by id at the same write, however the board changes, so several agents can split one listing; a cursor from a query is refused once the board changes."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -562,6 +753,9 @@ impl HyllaServer {
             .work_graph()
             .ok_or(BoardSearchToolError::WorkNotConfigured)?;
         self.refuse_pinned_board_search()?;
+        let count_only = params.count_only.unwrap_or(false);
+        let fields =
+            board_search_fields(params.fields.as_deref(), params.query.is_some(), count_only)?;
         let request = BoardSearchRequest {
             query: params.query,
             mode: params.mode.map(BoardSearchMode::mode),
@@ -572,6 +766,9 @@ impl HyllaServer {
                 .map(|s| s.into_iter().map(CardStateWire::into_state).collect()),
             limit: params.limit,
             cursor: params.cursor,
+            listing: params.listing,
+            offset: params.offset,
+            count_only,
         };
         // The person's own columns are not an agent's to search: their cards
         // are neither returned nor counted (DL-574 item 3).
@@ -592,7 +789,7 @@ impl HyllaServer {
         .await
         .map_err(|e| self.naming_unreadable(e))
         .map_err(|e| self.naming_index_failure(e))?;
-        Ok(output(page))
+        Ok(board_search_output(page, &fields))
     }
 
     /// An index not made yet, on a serve whose own try to make it failed, is
@@ -820,12 +1017,28 @@ mod tests {
             })
             .await
             .expect("search");
-        let keys: Vec<&str> = out.cards.iter().map(|c| c.card_id.as_str()).collect();
+        let keys: Vec<&str> = out
+            .cards
+            .iter()
+            .filter_map(|c| c.card_id.as_deref())
+            .collect();
         assert_eq!(keys, vec!["b"]);
         assert_eq!(out.filtered.not_in_columns, 1);
-        assert_eq!(out.cards[0].reasons[0].via, "keyword");
-        assert_eq!(out.cards[0].reasons[0].field, "body");
+        assert!(out.cards[0].reasons.is_none(), "reasons only when named");
         assert_eq!(out.modes, vec![BoardSearchMode::Keyword]);
+
+        let reasoned = server
+            .run_board_search(BoardSearchParams {
+                query: Some("heron".to_owned()),
+                columns: Some(vec!["done".to_owned()]),
+                fields: Some(vec!["reasons".to_owned()]),
+                ..BoardSearchParams::default()
+            })
+            .await
+            .expect("search");
+        let reasons = reasoned.cards[0].reasons.as_ref().expect("named");
+        assert_eq!(reasons[0].via, "keyword");
+        assert_eq!(reasons[0].field, "body");
     }
 
     /// With embeddings off, vector and mixed are refused naming the setting,
@@ -879,6 +1092,36 @@ mod tests {
                     .is_some_and(|d| d.contains("only keyword search")),
                 "{:?}",
                 tool.description
+            );
+        }
+    }
+
+    /// A client checks an answer against the advertised output schema, so no
+    /// row key is required, or a compact row would be refused.
+    #[test]
+    fn the_output_schema_lets_a_row_leave_out_what_was_not_asked() {
+        let tools = HyllaServer::combined_tool_router().list_all();
+        let tool = tools
+            .iter()
+            .find(|t| t.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(tool.output_schema.as_deref().expect("output schema"))
+            .expect("schema");
+        let row = &schema["$defs"]["BoardSearchCardDto"];
+        assert!(row["properties"]["card_id"].is_object(), "{schema}");
+        assert!(
+            row.get("required")
+                .is_none_or(|required| required.as_array().is_some_and(Vec::is_empty)),
+            "{schema}"
+        );
+        for optional in ["listing", "counts"] {
+            assert!(
+                !schema["required"]
+                    .as_array()
+                    .expect("required")
+                    .iter()
+                    .any(|name| name == optional),
+                "{optional}: {schema}"
             );
         }
     }
@@ -1026,7 +1269,8 @@ mod tests {
             .expect("mixed");
         assert_eq!(mixed.filtered.embedded_now, 0, "already embedded");
         assert_eq!(
-            mixed.cards[0].card_id, "a",
+            mixed.cards[0].card_id.as_deref(),
+            Some("a"),
             "the keyword match leads the fusion"
         );
     }

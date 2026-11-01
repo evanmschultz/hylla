@@ -724,7 +724,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     // agent for its own card and the orchestrator for any card it reaches.
     ToolSpec {
         wire_name: "hylla_board_entry_get",
-        summary: "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card.",
+        summary: "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, a channel event's item_id, or the bare key a write returns; an answer shares its question's key, so a bare key names the question). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -809,8 +809,17 @@ pub const REGISTRY: &[ToolSpec] = &[
                   relevance; the last word, with nothing after it, also matches words it \
                   begins), vector (nearest meaning, only cards at or above the model's declared \
                   similarity threshold) or mixed (both, fused by the declared keyword and vector \
-                  weights). Each card says why it matched. Every match is returned unless limit \
-                  pages them; filtered counts what was left out.",
+                  weights). Each card returns card_id, title, column and updated_seq, and score \
+                  with a query, unless fields names others; reasons says why it matched, only \
+                  when named. Every match is returned unless limit pages them, so to list a \
+                  whole board pass limit 200 or name fewer fields: 500 default rows are about \
+                  95,000 characters, which a client may refuse; filtered counts what was left \
+                  out. count_only returns counts per column and per state and no \
+                  cards; state counts overlap. An answer with no query carries listing, unless \
+                  it shows a settings decision not yet written (limit starts one then): pass its \
+                  token with offset and limit to read the same cards by id at the same write, \
+                  however the board changes, so several agents can split one listing; a cursor \
+                  from a query is refused once the board changes.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,

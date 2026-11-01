@@ -56,8 +56,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use futures::TryStreamExt;
-use hylla_model::{NodeId, NodeQuery, Snapshot};
+use hylla_model::{NodeId, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard,
@@ -1066,7 +1065,9 @@ pub struct CardGetParams {
 pub struct BoardEntryGetParams {
     /// The entry's node id: a comment, question, answer or outcome, as
     /// `node_id` in a board search reason or a card read, or a channel
-    /// event's `item_id`.
+    /// event's `item_id`; or its bare `key`, as a write returns it. An answer
+    /// shares its question's key, so a bare key names the question, whose
+    /// `answer_ids` name the answer.
     pub entry_id: String,
 }
 
@@ -1242,7 +1243,8 @@ pub struct BoardGetParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardMoveParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who moves it.
     pub author: String,
@@ -1259,7 +1261,8 @@ pub struct CardMoveParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardPinParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who pins it.
     pub author: String,
@@ -1271,7 +1274,8 @@ pub struct CardPinParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardEditParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who edits it.
     pub author: String,
@@ -1314,7 +1318,8 @@ const EDIT_LINKS_DOC: &str = "The card's links, replacing the ones it has: [] re
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardStyleParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who sets it.
     pub author: String,
@@ -1331,7 +1336,8 @@ pub struct CardStyleParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardReparentParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who moves it.
     pub author: String,
@@ -1348,7 +1354,8 @@ pub struct CardReparentParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardHistoryParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
 }
 
@@ -1458,7 +1465,8 @@ pub enum ArchiveReach {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardArchiveParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Who archives or restores it.
     pub author: String,
@@ -1471,7 +1479,8 @@ pub struct CardArchiveParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardDeleteParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
     /// it. A card changed since is refused as `drift`.
@@ -1931,7 +1940,8 @@ pub struct CardCreateParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardAttachParams {
-    /// The card's key, as `card_id` in `hylla_board_get`.
+    /// The card's key, as `card_id` in `hylla_board_get`, or the start of
+    /// exactly one key.
     pub card_key: String,
     /// Node id of a comment, question, answer or outcome on the card to
     /// attach to; omitted attaches to the card itself.
@@ -2981,17 +2991,44 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
 
-/// Every card key at HEAD, archived ones included.
-async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
-    let rows: Vec<hylla_model::Node> = work
-        .storage()
-        .nodes(NodeQuery {
-            kinds: vec![WorkNodeKind::Card.as_str().into()],
-            ..NodeQuery::default()
-        })
-        .try_collect()
-        .await?;
-    Ok(rows.into_iter().map(|r| r.core.name.to_string()).collect())
+/// Every card key at HEAD that `sight` sees, archived ones included. A key out
+/// of sight neither makes a prefix ambiguous nor appears in a refusal.
+async fn card_keys(work: &WorkGraph, sight: &Sight) -> Result<Vec<String>, WorkError> {
+    let at = work.high_water().await?;
+    Ok(work
+        .card_facts_at(at)
+        .await?
+        .into_iter()
+        .filter(|fact| sight.sees_place(place_of_fact(fact)))
+        .map(|fact| fact.key)
+        .collect())
+}
+
+/// Where a card lives, as far as seeing it goes: a run step's column is its
+/// step's, as every other read of the board has it.
+fn place_of_fact(fact: &hylla_storage::WorkCardFacts) -> Place<'_> {
+    Place::Card {
+        column: fact.column.as_deref().or(fact.step_column.as_deref()),
+    }
+}
+
+/// The entry a bare `key` names at `head`: the one kind of entry holding it,
+/// or the answer a decision ahead of the board will write under it.
+fn bare_entry_id(
+    work: &WorkGraph,
+    head: &hylla_work::WorkHead,
+    ahead: &DecisionsAhead,
+    key: &str,
+) -> Option<NodeId> {
+    [
+        WorkNodeKind::Comment,
+        WorkNodeKind::Question,
+        WorkNodeKind::Answer,
+        WorkNodeKind::Outcome,
+    ]
+    .into_iter()
+    .filter_map(|kind| work.id_for(kind, key).ok())
+    .find(|id| head.ids_contains(id) || ahead.by_question.values().any(|d| d.answer_id == *id))
 }
 
 /// The one key `named` means among `keys`: itself when a card has it, else
@@ -3379,9 +3416,13 @@ impl HyllaServer {
                 params.card_id
             }
             BoardCaller::Orchestrator => {
+                let sight = self.sight(TOOL).await?;
                 let key = resolve_key(
                     TOOL,
-                    facts.iter().map(|fact| fact.key.as_str()),
+                    facts
+                        .iter()
+                        .filter(|fact| sight.sees_place(place_of_fact(fact)))
+                        .map(|fact| fact.key.as_str()),
                     &params.card_id,
                 )?;
                 reach(TOOL, BoardCaller::Orchestrator, Some(&key))?.to_owned()
@@ -3474,27 +3515,64 @@ impl HyllaServer {
         Ok(view)
     }
 
-    /// The parent card's key `named` means to this serve's caller: an agent
-    /// names its own card whole; the orchestrator a whole key or the start of
-    /// exactly one, which [`reach`] then answers.
+    /// The card's key `named` means to this serve's caller: an agent names its
+    /// own card whole; the orchestrator a whole key or the start of exactly
+    /// one, which [`reach`] then answers.
     async fn reached_card_key(
         &self,
         work: &WorkGraph,
         tool: &'static str,
         named: &str,
     ) -> Result<String, CardToolError> {
-        match self.board_caller(tool)? {
-            BoardCaller::Agent(pin) => {
-                Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
-            }
-            BoardCaller::Orchestrator => {
-                let keys = card_keys(work)
-                    .await
-                    .map_err(|source| CardToolError::work(tool, source))?;
-                let key = resolve_key(tool, keys.iter().map(String::as_str), named)?;
-                Ok(reach(tool, BoardCaller::Orchestrator, Some(&key))?.to_owned())
-            }
+        self.reached_card_key_among(work, tool, named, std::iter::empty())
+            .await
+    }
+
+    /// [`reached_card_key`](Self::reached_card_key), also knowing the cards
+    /// `planned` by a batch's earlier items, which the board does not hold yet.
+    /// A whole key is the usual case, and answering it needs no list of keys.
+    async fn reached_card_key_among<'k>(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        named: &str,
+        planned: impl Iterator<Item = &'k str>,
+    ) -> Result<String, CardToolError> {
+        let caller = self.board_caller(tool)?;
+        if matches!(caller, BoardCaller::Agent(_)) {
+            return Ok(reach(tool, caller, Some(named))?.to_owned());
         }
+        reach(tool, caller, Some(named))?;
+        let mut planned: Vec<&str> = planned.collect();
+        if planned.contains(&named) {
+            return Ok(named.to_owned());
+        }
+        match self.existing_card(work, tool, named).await {
+            Ok(_) => return Ok(named.to_owned()),
+            Err(CardToolError::CardNotFound { .. }) => {}
+            Err(other) => return Err(other),
+        }
+        let keys = card_keys(work, &self.sight(tool).await?)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?;
+        planned.extend(keys.iter().map(String::as_str));
+        planned.sort_unstable();
+        planned.dedup();
+        let key = resolve_key(tool, planned, named)?;
+        Ok(reach(tool, caller, Some(&key))?.to_owned())
+    }
+
+    /// [`reached_card_key`](Self::reached_card_key) for an item of a batch,
+    /// seeing the cards the items before it leave.
+    async fn planned_card_key(
+        &self,
+        work: &WorkGraph,
+        plan: &BoardPlan,
+        tool: &'static str,
+        named: &str,
+    ) -> Result<String, CardToolError> {
+        self.reached_card_key_among(work, tool, named, plan.cards.keys().map(String::as_str))
+            .await
     }
 
     /// One thread entry by its node id, with the key of the card it is on.
@@ -3514,15 +3592,26 @@ impl HyllaServer {
             tool: TOOL,
             entry_id: params.entry_id.clone(),
         };
-        let id = super::search::parse_node_id(params.entry_id.clone());
         // A work id says its kind, so a card, file or receipt id is refused
-        // before anything is read.
-        if !WorkNodeKind::of_id(&id).is_some_and(WorkNodeKind::is_entry) {
+        // before anything is read. A bare key, which a batch returns, says
+        // none, so it is whichever kind of entry holds it at this write.
+        let whole = params
+            .entry_id
+            .contains('/')
+            .then(|| super::search::parse_node_id(params.entry_id.clone()));
+        if whole
+            .as_ref()
+            .is_some_and(|id| !WorkNodeKind::of_id(id).is_some_and(WorkNodeKind::is_entry))
+        {
             return Err(not_found());
         }
         // The entry, its card and its relations are read at one write.
         let head = work.head().await.map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let id = match whole {
+            Some(id) => id,
+            None => bare_entry_id(work, &head, &ahead, &params.entry_id).ok_or_else(not_found)?,
+        };
         let stored = match head.node(&id) {
             Ok(node) if node.kind.is_entry() => Some(node),
             Ok(_) => return Err(not_found()),
@@ -3869,7 +3958,8 @@ impl HyllaServer {
             pin.admit(tool, params.card_id.as_deref(), params.agent_id.as_deref())?;
             pin.admit(tool, None, params.author.as_deref())?;
         }
-        let card_key = reach(tool, caller, params.card_key.as_deref())?.to_owned();
+        let named = reach(tool, caller, params.card_key.as_deref())?;
+        let card_key = self.reached_card_key(work, tool, named).await?;
         let author = match caller {
             BoardCaller::Agent(pin) => writer(tool, pin.agent_id())?,
             BoardCaller::Orchestrator => {
@@ -4194,7 +4284,14 @@ impl HyllaServer {
         // The new card joins its parent's thread, so naming a parent is a write
         // on the parent and must reach it.
         let parent_card_key = match parent_card_key {
-            Some(key) => Some(self.reached(TOOL, Some(&key))?.to_owned()),
+            Some(key) => match self.planned_card_key(work, plan, TOOL, &key).await {
+                Ok(key) => Some(key),
+                Err(CardToolError::CardNotFound { .. }) => {
+                    let id = work.id_for(WorkNodeKind::Card, &key).map_err(refuse)?;
+                    return Err(refuse(WorkError::UnknownParent { id }));
+                }
+                Err(other) => return Err(other),
+            },
             None => None,
         };
         let author = writer(TOOL, author)?;
@@ -4297,7 +4394,7 @@ impl HyllaServer {
     ) -> Result<MoveStep, CardToolError> {
         const TOOL: &str = "hylla_card_move";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let columns = self.plan_columns(plan, TOOL).await?;
@@ -4341,7 +4438,7 @@ impl HyllaServer {
             archive_reach,
         } = params;
         let refuse = |source| CardToolError::refused_or_work(tool, source);
-        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, tool, &card_key).await?;
         let mut author = writer(tool, &author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         if archive_reach == Some(ArchiveReach::Own) {
@@ -4403,7 +4500,7 @@ impl HyllaServer {
     ) -> Result<AskStep, CardToolError> {
         const TOOL: &str = "hylla_question_ask";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let refs = parse_refs(refs).map_err(refuse)?;
         let related = parse_work_refs(work_refs);
@@ -4455,7 +4552,7 @@ impl HyllaServer {
         notify: Option<bool>,
         to: Vec<String>,
     ) -> Result<NoteStep, CardToolError> {
-        let card_key = self.reached(tool, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, tool, &card_key).await?;
         let author = writer(tool, author)?;
         let card = self.plan_card(work, plan, tool, &card_key).await?;
         let to = self.addressed(tool, &author, to, Some(&card.id)).await?;
@@ -4501,7 +4598,7 @@ impl HyllaServer {
     ) -> Result<AttachStep, CardToolError> {
         const TOOL: &str = "hylla_card_attach";
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&card_key))?.to_owned();
+        let card_key = self.planned_card_key(work, plan, TOOL, &card_key).await?;
         let author = writer(TOOL, author)?;
         let card = self.plan_card(work, plan, TOOL, &card_key).await?;
         let target = match target_id {
@@ -5111,7 +5208,7 @@ impl HyllaServer {
     ) -> Result<(String, WorkNode, Author), CardToolError> {
         self.refuse_pinned(tool)?;
         let work = self.work_for(tool)?;
-        let card_key = self.reached(tool, Some(card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, tool, card_key).await?;
         let author = writer(tool, author)?;
         let card = self.existing_card(work, tool, &card_key).await?;
         Ok((card_key, card, author))
@@ -5265,8 +5362,8 @@ impl HyllaServer {
             None
         } else {
             let parent_key = self
-                .reached(TOOL, Some(&params.parent_card_key))?
-                .to_owned();
+                .reached_card_key(work, TOOL, &params.parent_card_key)
+                .await?;
             Some(self.existing_card(work, TOOL, &parent_key).await?.id)
         };
         let moved = self
@@ -5284,7 +5381,7 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_history";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
-        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         let versions = work
             .history(&card.id)
@@ -5728,7 +5825,7 @@ impl HyllaServer {
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
-        let card_key = self.reached(TOOL, Some(&params.card_key))?.to_owned();
+        let card_key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let card = self.existing_card(work, TOOL, &card_key).await?;
         // The delete is anchored on the version the caller read, not the one
         // there now, so a card changed since drifts instead of going unread.
@@ -7274,7 +7371,7 @@ impl HyllaServer {
     /// Reads one thread entry and the card it is on.
     #[tool(
         name = "hylla_board_entry_get",
-        description = "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, or a channel event's item_id). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
+        description = "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, a channel event's item_id, or the bare key a write returns; an answer shares its question's key, so a bare key names the question). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
     )]
     async fn hylla_board_entry_get_tool(
         &self,
@@ -8337,11 +8434,87 @@ mod tests {
         )
         .await
         .expect("noncard");
-        let keys = card_keys(&work).await.expect("card keys");
+        let keys = card_keys(&work, &Sight::new(Reader::Agent, BTreeSet::new()))
+            .await
+            .expect("card keys");
         assert_eq!(keys, vec![CARD.to_owned()]);
         assert_eq!(
             resolve_key("guard", keys.iter().map(String::as_str), "card-")
                 .expect("unique card prefix"),
+            CARD
+        );
+    }
+
+    /// A run step's column is its step's, so a step in a private column stays
+    /// out of the keys a prefix can name, as a board card there does.
+    #[tokio::test]
+    async fn a_run_step_in_a_private_column_names_no_key() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work_graph(&dir).await;
+        let run = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Run,
+                    key: "run1".into(),
+                    author: Author::new("reviewer").expect("author"),
+                    body: "wf".into(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        for (key, column) in [("step-private", "secret"), ("step-public", "open")] {
+            work.create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Card,
+                    key: key.into(),
+                    author: Author::new("reviewer").expect("author"),
+                    body: column.into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("step");
+        }
+        let private: BTreeSet<String> = ["secret".to_owned()].into_iter().collect();
+        let keys = card_keys(&work, &Sight::new(Reader::Agent, private))
+            .await
+            .expect("card keys");
+        assert!(keys.contains(&"step-public".to_owned()), "{keys:?}");
+        assert!(!keys.contains(&"step-private".to_owned()), "{keys:?}");
+        assert_eq!(
+            resolve_key("guard", keys.iter().map(String::as_str), "step-").expect("one left"),
+            "step-public"
+        );
+    }
+
+    /// A pinned agent's prefix of another card, or of its own, reaches no
+    /// card: an agent names its own card whole.
+    #[tokio::test]
+    async fn a_pinned_agent_cannot_reach_a_card_by_prefix() {
+        let dir = tempfile::tempdir().expect("directory");
+        let work = work_graph(&dir).await;
+        let pin = CardPin::from_optional_parts(Some(CARD.to_owned()), Some("agent".to_owned()))
+            .expect("pin")
+            .expect("bound");
+        let server = server(Some(work), Some(pin)).await;
+        let work = server.work_graph().expect("work");
+        for named in ["card-", "c"] {
+            assert!(
+                server
+                    .reached_card_key(work, "hylla_card_comment", named)
+                    .await
+                    .is_err(),
+                "{named} must not resolve"
+            );
+        }
+        assert_eq!(
+            server
+                .reached_card_key(work, "hylla_card_comment", CARD)
+                .await
+                .expect("its own card"),
             CARD
         );
     }

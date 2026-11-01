@@ -832,6 +832,158 @@ async fn board_search_finds_a_decision_ahead_of_the_board_as_decided() {
     );
 }
 
+/// A paged listing reads the stored rows at its pin, so a decision recorded
+/// between two pages cannot move a card across them. It says how many cards
+/// have a decision the rows do not hold yet. A read with no paging still shows
+/// the decision, as every board read does.
+#[tokio::test]
+async fn a_paged_listing_keeps_its_rows_and_counts_decisions_ahead() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "paged").await;
+    let asked_in = card.column.clone().expect("on the board");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let read = |asked: serde_json::Value| {
+        let settings = &w.settings;
+        let work = &w.work;
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer = hylla_work::search_board_as_declared(work, Some(settings), None, request)
+                .await
+                .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let first = read(serde_json::json!({"limit": 1})).await;
+    assert_eq!(first["filtered"]["decisions_ahead"], 0);
+    let listing = first["listing"]["token"].clone();
+
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    for paged in [
+        serde_json::json!({"limit": 1}),
+        serde_json::json!({"listing": listing, "offset": 0, "limit": 1}),
+    ] {
+        let page = read(paged).await;
+        assert_eq!(page["cards"][0]["column"], asked_in.as_str());
+        assert_eq!(page["filtered"]["decisions_ahead"], 1);
+    }
+
+    let unpaged = read(serde_json::json!({})).await;
+    assert_eq!(unpaged["cards"][0]["column"], done.as_str());
+    assert_eq!(unpaged["filtered"]["decisions_ahead"], 0);
+
+    // These answers show a decision a listing's stored rows do not hold, so
+    // neither names one; a limit starts one that counts the decision instead.
+    assert!(unpaged["listing"].is_null(), "{unpaged}");
+    let counted = read(serde_json::json!({"count_only": true})).await;
+    assert!(counted["listing"].is_null(), "{counted}");
+    let started = read(serde_json::json!({"limit": 1})).await;
+    assert!(started["listing"]["token"].is_string(), "{started}");
+}
+
+/// A decided request moves to the decided column. Where that column is private
+/// to the reader, a paged read hides the card as every other read does, though
+/// its stored row is elsewhere: it keeps its position and counts as withheld.
+#[tokio::test]
+async fn a_decision_into_a_private_column_hides_the_card_on_a_paged_read() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "private").await;
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let private: std::collections::BTreeSet<String> = [done].into_iter().collect();
+    let read = |asked: serde_json::Value| {
+        let (settings, work, private) = (&w.settings, &w.work, private.clone());
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let shown = |answer: &serde_json::Value| {
+        answer["cards"]
+            .as_array()
+            .expect("cards")
+            .iter()
+            .any(|row| row["id"] == card.id.as_str())
+    };
+    let first = read(serde_json::json!({"limit": 50})).await;
+    assert!(shown(&first), "before the decision: {first}");
+    let listing = first["listing"]["token"].clone();
+    let positions = first["listing"]["positions"].clone();
+    let matched = first["matched"].as_u64().expect("matched");
+
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    for paged in [
+        serde_json::json!({"limit": 50}),
+        serde_json::json!({"listing": listing}),
+    ] {
+        let page = read(paged.clone()).await;
+        assert!(!shown(&page), "{paged}: {page}");
+        assert_eq!(page["filtered"]["withheld"], 1, "{paged}: {page}");
+        assert_eq!(page["matched"], matched - 1, "{paged}: {page}");
+        assert_eq!(page["listing"]["positions"], positions, "{paged}: {page}");
+    }
+    let unpaged = read(serde_json::json!({})).await;
+    assert!(!shown(&unpaged), "{unpaged}");
+}
+
+/// A decision whose answer has landed since the pin is not ahead of anything:
+/// the count reads the board as it is, though the rows stay the pin's.
+#[tokio::test]
+async fn a_landed_answer_is_not_counted_as_a_decision_ahead() {
+    let w = world().await;
+    let (_card, question) = ask_on_the_board(&w, "landed").await;
+    let read = |asked: serde_json::Value| {
+        let (settings, work) = (&w.settings, &w.work);
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer = hylla_work::search_board_as_declared(work, Some(settings), None, request)
+                .await
+                .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let first = read(serde_json::json!({"limit": 1})).await;
+    let listing = first["listing"]["token"].clone();
+
+    decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orchestrator".to_owned()],
+    )
+    .await
+    .expect("approve");
+
+    let page = read(serde_json::json!({"listing": listing, "limit": 1})).await;
+    assert_eq!(page["at_seq"], first["at_seq"]);
+    assert_eq!(page["cards"], first["cards"], "the pin's rows");
+    assert_eq!(page["filtered"]["decisions_ahead"], 0);
+}
+
 /// A request's card as the MCP gate puts it: in the board's first column
 /// that asks the person, placed in that column's order.
 async fn ask_on_the_board(w: &World, key: &str) -> (WorkNode, WorkNode) {

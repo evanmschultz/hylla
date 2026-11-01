@@ -159,6 +159,12 @@ impl WorkHead {
         self.row(id)
     }
 
+    /// Whether `id` has a row open here.
+    #[must_use]
+    pub fn ids_contains(&self, id: &NodeId) -> bool {
+        self.rows.contains_key(id)
+    }
+
     /// How many rows are open here, of every kind.
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len()

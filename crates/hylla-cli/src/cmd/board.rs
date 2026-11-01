@@ -9,7 +9,7 @@
 //! recipients as the app's do.
 
 use anyhow::Context;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use hylla_settings::{BoardTags, SettingsDb};
 use hylla_work::{Author, Board, WorkGraph, WorkLimits, WorkNode, WorkNodeKind};
 use serde::Serialize;
@@ -28,6 +28,8 @@ pub struct BoardArgs {
 /// `hylla board` actions.
 #[derive(Debug, Subcommand)]
 pub enum BoardAction {
+    /// Searches or lists the board, as `hylla_board_search` does.
+    Search(BoardSearchArgs),
     /// Lists the board's declarations: columns, card kinds, entry labels,
     /// colours, and whether the Archived lane shows.
     Columns,
@@ -69,6 +71,68 @@ pub enum BoardAction {
     },
     /// "Your order": every column's cards, top first, and the archived cards.
     Order,
+}
+
+/// How `hylla board search` matches its words.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BoardSearchModeArg {
+    /// Any word in the text, ranked by relevance.
+    Keyword,
+    /// Nearest meaning, through board embeddings.
+    Vector,
+    /// Both rankings, fused by their declared weights.
+    Mixed,
+}
+
+/// A state `hylla board search` keeps.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BoardSearchStateArg {
+    /// Not archived.
+    Active,
+    /// Archived.
+    Archived,
+    /// Carries a question nobody has answered.
+    Waiting,
+}
+
+/// `hylla board search` arguments.
+#[derive(Debug, Args)]
+pub struct BoardSearchArgs {
+    /// Words to search for. Omitted: a listing by card id, which `--listing`
+    /// can read again at the same write.
+    query: Option<String>,
+    /// How the words match; keyword when omitted.
+    #[arg(long, value_enum)]
+    mode: Option<BoardSearchModeArg>,
+    /// A keyword match needs every word somewhere on the card or its thread.
+    #[arg(long)]
+    every_word: bool,
+    /// Keep cards in any of these columns, comma separated.
+    #[arg(long, value_delimiter = ',')]
+    columns: Option<Vec<String>>,
+    /// Keep cards in any of these states, comma separated.
+    #[arg(long, value_delimiter = ',', value_enum)]
+    states: Option<Vec<BoardSearchStateArg>>,
+    /// The fields each card returns, comma separated: card_id, node_id, kind,
+    /// title, column, states, score, reasons, updated_seq. Omitted: card_id,
+    /// title, column, updated_seq, and score with a query.
+    #[arg(long, value_delimiter = ',')]
+    fields: Option<Vec<String>>,
+    /// The most cards one page returns.
+    #[arg(long)]
+    limit: Option<u32>,
+    /// The `next_cursor` of the page before.
+    #[arg(long)]
+    cursor: Option<String>,
+    /// A `listing.token`: reads that listing at the write it pins.
+    #[arg(long)]
+    listing: Option<String>,
+    /// Where in `--listing` a range starts.
+    #[arg(long)]
+    offset: Option<usize>,
+    /// Counts per column and per state, and no cards. State counts overlap.
+    #[arg(long)]
+    count_only: bool,
 }
 
 /// One column change.
@@ -349,6 +413,64 @@ fn tags(what: &str) -> BoardTags {
     }
 }
 
+/// One search, through the service and the row shape agents get over MCP, with
+/// the same columns withheld, so a listing made on either surface reads on both.
+async fn run_search(
+    env: &common::HostEnv,
+    s: &Stores,
+    args: BoardSearchArgs,
+) -> anyhow::Result<BoardReport> {
+    use hylla_mcp::tools::board_search::{board_search_fields, board_search_output};
+    use hylla_work::{BoardSearchRequest, CardState, SearchMode};
+
+    let fields = board_search_fields(
+        args.fields.as_deref(),
+        args.query.is_some(),
+        args.count_only,
+    )?;
+    let request = BoardSearchRequest {
+        query: args.query,
+        mode: args.mode.map(|mode| match mode {
+            BoardSearchModeArg::Keyword => SearchMode::Keyword,
+            BoardSearchModeArg::Vector => SearchMode::Vector,
+            BoardSearchModeArg::Mixed => SearchMode::Mixed,
+        }),
+        every_word: args.every_word,
+        columns: args.columns,
+        states: args.states.map(|states| {
+            states
+                .into_iter()
+                .map(|state| match state {
+                    BoardSearchStateArg::Active => CardState::Active,
+                    BoardSearchStateArg::Archived => CardState::Archived,
+                    BoardSearchStateArg::Waiting => CardState::Waiting,
+                })
+                .collect()
+        }),
+        limit: args.limit,
+        cursor: args.cursor,
+        listing: args.listing,
+        offset: args.offset,
+        count_only: args.count_only,
+    };
+    let withheld = hylla_work::board_columns(&s.settings).await?.private();
+    let cascade = common::build_cascade_with_settings(env).await?;
+    let answer = hylla_work::search_board_withholding(
+        &s.work,
+        Some(&s.settings),
+        Some(&cascade),
+        request,
+        withheld,
+    )
+    .await?;
+    let line = format!("{} matching cards", answer.matched);
+    Ok(BoardReport::new(
+        "search",
+        line,
+        serde_json::to_value(board_search_output(answer, &fields))?,
+    ))
+}
+
 /// Runs one `hylla board` action.
 ///
 /// # Errors
@@ -358,6 +480,7 @@ pub async fn run(env: &common::HostEnv, args: BoardArgs) -> anyhow::Result<Board
     let s = stores(env).await?;
     let board = Board::new(&s.work, &s.settings);
     match args.action {
+        BoardAction::Search(search) => run_search(env, &s, search).await,
         BoardAction::Columns => {
             let columns = s.settings.vocab_column_list(None).await?.items;
             let tag_json = |list: Vec<hylla_settings::BoardTagDecl>| {
