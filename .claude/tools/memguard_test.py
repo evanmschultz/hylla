@@ -48,6 +48,7 @@ FLAG_OF = {"load1_limit": "--load1-limit", "pressure_max": "--pressure-max",
            "free_memory_min_pct": "--free-memory-min-pct",
            "app_memory_limit_bytes": "--app-memory-limit-bytes"}
 EXIT_SEVEN = [sys.executable, "-c", "raise SystemExit(7)"]
+MEMORY_STOPPED = 90
 LIMIT = DECLARED["app_memory_limit_bytes"]
 # Past any pid this host hands out, its counter wrapping under 100000 (seen, not from a header): a
 # pid a real child could also hold sends the fake's signal to that child, and reads as a failed stop.
@@ -2012,9 +2013,12 @@ class RecordedProcessWatch(WatchCase):
         got = self.run_verb([LIMIT + 1])
         self.assertEqual(self.world.signals, [(CHILD, signal.SIGTERM)], got.text)
         self.assertEqual(set(got.reads), {CHILD})
-        self.assertEqual(exit_code(got), 1, got.text)
+        self.assertEqual(exit_code(got), MEMORY_STOPPED, got.text)
         self.assertLoud(got.text, LIMIT + 1)
         self.assertTrue(self.records_naming(CHILD, LIMIT + 1), "no record of the stop on disk")
+        # Read later with nothing else to explain it. Catches: the stop calling a child an app.
+        self.assertIn("ingest", self.record_text(CHILD, LIMIT + 1))
+        self.assertNotIn("(app)", self.record_text(CHILD, LIMIT + 1))
 
     def test_the_record_is_on_disk_before_the_signal(self):
         """Catches: a record lost exactly when the stop mattered."""
@@ -2030,6 +2034,19 @@ class RecordedProcessWatch(WatchCase):
         self.assertEqual(self.world.signals, [], got.text)
         self.assertEqual(exit_code(got), 0, got.text)
         self.assertEqual(self.records_naming(CHILD), [], got.text)
+        # This watch did not start it, so a 0 here cannot say it succeeded, and must say so.
+        self.assertIn("exit unknown", got.text)
+
+    def test_a_role_the_tooling_reads_is_refused_with_nothing_started(self):
+        """A release, an owner watch and the simulator verbs read these names, so a child under one
+        changes what they do. Catches: the check after the start, and any name left off the list."""
+        for role in ("app", "owner", "keeper", "parker", "frontend", "viewer"):
+            with self.subTest(role), mock.patch.object(lanetest, "start", create=True) as start, \
+                    mock.patch.object(lanetest, "record") as record:
+                got = self.run_verb([LIMIT + 1], "--role", role, "--", "/bin/echo")
+                start.assert_not_called()
+                record.assert_not_called()
+                self.assertRefusedUntouched(got)
 
     def test_launchservices_is_never_asked(self):
         """It lists apps, so asking it would call every recorded child gone and never stop one.
@@ -2130,19 +2147,22 @@ class RecordedProcessWatch(WatchCase):
     def test_the_start_form_records_before_the_first_reading(self):
         """Catches: a child watched before a release could find and end it."""
         recorded_at_read = []
+        started = []
+        with open(os.path.join(self.path, lanetest.PIDS), "w") as fh:
+            json.dump([], fh)
 
-        def spawn(job, argv, role, root=None):
-            self.spawned = (job, list(argv), role)
-            return CHILD
-        self.world.ident[CHILD] = IDENTS[CHILD]
+        def start(job, argv, role, root=None):
+            started.append((job, list(argv), role))
+            return types.SimpleNamespace(pid=CHILD, returncode=None, poll=lambda: None,
+                                         wait=lambda timeout=None: -signal.SIGTERM)
 
         def read_records():
             recorded_at_read.append([r["pid"] for r in lanetest.records(self.path)])
-        with mock.patch.object(lanetest, "spawn", side_effect=spawn):
+        with mock.patch.object(lanetest, "start", create=True, side_effect=start):
             got = self.run_verb([LIMIT + 1], "--role", "ingest", "--", "/bin/echo", "hi",
                                 on_read=read_records)
-        self.assertEqual(self.spawned, (self.job, ["/bin/echo", "hi"], "ingest"), got.text)
-        self.assertIn(CHILD, recorded_at_read[0], got.text)
+        self.assertEqual(started, [(self.job, ["/bin/echo", "hi"], "ingest")], got.text)
+        self.assertEqual(recorded_at_read[:1], [[CHILD]], got.text)
         self.assertEqual(self.world.signals, [(CHILD, signal.SIGTERM)], got.text)
 
     def test_the_two_forms_never_mix_and_each_is_whole(self):
@@ -2153,9 +2173,9 @@ class RecordedProcessWatch(WatchCase):
                             ("a command and no role", ("--", "/bin/echo")),
                             ("neither", ("--neither",)),
                             ("a role that is a path", ("--role", "../r", "--", "/bin/echo"))):
-            with self.subTest(label), mock.patch.object(lanetest, "spawn") as spawn:
+            with self.subTest(label), mock.patch.object(lanetest, "start", create=True) as start:
                 got = self.run_verb([LIMIT + 1], *argv)
-                spawn.assert_not_called()
+                start.assert_not_called()
                 self.assertNotEqual(exit_code(got), 0, got.text)
                 self.assertEqual(self.world.signals, [], got.text)
                 self.assertEqual(got.reads, [], got.text)
@@ -2164,20 +2184,78 @@ class RecordedProcessWatch(WatchCase):
 class RealChildOverItsLimit(Confined):
     """The real reader, the real signal and a real process growing past a declared limit."""
 
+    JOB = "realchild"
+
+    def setUp(self):
+        super().setUp()
+        self.set_guards({**DECLARED, "app_memory_limit_bytes": 50_000_000})
+        lanetest.ensure(self.JOB, self.root)
+
+    def verb(self, *argv):
+        """The real command in its own process, so its exit is what a runner reads."""
+        return subprocess.run([sys.executable, "-B", lanes.__file__, "memory-watch", self.JOB, *argv],
+                              capture_output=True, text=True, timeout=120, env=os.environ)
+
+    def watch_python(self, code):
+        return self.verb("--role", "eater", "--", sys.executable, "-c", code)
+
     def test_the_child_is_stopped_and_a_sibling_lives(self):
         """Catches: a route that passes only on stand-ins, and a stop that reaches past its pid."""
-        self.set_guards({**DECLARED, "app_memory_limit_bytes": 50_000_000})
-        job = "realchild"
-        lanetest.ensure(job, self.root)
         sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(sibling.wait)
         self.addCleanup(sibling.kill)
-        grow = "import time; held = b'x' * 200_000_000; time.sleep(60)"
-        got = attempt(lambda: lanes.main(["memory-watch", job, "--role", "eater", "--",
-                                          sys.executable, "-c", grow]))
-        self.assertEqual(exit_code(got), 1, got.text)
-        self.assertIsNone(sibling.poll(), got.text)
-        self.assertRegex(got.text.lower(), "footprint", got.text)
+        done = self.watch_python("import time; held = b'x' * 200_000_000; time.sleep(60)")
+        self.assertEqual(done.returncode, MEMORY_STOPPED, done.stdout + done.stderr)
+        self.assertIsNone(sibling.poll(), done.stdout)
+        self.assertRegex(done.stdout.lower(), "footprint", done.stdout)
+
+    def test_a_child_failing_later_passes_its_exit_on(self):
+        """A runner reads this exit. Catches: a failed ingest reading as 0 in the queue's history."""
+        done = self.watch_python("import sys, time; time.sleep(3); sys.exit(7)")
+        self.assertEqual(done.returncode, 7, done.stdout + done.stderr)
+
+    def test_a_child_failing_at_once_passes_its_exit_on(self):
+        """Catches: a command that ran read as a refusal, which says nothing started."""
+        done = self.watch_python("raise SystemExit(7)")
+        self.assertEqual(done.returncode, 7, done.stdout + done.stderr)
+
+    def test_a_child_succeeding_at_once_exits_zero(self):
+        """Catches: every quick command read as a refusal."""
+        done = self.verb("--role", "quick", "--", "/usr/bin/true")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_child_killed_by_a_signal_exits_as_a_shell_says(self):
+        """Catches: a negative code, which a runner reads as some other number."""
+        done = self.watch_python("import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
+        self.assertEqual(done.returncode, 128 + signal.SIGKILL, done.stdout + done.stderr)
+
+    def test_a_refusal_exits_three_with_nothing_started(self):
+        """A runner reads the exit. Catches: a refusal the wrapper turns into a pass."""
+        marker = os.path.join(self.box, "ran")
+        done = self.verb("--role", "app", "--", "/usr/bin/touch", marker)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertFalse(os.path.exists(marker), "a refused command ran")
+        self.assertEqual(lanetest.records(lanetest.testdir(self.JOB, self.root)), [])
+
+    def test_a_child_it_cannot_record_is_ended_and_refused(self):
+        """A release finds what it ends by record, so an unrecorded child outlives everyone.
+        Catches: a refusal leaving it running, while its words say nothing started."""
+        real = lanetest.start if hasattr(lanetest, "start") else None
+        kept = []
+
+        def start(*args, **kwargs):
+            kept.append(real(*args, **kwargs))
+            return kept[-1]
+        failing = lanetest.LaneTestError("cannot record it")
+        with mock.patch.object(lanetest, "start", create=True, side_effect=start), \
+                mock.patch.object(lanetest, "record", side_effect=failing):
+            got = attempt(lambda: lanes.main(["memory-watch", self.JOB, "--role", "eater", "--",
+                                              sys.executable, "-c",
+                                              "import time; time.sleep(60)"]))
+        self.assertIsInstance(got.error, lanes.LaneError, got.text)
+        self.assertEqual(len(kept), 1, got.text)
+        self.addCleanup(kept[0].wait)
+        self.assertIsNotNone(kept[0].poll(), f"still running: {got.text}")
 
 
 if __name__ == "__main__":
