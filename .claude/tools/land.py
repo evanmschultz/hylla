@@ -172,6 +172,67 @@ def require_clean_landing(lane: Path) -> None:
                       + ", ".join(sorted(dirty)))
 
 
+# Index writers normally finish quickly; a stale lock must not hold landing indefinitely.
+INDEX_LOCK_WAIT_S = 30.0
+# Polling avoids process-owner guesses and leaves short index writes room to finish.
+INDEX_LOCK_POLL_S = 0.1
+
+
+def wait_before_local_merge(cwd: Path, source: str) -> None:
+    """Wait only for an existing lock, without running or repairing a failed merge."""
+    def read_git(*args: str) -> str:
+        try:
+            done = run(["git", "rev-parse", *args], cwd, NO_GRAPH_REBUILD)
+        except OSError as error:
+            raise Refusal(f"cannot check merge state in {cwd}: {error}") from error
+        if done.returncode or not done.stdout.strip():
+            raise Refusal(f"cannot check merge state in {cwd}: "
+                          f"{(done.stderr or done.stdout).strip()}")
+        return done.stdout.strip()
+
+    def git_path(name: str) -> Path:
+        path = Path(read_git("--path-format=absolute", "--git-path", name))
+        return path if path.is_absolute() else cwd / path
+
+    # Resolve the index itself: GIT_INDEX_FILE relocates it, not the literal index.lock path.
+    lock = Path(str(git_path("index")) + ".lock")
+    if not os.path.lexists(lock):
+        return
+    started = time.monotonic()
+    attempts = 0
+
+    def diagnostic() -> str:
+        return (f"index lock {lock}; elapsed {time.monotonic() - started:.3f}s; "
+                f"attempts {attempts}")
+
+    state_paths = tuple(git_path(name) for name in (
+        "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+        "sequencer"))
+
+    def snapshot() -> tuple:
+        return (read_git("--verify", "HEAD^{commit}"),
+                read_git("--verify", f"{source}^{{commit}}"),
+                landing_dirty_paths(cwd),
+                tuple(os.path.lexists(path) for path in state_paths))
+
+    before = snapshot()
+    if any(before[3]):
+        raise Refusal(f"operation in progress before merge; {diagnostic()}")
+    print(f"waiting before merge: {diagnostic()}", flush=True)
+    while os.path.lexists(lock):
+        left = INDEX_LOCK_WAIT_S - (time.monotonic() - started)
+        if left <= 0:
+            raise Refusal(f"timed out before merge; {diagnostic()}")
+        attempts += 1
+        time.sleep(min(INDEX_LOCK_POLL_S, left))
+    after = snapshot()
+    changed = [name for name, old, new in zip(
+        ("HEAD", "source OID", "cleanliness", "in-progress state"), before, after) if old != new]
+    if changed:
+        raise Refusal(f"merge state drift during wait ({', '.join(changed)}); {diagnostic()}")
+    print(f"ok wait before merge: {diagnostic()}", flush=True)
+
+
 def subject_problem(subject: str) -> str | None:
     if len(subject) > SUBJECT_MAX:
         return f"subject is {len(subject)} chars, over {SUBJECT_MAX}"
@@ -1548,6 +1609,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
                          f"exited {merged.returncode})")
     before = step(f"read local {base}'s tree", ["git", "rev-parse", f"{sha}^{{tree}}"],
                   REPO).stdout.strip()
+    wait_before_local_merge(REPO, upstream)
     step(f"fast-forward local {base}", ["git", "merge", "--ff-only", "--quiet", upstream], REPO,
          NO_GRAPH_REBUILD)
     print(f"ok fast-forward {base} to {remote}/{base}")
@@ -1728,6 +1790,7 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
     steps = [("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
               REPO)]
     for step, cmd, cwd in steps:
+        wait_before_local_merge(cwd, branch)
         done = run(cmd, cwd, NO_GRAPH_REBUILD)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)

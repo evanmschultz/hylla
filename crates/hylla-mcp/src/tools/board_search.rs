@@ -679,21 +679,19 @@ impl HyllaServer {
 fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
     let keep = |name: &str| modes.iter().any(|m| m.as_str() == name);
     let mut schema = (*tool.input_schema).clone();
-    for defs in ["$defs", "definitions"] {
-        let Some(def) = schema
-            .get_mut(defs)
-            .and_then(|d| d.get_mut("BoardSearchMode"))
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        if let Some(names) = def
+    let mode = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("mode"))
+        .expect("board search input schema must declare mode");
+    fn narrow(schema: &mut serde_json::Value, keep: &impl Fn(&str) -> bool) -> bool {
+        if let Some(names) = schema
             .get_mut("enum")
             .and_then(serde_json::Value::as_array_mut)
         {
-            names.retain(|n| n.as_str().is_some_and(keep));
+            names.retain(|name| name.as_str().is_some_and(keep));
+            return true;
         }
-        if let Some(arms) = def
+        if let Some(arms) = schema
             .get_mut("oneOf")
             .and_then(serde_json::Value::as_array_mut)
         {
@@ -702,8 +700,25 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(keep)
             });
+            return true;
         }
+        let mut found = false;
+        for keyword in ["anyOf", "allOf"] {
+            if let Some(arms) = schema
+                .get_mut(keyword)
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for arm in arms {
+                    found |= narrow(arm, keep);
+                }
+            }
+        }
+        found
     }
+    assert!(
+        narrow(mode, &keep),
+        "board search mode schema must declare choices"
+    );
     tool.input_schema = std::sync::Arc::new(schema);
     if modes.len() < ALL_MODES.len() {
         let said = tool.description.as_deref().unwrap_or_default();
@@ -738,6 +753,9 @@ mod tests {
         let strings = |v: &serde_json::Value| v.as_str().map(str::to_owned);
         if let Some(names) = def.get("enum").and_then(serde_json::Value::as_array) {
             return names.iter().filter_map(strings).collect();
+        }
+        if let Some(arms) = def.get("anyOf").and_then(serde_json::Value::as_array) {
+            return arms.iter().flat_map(schema_modes).collect();
         }
         def.get("oneOf")
             .and_then(serde_json::Value::as_array)
@@ -910,7 +928,7 @@ mod tests {
                 assert_eq!(data["hylla_error"], "board-embeddings-off");
                 assert_eq!(data["setting"], BOARD_SEARCH_KEY);
             }
-            let mut tools = HyllaServer::combined_tool_router().list_all();
+            let mut tools = server.visible_router_tools();
             server.advertise_board_search_modes(&mut tools).await;
             let tool = tools
                 .iter()
@@ -918,7 +936,7 @@ mod tests {
                 .expect("served");
             let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
             assert_eq!(
-                schema_modes(&schema["$defs"]["BoardSearchMode"]),
+                schema_modes(&schema["properties"]["mode"]),
                 vec!["keyword"],
                 "{schema}"
             );
@@ -943,10 +961,35 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(
-            schema_modes(&schema["$defs"]["BoardSearchMode"]),
+            schema_modes(&schema["properties"]["mode"]),
             vec!["keyword", "vector", "mixed"],
             "{schema}"
         );
+    }
+
+    #[tokio::test]
+    async fn enabled_setting_without_a_cascade_advertises_keyword_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = seeded().await;
+        db.setting_set(
+            BOARD_SEARCH_KEY,
+            &serde_json::json!({
+                "embeddings": true, "embedding_model": "missing",
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0
+            }),
+        )
+        .await
+        .expect("setting");
+        let mut server = server(&dir, Some(db)).await;
+        server.board_cascade = None;
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
     }
 
     #[tokio::test]
@@ -1001,7 +1044,7 @@ mod tests {
         assert!(on.settings.embeddings);
         assert_eq!(on.settings.similarity_threshold, Some(0.3));
 
-        let mut tools = HyllaServer::combined_tool_router().list_all();
+        let mut tools = server.visible_router_tools();
         server.advertise_board_search_modes(&mut tools).await;
         let tool = tools
             .iter()
@@ -1009,7 +1052,7 @@ mod tests {
             .expect("served");
         let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
         assert_eq!(
-            schema_modes(&schema["$defs"]["BoardSearchMode"]),
+            schema_modes(&schema["properties"]["mode"]),
             vec!["keyword", "vector", "mixed"]
         );
 
@@ -1095,6 +1138,14 @@ mod tests {
             .await
             .expect("keyword search needs no setting");
         assert_eq!(keyword.cards.len(), 2);
+        let mut tools = server.visible_router_tools();
+        server.advertise_board_search_modes(&mut tools).await;
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == TOOL)
+            .expect("served");
+        let schema = serde_json::to_value(&*tool.input_schema).expect("schema");
+        assert_eq!(schema_modes(&schema["properties"]["mode"]), ["keyword"]);
     }
 
     /// Turning embeddings on checks the named model first; one that does not

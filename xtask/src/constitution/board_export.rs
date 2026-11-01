@@ -16,6 +16,23 @@ pub(super) struct Declaration {
     argv: Vec<String>,
     cwd: PathBuf,
     timeout_ms: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_notice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) notice: Option<String>,
+}
+
+fn deserialize_notice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let notice = String::deserialize(deserializer)
+        .map_err(|e| serde::de::Error::custom(format!("notice must be a string: {e}")))?;
+    if notice.trim().is_empty() {
+        return Err(serde::de::Error::custom("notice must be nonblank"));
+    }
+    Ok(Some(notice))
 }
 
 pub(super) struct Tools(UpstreamSession);
@@ -116,11 +133,17 @@ pub fn run(args: &[String]) -> Result<()> {
             None => FolderBoard::open(Path::new(config), source),
         }
         .map_err(|e| anyhow::anyhow!("capture refused: {e:?}"))?;
-        return publish(&mut board, source, &target, Some(LIMITATION));
+        return publish(&mut board, source, &target, Some(LIMITATION), None);
     }
     let declaration = Declaration::read(Path::new(config))?;
     let mut board = declaration.connect()?;
-    publish(&mut board, source, &target, None)
+    publish(
+        &mut board,
+        source,
+        &target,
+        None,
+        declaration.notice.as_deref(),
+    )
 }
 
 fn publish(
@@ -128,9 +151,19 @@ fn publish(
     source: &str,
     target: &Path,
     limitation: Option<&str>,
+    notice: Option<&str>,
 ) -> Result<()> {
     let prepared = board_pipeline::propose(board, source)
         .map_err(|e| anyhow::anyhow!("proposal refused: {e:?}"))?;
+    let over = super::over_budget_with_notice(&prepared.document, notice);
+    if !over.is_empty() {
+        bail!("proposal refused:\n  {}", over.join("\n  "));
+    }
+    let adjusted_cost =
+        notice.map(|notice| super::cost_report_with_notice(&prepared.document, Some(notice)));
+    let cost_report = adjusted_cost
+        .as_ref()
+        .unwrap_or_else(|| prepared.cost_report());
     for path in prepared.files().keys() {
         if !Path::new(path)
             .components()
@@ -163,7 +196,7 @@ fn publish(
     let manifest = serde_json::json!({
         "mode": "proposal-only", "install_approved": false,
         "generation": prepared.manifest(),
-        "cost_report": prepared.cost_report(),
+        "cost_report": cost_report,
         "input_limitation": limitation,
     });
     fs::write(

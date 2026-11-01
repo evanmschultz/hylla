@@ -205,6 +205,7 @@ class Admission(unittest.TestCase):
         root = tempfile.mkdtemp(dir=existing.BOX, prefix='new-queue-')
         lanes.reap.init_root(root)
         os.environ[lanes.reap.SCRATCH_VAR] = root
+        existing.permissive_guards(root)
         lanes.show_queue(root, out=lambda _: None)
         self.assertTrue(lanes.queue_policy(root)['no_deadline'])
         ticks = [0]

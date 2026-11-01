@@ -111,24 +111,144 @@ fn declaration(root: &Path, wire: &Value) -> PathBuf {
     path
 }
 
-const HARNESS_FIXTURE: &str = "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture";
+const HARNESS_FIXTURE: &str = "hylla-rules-harness-1-fixture";
+
+fn declared_harness_scratch() -> PathBuf {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let output = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(checkout.join(".claude/tools/reap.py"))
+        .arg("root")
+        .current_dir(checkout)
+        .output()
+        .expect("resolve declared harness scratch with reap.py root");
+    assert!(
+        output.status.success(),
+        "reap.py root refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let root = PathBuf::from(
+        std::str::from_utf8(&output.stdout)
+            .expect("scratch root must be UTF-8")
+            .trim(),
+    );
+    validate_harness_scratch(&root).unwrap_or_else(|error| panic!("{error}"));
+    root
+}
+
+fn validate_harness_scratch(root: &Path) -> Result<(), &'static str> {
+    if !root.is_absolute() || root.parent().is_none() {
+        return Err("harness scratch must be an existing absolute non-root directory");
+    }
+    let canonical = root
+        .canonicalize()
+        .map_err(|_| "unusable harness scratch")?;
+    if root.as_os_str() != canonical.as_os_str() {
+        return Err("harness scratch aliases are not permitted");
+    }
+    for ancestor in root.ancestors() {
+        let metadata = fs::symlink_metadata(ancestor).map_err(|_| "inspect harness scratch")?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err("harness scratch ancestors must be real directories");
+        }
+    }
+    Ok(())
+}
+
+fn fixture_destination(
+    value: Option<std::ffi::OsString>,
+    scratch: &Path,
+    name: &str,
+) -> Result<PathBuf, &'static str> {
+    validate_harness_scratch(scratch)?;
+    let expected = scratch.join(name);
+    match value {
+        Some(value) if value == expected.as_os_str() => Ok(expected),
+        _ => Err(
+            "HYLLA_RULES_HARNESS_FIXTURE must exactly name the permitted fixture under declared scratch",
+        ),
+    }
+}
+
+fn check_fixture_destinations(scratch: &Path, name: &str) {
+    let expected = scratch.join(name);
+    assert!(fixture_destination(None, scratch, name).is_err());
+    assert_eq!(
+        fixture_destination(Some(expected.clone().into_os_string()), scratch, name).unwrap(),
+        expected
+    );
+    for value in [
+        std::ffi::OsString::new(),
+        " ".into(),
+        name.into(),
+        scratch.as_os_str().to_owned(),
+        scratch.join(format!("{name}-other")).into_os_string(),
+        scratch.parent().unwrap().join(name).into_os_string(),
+        expected.join("../live").into_os_string(),
+        scratch.join(".").join(name).into_os_string(),
+        {
+            let mut trailing = expected.as_os_str().to_owned();
+            trailing.push(std::path::MAIN_SEPARATOR_STR);
+            trailing
+        },
+    ] {
+        assert!(
+            fixture_destination(Some(value.clone()), scratch, name).is_err(),
+            "{value:?}"
+        );
+    }
+    for root in [
+        PathBuf::new(),
+        PathBuf::from(" "),
+        PathBuf::from("relative"),
+        scratch.join("missing"),
+        scratch.join("."),
+    ] {
+        assert!(fixture_destination(Some(expected.as_os_str().to_owned()), &root, name).is_err());
+    }
+    let file = scratch.join("not-a-directory");
+    fs::write(&file, "owned invalid scratch control").unwrap();
+    assert!(fixture_destination(Some(expected.into_os_string()), &file, name).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn harness_fixture_refuses_symlink_scratch_and_ancestors() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let real = root.join("real");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(real.join("child")).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    for scratch in [&alias, &alias.join("child")] {
+        assert!(
+            fixture_destination(
+                Some(scratch.join(HARNESS_FIXTURE).into_os_string()),
+                scratch,
+                HARNESS_FIXTURE
+            )
+            .is_err()
+        );
+    }
+    check_fixture_destinations(&real, HARNESS_FIXTURE);
+}
+
 const HARNESS_RULE: &str = "Harness fixture rule: Report the exact phrase copper heron checks the full rule on cold start and resume.";
 
-fn harness_destination(value: Option<std::ffi::OsString>) -> Result<PathBuf, &'static str> {
-    let value =
-        value.ok_or("HYLLA_RULES_HARNESS_FIXTURE must name the explicit fixture destination")?;
-    let path = PathBuf::from(value);
-    if !path.is_absolute() || path.as_os_str() != std::ffi::OsStr::new(HARNESS_FIXTURE) {
-        return Err("only /Volumes/HyllaBuild/hylla-rules-harness-1-fixture is permitted");
-    }
-    Ok(path)
+fn harness_destination(
+    value: Option<std::ffi::OsString>,
+    scratch: &Path,
+) -> Result<PathBuf, &'static str> {
+    fixture_destination(value, scratch, HARNESS_FIXTURE)
 }
 
 /// Persistence lets the real harness read the same synthetic source on startup and resume.
 #[test]
 #[ignore = "explicit persistent fixture preparation; orch invokes this helper only"]
 fn prepare_harness_fixture() {
-    let root = harness_destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"))
+    let scratch = declared_harness_scratch();
+    let root = harness_destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"), &scratch)
         .unwrap_or_else(|error| panic!("{error}"));
     // Check each ancestor itself so a symlink cannot redirect fixture writes into live state.
     for ancestor in root.parent().unwrap().ancestors() {
@@ -162,20 +282,16 @@ fn prepare_harness_fixture() {
 
 #[test]
 fn harness_fixture_requires_the_exact_explicit_destination() {
-    assert!(harness_destination(None).is_err());
-    for path in [
-        "",
-        "hylla-rules-harness-1-fixture",
-        "/Volumes/HyllaBuild",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture-other",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/../live",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/",
-    ] {
-        assert!(harness_destination(Some(path.into())).is_err(), "{path}");
-    }
+    let temporary = tempfile::tempdir().unwrap();
+    let scratch = temporary.path().canonicalize().unwrap();
+    check_fixture_destinations(&scratch, HARNESS_FIXTURE);
     assert_eq!(
-        harness_destination(Some(HARNESS_FIXTURE.into())).unwrap(),
-        PathBuf::from(HARNESS_FIXTURE)
+        harness_destination(
+            Some(scratch.join(HARNESS_FIXTURE).into_os_string()),
+            &scratch
+        )
+        .unwrap(),
+        scratch.join(HARNESS_FIXTURE)
     );
     let wire = board_wire_with_shared(&format!("{SHARED_BODY}\n{HARNESS_RULE}"));
     assert!(wire.get("postwrite_control").is_none());
@@ -569,6 +685,368 @@ fn board_install_validates_each_transport_field_before_spawning() {
         accepted(&root, &path);
         assert!(root.join("synthetic-board/spawn-observed").is_file());
     }
+}
+
+#[test]
+fn board_install_preserves_declared_notice_in_stamp_and_startup_and_resume_context() {
+    let notices = [
+        "  Declared transport notice: copper heron.\nKeep this line exactly.  ",
+        "\nDeclared transport notice: 青い鷺 🪶 — résumé.\n",
+    ];
+    for notice in notices {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &board_wire());
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["notice"] = json!(notice);
+        fs::write(&path, config.to_string()).unwrap();
+        accepted(&root, &path);
+        let stamp: Value = serde_json::from_slice(
+            &fs::read(root.join(".claude/constitution/stamp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stamp["board"]["transport"], config);
+        assert_eq!(stamp["board"]["transport"]["notice"], notice);
+        for role in ["orch", "builder"] {
+            let mut startup = None;
+            for source in ["startup", "resume"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                assert!(v.get("systemMessage").is_none(), "{role} {source}: {v}");
+                assert!(ctx.contains(notice), "exact notice missing: {ctx:?}");
+                assert_eq!(ctx.matches(notice).count(), 1, "duplicate notice: {ctx:?}");
+                for other in notices {
+                    if other != notice {
+                        assert!(!ctx.contains(other), "undeclared notice: {ctx:?}");
+                    }
+                }
+                if role == "orch" {
+                    assert!(ctx.contains(ROLE_BODY), "full role body missing: {ctx}");
+                } else {
+                    assert!(ctx.contains("Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."));
+                    assert!(!ctx.contains(ROLE_BODY));
+                }
+                if let Some(startup) = &startup {
+                    assert_eq!(&ctx, startup, "resume changed {role} context");
+                } else {
+                    startup = Some(ctx);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn board_install_without_notice_keeps_existing_startup_and_resume_context() {
+    let (_d, root) = checkout();
+    let path = declaration(&root, &board_wire());
+    accepted(&root, &path);
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(root.join(".claude/constitution/stamp.json")).unwrap())
+            .unwrap();
+    assert!(stamp["board"]["transport"].get("notice").is_none());
+    for source in ["startup", "resume"] {
+        let (v, ctx) = super::hook_event(&root, Some("builder"), source);
+        assert!(v.get("systemMessage").is_none(), "{source}: {v}");
+        assert_eq!(
+            ctx,
+            "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution."
+        );
+    }
+}
+
+#[test]
+fn board_install_refuses_blank_and_non_string_notices_before_spawn_or_writes() {
+    for notice in [
+        json!(""),
+        json!(" \t\r\n"),
+        json!("\u{2003}\u{00a0}"),
+        Value::Null,
+        json!(false),
+        json!(17),
+        json!(["not a string"]),
+        json!({"text":"not a string"}),
+    ] {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &board_wire());
+        let original = fs::read(&path).unwrap();
+        let mut config: Value = serde_json::from_slice(&original).unwrap();
+        config["notice"] = notice.clone();
+        fs::write(&path, config.to_string()).unwrap();
+        let out = install(&root, &path, "yes\n");
+        refused(&out, "notice");
+        assert!(
+            !root.join("spawn-observed").exists(),
+            "spawned for {notice}"
+        );
+        assert!(
+            !root.join("synthetic-board/spawn-observed").exists(),
+            "spawned for {notice}"
+        );
+        assert!(!root.join(".claude").exists(), "wrote targets for {notice}");
+        assert!(!root.join("constitutions/hylla.json").exists());
+        assert_eq!(fs::read(&path).unwrap(), config.to_string().as_bytes());
+        fs::write(&path, original).unwrap();
+        accepted(&root, &path);
+        assert!(root.join("synthetic-board/spawn-observed").is_file());
+    }
+}
+
+fn wire_with_hook_char_cap(cap: usize) -> Value {
+    let mut wire = board_wire();
+    let source = wire["cards"]["selection"]["body"]
+        .as_str()
+        .unwrap()
+        .replace("hook_char_cap=10000", &format!("hook_char_cap={cap}"));
+    wire["cards"]["selection"]["body"] = json!(source);
+    let approval = wire["approval"]["entry"]["body"].as_str().unwrap();
+    let mut payload: Value = serde_json::from_str(
+        approval
+            .strip_prefix("```hylla-source-approval-v1\n")
+            .unwrap()
+            .strip_suffix("\n```\n")
+            .unwrap(),
+    )
+    .unwrap();
+    let pin = payload["pins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|pin| pin["card_key"] == "selection")
+        .unwrap();
+    pin["body_sha256"] = json!(
+        Sha256::digest(source.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    wire["approval"]["entry"]["body"] =
+        json!(format!("```hylla-source-approval-v1\n{payload}\n```\n"));
+    wire
+}
+
+#[test]
+fn board_notice_budget_counts_full_unicode_context_at_exact_cap_and_one_below() {
+    let notice = format!("Declared Unicode transport notice: {}", "鷺🪶é".repeat(128));
+    let (_calibration, calibration) = checkout();
+    let path = declaration(&calibration, &board_wire());
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["notice"] = json!(notice);
+    fs::write(&path, config.to_string()).unwrap();
+    accepted(&calibration, &path);
+    let mut cap = 0;
+    for role in ["orch", "builder"] {
+        let (v, ctx) = super::hook_event(&calibration, Some(role), "startup");
+        assert!(v.get("systemMessage").is_none(), "calibration {role}: {v}");
+        assert!(ctx.contains(&notice), "calibration omitted notice: {ctx:?}");
+        assert!(
+            ctx.len() > ctx.chars().count(),
+            "fixture must distinguish bytes"
+        );
+        assert!(ctx.chars().count() > notice.chars().count());
+        cap = cap.max(ctx.chars().count());
+    }
+    for limit in [cap, cap - 1] {
+        let (_d, root) = checkout();
+        let path = declaration(&root, &wire_with_hook_char_cap(limit));
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["notice"] = json!(notice);
+        fs::write(&path, config.to_string()).unwrap();
+        if limit < cap {
+            let out = install(&root, &path, "yes\n");
+            refused(&out, "hook");
+            assert!(
+                !root.join(".claude").exists(),
+                "over-budget install wrote targets"
+            );
+            continue;
+        }
+        accepted(&root, &path);
+        let mut maximum = 0;
+        for role in ["orch", "builder"] {
+            for source in ["startup", "resume"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                assert!(
+                    v.get("systemMessage").is_none(),
+                    "exact cap {role} {source}: {v}"
+                );
+                assert!(ctx.contains(&notice), "notice truncated at cap: {ctx:?}");
+                assert!(ctx.chars().count() <= limit);
+                maximum = maximum.max(ctx.chars().count());
+            }
+        }
+        assert_eq!(maximum, limit, "boundary must count the complete context");
+    }
+}
+
+// Literal fixture output keeps boundary expectations independent of the production renderer.
+const EXPECTED_ORCH_FILE: &str = "# role-key\n\nOrch authority stays separate from shared rules.\n\n## orch-git (rule orch-git)\n\nOnly orch may change git state.\nKeep the full scope of each approved rule.\nDo not shorten this body to meet a budget.\n\nSource: [orch-git](hylla://board/card/orch-git)\n";
+const EXPECTED_SHARED_FILE: &str = "# shared-key\n\nEvery agent reads the shared rules.\n\n## shared-leaf (rule shared-leaf)\n\nKeep the board as the only rule source.\nRefuse a failed read; do not guess.\n\nSource: [shared-leaf](hylla://board/card/shared-leaf)\n";
+
+fn expected_board_context(role: &str) -> String {
+    match role {
+        "orch" => format!(
+            "Role orch: its constitution follows; the shared one is loaded from .claude/constitution/shared.md.\n\n{EXPECTED_ORCH_FILE}"
+        ),
+        "builder" => "Role builder: the shared constitution (.claude/constitution/shared.md) is this role's whole constitution.".to_owned(),
+        _ => panic!("unexpected fixture role"),
+    }
+}
+
+#[test]
+fn board_hook_rechecks_notice_budget_after_compliant_install_at_exact_cap_and_over() {
+    let (_d, root) = checkout();
+    let path = declaration(&root, &board_wire());
+    accepted(&root, &path);
+    let stamp_path = root.join(".claude/constitution/stamp.json");
+    let original: Value = serde_json::from_slice(&fs::read(&stamp_path).unwrap()).unwrap();
+    let base = expected_board_context("orch");
+    let cap = 10000;
+    let notice = "鷺".repeat(cap - base.chars().count() - 2);
+    let artifacts: Vec<_> = original["files"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .chain(std::iter::once(
+            ".claude/constitution/bin/constitution-hook",
+        ))
+        .map(|path| (path.to_owned(), fs::read(root.join(path)).unwrap()))
+        .collect();
+    for extra in ["", "é", ""] {
+        // Only transport text changes: current source, approval, metadata and hashes stay valid.
+        let mut stamp = original.clone();
+        let changed_notice = format!("{notice}{extra}");
+        stamp["board"]["transport"]["notice"] = json!(changed_notice);
+        fs::write(&stamp_path, stamp.to_string()).unwrap();
+        let mut unchanged = stamp.clone();
+        unchanged["board"]["transport"]
+            .as_object_mut()
+            .unwrap()
+            .remove("notice");
+        assert_eq!(unchanged, original);
+        for source in ["startup", "resume"] {
+            for role in ["orch", "builder"] {
+                let (v, ctx) = super::hook_event(&root, Some(role), source);
+                if extra.is_empty() {
+                    assert!(v.get("systemMessage").is_none(), "{role} {source}: {v}");
+                    let expected = format!("{}\n\n{changed_notice}", expected_board_context(role));
+                    assert_eq!(ctx, expected, "full exact-cap payload for {role} {source}");
+                    if role == "orch" {
+                        assert_eq!(ctx.chars().count(), cap);
+                        assert!(
+                            ctx.len() > cap,
+                            "Unicode must distinguish bytes from characters"
+                        );
+                    }
+                } else {
+                    super::warned(
+                        &v,
+                        &ctx,
+                        "board hook refused:\n  role \"orch\"'s hook context is 10001 characters, over the hook cap of 10000",
+                    );
+                    assert!(!ctx.contains(ROLE_BODY));
+                    assert!(!ctx.contains(&changed_notice));
+                }
+            }
+        }
+        for (path, bytes) in &artifacts {
+            assert_eq!(fs::read(root.join(path)).unwrap(), *bytes, "changed {path}");
+        }
+    }
+}
+
+#[test]
+fn board_propose_mcp_counts_notice_at_exact_cap_and_refuses_before_publication() {
+    let (_d, root) = checkout();
+    let scratch = root.join("owned-proposal-scratch");
+    fs::create_dir(&scratch).unwrap();
+    fs::write(scratch.join(".hylla-scratch-root"), "owned test fixture").unwrap();
+    let cap = 1000;
+    let path = declaration(&root, &wire_with_hook_char_cap(cap));
+    let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let notice = "鷺".repeat(cap - expected_board_context("orch").chars().count() - 2);
+    for (name, extra) in [("exact", ""), ("over", "é")] {
+        let mut config = original.clone();
+        config["notice"] = json!(format!("{notice}{extra}"));
+        fs::write(&path, config.to_string()).unwrap();
+        let target = scratch.join(name);
+        assert!(!target.exists());
+        // board-propose has no --root option; exercise its real positional parser directly.
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"));
+        command
+            .args(["constitution", "board-propose", "--mcp"])
+            .arg(&path)
+            .args(["--source", "selection", "--scratch-root"])
+            .arg(&scratch)
+            .arg("--out")
+            .arg(&target)
+            .current_dir(&root);
+        let out = super::run(command, "", &[]);
+        assert!(root.join("synthetic-board/spawn-observed").is_file());
+        if !extra.is_empty() {
+            refused(
+                &out,
+                "proposal refused:\n  role \"orch\"'s hook context is 1001 characters, over the hook cap of 1000",
+            );
+            assert!(
+                !target.exists(),
+                "over-budget proposal created an output directory"
+            );
+            assert!(!text(&out).contains("Proposal only; installation is not approved."));
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "exact-cap MCP proposal: {}",
+            text(&out)
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(".claude/constitution/shared.md")).unwrap(),
+            EXPECTED_SHARED_FILE
+        );
+        assert_eq!(
+            fs::read_to_string(target.join(".claude/constitution/roles/orch.md")).unwrap(),
+            EXPECTED_ORCH_FILE
+        );
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(target.join("proposal.json")).unwrap()).unwrap();
+        assert_eq!(manifest["mode"], "proposal-only");
+        assert_eq!(manifest["install_approved"], false);
+        assert!(manifest["input_limitation"].is_null());
+        // These inputs are literal fixture text, not the report, hook or renderer under test.
+        let expected_costs: Vec<_> = ["builder", "orch"]
+            .into_iter()
+            .map(|role| {
+                let context_chars =
+                    expected_board_context(role).chars().count() + 2 + notice.chars().count();
+                let role_chars = if role == "orch" {
+                    EXPECTED_ORCH_FILE.chars().count()
+                } else {
+                    0
+                };
+                // "test" + "Use for test work." + four listing separators = 26 characters.
+                let total = EXPECTED_SHARED_FILE.chars().count() + context_chars + 26;
+                json!({
+                    "role":role,"role_chars":role_chars,"context_chars":context_chars,
+                    "hook_char_margin":cap - context_chars,"tokens":total.div_ceil(4)
+                })
+            })
+            .collect();
+        assert_eq!(expected_costs[1]["context_chars"], 1000);
+        assert_eq!(expected_costs[1]["hook_char_margin"], 0);
+        assert_eq!(
+            manifest["cost_report"],
+            json!({
+                "budget":{"max_tokens":70000,"max_window_share":0.15,"compact_window":200000,
+                    "hook_char_cap":1000,"skill_description_cap":1536},
+                "token_cap":30000,"roles":expected_costs
+            })
+        );
+    }
+    assert!(
+        !root.join(".claude").exists(),
+        "proposal installed live artifacts"
+    );
+    assert!(!root.join("constitutions/hylla.json").exists());
 }
 
 #[test]

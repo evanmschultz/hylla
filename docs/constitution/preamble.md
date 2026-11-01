@@ -104,8 +104,9 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   bound.
 - **A mutating agent works in its own lane and build dir** — never the live tree, never a lane another
   agent holds. A mutation on a shared tree poisons every suite run against it.
-- **AT MOST TWO RUST WORKFLOWS RUN AT ONCE, AND TWO IS THE TARGET (DL-431).** Do not idle at one when
-  a second is ready. Up to three front-end-only workflows may run beside them.
+- **LANES POOL FREELY; HEAVY RUNS GO THROUGH THE ONE LOAD-AWARE QUEUE (DL-704, amending DL-431 and
+  DL-600).** Builds, tests, real-app, simulator and e2e runs wait their turn in `lanes.py run`; its
+  threshold and admission are declared data.
   - A front-end-only lane closes with no cargo test, clippy or nextest step, because no Rust changed.
   - A check confirms no Rust file changed before its closing tests run. If one did, it is a Rust lane
     and takes the Rust gate.
@@ -127,8 +128,6 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
   - The orchestrator uses the board ONLY through the MCP. Any workaround of that kind is reported to
     the developer.
   - The push rule is in §2.1 (`docs/constitution/gate.md`).
-- **A NEW LANE OF ANY KIND STARTS ONLY WHILE THE 5-MINUTE LOAD IS UNDER ABOUT THREE PER CORE
-  (DL-600 item 1).**
 - **EVERY AGENT TALKS TO THE DEVELOPER ON THE BOARD, NEVER IN CHAT.** A chat reply is 3-5 words plus
   the card's title (truncated) and its column. Anything needing him is a `waiting_on_human` card or a
   comment on one. Never expect or wait for an answer in chat: he is not watching it.
@@ -159,5 +158,5 @@ not a method this file restates** (DL-355, DL-368). What belongs here is only wh
 
 1. `git status` + `git log --oneline -20`. 2. `git worktree list` — the open lanes.
 3. Re-read HYLLA.md + the board (running and waiting columns, the newest order card) +
-`docs/DEFERRED.md`. For dependency state read `Cargo.lock`, never a doc.
+`docs/DEFERRED.md` by search, never whole. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.

@@ -1302,8 +1302,10 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         : null,
     );
     await shot("board-8-typed");
-    const send = await wd.until("Send reply", () =>
-      wd.find('[data-testid="kanban-answer-form"] button[type="submit"]'),
+    const send = await wd.until("Send reply ready", () =>
+      wd.find(
+        '[data-testid="kanban-answer-form"] button[type="submit"]:not([aria-disabled="true"])',
+      ),
     );
     await wd.click(send);
     const said = await wd.until("the sent line", () =>

@@ -44,6 +44,7 @@ pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError
 mod board_sessions;
 mod board_sync;
 mod change_set;
+mod command;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -122,6 +123,12 @@ pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
     SqlRow, SqlValue,
+};
+pub use command::{
+    CommandAction, CommandAttemptId, CommandBinding, CommandContinuation, CommandControllerId,
+    CommandError, CommandEventId, CommandFingerprint, CommandOutboxEntry, CommandPrincipal,
+    CommandRequestId, CommandRunId, CommandState, CommandStepId, CommandTerminalEvidence,
+    CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
@@ -412,6 +419,21 @@ impl SettingsDb {
             lock_budget: None,
             enrichment_claim_retry_counters: RetryCounters::default(),
         })
+    }
+
+    /// Legacy fixtures need the pre-command schema before they rewind older fields.
+    #[cfg(test)]
+    pub(crate) async fn open_before_command_step(path: &Utf8Path) -> Result<Self, SettingsError> {
+        let conn = Connection::open(path.as_std_path()).await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn memory_before_command_step() -> Result<Self, SettingsError> {
+        let conn = Connection::open_in_memory().await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
     }
 
     /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
