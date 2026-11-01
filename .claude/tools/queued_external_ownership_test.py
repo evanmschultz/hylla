@@ -475,6 +475,44 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
         report, named = self.own_witness_report(holder_pid=os.getpid() + 1)
         self.assertTrue(named, report)
 
+    def session_scan_report(self, command_pid):
+        """`witnessed_leftovers` for this process's own run, its command still reading as live, with
+        `command_pid` as the sidecar's command."""
+        job = 'external-owner'
+        witness = 2147482800
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        wrapper = os.getpid()
+        holder = dict(job=job, slot=0, token='current-run', pid=wrapper,
+                      identity=['wrapper-start', '/wrapper'])
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        Path(lanes.slot_command_path(str(self.root), 0)).write_text(json.dumps(dict(
+            job=job, slot=0, token='current-run', pid=command_pid, children=[], session=witness,
+            identity=['command-start', '/command'],
+            witness=dict(pid=witness, session=witness, exe='/python',
+                         identity=['witness-start', '/python']))))
+        identities = {wrapper: ('wrapper-start', '/wrapper'), witness: ('witness-start', '/python')}
+        report = {'kept': [], 'failed': [], 'killed': []}
+        with mock.patch.object(lanetest, 'identity', side_effect=identities.get), \
+             mock.patch.object(lanes, '_gone', return_value=False):
+            targets = lanetest.witnessed_leftovers(job, lock, str(self.root), report,
+                                                   lanetest.PassBound(job, report))
+        self.assertEqual(targets, [])
+        return report
+
+    def test_a_command_never_recorded_says_no_session_scan_ran(self):
+        """When the second record fails the sidecar still names the witness as the command, and the
+        witness outlives the command. Catches: a same-session leftover passing with no scan and no
+        line."""
+        report = self.session_scan_report(command_pid=2147482800)
+        self.assertTrue(any('session scan' in why for _, why in report['kept']), report)
+
+    def test_a_live_command_needs_no_line(self):
+        """Control. Catches: every live run reporting a skipped scan."""
+        report = self.session_scan_report(command_pid=2147482801)
+        self.assertEqual(report, {'kept': [], 'failed': [], 'killed': []})
+
     def test_real_selector_signals_only_own_build_dir_lease_holder(self):
         own, external, closed, bystander = range(2147482900, 2147482904)
         own_exe = self.root / (reap.LANE_PREFIX + 'external-owner') / 'debug' / 'sleeper'
