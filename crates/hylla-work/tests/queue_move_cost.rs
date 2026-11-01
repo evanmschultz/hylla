@@ -2,12 +2,12 @@
 //! size. Most of them touch no work, so that release must not pay for the board:
 //! real SQLite file, real moves, and the adapter's own read counters.
 //!
-//! This holds the release alone. A move and a settings catch-up each load a whole
-//! head of their own, which nothing here limits; elapsed time and bytes are printed
-//! for a person to read and fail nothing.
+//! This limits the release and each queue read. A move and a settings catch-up each
+//! load a whole head of their own, which nothing here limits; elapsed time and bytes
+//! are printed for a person to read and fail nothing.
 //!
 //! The byte counter covers the whole process, so this file keeps to its own test
-//! binary and holds one test.
+//! binary, and a run of its tests one to a process keeps their bytes apart.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -18,10 +18,10 @@ use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, NodeIdBuilder, Scope,
     Snapshot, SnapshotWindow,
 };
-use hylla_settings::{BoardAliases, BoardNames, SettingsDb, shipped_board_queue};
+use hylla_settings::{BoardAliases, BoardNames, QueueStateMeans, SettingsDb, shipped_board_queue};
 use hylla_work::{
-    AssignmentSet, Author, Board, NewCard, NewQuestion, NewWorkNode, QueueRules, Reader, Sight,
-    WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_columns,
+    AssignmentSet, Author, Board, HoleEvidence, NewCard, NewQuestion, NewWorkNode, QueueRules,
+    Reader, Sight, WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_columns,
 };
 
 const CARDS: usize = 1_500;
@@ -486,9 +486,188 @@ async fn a_release_touching_no_work_never_loads_the_board() {
         "push with work on the card elapsed={:?} {hit:?}",
         hit.elapsed
     );
-    assert!(hit.marks >= 1, "a real hit loads a head: {hit:?}");
+    assert!(hit.marks >= 1, "a real hit pins its read: {hit:?}");
     assert!(
-        hit.payload_rows >= (CARDS + COMMENTS) as u64,
-        "the counter must see a whole board read: {hit:?}"
+        hit.payload_rows > assignment_rows,
+        "a real hit reads the cards its rows name: {hit:?}"
     );
+    assert!(
+        hit.payload_rows <= rows_a_queue_read_may_cost(assignment_rows),
+        "a real hit stays off the rest of the board: {hit:?}"
+    );
+
+    let start = before(&work);
+    work.head().await.expect("head");
+    let whole = since(start, &work);
+    assert!(
+        whole.payload_rows >= (CARDS + COMMENTS) as u64,
+        "the counter must see a whole board read: {whole:?}"
+    );
+}
+
+/// The most a queue read may cost: the rows read twice, once to see whether they are
+/// touched and once at a mark, one card per row, and the handful a test's own rows name.
+fn rows_a_queue_read_may_cost(assignment_rows: u64) -> u64 {
+    assignment_rows * 3 + 32
+}
+
+fn printed(read: &str, cost: &Cost) {
+    eprintln!(
+        "queue read={read} elapsed={:?} payload_rows={} marks={} logical_bytes_written={:?}",
+        cost.elapsed, cost.payload_rows, cost.marks, cost.bytes
+    );
+}
+
+/// What each queue read costs now, beside the whole head each of them once loaded: the
+/// head's line is the before, each other line the after. A read writes nothing, and
+/// each narrowed read stays off the board's other cards and comments. The holes read
+/// keeps its head, so its limit runs the other way, and a narrowing shows up here.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
+    let Fixture {
+        work,
+        settings,
+        limits,
+        with_work,
+        _dir,
+        ..
+    } = board_of_real_size().await;
+    settings.seed_default_board_queue().await.expect("seeded");
+    let queue = shipped_board_queue().expect("the seed");
+    let columns = board_columns(&settings).await.expect("columns");
+    let sight = Sight::of(Reader::Agent, &columns);
+    let names = BoardNames::new(
+        BoardAliases {
+            aliases: BTreeMap::new(),
+        },
+        Vec::new(),
+    );
+    let rules = QueueRules {
+        queue: &queue,
+        sight: &sight,
+        names: &names,
+    };
+    let by = Author::new("orch").expect("author");
+    let assignment_rows = ASSIGNMENTS as u64 + 1;
+    let whole_board = (CARDS + COMMENTS) as u64;
+    let most = rows_a_queue_read_may_cost(assignment_rows);
+
+    let start = before(&work);
+    work.head().await.expect("head");
+    let head = since(start, &work);
+    printed("whole head (the before)", &head);
+    assert!(head.payload_rows >= whole_board, "{head:?}");
+
+    let mark = work.high_water().await.expect("mark");
+    let start = before(&work);
+    let next = work.queue_next("b-one", rules).await.expect("next");
+    let cost = since(start, &work);
+    printed("queue_next", &cost);
+    assert!(matches!(next, hylla_work::NextWork::Waiting(_)), "{next:?}");
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    let page = work
+        .queue_rows(Some(rules), None, None)
+        .await
+        .expect("rows");
+    let cost = since(start, &work);
+    printed("queue_rows", &cost);
+    assert_eq!(page.rows.len() as u64, assignment_rows, "every row is read");
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    let available = work.queue_available("b-one", rules).await.expect("free");
+    let cost = since(start, &work);
+    printed("queue_available with nothing to hand over", &cost);
+    assert!(
+        matches!(available, hylla_work::NextWork::Waiting(_)),
+        "{available:?}"
+    );
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    work.queue_released(&with_work.id, "orch", rules)
+        .await
+        .expect("released");
+    let cost = since(start, &work);
+    printed("queue_released on a hit", &cost);
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    work.board_holes(
+        Some(rules),
+        &by,
+        time::OffsetDateTime::now_utc,
+        |_, _, _| Ok(HoleEvidence::default()),
+    )
+    .await
+    .expect("holes");
+    let cost = since(start, &work);
+    printed("board_holes, which keeps its head", &cost);
+    assert!(cost.payload_rows >= whole_board, "{cost:?}");
+
+    assert_eq!(work.high_water().await.expect("mark"), mark, "a read wrote");
+
+    let declared = columns.declared().expect("declared");
+    let on = work
+        .create_card(
+            NewCard {
+                key: "measured".to_owned(),
+                author: by.clone(),
+                title: "measured".to_owned(),
+                column: queue.eligible_columns[0].clone(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("card");
+    let start = before(&work);
+    let row = work
+        .assignment_set(
+            AssignmentSet {
+                card: on.id.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some("b-two".to_owned()),
+                rank: Some(1),
+                state: queue.states[0].name.clone(),
+                blocked_by: Vec::new(),
+                scope: "the scope".to_owned(),
+                author: by.clone(),
+            },
+            None,
+            rules,
+            &["b-two".to_owned()],
+            &limits,
+        )
+        .await
+        .expect("set");
+    let cost = since(start, &work);
+    printed("assignment_set, a write", &cost);
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let running = queue
+        .states
+        .iter()
+        .find(|state| state.means == QueueStateMeans::Active)
+        .expect("declared");
+    let start = before(&work);
+    work.assignment_report(
+        "b-two",
+        &row.id,
+        row.version,
+        &running.name,
+        None,
+        rules,
+        &limits,
+    )
+    .await
+    .expect("reported");
+    let cost = since(start, &work);
+    printed("assignment_report, a write", &cost);
+    assert!(cost.payload_rows <= most, "{cost:?}");
 }

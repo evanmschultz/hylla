@@ -35,6 +35,13 @@ pub enum Place<'a> {
         /// The card's column, as the read sees it.
         column: Option<&'a str>,
     },
+    /// On a card no longer on the board, which last stood in `column`. Its key
+    /// still names it, and only a column declared now can say what that column
+    /// is: a name since removed may have been private.
+    GoneCard {
+        /// The column of the card's last stored version.
+        column: Option<&'a str>,
+    },
     /// A person or agent, by board identity.
     Person,
     /// A file in the open project, before it is attached: once linked it is
@@ -63,14 +70,21 @@ pub enum Subject<'a> {
 pub struct Sight {
     reader: Reader,
     private: BTreeSet<String>,
+    /// Every column the board declares, when this sight was read from them.
+    declared: Option<BTreeSet<String>>,
 }
 
 impl Sight {
     /// What `reader` sees, given the columns whose cards are the person's
-    /// alone.
+    /// alone, and with no list of the board's columns to go by: so a gone card is
+    /// judged by these names alone, with no way to tell a column since removed.
     #[must_use]
     pub fn new(reader: Reader, private: BTreeSet<String>) -> Self {
-        Self { reader, private }
+        Self {
+            reader,
+            private,
+            declared: None,
+        }
     }
 
     /// What the board's person sees, for a read that is theirs. The person
@@ -83,7 +97,11 @@ impl Sight {
     /// What `reader` sees on a board declaring `columns`.
     #[must_use]
     pub fn of(reader: Reader, columns: &BoardColumns) -> Self {
-        Self::new(reader, columns.private())
+        Self {
+            reader,
+            private: columns.private(),
+            declared: Some(columns.list().iter().map(|c| c.name.clone()).collect()),
+        }
     }
 
     /// What every reader of text written on a card in `column` sees: the
@@ -115,6 +133,10 @@ impl Sight {
             (Reader::Agent, Place::Card { column }) => {
                 !column.is_some_and(|c| self.private.contains(c))
             }
+            (Reader::Agent, Place::GoneCard { column }) => column.is_some_and(|c| {
+                !self.private.contains(c)
+                    && self.declared.as_ref().is_none_or(|all| all.contains(c))
+            }),
         }
     }
 

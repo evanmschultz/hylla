@@ -21,8 +21,10 @@
 //!
 //! The server cannot see an idle session. The events that hand work over are
 //! explicit ones a board write makes, as `board.queue` declares them, and a look
-//! each session's own serve makes, so work owed after a lost line or a failed push
-//! reaches that session whatever it does or does not ask.
+//! each session's own serve makes, so a row left with no offer, by a failed push or
+//! a stop since spent, reaches that session whatever it does or does not ask. A line
+//! that landed and went unread keeps its offer, so a look says nothing more about it:
+//! only a channel's replay of what was not acknowledged covers that.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1065,7 +1067,7 @@ impl WorkGraph {
         who: &str,
         rules: QueueRules<'_>,
     ) -> Result<NextWork, WorkError> {
-        let head = self.head().await?;
+        let head = self.queue_view(&[]).await?;
         let rows = assignments_in(&head)?;
         next_among(
             &View {
@@ -1075,6 +1077,37 @@ impl WorkGraph {
             },
             who,
         )
+    }
+
+    /// Every assignment row at one mark, with what the queue's rules read of them and
+    /// of `named`: each row's card, blockers and last line, and a question's card. A
+    /// rule reads the same answer here as on a whole head, without paying for the
+    /// board's comments and every other card.
+    ///
+    /// # Errors
+    /// Storage failure. A row that cannot be read fails whoever reads that row.
+    pub async fn queue_view(&self, named: &[NodeId]) -> Result<WorkHead, WorkError> {
+        let (at, stored) = self.pinned_assignment_nodes().await?;
+        self.queue_view_of(stored, named, at).await
+    }
+
+    /// [`queue_view`](Self::queue_view) over `stored`, the rows the caller read at `at`.
+    pub(crate) async fn queue_view_of(
+        &self,
+        stored: Vec<hylla_model::Node>,
+        named: &[NodeId],
+        at: hylla_model::Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let mut facts: BTreeSet<NodeId> = named.iter().cloned().collect();
+        for node in &stored {
+            if let Ok(row) = crate::decode(node).and_then(assignment_of) {
+                facts.insert(row.record.card);
+                facts.extend(row.record.blocked_by);
+                facts.extend(row.record.offer.map(|offer| offer.line));
+            }
+        }
+        self.narrow_head(stored, facts.into_iter().collect(), at)
+            .await
     }
 
     /// What event `id` recorded, as a line's `caused_by` edge or an offer names
@@ -1092,11 +1125,11 @@ impl WorkGraph {
             expected: WorkNodeKind::QueueEvent,
             found,
         })?;
-        let head = self.head().await?;
-        if let Some(source) = &event.source
-            && !sees_blocker(sight, &head, &source.node)?
-        {
-            event.source = None;
+        if let Some(source) = &event.source {
+            let head = self.queue_view(std::slice::from_ref(&source.node)).await?;
+            if !sees_blocker(sight, &head, &source.node)? {
+                event.source = None;
+            }
         }
         Ok(event)
     }
@@ -1115,7 +1148,7 @@ impl WorkGraph {
         who: &str,
         rules: QueueRules<'_>,
     ) -> Result<NextWork, WorkError> {
-        let head = self.head().await?;
+        let head = self.queue_view(&[]).await?;
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.settle()?;
         let next = write.next_of(who)?;
@@ -1141,15 +1174,24 @@ impl WorkGraph {
     }
 
     /// A session's own serve looks for work the session is owed, and hands it over
-    /// under the declared event: a line that was lost or a push that failed leaves a
-    /// row nothing else would tell its assignee of. Answers the assignment handed over.
+    /// under the declared event: a push that failed or a stop since spent leaves a row
+    /// with no offer, which nothing else would tell its assignee of. Answers the
+    /// assignment handed over. A line lost after it landed left its offer standing, so
+    /// a look tells it no more; a channel's replay of what was not acknowledged does.
     ///
     /// Each serve does this on a timer, so a look with nothing owed reads the
     /// assignment rows, at most what those rows point at, and no head, and writes
-    /// nothing. Only a row truly owed pays for a head, which decides again before
-    /// anything lands. It settles nothing: a stop this look did not cause stays for the
-    /// write that does touch that row. An undeclared event and the queue's own name,
-    /// which no line can reach, get nothing.
+    /// nothing. A row truly owed is decided again before anything lands, on a view
+    /// pinned at one mark and limited to what `who` holds. It settles nothing: a stop
+    /// this look did not cause stays for the write that does touch that row. An
+    /// undeclared event and the queue's own name, which no line can reach, get nothing.
+    ///
+    /// A write can anchor only the rows it revises, and a look must not make a new
+    /// version of a card. So a card moving away, or its column turning private, between
+    /// the look's read and its landing leaves an offer and a line on work that cannot
+    /// be handed over. The next write touching that row spends the offer. If the card
+    /// moves back first, no second line goes, and `hylla_board_holes` shows the row as
+    /// not started once its quiet time has passed.
     ///
     /// # Errors
     /// [`WorkError::Drift`] when rival writes outlasted the declared wait;
@@ -1161,6 +1203,23 @@ impl WorkGraph {
         who: &str,
         rules: QueueRules<'_>,
     ) -> Result<Option<Assignment>, WorkError> {
+        self.queue_owed_check_after_read(who, rules, || std::future::ready(()))
+            .await
+    }
+
+    /// [`queue_owed_check`](Self::queue_owed_check), with `after_read` run once, after
+    /// the first attempt's read and before it lands: where a rival can land unseen by
+    /// that read.
+    async fn queue_owed_check_after_read<F, Fut>(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+        after_read: F,
+    ) -> Result<Option<Assignment>, WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
         rules.check_writes_for_agents()?;
         if !rules.queue.triggers.contains(&QueueTrigger::OwedCheck) || rules.is_queue_name(who) {
             return Ok(None);
@@ -1179,8 +1238,9 @@ impl WorkGraph {
             && self.owed_on_narrow_view(who, rules, stored, &rows).await?
         {
             let retry = WriteRetry::new(self.lock);
+            let mut after_read = Some(after_read);
             handed = loop {
-                match self.queue_owed_once(who, rules).await {
+                match self.queue_owed_once(who, rules, after_read.take()).await {
                     Err(WorkError::Drift { .. }) if retry.again() => {}
                     other => break other?,
                 }
@@ -1189,8 +1249,7 @@ impl WorkGraph {
         unreadable.into_iter().next().map_or(Ok(handed), Err)
     }
 
-    /// The owed rule itself, over only what it reads about `who`: the assignment rows
-    /// in `stored`, and the cards, blockers and last lines of `rows` it holds.
+    /// The owed rule itself, over only what it reads about `who`.
     async fn owed_on_narrow_view(
         &self,
         who: &str,
@@ -1198,6 +1257,24 @@ impl WorkGraph {
         stored: Vec<hylla_model::Node>,
         rows: &[Assignment],
     ) -> Result<bool, WorkError> {
+        // These rows were read before this mark, so this answer is only a hint, and
+        // the write decides again at a mark of its own.
+        let at = self.high_water().await?;
+        let view = self.narrow_view(who, rules, stored, rows, at).await?;
+        let (write, _) = QueueWrite::of_readable_rows(self, &view, rules);
+        Ok(write.owed(who)?.is_some())
+    }
+
+    /// A view of the assignment rows in `stored`, and the cards, blockers and last
+    /// lines of the `rows` that `who` holds.
+    async fn narrow_view(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+        stored: Vec<hylla_model::Node>,
+        rows: &[Assignment],
+        at: hylla_model::Snapshot,
+    ) -> Result<WorkHead, WorkError> {
         let mut facts = BTreeSet::new();
         for row in rows.iter().filter(|row| {
             row.record
@@ -1217,22 +1294,32 @@ impl WorkGraph {
             );
             facts.extend(row.record.offer.iter().map(|offer| offer.line.clone()));
         }
-        let view = self
-            .narrow_head(stored, facts.into_iter().collect())
-            .await?;
-        let (write, _) = QueueWrite::of_readable_rows(self, &view, rules);
-        Ok(write.owed(who)?.is_some())
+        self.narrow_head(stored, facts.into_iter().collect(), at)
+            .await
     }
 
-    async fn queue_owed_once(
+    async fn queue_owed_once<F, Fut>(
         &self,
         who: &str,
         rules: QueueRules<'_>,
-    ) -> Result<Option<Assignment>, WorkError> {
-        let head = self.head().await?;
+        after_read: Option<F>,
+    ) -> Result<Option<Assignment>, WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let (at, stored) = self.pinned_assignment_nodes().await?;
+        let rows: Vec<Assignment> = stored
+            .iter()
+            .filter_map(|node| crate::decode(node).and_then(assignment_of).ok())
+            .collect();
+        let head = self.narrow_view(who, rules, stored, &rows, at).await?;
         let (mut write, _) = QueueWrite::of_readable_rows(self, &head, rules);
         let mut cause = Cause::new(QueueTrigger::OwedCheck, rules.names.current(who), None);
         write.hand_over(who, &mut cause)?;
+        if let Some(after_read) = after_read {
+            after_read().await;
+        }
         Ok(write.land().await?.pop())
     }
 
@@ -1302,7 +1389,7 @@ impl WorkGraph {
         if !touches {
             return unreadable.into_iter().next().map_or(Ok(Vec::new()), Err);
         }
-        let head = self.head().await?;
+        let head = self.queue_view(std::slice::from_ref(blocker)).await?;
         let (mut write, unreadable) = QueueWrite::of_readable_rows(self, &head, rules);
         write.settle()?;
         let source = if head.ids_contains(blocker) {
@@ -1379,7 +1466,7 @@ impl WorkGraph {
         note: Option<String>,
         rules: QueueRules<'_>,
     ) -> Result<Assignment, WorkError> {
-        let head = self.head().await?;
+        let head = self.queue_view(&[]).await?;
         let refused = || WorkError::BadAssignment {
             reason: format!("{who} holds no such assignment"),
         };
@@ -1451,5 +1538,712 @@ impl WorkGraph {
             }
             Err(other) => Err(other),
         }
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+    use hylla_settings::{BoardAliases, shipped_board_queue};
+
+    use super::*;
+    use crate::assignment::AssignmentSet;
+    use crate::queue_holes::{HoleEvidence, HoleState};
+    use crate::{DeclaredColumns, NewCard, NewQuestion, NewWorkNode};
+
+    /// A real `work.db`, the shipped queue, and that queue declaring no event, so a
+    /// row is written with no offer.
+    struct Look {
+        _dir: tempfile::TempDir,
+        work: WorkGraph,
+        queue: BoardQueue,
+        quiet: BoardQueue,
+        sight: Sight,
+        names: BoardNames,
+        limits: WorkLimits,
+    }
+
+    fn orch() -> Author {
+        Author::new("orch").expect("author")
+    }
+
+    fn columns() -> DeclaredColumns {
+        DeclaredColumns::new(["ready", "backlog", "done", "vault"]).expect("columns")
+    }
+
+    impl Look {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut cascade = Cascade::new();
+            for definition in [STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML] {
+                cascade.push(Layer::defaults(definition).expect("definition"));
+            }
+            let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
+            let queue = shipped_board_queue().expect("the seed");
+            let mut quiet = queue.clone();
+            quiet.triggers.clear();
+            Self {
+                work: WorkGraph::open_at(&path, &cascade).await.expect("open"),
+                _dir: dir,
+                queue,
+                quiet,
+                sight: Sight::new(Reader::Agent, BTreeSet::new()),
+                names: BoardNames::new(
+                    BoardAliases {
+                        aliases: BTreeMap::new(),
+                    },
+                    Vec::new(),
+                ),
+                limits: WorkLimits::resolve(&cascade).expect("limits"),
+            }
+        }
+
+        fn rules(&self) -> QueueRules<'_> {
+            QueueRules {
+                queue: &self.queue,
+                sight: &self.sight,
+                names: &self.names,
+            }
+        }
+
+        fn quiet_rules(&self) -> QueueRules<'_> {
+            QueueRules {
+                queue: &self.quiet,
+                ..self.rules()
+            }
+        }
+
+        fn state(&self, means: QueueStateMeans) -> String {
+            self.queue
+                .states
+                .iter()
+                .find(|state| state.means == means)
+                .expect("declared")
+                .name
+                .clone()
+        }
+
+        async fn card(&self, key: &str, column: &str) -> WorkNode {
+            self.work
+                .create_card(
+                    NewCard {
+                        key: key.to_owned(),
+                        author: orch(),
+                        title: key.to_owned(),
+                        column: column.to_owned(),
+                        body: "body".to_owned(),
+                        to: Vec::new(),
+                    },
+                    &columns(),
+                )
+                .await
+                .expect("card")
+        }
+
+        /// A card in the column the queue hands work out of.
+        async fn ready_card(&self, key: &str) -> WorkNode {
+            let column = self.queue.eligible_columns[0].clone();
+            self.card(key, &column).await
+        }
+
+        /// A step of a run, which holds its column in its body.
+        async fn step(&self, key: &str, column: &str) -> WorkNode {
+            let run = self
+                .work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Run,
+                        key: format!("run-{key}"),
+                        author: orch(),
+                        body: "wf".to_owned(),
+                        to: Vec::new(),
+                    },
+                    &[],
+                )
+                .await
+                .expect("run");
+            self.work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Card,
+                        key: format!("run-{key}:{key}"),
+                        author: orch(),
+                        body: column.to_owned(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::StepOf, run.id.clone())],
+                )
+                .await
+                .expect("step")
+        }
+
+        fn set(
+            &self,
+            on: &NodeId,
+            who: &str,
+            state: String,
+            blocked_by: Vec<NodeId>,
+        ) -> AssignmentSet {
+            AssignmentSet {
+                card: on.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some(who.to_owned()),
+                rank: Some(1),
+                state,
+                blocked_by,
+                scope: "scope".to_owned(),
+                author: orch(),
+            }
+        }
+
+        /// A row with no offer on `on`, which `who` has heard nothing of.
+        async fn row(&self, on: &WorkNode, who: &str, blocked_by: Vec<NodeId>) -> Assignment {
+            self.work
+                .assignment_set(
+                    self.set(
+                        &on.id,
+                        who,
+                        self.state(QueueStateMeans::Waiting),
+                        blocked_by,
+                    ),
+                    None,
+                    self.quiet_rules(),
+                    &[who.to_owned()],
+                    &self.limits,
+                )
+                .await
+                .expect("row")
+        }
+
+        async fn report(&self, who: &str, row: &Assignment, means: QueueStateMeans) -> Assignment {
+            self.work
+                .assignment_report(
+                    who,
+                    &row.id,
+                    row.version,
+                    &self.state(means),
+                    None,
+                    self.quiet_rules(),
+                    &self.limits,
+                )
+                .await
+                .expect("reported")
+        }
+
+        /// What the queue has written on `on`'s thread.
+        async fn lines(&self, on: &WorkNode) -> Vec<WorkNode> {
+            let head = self.work.head().await.expect("head");
+            head.sources_into(&on.id, WorkEdgeKind::On)
+                .iter()
+                .map(|id| head.node(id).expect("node"))
+                .filter(|node| {
+                    node.kind == WorkNodeKind::Comment
+                        && node.author.as_str() == self.queue.writes_as
+                })
+                .collect()
+        }
+
+        async fn now(&self, on: &WorkNode) -> Assignment {
+            self.work
+                .assignment(&on.id, None)
+                .await
+                .expect("read")
+                .expect("there")
+        }
+
+        /// Asks what `who` is owed on a narrow view and on a whole head, requires every
+        /// fact the owed rule reads to agree between them, and answers the row owed.
+        async fn owed_on_both(&self, who: &str) -> Option<NodeId> {
+            let rules = self.rules();
+            let (at, stored) = self.work.pinned_assignment_nodes().await.expect("rows");
+            let rows: Vec<Assignment> = stored
+                .iter()
+                .map(|node| crate::decode(node).and_then(assignment_of).expect("row"))
+                .collect();
+            let narrow = self
+                .work
+                .narrow_view(who, rules, stored, &rows, at)
+                .await
+                .expect("narrow");
+            let head = self.work.head().await.expect("head");
+            let (in_narrow, in_head) = (
+                assignments_in(&narrow).expect("rows"),
+                assignments_in(&head).expect("rows"),
+            );
+            let (narrow_view, head_view) = (
+                View {
+                    head: &narrow,
+                    rules,
+                    rows: &in_narrow,
+                },
+                View {
+                    head: &head,
+                    rules,
+                    rows: &in_head,
+                },
+            );
+            for row in rows
+                .iter()
+                .filter(|row| row.record.assignee.as_deref() == Some(who))
+            {
+                assert_eq!(
+                    narrow.column_of(&row.record.card).expect("narrow"),
+                    head.column_of(&row.record.card).expect("head"),
+                    "{who}: its card's column"
+                );
+                for blocker in &row.record.blocked_by {
+                    assert_eq!(
+                        released(&narrow_view, blocker).expect("narrow"),
+                        released(&head_view, blocker).expect("head"),
+                        "{who}: {blocker}"
+                    );
+                    if WorkNodeKind::of_id(blocker) == Some(WorkNodeKind::Question) {
+                        assert_eq!(
+                            narrow.sources_into(blocker, WorkEdgeKind::Answers),
+                            head.sources_into(blocker, WorkEdgeKind::Answers),
+                            "{who}: {blocker}"
+                        );
+                    }
+                }
+            }
+            let owed = |view: &WorkHead| {
+                let (write, _) = QueueWrite::of_readable_rows(&self.work, view, rules);
+                write.owed(who).expect("owed").map(|row| row.id)
+            };
+            let (by_narrow, by_head) = (owed(&narrow), owed(&head));
+            assert_eq!(by_narrow, by_head, "{who}: the two views answer alike");
+            by_head
+        }
+    }
+
+    /// The narrow view answers as a whole head does, for each way a blocker finishes,
+    /// and while each of them has not.
+    #[tokio::test]
+    async fn a_narrow_view_answers_as_a_head_does_for_every_blocker() {
+        let l = Look::new().await;
+
+        let gate = l.card("gate", "backlog").await;
+        let on_card = l.ready_card("on-card").await;
+        let row = l.row(&on_card, "r1", vec![gate.id.clone()]).await;
+        assert_eq!(
+            l.owed_on_both("r1").await,
+            None,
+            "control: the card is open"
+        );
+        l.work
+            .move_card(&gate, orch(), "done", &columns())
+            .await
+            .expect("moved");
+        assert_eq!(l.owed_on_both("r1").await, Some(row.id), "the card");
+
+        let asked_on = l.card("asked-on", "backlog").await;
+        let question = l
+            .work
+            .ask(
+                &asked_on.id,
+                NewQuestion {
+                    key: "which".to_owned(),
+                    author: orch(),
+                    title: "Which?".to_owned(),
+                    body: "which?".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &l.limits,
+                &[],
+            )
+            .await
+            .expect("asked");
+        let on_question = l.ready_card("on-question").await;
+        let row = l.row(&on_question, "r2", vec![question.id.clone()]).await;
+        assert_eq!(l.owed_on_both("r2").await, None, "control: not answered");
+        l.work
+            .answer(&question, orch(), "this")
+            .await
+            .expect("answered");
+        assert_eq!(l.owed_on_both("r2").await, Some(row.id), "the question");
+
+        let first = l.ready_card("first").await;
+        let blocker = l.row(&first, "r3", Vec::new()).await;
+        let on_duty = l.ready_card("on-duty").await;
+        let row = l.row(&on_duty, "r4", vec![blocker.id.clone()]).await;
+        assert_eq!(l.owed_on_both("r4").await, None, "control: not finished");
+        let started = l.report("r3", &blocker, QueueStateMeans::Active).await;
+        l.report("r3", &started, QueueStateMeans::Finished).await;
+        assert_eq!(l.owed_on_both("r4").await, Some(row.id), "the assignment");
+
+        let open_step = l.step("open-step", "backlog").await;
+        let on_open_step = l.ready_card("on-open-step").await;
+        l.row(&on_open_step, "r5", vec![open_step.id.clone()]).await;
+        assert_eq!(
+            l.owed_on_both("r5").await,
+            None,
+            "control: its step is open"
+        );
+        let done_step = l.step("done-step", "done").await;
+        let on_done_step = l.ready_card("on-done-step").await;
+        let row = l.row(&on_done_step, "r6", vec![done_step.id.clone()]).await;
+        assert_eq!(l.owed_on_both("r6").await, Some(row.id), "the step");
+    }
+
+    /// Asks a question on `on`, unanswered.
+    async fn question(l: &Look, on: &WorkNode, key: &str) -> WorkNode {
+        l.work
+            .ask(
+                &on.id,
+                NewQuestion {
+                    key: key.to_owned(),
+                    author: orch(),
+                    title: "Which?".to_owned(),
+                    body: "which?".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &l.limits,
+                &[],
+            )
+            .await
+            .expect("asked")
+    }
+
+    /// Every fact a queue rule reads answers alike on the narrow view and a whole head:
+    /// each blocker's sight and finish, what each session does next and is owed, and
+    /// what a settle stops. A question on a private card is seen only through a card no
+    /// row names, so this fails on a view that leaves that card out.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn a_queue_view_reads_as_a_head_does_for_every_fact_a_rule_reads() {
+        let l = Look::new().await;
+        let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault".to_owned()]));
+        let rules = QueueRules {
+            sight: &sight,
+            ..l.rules()
+        };
+        let vault = l.card("vault-card", "vault").await;
+        let public = l.card("public-card", "backlog").await;
+        l.card("unrelated-card", "backlog").await;
+
+        let private_question = question(&l, &vault, "private-which").await;
+        let open_question = question(&l, &public, "open-which").await;
+        let answered = question(&l, &public, "answered-which").await;
+        l.work
+            .answer(&answered, orch(), "this")
+            .await
+            .expect("answered");
+        let vault_duty = l.card("vault-duty", "vault").await;
+        let vault_row = l.row(&vault_duty, "r0", Vec::new()).await;
+        let open_step = l.step("open-step", "backlog").await;
+        let done_step = l.step("done-step", "done").await;
+        for (who, key, blocker) in [
+            ("r1", "on-private-card", vault.id.clone()),
+            ("r2", "on-private-question", private_question.id.clone()),
+            ("r3", "on-open-question", open_question.id.clone()),
+            ("r4", "on-answered", answered.id.clone()),
+            ("r5", "on-private-duty", vault_row.id.clone()),
+            ("r6", "on-open-step", open_step.id.clone()),
+            ("r7", "on-done-step", done_step.id.clone()),
+        ] {
+            let on = l.ready_card(key).await;
+            l.row(&on, who, vec![blocker]).await;
+        }
+
+        // Told, then its card moved away with no release, so a settle stops it.
+        let told_card = l.ready_card("told-then-moved").await;
+        l.row(&told_card, "r8", Vec::new()).await;
+        l.work
+            .queue_owed_check("r8", l.rules())
+            .await
+            .expect("look")
+            .expect("told");
+        l.work
+            .move_card(&told_card, orch(), "backlog", &columns())
+            .await
+            .expect("moved");
+        // Told, then its card deleted, so its line went with it.
+        let gone_card = l.ready_card("told-then-deleted").await;
+        l.row(&gone_card, "r9", Vec::new()).await;
+        l.work
+            .queue_owed_check("r9", l.rules())
+            .await
+            .expect("look")
+            .expect("told");
+        let gone_now = l.work.node(&gone_card.id).await.expect("card");
+        l.work.delete_card(&gone_now).await.expect("deleted");
+
+        let view = l.work.queue_view(&[]).await.expect("view");
+        let head = l.work.head().await.expect("head");
+        assert_eq!(view.at(), head.at(), "control: no write since");
+        assert!(
+            view.row_count() < head.row_count(),
+            "control: the view left rows out"
+        );
+        let (on_view, on_head) = (
+            assignments_in(&view).expect("rows"),
+            assignments_in(&head).expect("rows"),
+        );
+        assert_eq!(on_view, on_head);
+        let (over_view, over_head) = (
+            View {
+                head: &view,
+                rules,
+                rows: &on_view,
+            },
+            View {
+                head: &head,
+                rules,
+                rows: &on_head,
+            },
+        );
+        assert!(
+            !sees_blocker(&sight, &head, &private_question.id).expect("head"),
+            "control: this question is hidden"
+        );
+        assert!(
+            sees_blocker(&sight, &head, &open_question.id).expect("head"),
+            "control: this one is not"
+        );
+        for row in on_head.values() {
+            assert_eq!(
+                view.column_of(&row.record.card).ok(),
+                head.column_of(&row.record.card).ok(),
+                "{}",
+                row.id
+            );
+            for blocker in &row.record.blocked_by {
+                assert_eq!(
+                    sees_blocker(&sight, &view, blocker).expect("view"),
+                    sees_blocker(&sight, &head, blocker).expect("head"),
+                    "{blocker}"
+                );
+                assert_eq!(
+                    released(&over_view, blocker).expect("view"),
+                    released(&over_head, blocker).expect("head"),
+                    "{blocker}"
+                );
+            }
+        }
+        let settled = |over: &WorkHead| {
+            let (mut write, _) = QueueWrite::of_readable_rows(&l.work, over, rules);
+            write.settle().expect("settle");
+            let halted: Vec<(String, NodeId, NodeId, String)> = write
+                .halted
+                .iter()
+                .map(|h| {
+                    (
+                        h.session.clone(),
+                        h.card.clone(),
+                        h.row.clone(),
+                        h.why.clone(),
+                    )
+                })
+                .collect();
+            (write.touched.clone(), write.stopped.clone(), halted)
+        };
+        let on_both = settled(&view);
+        assert_eq!(on_both, settled(&head));
+        assert!(
+            on_both.0.len() >= 2,
+            "control: a settle stopped the moved and the deleted: {:?}",
+            on_both.0
+        );
+        for who in [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "no-one",
+        ] {
+            assert_eq!(
+                next_among(&over_view, who).expect("view"),
+                next_among(&over_head, who).expect("head"),
+                "{who}"
+            );
+            let owed = |over: &WorkHead| {
+                let (write, _) = QueueWrite::of_readable_rows(&l.work, over, rules);
+                write.owed(who).expect("owed").map(|row| row.id)
+            };
+            assert_eq!(owed(&view), owed(&head), "{who}");
+        }
+
+        let lone_card = l.card("lone-card", "vault").await;
+        let lone = question(&l, &lone_card, "lone-which").await;
+        let named = l
+            .work
+            .queue_view(std::slice::from_ref(&lone.id))
+            .await
+            .expect("view");
+        assert!(named.ids_contains(&lone.id), "a named row is read");
+        assert!(
+            !sees_blocker(&sight, &named, &lone.id).expect("view"),
+            "a named question goes by its own card"
+        );
+    }
+
+    /// A rival landing across the read of the rows leaves them newer than the mark, so
+    /// the read takes the rows at the mark. A row changed since reads as it stood, and
+    /// one written since is not there.
+    #[tokio::test]
+    async fn rows_read_across_a_rival_write_read_as_they_stood_at_the_mark() {
+        let l = Look::new().await;
+        let on = l.ready_card("rewritten").await;
+        let row = l.row(&on, "r1", Vec::new()).await;
+        let (quiet_at, quiet_rows) = l
+            .work
+            .pinned_assignment_nodes()
+            .await
+            .expect("control: no rival");
+        assert_eq!(quiet_rows.len(), 1);
+        assert_eq!(quiet_at, l.work.high_water().await.expect("mark"));
+
+        let later = l.ready_card("later").await;
+        let (at, rows) = l
+            .work
+            .pinned_assignment_nodes_after_mark(|| async {
+                l.work
+                    .assignment_set(
+                        l.set(&on.id, "r1", l.state(QueueStateMeans::Held), Vec::new()),
+                        Some(row.version),
+                        l.quiet_rules(),
+                        &[],
+                        &l.limits,
+                    )
+                    .await
+                    .expect("held");
+                l.row(&later, "r2", Vec::new()).await;
+            })
+            .await
+            .expect("rows");
+        assert!(
+            at < l.work.high_water().await.expect("mark"),
+            "a rival landed"
+        );
+        let read: Vec<Assignment> = rows
+            .iter()
+            .map(|node| crate::decode(node).and_then(assignment_of).expect("row"))
+            .collect();
+        assert_eq!(read.len(), 1, "a row written since is not there: {read:?}");
+        assert_eq!(read[0].version, row.version, "the row as it stood");
+    }
+
+    /// A hold landing after a look read the row leaves the look's write refused, and
+    /// the look reads again, finds the hold and sends nothing. The hold bumped the row
+    /// the look was writing, so this is the retry and nothing else.
+    #[tokio::test]
+    async fn a_look_reads_again_over_a_hold_that_landed_after_its_read() {
+        let l = Look::new().await;
+        let on = l.ready_card("work").await;
+        let row = l.row(&on, "r1", Vec::new()).await;
+
+        let handed = l
+            .work
+            .queue_owed_check_after_read("r1", l.rules(), || async {
+                l.work
+                    .assignment_set(
+                        l.set(&on.id, "r1", l.state(QueueStateMeans::Held), Vec::new()),
+                        Some(row.version),
+                        l.quiet_rules(),
+                        &[],
+                        &l.limits,
+                    )
+                    .await
+                    .expect("held");
+            })
+            .await
+            .expect("the look goes on past a rival");
+        assert_eq!(handed, None);
+        let held = l.now(&on).await;
+        assert_eq!(held.record.state, l.state(QueueStateMeans::Held));
+        assert_eq!(held.record.offer, None);
+        assert!(l.lines(&on).await.is_empty());
+    }
+
+    /// The limit of a look: its write can anchor only the row it revises, so a card
+    /// moving away after its read still gets the offer and the line. The next write that
+    /// touches the row spends the offer. A card moved back first keeps it: no second
+    /// line, and the holes report is what still says the row was never started.
+    #[tokio::test]
+    async fn a_card_moving_away_after_a_looks_read_keeps_a_stale_offer() {
+        let l = Look::new().await;
+        let move_to = async |card: &WorkNode, column: &str| {
+            let moved = l
+                .work
+                .move_card(card, orch(), column, &columns())
+                .await
+                .expect("moved");
+            l.work
+                .queue_released(&moved.id, "orch", l.rules())
+                .await
+                .expect("settled");
+            moved
+        };
+
+        let on = l.ready_card("stays-stale").await;
+        let row = l.row(&on, "r1", Vec::new()).await;
+        let handed = l
+            .work
+            .queue_owed_check_after_read("r1", l.rules(), || async {
+                move_to(&on, "backlog").await;
+            })
+            .await
+            .expect("look")
+            .expect("nothing anchors the write on the card");
+        assert_eq!(handed.id, row.id);
+        let moved = l.work.node(&on.id).await.expect("card");
+        assert_eq!(moved.column.as_deref(), Some("backlog"));
+        let said = l.lines(&on).await;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].body.starts_with("Next work"), "{}", said[0].body);
+        let next = l.work.queue_next("r1", l.rules()).await.expect("next");
+        assert!(
+            matches!(&next, NextWork::Waiting(rows)
+                if matches!(rows[0].1, QueueWait::NotEligible { .. })),
+            "the read stays the truth: {next:?}"
+        );
+
+        move_to(&moved, "ready").await;
+        assert_eq!(l.lines(&on).await.len(), 1, "no one tells it again");
+        let again = l
+            .work
+            .queue_owed_check("r1", l.rules())
+            .await
+            .expect("look");
+        assert_eq!(again, None, "a look cannot repair it");
+        let quiet = time::Duration::seconds(i64::from(l.queue.quiet_seconds) + 1);
+        let holes = l
+            .work
+            .board_holes(
+                Some(l.rules()),
+                &orch(),
+                || time::OffsetDateTime::now_utc() + quiet,
+                |_, _, _| Ok(HoleEvidence::default()),
+            )
+            .await
+            .expect("holes");
+        assert!(
+            holes
+                .rows
+                .iter()
+                .any(|hole| hole.state == HoleState::NotStarted
+                    && hole.assignment_id.as_ref() == Some(&row.id)),
+            "{holes:?}"
+        );
+
+        let on = l.ready_card("spent").await;
+        l.row(&on, "r2", Vec::new()).await;
+        l.work
+            .queue_owed_check_after_read("r2", l.rules(), || async {
+                move_to(&on, "backlog").await;
+            })
+            .await
+            .expect("look")
+            .expect("told");
+        let moved = l.work.node(&on.id).await.expect("card");
+        l.work
+            .queue_released(&moved.id, "orch", l.rules())
+            .await
+            .expect("settled");
+        assert_eq!(l.now(&on).await.record.offer, None, "a write spent it");
+        move_to(&moved, "ready").await;
+        assert_eq!(l.lines(&on).await.len(), 2, "so what frees it tells again");
     }
 }

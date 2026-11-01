@@ -5651,6 +5651,260 @@ async fn a_look_sends_nothing_undeclared_or_out_of_reach() {
     assert_eq!(told_on(&work, &on, "b-an1").await.len(), 1);
 }
 
+/// A look at `who` under the shipped queue.
+async fn look(work: &WorkGraph, who: &str) -> Option<Assignment> {
+    work.queue_owed_check(who, given().rules())
+        .await
+        .expect("look")
+}
+
+/// `row` was told by a look, in one line on `on`, and another look adds nothing.
+async fn told_by_a_look(work: &WorkGraph, who: &str, on: &WorkNode, row: &Assignment) {
+    let handed = look(work, who)
+        .await
+        .expect("told once its blocker finished");
+    assert_eq!(handed.id, row.id);
+    assert_eq!(
+        handed.record.offer.expect("offered").cause,
+        QueueTrigger::OwedCheck
+    );
+    assert_eq!(lines(work, on).await.len(), 1);
+    assert_eq!(look(work, who).await, None, "no second line");
+    assert_eq!(lines(work, on).await.len(), 1);
+}
+
+/// A blocker card reaching a releasing column frees the row, and no one else tells it
+/// when the move itself pushed nothing.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_card_reached_a_released_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let gate = card(&work, "gate").await;
+    let on = card(&work, "held").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), vec![gate.id.clone()]).await;
+    assert_eq!(
+        look(&work, "b-an1").await,
+        None,
+        "control: the gate is open"
+    );
+    work.move_card(&gate, orch(), "done", &columns())
+        .await
+        .expect("moved");
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// An answer frees the row a question held.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_question_was_answered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let asked_on = card(&work, "asked-on").await;
+    let question = work
+        .ask(
+            &asked_on.id,
+            NewQuestion {
+                key: "which".to_owned(),
+                author: orch(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits(),
+            &[],
+        )
+        .await
+        .expect("asked");
+    let on = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &on,
+        Some("b-an1"),
+        Some(1),
+        vec![question.id.clone()],
+    )
+    .await;
+    assert_eq!(look(&work, "b-an1").await, None, "control: not answered");
+    work.answer(&question, orch(), "this")
+        .await
+        .expect("answered");
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// A finished duty frees the row it held, under a queue whose finish pushed nothing.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_assignment_finished() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let first = card(&work, "first").await;
+    let blocker = assign(&work, &first, Some("b-an2"), Some(1), Vec::new()).await;
+    let on = card(&work, "held").await;
+    let row = assign(&work, &on, Some("b-an1"), Some(1), vec![blocker.id.clone()]).await;
+    assert_eq!(look(&work, "b-an1").await, None, "control: not finished");
+    let quietly = async |row: &Assignment, state: String| {
+        work.assignment_report(
+            "b-an2",
+            &row.id,
+            row.version,
+            &state,
+            None,
+            quiet().rules(),
+            &limits(),
+        )
+        .await
+        .expect("reported")
+    };
+    let started = quietly(&blocker, active()).await;
+    quietly(&started, finished()).await;
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// A step of a run holds its column in its body, so only its `step_of` edge says it
+/// stands in a releasing column. A step still open holds its row, the control.
+#[tokio::test]
+async fn a_look_tells_a_row_whose_blocking_step_stands_in_a_released_column() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let step = async |key: &str, column: &str| {
+        let run = work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: WorkNodeKind::Run,
+                    key: format!("run-{key}"),
+                    author: orch(),
+                    body: "wf".to_owned(),
+                    to: Vec::new(),
+                },
+                &[],
+            )
+            .await
+            .expect("run");
+        work.create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: format!("run-{key}:{key}"),
+                author: orch(),
+                body: column.to_owned(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .expect("step")
+    };
+    let open_step = step("open-step", "running").await;
+    let waits = card(&work, "waits").await;
+    assign(
+        &work,
+        &waits,
+        Some("b-an2"),
+        Some(1),
+        vec![open_step.id.clone()],
+    )
+    .await;
+    assert_eq!(
+        look(&work, "b-an2").await,
+        None,
+        "control: its step is open"
+    );
+
+    let done_step = step("done-step", "done").await;
+    let on = card(&work, "held").await;
+    let row = assign(
+        &work,
+        &on,
+        Some("b-an1"),
+        Some(1),
+        vec![done_step.id.clone()],
+    )
+    .await;
+    told_by_a_look(&work, "b-an1", &on, &row).await;
+}
+
+/// Two serves looking at once for one session send one line and one offer. Both read
+/// before either can write, forced by a rival's lock. The loser's write is refused as
+/// drift, and it reads again and finds nothing owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_looks_racing_send_one_line_and_one_offer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let (first, second) = (given(), given());
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("race-{round}")).await;
+        assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (one, two, ()) = tokio::join!(
+            work.queue_owed_check(&who, first.rules()),
+            rival.queue_owed_check(&who, second.rules()),
+            release,
+        );
+        let won = match (
+            one.expect("a lost race reads again"),
+            two.expect("a lost race reads again"),
+        ) {
+            (Some(won), None) | (None, Some(won)) => won,
+            other => panic!("round {round}: exactly one tells: {other:?}"),
+        };
+        let said = lines(&work, &on).await;
+        assert_eq!(said.len(), 1, "round {round}: {said:?}");
+        let stands = now(&work, &on).await;
+        assert_eq!(stands.version, won.version, "round {round}");
+        assert_eq!(
+            stands.record.offer.expect("offered").line,
+            said[0].id,
+            "round {round}"
+        );
+    }
+}
+
+/// A look racing an orch hold, both reading before either can write. Whichever lands
+/// first, a row that ends held carries no line. A look that lands first refuses the
+/// hold as stale, so the hold was never over a row the line spoke of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let rival = open(&dir).await;
+    let rules = given();
+    for round in 0..5 {
+        let who = format!("r{round}");
+        let on = card(&work, &format!("race-{round}")).await;
+        let row = assign(&work, &on, Some(&who), Some(1), Vec::new()).await;
+        let lock = HeldWriteLock::take(&dir.path().join("work.db"));
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            lock.release();
+        };
+        let (hold, looked, ()) = tokio::join!(
+            rewrite(&rival, &row, Some(&who), held(), Vec::new()),
+            work.queue_owed_check(&who, rules.rules()),
+            release,
+        );
+        let looked = looked.expect("a lost race reads again");
+        match hold {
+            Ok(written) => {
+                assert_eq!(looked, None, "round {round}");
+                assert_eq!(written.record.state, held(), "round {round}");
+                assert_eq!(now(&work, &on).await.record.offer, None, "round {round}");
+                assert!(lines(&work, &on).await.is_empty(), "round {round}");
+            }
+            Err(AssignmentError::Stale { .. }) => {
+                let told = looked.expect("the look landed first");
+                assert_eq!(told.id, row.id, "round {round}");
+                assert_eq!(lines(&work, &on).await.len(), 1, "round {round}");
+            }
+            Err(other) => panic!("round {round}: {other:?}"),
+        }
+    }
+}
+
 /// One bad row stops no look: the session gets its work, and the look says which row
 /// it went without, so the serve can say so loudly.
 #[tokio::test]

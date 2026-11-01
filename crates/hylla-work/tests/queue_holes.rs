@@ -1474,6 +1474,100 @@ async fn queue_rows_place_a_deleted_card_by_its_last_version() {
     assert!(hidden.rows.is_empty(), "{:?}", hidden.rows);
 }
 
+/// A row on a card deleted from a private column, once that column is removed: nothing
+/// is left to prove the column was public, so neither read shows the row. Its holder
+/// still closes it. A row deleted from a column declared now and public is the control.
+#[tokio::test]
+async fn a_row_deleted_from_a_removed_private_column_stays_hidden_and_closable() {
+    use hylla_settings::{QueueStateMeans, SettingsDb};
+    let f = Fixture::new().await;
+    let settings = SettingsDb::open_in_memory().await.unwrap();
+    hylla_work::board_columns(&settings).await.unwrap();
+    settings
+        .board_column_add("vault-column", Some("Vault"))
+        .await
+        .unwrap();
+    settings
+        .board_column_set_private("vault-column", true)
+        .await
+        .unwrap();
+    let (vaulted, row) = f
+        .assigned_in("vault-key", "vault-column", "vault-worker", false)
+        .await;
+    let (public, _) = f.assigned("public-key", false).await;
+    f.work.delete_card(&vaulted).await.unwrap();
+    f.work.delete_card(&public).await.unwrap();
+    hylla_work::Board::new(&f.work, &settings)
+        .remove_column("vault-column", &Author::new("orch").unwrap())
+        .await
+        .unwrap();
+
+    let columns = hylla_work::board_columns(&settings).await.unwrap();
+    assert!(
+        columns.list().iter().all(|c| c.name != "vault-column"),
+        "control: the column is gone"
+    );
+    let sight = Sight::of(Reader::Agent, &columns);
+    let rules = QueueRules {
+        sight: &sight,
+        ..f.rules()
+    };
+    let human = Author::new("human").unwrap();
+    let holes = f
+        .work
+        .board_holes(
+            Some(rules),
+            &human,
+            time::OffsetDateTime::now_utc,
+            |_, _, _| panic!("a deleted card has no evidence"),
+        )
+        .await
+        .unwrap();
+    let keys: Vec<&str> = holes.rows.iter().map(|r| r.card_key.as_str()).collect();
+    assert_eq!(keys, ["public-key"], "{holes:?}");
+    let page = f.work.queue_rows(Some(rules), None, None).await.unwrap();
+    let keys: Vec<&str> = page.rows.iter().map(|r| r.card_key.as_str()).collect();
+    assert_eq!(keys, ["public-key"], "{page:?}");
+    for shown in [format!("{holes:?}"), format!("{page:?}")] {
+        for hidden in ["vault-key", "vault-worker"] {
+            assert!(!shown.contains(hidden), "{hidden}: {shown}");
+        }
+    }
+
+    let closed = f
+        .work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: vaulted.id.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some("vault-worker".into()),
+                rank: Some(1),
+                state: f
+                    .queue
+                    .states
+                    .iter()
+                    .find(|s| s.means == QueueStateMeans::Finished)
+                    .unwrap()
+                    .name
+                    .clone(),
+                blocked_by: vec![],
+                scope: "scope".into(),
+                author: Author::new("orch").unwrap(),
+            },
+            Some(row.version),
+            rules,
+            &[],
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.queue.state(&closed.record.state).unwrap().means,
+        QueueStateMeans::Finished
+    );
+}
+
 /// A session's reading or starting under an older name is that session's own act.
 #[tokio::test]
 async fn a_line_read_or_work_started_under_an_old_name_is_the_sessions() {

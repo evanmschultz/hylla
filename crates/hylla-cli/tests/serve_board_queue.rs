@@ -3520,6 +3520,100 @@ fn a_look_at_channel_start_tells_a_restarted_session_once() {
     assert!(again.close().is_empty());
 }
 
+/// A serve's first tick waits a whole poll interval, longer here than this test lives,
+/// so only the look before the loop can write this line.
+#[test]
+fn the_look_before_the_loop_is_what_tells_at_channel_start() {
+    let env = env_polling(NO_POLL_MS);
+    let dir = env.data_dir.as_path();
+    set_queue(dir, |queue| queue["triggers"] = json!(ALL_BUT_ASSIGNED));
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    ok(dir, SET, assigned_to("work", "b-x", 1));
+    assert!(queue_lines(dir, "work").is_empty(), "control: no line yet");
+
+    let session = Session::as_agent(dir, "b-x");
+    let started = Instant::now();
+    while queue_lines(dir, "work").is_empty() {
+        assert!(
+            started.elapsed() < response_ceiling(),
+            "no line at channel start"
+        );
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+    }
+    assert_eq!(queue_lines(dir, "work").len(), 1);
+    session.close();
+}
+
+/// A private column, a card deleted from it, the column removed: nothing left proves
+/// the column was public, so neither read shows the row's key, duty, assignee or note.
+/// A row deleted from a column declared now and public still shows, the control. The
+/// holder closes the hidden row by its key, learning its version from the refusal.
+#[test]
+fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-vaulted", "b-x"]);
+    let board_column = |args: &[&str]| {
+        let output = settings_rows::hylla(dir)
+            .args(["board", "column"])
+            .args(args)
+            .output()
+            .expect("hylla board column");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    board_column(&["add", "vault"]);
+    create(dir, "vault-key", "vault");
+    create(dir, "public-key", "backlog");
+    ok(dir, SET, assigned_to("public-key", "b-x", 2));
+    let mut duty = assigned_to("vault-key", "b-vaulted", 1);
+    duty["duty"] = json!("vault-duty");
+    let given = ok(dir, SET, duty.clone());
+    let stopped = ok_as(
+        dir,
+        "b-vaulted",
+        REPORT,
+        json!({"assignment_id": given["assignment_id"], "version": given["version"],
+            "state": "blocked", "note": "vault-note"}),
+    );
+    delete_card(dir, "public-key");
+
+    set_private(dir, "vault", true);
+    on_work(dir, async |work| {
+        let id = work.id_for(WorkNodeKind::Card, "vault-key").expect("an id");
+        let card = work.node(&id).await.expect("the card");
+        work.delete_card(&card).await.expect("deleted");
+    });
+    board_column(&["remove", "vault"]);
+
+    for read in [ok(dir, QUEUE, json!({})), holes(dir)] {
+        assert_eq!(
+            queue_row(&read, "public-key")["card_id"],
+            "public-key",
+            "the control: {read}"
+        );
+        let shown = read.to_string();
+        for hidden in ["vault-key", "vault-duty", "b-vaulted", "vault-note"] {
+            assert!(!shown.contains(hidden), "{hidden}: {shown}");
+        }
+    }
+
+    duty["state"] = json!("done");
+    let refused = one(dir, SET, duty.clone());
+    assert_eq!(refusal_code(&refused), "drift", "{refused}");
+    let version = stopped["version"].as_str().expect("version");
+    assert!(refused.to_string().contains(version), "{refused}");
+    duty["version"] = json!(version);
+    let closed = ok(dir, SET, duty);
+    assert_eq!(closed["state"], "done", "{closed}");
+    let after = ok_as(dir, "b-vaulted", NEXT, json!({}));
+    assert!(!after.to_string().contains("card_gone"), "{after}");
+}
+
 /// Nothing owed writes nothing: `work.db` does not move across several looks, and a
 /// real write does, the control. The looks were running all along: a row owed at last
 /// is told.

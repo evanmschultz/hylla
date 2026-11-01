@@ -369,7 +369,8 @@ impl WorkGraph {
     }
 
     /// Every visible structural hole and observed escalation reason, without a
-    /// cap. `last_placement` authorizes deleted cards against the CURRENT Sight.
+    /// cap. `last_placement` authorizes deleted cards against the CURRENT Sight,
+    /// where a column since removed proves nothing and its row is left out.
     /// `evidence` must perform a new read-only holder observation and read actual
     /// write/ACK and Received facts; it is never called for hidden work.
     ///
@@ -397,6 +398,7 @@ impl WorkGraph {
         evidence: impl FnMut(&Assignment, &WorkHead) -> Result<HoleEvidence, QueueHolesError>,
     ) -> Result<QueueHoles, QueueHolesError> {
         let rules = rules.ok_or(QueueHolesError::QueueAbsent)?;
+        // A whole head stays: `evidence` is handed one, and the unassigned check walks every card.
         let head = self.head().await?;
         let history = self.card_history(head.at()).await?;
         holes_at(
@@ -431,6 +433,8 @@ impl WorkGraph {
         ) -> Result<HoleEvidence, QueueHolesError>,
     ) -> Result<QueueHoles, QueueHolesError> {
         let rules = rules.ok_or(QueueHolesError::QueueAbsent)?;
+        // A whole head stays: the unassigned check walks every card, and proof of life
+        // walks every comment and receipt, since no index leads with who wrote them.
         let head = self.head().await?;
         let now = clock();
         let history = self.card_history(head.at()).await?;
@@ -565,9 +569,16 @@ fn holes_at(
             Some(place) => place.column.clone(),
             None => head.column_of(card).map_err(unnamed)?,
         };
-        if !rules.sight.sees_place(Place::Card {
-            column: column.as_deref(),
-        }) {
+        let place = if gone {
+            Place::GoneCard {
+                column: column.as_deref(),
+            }
+        } else {
+            Place::Card {
+                column: column.as_deref(),
+            }
+        };
+        if !rules.sight.sees_place(place) {
             continue;
         }
         assigned.insert(card.clone());

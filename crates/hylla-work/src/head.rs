@@ -1265,10 +1265,10 @@ impl WorkGraph {
         })
     }
 
-    /// A view holding only `rows`, the open rows `ids` name, what those rows point at
-    /// by edge, and who answers them, for a rule that reads just these on a board it
-    /// must not pay for. It is no pinned reading of `rows`, which the caller read just
-    /// before it, so its answer is a hint a write must check again on a real head.
+    /// A view at `at` holding only `rows`, the rows `ids` name, what those rows point
+    /// at by edge, who answers them, and the card each named question stands on, for a
+    /// rule that reads just these on a board it must not pay for. It is exactly the
+    /// board at `at` for these rows only when the caller read `rows` at that mark.
     ///
     /// # Errors
     /// Storage failure.
@@ -1276,19 +1276,44 @@ impl WorkGraph {
         &self,
         rows: Vec<Node>,
         ids: Vec<NodeId>,
+        at: Snapshot,
     ) -> Result<WorkHead, WorkError> {
-        let at = self.high_water().await?;
-        let named: Vec<Node> = self
+        let mut named: Vec<Node> = self
             .storage
             .nodes_by_ids_at(&self.scope, &ids, at)
             .try_collect()
             .await?;
         let found: Vec<NodeId> = named.iter().map(|row| row.core.id.clone()).collect();
-        let outgoing: Vec<Edge> = self
+        let mut outgoing: Vec<Edge> = self
             .storage
             .edges_by_ids_at(&self.scope, &found, false, &[], at)
             .try_collect()
             .await?;
+        // A question is seen through its card, which no row need name, and a view
+        // without that card would read a private question as public.
+        let question_cards: Vec<NodeId> = outgoing
+            .iter()
+            .filter(|edge| {
+                WorkNodeKind::of_id(&edge.from) == Some(WorkNodeKind::Question)
+                    && edge.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str())
+                    && !found.contains(&edge.to)
+            })
+            .map(|edge| edge.to.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let cards: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &question_cards, at)
+            .try_collect()
+            .await?;
+        let card_edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &question_cards, false, &[], at)
+            .try_collect()
+            .await?;
+        named.extend(cards);
+        outgoing.extend(card_edges);
         let answers: Vec<Edge> = self
             .storage
             .edges_by_ids_at(

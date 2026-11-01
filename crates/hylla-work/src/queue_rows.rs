@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use hylla_model::{NodeId, Snapshot};
+use hylla_model::{Node, NodeId, Snapshot};
 use uuid::Uuid;
 
 use crate::assignment::{Assignment, assignment_of};
@@ -93,8 +93,10 @@ impl WorkGraph {
     ///
     /// A deleted card's row is authorized by the card's last stored column, read
     /// against the CURRENT sight, as every row is, so a card going private during
-    /// a drain leaves its later pages. A row that cannot prove where its card
-    /// stood refuses the read rather than assuming it may be shown.
+    /// a drain leaves its later pages. A column since removed proves nothing, so
+    /// such a row is left out, and the queue's holder closes it by the card's key,
+    /// which no read here names. A row that cannot prove where its card stood refuses
+    /// the read rather than assuming it may be shown.
     ///
     /// # Errors
     /// [`QueueHolesError`], with nothing written.
@@ -105,17 +107,19 @@ impl WorkGraph {
         limit: Option<usize>,
     ) -> Result<QueueRows, QueueHolesError> {
         let rules = rules.ok_or(QueueHolesError::QueueAbsent)?;
-        let head = match cursor {
+        let (at, stored) = match cursor {
             Some(cursor) => {
                 if cursor.at > self.high_water().await? {
                     return Err(QueueHolesError::CursorInvalid);
                 }
-                self.head_at(cursor.at).await?
+                (cursor.at, self.assignment_nodes_at(cursor.at).await?)
             }
-            None => self.head().await?,
+            None => self.pinned_assignment_nodes().await?,
         };
+        let head = self.queue_view_of(stored, &[], at).await?;
         let after = cursor.map(|cursor| cursor.after.as_str());
-        let history = self.card_history(head.at()).await?;
+        // Every version of every card, so only a row whose card is gone pays for it.
+        let mut history: Option<Vec<Node>> = None;
         let mut rows = Vec::new();
         for id in head.ids_of(WorkNodeKind::Assignment) {
             if after.is_some_and(|after| id.as_str() <= after) {
@@ -131,7 +135,12 @@ impl WorkGraph {
                     true,
                 )
             } else {
+                if history.is_none() {
+                    history = Some(self.card_history(head.at()).await?);
+                }
                 let stored = history
+                    .as_deref()
+                    .unwrap_or_default()
                     .iter()
                     .filter(|row| row.core.id == *card)
                     .max_by_key(|row| row.version.version_start)
@@ -144,9 +153,13 @@ impl WorkGraph {
                 }
                 (place.column, place.card_key, place.version, false)
             };
-            if !rules.sight.sees_place(Place::Card {
-                column: column.as_deref(),
-            }) {
+            let column = column.as_deref();
+            let place = if card_on_board {
+                Place::Card { column }
+            } else {
+                Place::GoneCard { column }
+            };
+            if !rules.sight.sees_place(place) {
                 continue;
             }
             let mut blocked_by = Vec::new();

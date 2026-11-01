@@ -790,6 +790,12 @@ struct ReadCalls {
     high_water: usize,
     head: usize,
     columns: usize,
+    /// Reads of the queue's row by a look.
+    owed_queue: usize,
+    /// Refusals of that row said in the log.
+    owed_refused: usize,
+    /// Looks that went on to ask what is owed.
+    owed_looks: usize,
 }
 
 impl Watcher {
@@ -823,7 +829,9 @@ impl Watcher {
     }
 
     /// Hands this session what it is owed when the declared interval has passed, so
-    /// a line lost or a push failed does not leave it waiting, whether it asks or not.
+    /// a row with no offer, from a push that failed or a stop since spent, does not
+    /// leave it waiting, whether it asks or not. A line lost after it landed left its
+    /// offer standing: that is for this channel's replay, not for a look.
     /// A failure is logged and the session goes on: its channel and its tools matter
     /// more, and the next look tries again. A pinned serve has no queue, and a serve
     /// with no `settings.db` or no declared queue has no interval, so each does nothing.
@@ -834,6 +842,10 @@ impl Watcher {
         };
         let recipient = self.channel.author.as_str();
         if self.owed_declared != self.columns_completed {
+            #[cfg(test)]
+            {
+                self.read_calls.owed_queue += 1;
+            }
             match settings.board_queue().await {
                 Ok(queue) => {
                     self.owed_every =
@@ -843,6 +855,10 @@ impl Watcher {
                 // A refused row stays refused until it is written again, so it is
                 // said once per write of settings rather than on every tick.
                 Err(error @ hylla_settings::SettingsError::CorruptRow(_)) => {
+                    #[cfg(test)]
+                    {
+                        self.read_calls.owed_refused += 1;
+                    }
                     tracing::error!(
                         recipient,
                         %error,
@@ -864,6 +880,10 @@ impl Watcher {
             return;
         }
         self.owed_looked = Some(tokio::time::Instant::now());
+        #[cfg(test)]
+        {
+            self.read_calls.owed_looks += 1;
+        }
         match hand_over_owed(&self.work, settings, recipient).await {
             Ok(Some(row)) => tracing::info!(recipient, %row, "owed work handed over"),
             Ok(None) => {}
@@ -1291,6 +1311,245 @@ mod tests {
             .await
             .expect("test column");
         settings
+    }
+
+    /// Declares the shipped queue, its serves looking every `seconds`.
+    async fn declare_looks(settings: &hylla_settings::SettingsDb, seconds: u32) {
+        let mut queue = hylla_settings::shipped_board_queue().expect("the seed");
+        queue.owed_check_seconds = seconds;
+        settings
+            .setting_set(
+                hylla_settings::BOARD_QUEUE_KEY,
+                &serde_json::to_value(&queue).expect("json"),
+            )
+            .await
+            .expect("declared");
+    }
+
+    /// A row with no offer for `LOOKER`, on a card in a column work is handed out of.
+    async fn unoffered(
+        work: &WorkGraph,
+        settings: &hylla_settings::SettingsDb,
+        key: &str,
+    ) -> hylla_work::Assignment {
+        let mut quiet = hylla_settings::shipped_board_queue().expect("the seed");
+        quiet.triggers.clear();
+        let column = quiet.eligible_columns[0].clone();
+        let on = work
+            .create_card(
+                NewCard {
+                    key: key.to_owned(),
+                    author: author("orch"),
+                    title: key.to_owned(),
+                    column: column.clone(),
+                    body: "body".to_owned(),
+                    to: Vec::new(),
+                },
+                &DeclaredColumns::new([column.as_str()]).expect("columns"),
+            )
+            .await
+            .expect("card");
+        let waiting = quiet
+            .states
+            .iter()
+            .find(|state| state.means == hylla_settings::QueueStateMeans::Waiting)
+            .expect("declared")
+            .name
+            .clone();
+        let names = settings.board_names().await.expect("names");
+        let sight = hylla_work::Sight::new(hylla_work::Reader::Agent, BTreeSet::new());
+        work.assignment_set(
+            hylla_work::AssignmentSet {
+                card: on.id.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some(LOOKER.to_owned()),
+                rank: Some(1),
+                state: waiting,
+                blocked_by: Vec::new(),
+                scope: "scope".to_owned(),
+                author: author("orch"),
+            },
+            None,
+            hylla_work::QueueRules {
+                queue: &quiet,
+                sight: &sight,
+                names: &names,
+            },
+            &[LOOKER.to_owned()],
+            &WorkLimits::resolve(&cascade()).expect("limits"),
+        )
+        .await
+        .expect("row")
+    }
+
+    /// The name the look tests' watcher speaks for.
+    const LOOKER: &str = "b-an1";
+
+    fn looking(work: &Arc<WorkGraph>, settings: &hylla_settings::SettingsDb) -> Watcher {
+        Watcher::start(
+            BoardChannel::new(Duration::from_millis(1), author(LOOKER), None),
+            Arc::clone(work),
+            Some(settings.clone()),
+        )
+    }
+
+    /// One tick of the serve, as far as a look goes.
+    async fn tick(watcher: &mut Watcher) {
+        watcher.columns_changed().await.expect("columns");
+        watcher.look_for_owed().await;
+    }
+
+    async fn offered(work: &WorkGraph, row: &hylla_work::Assignment) -> bool {
+        work.assignment(&row.record.card, None)
+            .await
+            .expect("read")
+            .expect("there")
+            .record
+            .offer
+            .is_some()
+    }
+
+    /// A long interval holds a look back on every tick, whatever is owed meanwhile.
+    /// A session that has not looked yet looks at once, the control.
+    #[tokio::test]
+    async fn a_look_stays_silent_under_a_long_interval() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        declare_looks(&settings, 3600).await;
+        let mut watcher = looking(&work, &settings);
+        tick(&mut watcher).await;
+        assert_eq!(watcher.read_calls.owed_looks, 1, "the look at start");
+
+        let row = unoffered(&work, &settings, "work").await;
+        for _ in 0..3 {
+            tick(&mut watcher).await;
+        }
+        assert_eq!(
+            watcher.read_calls.owed_looks, 1,
+            "no look under the interval"
+        );
+        assert!(!offered(&work, &row).await);
+
+        watcher.owed_looked = None;
+        tick(&mut watcher).await;
+        assert_eq!(watcher.read_calls.owed_looks, 2, "the control");
+        assert!(offered(&work, &row).await);
+    }
+
+    /// A tick under the interval reads no settings and no database, however much is
+    /// owed: every serve on the machine pays this on every poll. A real look moves the
+    /// same counters, the control.
+    #[tokio::test]
+    async fn a_usual_tick_reads_no_settings_and_no_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        declare_looks(&settings, 3600).await;
+        let mut watcher = looking(&work, &settings);
+        tick(&mut watcher).await;
+        let row = unoffered(&work, &settings, "work").await;
+        tick(&mut watcher).await;
+
+        let calls = watcher.read_calls;
+        let rows = work.reader_payload_row_count();
+        let marks = work.reader_high_water_query_count();
+        let queries = settings.connection_query_count();
+        for _ in 0..3 {
+            watcher.look_for_owed().await;
+        }
+        assert_eq!(watcher.read_calls, calls);
+        assert_eq!(work.reader_payload_row_count(), rows, "no row read");
+        assert_eq!(work.reader_high_water_query_count(), marks, "no mark read");
+        assert_eq!(
+            settings.connection_query_count(),
+            queries,
+            "no setting read"
+        );
+
+        watcher.owed_looked = None;
+        watcher.look_for_owed().await;
+        let rows_after_look = work.reader_payload_row_count();
+        assert!(offered(&work, &row).await, "the control told it");
+        assert_eq!(watcher.read_calls.owed_looks, calls.owed_looks + 1);
+        assert!(rows_after_look > rows, "the control read rows");
+        assert!(settings.connection_query_count() > queries, "and settings");
+    }
+
+    /// A new interval counts on the tick after the write, on a serve already running,
+    /// and each write is read once.
+    #[tokio::test]
+    async fn a_redeclared_interval_counts_at_once_on_a_running_serve() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        declare_looks(&settings, 3600).await;
+        let mut watcher = looking(&work, &settings);
+        tick(&mut watcher).await;
+        assert_eq!(watcher.owed_every, Some(Duration::from_secs(3600)));
+        let reads = watcher.read_calls.owed_queue;
+        let row = unoffered(&work, &settings, "work").await;
+
+        declare_looks(&settings, 1).await;
+        tick(&mut watcher).await;
+        assert_eq!(watcher.owed_every, Some(Duration::from_secs(1)));
+        assert_eq!(watcher.read_calls.owed_queue, reads + 1);
+        tick(&mut watcher).await;
+        assert_eq!(
+            watcher.read_calls.owed_queue,
+            reads + 1,
+            "read once per write"
+        );
+
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        tick(&mut watcher).await;
+        assert!(offered(&work, &row).await, "the new interval told it");
+    }
+
+    /// A queue row that cannot be read is said once per write of settings, not once a
+    /// tick, and a row fixed brings looks back on the running serve.
+    #[tokio::test]
+    async fn a_corrupt_queue_row_is_logged_once_per_settings_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let mut corrupt =
+            serde_json::to_value(hylla_settings::shipped_board_queue().expect("the seed"))
+                .expect("json");
+        corrupt
+            .as_object_mut()
+            .expect("an object")
+            .remove("owed_check_seconds");
+        let store = async |value: &serde_json::Value| {
+            settings
+                .setting_set(hylla_settings::BOARD_QUEUE_KEY, value)
+                .await
+                .expect("stored");
+        };
+        store(&corrupt).await;
+        let mut watcher = looking(&work, &settings);
+        for _ in 0..3 {
+            tick(&mut watcher).await;
+        }
+        assert_eq!(watcher.read_calls.owed_refused, 1);
+        assert_eq!(watcher.read_calls.owed_queue, 1);
+        assert_eq!(watcher.owed_every, None);
+        assert_eq!(watcher.read_calls.owed_looks, 0);
+
+        store(&corrupt).await;
+        for _ in 0..3 {
+            tick(&mut watcher).await;
+        }
+        assert_eq!(
+            watcher.read_calls.owed_refused, 2,
+            "said again for a new write"
+        );
+
+        declare_looks(&settings, 3600).await;
+        tick(&mut watcher).await;
+        assert_eq!(watcher.read_calls.owed_refused, 2);
+        assert_eq!(watcher.read_calls.owed_looks, 1, "looks are back");
     }
 
     #[tokio::test]

@@ -299,7 +299,8 @@ impl SettingsDb {
             }
         }
         if let Some(queue) = self.board_queue().await? {
-            queue.check_names(&BoardNames::new(aliases.clone(), Vec::new()))?;
+            // A holder and writer that differ as text become one name only through
+            // an alias with the writer on one side, which this refuses.
             queue.check_aliases(aliases)?;
         }
         self.setting_set(BOARD_ALIASES_KEY, &serde_json::to_value(aliases)?)

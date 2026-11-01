@@ -151,8 +151,8 @@ event, or at its serve's next look.
 ## Owed work
 
 A channel serve hands its own session the work it is owed: as its channel starts,
-then every `owed_check_seconds` of `board.queue`. So a lost line or a failed push
-does not leave a session waiting, and a session need not ask.
+then every `owed_check_seconds` of `board.queue`. So a failed push or a row with no
+offer does not leave a session waiting, and a session need not ask.
 
 - It goes under the declared `owed_check` trigger, and its event names no node.
   Leave that trigger out and a serve sends nothing.
@@ -163,6 +163,34 @@ does not leave a session waiting, and a session need not ask.
 - A pinned serve, a serve with no channel and a board with no queue row do nothing.
 - A failure is logged to stderr and the serve goes on.
 - Only a live serve looks. A session that is gone gets its line when it next starts.
+
+A look does not recover a lost line. The line and its offer land in one write, so
+that row has an offer and a look tells it no more. Only the next session's replay
+covers it, as "Delivered until received" says.
+
+A look can land on work that just stopped. It reads the board, then writes, and its
+write anchors only the row it revises, since a look must not make a new version of a
+card. A card that moves away between the two, or a column that turns private, leaves
+an offer and a line on work that cannot be handed over.
+
+- `hylla_board_next` still tells the truth, and the next write touching that row
+  spends the offer.
+- If the card moves back first, no second line goes. `hylla_board_holes` shows the
+  row as `not_started` once `quiet_seconds` have passed.
+- `hylla_board_available` has the same limit.
+
+## Rows on a removed column
+
+A row on a deleted card is shown by the column the card last stood in. A column since
+removed proves nothing, because it may have been private. So `hylla_board_queue` and
+`hylla_board_holes` do not show that row, for a column that was public too.
+
+- The queue's holder closes it by the card's key: `hylla_assignment_set` with a state
+  that finishes it. A write with no version is refused as drift, and names the version.
+- No read tells the holder that key. `hylla_board_next` and `hylla_board_available`
+  still show the row, its key and its note to its assignee.
+- A row waiting on this row counts it in `blocked_out_of_sight`, and waits until it closes.
+- Only the name is compared. A later column declared under that name shows the row.
 
 ## Receipts
 

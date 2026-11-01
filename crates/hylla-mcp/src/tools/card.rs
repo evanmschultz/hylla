@@ -729,13 +729,19 @@ impl HyllaServer {
         );
         if let Some(card) = card {
             let work = self.work_for(tool)?;
-            let head = work
-                .head()
+            let at = work
+                .high_water()
                 .await
                 .map_err(|source| CardToolError::work(tool, source))?;
-            others.extend(
-                card_writers(&head, card).map_err(|source| CardToolError::work(tool, source))?,
-            );
+            // Who wrote on a card is on its own thread. A card gone has no one left.
+            match work.card_thread_head_at(card, at).await {
+                Ok(head) => others.extend(
+                    card_writers(&head, card)
+                        .map_err(|source| CardToolError::work(tool, source))?,
+                ),
+                Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {}
+                Err(source) => return Err(CardToolError::work(tool, source)),
+            }
         }
         Ok(others)
     }
@@ -5921,9 +5927,21 @@ impl HyllaServer {
             None => Vec::new(),
         };
         // Read before the write, so a read failure cannot report a landed write
-        // as a refused one.
+        // as a refused one. Each named blocker is read, since the answer says whether
+        // the caller sees it.
+        let named: Vec<NodeId> = params
+            .blocked_by
+            .iter()
+            .filter_map(|named| {
+                if named.contains('/') {
+                    Some(super::search::parse_node_id(named.as_str()))
+                } else {
+                    work.id_for(WorkNodeKind::Card, named).ok()
+                }
+            })
+            .collect();
         let head = work
-            .head()
+            .queue_view(&named)
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
         let held: Vec<NodeId> = work
@@ -6103,7 +6121,7 @@ impl HyllaServer {
             .await
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
         let head = work
-            .head()
+            .queue_view(&[])
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
         declared.answer(&head, TOOL, |reader| {
@@ -6220,7 +6238,7 @@ impl HyllaServer {
         let work = self.work_for(TOOL)?;
         let declared = self.queue_declared(TOOL).await?;
         let head = work
-            .head()
+            .queue_view(&[])
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
         let next = work
@@ -6264,7 +6282,7 @@ impl HyllaServer {
             .map_err(|e| invalid(format!("{:?} is no version: {e}", params.version)))?;
         let id = super::search::parse_node_id(params.assignment_id);
         let head = work
-            .head()
+            .queue_view(&[])
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
         let reported = work
@@ -8930,7 +8948,7 @@ impl HyllaServer {
     /// Every queue defect the orchestrator can see.
     #[tool(
         name = "hylla_board_holes",
-        description = "Orch-only: reads every queue defect the board's declarations and stored facts show, without a cap, and writes nothing to the board. Each row is one named state: unassigned, unowned, unstaffed, no_rank, rank_tied, card_gone, undeclared_state, gone, quiet, no_signal, not_started or queue_name, with its source and who to escalate to. queue_name is a row whose assignee means the name the queue writes as: no line can reach that session, and it blocks no one else, so fix the assignee or the alias; hylla_board_queue shows that name as the row's assignee and does not flag it. What could not be observed goes in unknown_evidence and is never assumed either way: a lock that cannot be read, a platform with no lock read, and activity with no fresh signal all stay unknown. gone, quiet, no_signal, not_started and unknown_evidence speak only of duties on cards in an eligible column. A delivered item is not a received one. A holder is read, never claimed, and a session is gone only when every name it goes by is free. A card in a private column gives no row and no count, though snapshot, the board's write number, moves with every write. Quiet permits escalation only."
+        description = "Orch-only: reads every queue defect the board's declarations and stored facts show, without a cap, and writes nothing to the board. Each row is one named state: unassigned, unowned, unstaffed, no_rank, rank_tied, card_gone, undeclared_state, gone, quiet, no_signal, not_started or queue_name, with its source and who to escalate to. queue_name is a row whose assignee means the name the queue writes as: no line can reach that session, and it blocks no one else, so fix the assignee or the alias; hylla_board_queue shows that name as the row's assignee and does not flag it. What could not be observed goes in unknown_evidence and is never assumed either way: a lock that cannot be read, a platform with no lock read, and activity with no fresh signal all stay unknown. gone, quiet, no_signal, not_started and unknown_evidence speak only of duties on cards in an eligible column. A delivered item is not a received one. A holder is read, never claimed, and a session is gone only when every name it goes by is free. A card in a private column gives no row and no count, though snapshot, the board's write number, moves with every write, and so does a card deleted from a column since removed. Quiet permits escalation only."
     )]
     async fn hylla_board_holes_tool(
         &self,
@@ -8945,7 +8963,7 @@ impl HyllaServer {
     /// The whole queue as the orchestrator can see it.
     #[tool(
         name = "hylla_board_queue",
-        description = "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused."
+        description = "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards or on cards deleted from a column since removed. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused."
     )]
     async fn hylla_board_queue_tool(
         &self,

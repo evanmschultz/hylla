@@ -13,7 +13,7 @@
 //! in one write, so there is no failure between them to recover from or report.
 
 use futures::TryStreamExt;
-use hylla_model::{Node, NodeId, NodeIdBuilder};
+use hylla_model::{Node, NodeId, NodeIdBuilder, NodeQuery, Snapshot, SnapshotPredicate};
 use hylla_settings::{QueueStateMeans, QueueTrigger};
 use hylla_storage::{CasDriftCause, StorageError};
 use serde::{Deserialize, Serialize};
@@ -277,6 +277,49 @@ impl WorkGraph {
         Ok(rows)
     }
 
+    /// One mark and the assignment rows open at it. The id range reads what is open
+    /// now, which is what was open at the mark only when no write landed across the
+    /// read. When one did, the rows come from the pinned read, at a scan's cost.
+    pub(crate) async fn pinned_assignment_nodes(&self) -> Result<(Snapshot, Vec<Node>), WorkError> {
+        self.pinned_assignment_nodes_after_mark(|| std::future::ready(()))
+            .await
+    }
+
+    /// [`pinned_assignment_nodes`](Self::pinned_assignment_nodes), with `after_mark` run
+    /// between the mark and the read: where a rival can land across it.
+    pub(crate) async fn pinned_assignment_nodes_after_mark<F, Fut>(
+        &self,
+        after_mark: F,
+    ) -> Result<(Snapshot, Vec<Node>), WorkError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let at = self.high_water().await?;
+        after_mark().await;
+        let rows = self.assignment_nodes().await?;
+        if self.high_water().await? == at {
+            return Ok((at, rows));
+        }
+        Ok((at, self.assignment_nodes_at(at).await?))
+    }
+
+    /// Every assignment row open at `at`. An id range reads only what is open now, so
+    /// a read at an older pin scans for the kind instead.
+    pub(crate) async fn assignment_nodes_at(&self, at: Snapshot) -> Result<Vec<Node>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes(NodeQuery {
+                scope: Some(self.scope.clone()),
+                kinds: vec![WorkNodeKind::Assignment.as_str().into()],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            })
+            .try_collect()
+            .await?;
+        Ok(rows)
+    }
+
     /// The ids of the duties on `card`, read from the ids alone: a duty's id
     /// starts with its card's, so a caller with no business in the rows does not
     /// depend on being able to read them.
@@ -356,7 +399,9 @@ impl WorkGraph {
             .means;
         limits.check_body("scope", &set.scope)?;
         let own = self.assignment_id(&set.card, set.duty.as_deref())?;
-        let head = self.head().await?;
+        let mut named = set.blocked_by.clone();
+        named.push(set.card.clone());
+        let head = self.queue_view(&named).await?;
         let read = if head.ids_contains(&own) {
             Some(head.node(&own)?)
         } else {
