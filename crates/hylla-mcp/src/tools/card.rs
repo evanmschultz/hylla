@@ -3653,7 +3653,21 @@ impl HyllaServer {
         // A whole key is the usual case, and it reads one row. A write's order read must
         // be the first read of the board's order, so this one reads none.
         match self.existing_card(work, tool, named).await {
-            Ok(_) => return Ok(named.to_owned()),
+            Ok(card) => {
+                // A row named for another card names no card: reading on by this key
+                // would answer with a card that is not the one named.
+                let row = work
+                    .card_at(&card.id, at)
+                    .await
+                    .map_err(|source| CardToolError::work(tool, source))?;
+                if row.is_some_and(|row| row.key != named) {
+                    return Err(CardToolError::CardNotFound {
+                        tool,
+                        card_id: named.to_owned(),
+                    });
+                }
+                return Ok(named.to_owned());
+            }
             Err(CardToolError::CardNotFound { .. }) => {}
             Err(other) => return Err(other),
         }
