@@ -2286,6 +2286,48 @@ class RecordedProcessWatch(WatchCase):
                 self.assertEqual(got.reads, [], got.text)
 
 
+class WatchFollowsItsChild(unittest.TestCase):
+    """The moves a real re-exec cannot be timed to make: a process gone at the look, and a record
+    that fails. Stand-ins for the guard and `ps`, since the subject is this loop's own choice."""
+
+    def run_watch(self, identity, record, polls):
+        guards = []
+
+        class Guard:
+            def __init__(self, _pid, _label, ident, **_kwargs):
+                self.ident = ident
+                guards.append(self)
+
+            def poll(self):
+                return None
+
+        child = mock.Mock()
+        child.poll.side_effect = polls
+        with mock.patch.object(focus, "RecordedGuard", Guard), \
+                mock.patch.object(lanetest, "identity", side_effect=identity), \
+                mock.patch.object(lanetest, "record", side_effect=record) as recorded:
+            code = focus.watch_recorded(4242, ("start", "/bin/sh"), "r", "job", child=child,
+                                        sleep=lambda _s: None)
+        return code, guards[0].ident, recorded.call_count
+
+    def test_a_process_gone_at_the_look_is_no_reexec(self):
+        """`ps` says nothing of a process between its end and the reap. Catches: `None` taken for a
+        new identity, then recorded."""
+        code, ident, records = self.run_watch(lambda _pid: None, None, [None, 5])
+        self.assertEqual((code, ident, records), (5, ("start", "/bin/sh"), 0))
+
+    def test_a_failed_record_is_tried_again_and_ends_nothing(self):
+        """A record that stays old leaves a stray after `release`, and a watch that ends leaves the
+        limit unheld. Catches: either failure ending the watch, the record not tried again, and the
+        guard not following until the record lands."""
+        moved = ("start", "/usr/bin/python")
+        for failure in (reap.ReapError("root"), lanetest.LaneTestError("gone"), OSError("disk")):
+            with self.subTest(failure=repr(failure)):
+                code, ident, records = self.run_watch(lambda _pid: moved, [failure, None],
+                                                      [None, None, None, 0])
+                self.assertEqual((code, ident, records), (0, moved, 2))
+
+
 class RealChildOverItsLimit(Confined):
     """The real reader, the real signal and a real process growing past a declared limit."""
 

@@ -54,6 +54,15 @@ DENIED = [
     "nice -n 5 python3 - <<'PY'" + BODY,
     "env X=1 python3 - <<'PY'" + BODY,
     "X=1 python3 - <<'PY'" + BODY,
+    # A substitution runs its commands too.
+    "x=$(python3 - <<'PY'" + BODY + ")",
+    # A shell's -e is errexit, so stdin is still the program; python's -B is no program either.
+    "bash -e <<'PY'" + BODY,
+    # `--` ends the options, and `-` or nothing after it is still stdin.
+    "python3 -- - <<'PY'" + BODY,
+    "python3 -- <<'PY'" + BODY,
+    # A later line that cannot be read must not excuse the one that can.
+    "python3 - <<'PY'" + BODY + "echo 'never closed",
     # Through a pipe it is still a program on the line.
     "cat <<'PY' | python3 -" + BODY,
     "cat <<'PY' | sh" + BODY,
@@ -71,6 +80,12 @@ ALLOWED = [
     "bash script.sh <<'EOF'\ndata\nEOF\n",
     "node tool.js <<< data",
     "python3 -c 'print(1)' <<'EOF'\ndata\nEOF\n",
+    "node --eval 'x' <<< data",
+    "python3 -- tool.py <<'EOF'\ndata\nEOF\n",
+    # With no pipe, `sh` reads nothing of the heredoc.
+    "cat <<'E'; sh\ndata\nE\n",
+    # A line that cannot be read and holds no heredoc is not this guard's to judge.
+    "echo 'never closed",
     # Naming it is not running it.
     "echo \"python3 - <<'PY'\"",
     "rg -n \"python3 - <<\" .claude",

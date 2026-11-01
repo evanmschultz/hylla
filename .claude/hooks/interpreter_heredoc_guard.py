@@ -44,7 +44,7 @@ def _program_on_stdin(args, code_flags):
     """Whether these arguments leave the interpreter reading its program from stdin. The first word
     that is no option names a program, and `-` asks for stdin outright. An option's value reads as
     that word, so `python3 -W ignore -` passes: a miss, and never a wrong refusal."""
-    i = 0
+    i, options_ended = 0, False
     while i < len(args):
         span = _redirection_span(args, i)
         if span is not None:
@@ -53,9 +53,11 @@ def _program_on_stdin(args, code_flags):
         word = args[i]
         if word == "-":
             return True
+        if options_ended:
+            return False
         if word == "--":
-            return i + 1 >= len(args) or args[i + 1] == "-"
-        if word.startswith("--"):
+            options_ended = True
+        elif word.startswith("--"):
             if word.split("=")[0] in LONG_CODE_FLAGS:
                 return False
         elif word.startswith("-"):
