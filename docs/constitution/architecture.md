@@ -82,8 +82,10 @@ Decided and load-bearing:
   prompt-set body is a separate loud refusal the user fixes by declaring rules or ignoring files.
   Every ingest names an artifact TYPE and a prompt set, both required. (2) **LEVEL MEANS DEPENDENCY LEVEL, never nesting**: level 0 relies on no code defined
   inside the artifact (stdlib and third-party do not count), and level n is ALWAYS the artifact
-  itself — the same for code, papers and ebooks. Code nodes are language units, never file nodes;
-  containers above the file are built as the language defines them (a Go package is a directory).
+  itself — the same for code, papers and ebooks. Code nodes are language units. **Whether a file gets
+  a node follows the language (DL-754 item 2):** a Python file is a module and gets one; a Go file does
+  not, and its package (the containing directory) does; a Rust file gets one only where it is imported
+  as a container. Containers are built as the language defines them.
   **A CONTAINER'S LEVEL IS 1 + THE HIGHEST LEVEL BELOW IT** — modules, packages, directories, and
   above them branch and artifact — and **LEVELS NEVER SCHEDULE ANYTHING** (DL-351, answering DL-348
   item 2). A node summarises the moment its children and dependencies carry summaries, so a level-15
@@ -169,7 +171,9 @@ Decided and load-bearing:
   **Three-tier temporal model**: `Snapshot` = ingest-count i64 ≠ `Version` = release identity i64
   (semver bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease = label only;
   git-hash → first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud
-  shallow clone) + a persisted snapshot↔version mapping table. Branches:
+  shallow clone). **Version, git and snapshot are three separate axes, each with its own top-level
+  integer start and end on every node and edge; a mapping table alone does not meet this (DL-754 item
+  1).** Final column names wait until the options are ruled. Branches:
   `ArtifactRef{artifact_id,branch}` mandatory non-empty; ONE db, branch = filterable — NEVER
   artifact-copy-per-branch.
   **`Snapshot`, `Version` and git hash are three different things (DL-496 item 2):** a `Snapshot`
@@ -200,8 +204,9 @@ Decided and load-bearing:
   only when its own content changes (DL-666 item 1).** When `a.b` consumes `y.z` and `y.z`
   re-versions, the edge between them CLOSES and a new edge opens (DL-669 item 2); `a.b` keeps its
   version. A path id cannot express that: two versions of the edge share it by design. How a kept
-  summary is tied to changed dependency context is designed on the summary card (DL-669 item 5). Window
-  bounds are spelled `snapshot_start`/`snapshot_end` (DL-219).
+  summary is tied to changed dependency context is designed on the summary card (DL-669 item 5). Each
+  row carries a version pair, a git pair and a snapshot pair (DL-754 item 1, superseding DL-219's single
+  pair); final column names wait until the options are ruled.
   **This paragraph is the REQUIREMENT. Whether a given path conforms is state — derive it from the
   tree before relying on any temporal query, never from this file.**
 - **Weighted graph**: `veracity` (durable external fact, DOI-keyed retraction sources, via
@@ -393,9 +398,9 @@ Decided and load-bearing:
   THE LANGUAGE'S DECLARED UNIT RULE (DL-348 item 6): a FUNCTION-LEVEL unit embeds its CONTENT, and its
   SUMMARY once one exists; a CONTAINER (module, crate, package and above) embeds ONLY its summary;
   statement-level nodes embed nothing. In ENRICHMENT mode (no summaries by declaration) a function-level
-  unit embeds its content; what a CONTAINER embeds in that mode is UNRULED — DL-328 says its own
-  content, DL-348 item 6 says only a summary — and is owed to the developer, never settled by an
-  implementer. STRUCTURAL mode embeds nothing and says so (DL-328). A container
+  unit embeds its content; a CONTAINER with no summary yet publishes its structure now, with no vector
+  and a loud "summary pending" status, and never embeds its children's raw text (DL-733 item 1).
+  STRUCTURAL mode embeds nothing and says so (DL-328). A container
   reaching the embedding path in a mode that promised it a summary, and carrying none, HARD-FAILS
   naming the node — never degrades, never generates a summary inside ingest (DL-328). NON-CODE content
   embeds each chunk's CONTENT AND its SUMMARY when one exists. A SUMMARY IS ALWAYS EMBEDDED — a

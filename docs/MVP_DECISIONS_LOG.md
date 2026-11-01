@@ -21490,3 +21490,13 @@ The developer:
 Broken if: a row has one window standing for three axes; a version pair holds a commit count; an open
 end does not compare as infinity; a real crate or package has no node; every folder gets a node by
 default in a language that does not import folders; a settings file is treated as a container.
+
+## DL-755 · ORDER OF WORK, ORCH'S JOB, THE LOAD LIMIT, AND THE WHOLE OF HYLLA.MD GOES (dev-ruled 2026-10-31, cards mac-freeze-memory-load-2026-10-31, q-dogfood-pass-rules-plain-2026-10-31, order-agents-talk-direct-2026-10-31; amends DL-747 on the limit; clarifies DL-729 item 3 "most of")
+
+1. **HYLLA.md is deleted whole.** His words: "Fucking hylla fucking Md is already supposed to be fucking deleted!" The load condition stands: nothing leaves until its replacement is proven to load (DL-729 item 3, DL-739 item 3).
+2. **The queue load limit is 76,** "temp drop the load mod and python stuff to 76", amending DL-747.
+3. **Order of work:** board queuing, context pressure, board speed and our systems jamming his Mac first; then proper ingest and the foundation; then merging and installing current work and the rest.
+4. **Agents message each other and get their own work.** They message orch for a question, a problem, or no work ready. "as orch, your main job is keeping board correct and as a single conduit to me!" Constitutions change "when we have things right". The ledger and PROGRESS stay until board queuing is proven on stable.
+5. **This is our contributor workflow.** "hylla itself is built to be flexible!" Nothing here is compiled into Hylla.
+
+Broken if: part of HYLLA.md survives once its rules load elsewhere; a rule leaves before its load proof; agents route routine work through orch once queuing is proven; this workflow is hardcoded in the product.

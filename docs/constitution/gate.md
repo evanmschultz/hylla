@@ -167,7 +167,7 @@ its own target dir under the root.
 
 **Each run gets a parallelism budget**: the cores divided by the holders at its admission, at
 least 1. A run alone gets the whole machine. An earlier holder keeps its larger share, so six
-holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, under the 36 load limit. The run sets
+holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, and twelve ask at most 35, under the 76 load limit. The run sets
 `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`, libtest's `RUST_TEST_THREADS`, `PLAYWRIGHT_WORKERS`
 (read by `app/playwright.config.ts`) and `STRYKER_CONCURRENCY` (read by `app/stryker.config.mjs`)
 to the budget. A caller's lower value stands; a higher one is capped with a printed line.
@@ -212,7 +212,7 @@ can start a command in main. `--main` is refused inside a lane: there, use `run 
 main checkout, the queue guard's suggestion names `run --main <job>`.
 
 `python3 -B .claude/tools/lanes.py queue` shows holders, waiters, settings, guards and memory
-stops. The declared scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+stops. The declared scratch root holds the machine-wide state. `queue --load-limit 76 --slots 12` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
 count keeps current holders and blocks new admissions until the holder count falls below it.
 Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
@@ -252,10 +252,11 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
   sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
-  other night (DL-741), on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
-  once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
-  Hosted CI then confirms rather than discovers.
-  There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
+  other night (DL-741), on dispatch, and before a release publishes. **Until release, a batch runs only the browser specs the
+  gate map links to its changed paths; a change to shared code links to every spec (DL-732 item 3).**
+  A red night is a card at once (DL-732 item 4). **At release and after it, every pull request runs
+  the full set (DL-732 item 6).**
+  In hosted CI, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
@@ -416,7 +417,9 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
 commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
-`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. **That is what the tool does today, and it is stricter than DL-732 item 3. Until the tool requires the
+mapped tier, a batch that ran only its mapped specs passes `--e2e-waiver q-e2e-engine-2026-10-21`, the
+card holding his DL-732 words.** It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
