@@ -5967,6 +5967,203 @@ mod tests {
         );
     }
 
+    /// A host writing cards and comments as its person on a real work graph,
+    /// with a folder open, and a second handle reading what the routes wrote.
+    async fn hosted_card_routes() -> (
+        Router,
+        SettingsDb,
+        WorkGraph,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        Vec<String>,
+    ) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_unsent_upload_keep()
+            .await
+            .expect("keep");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings
+            .seed_default_board_recipients()
+            .await
+            .expect("recipients");
+        let to = hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default;
+        let root = tempfile::tempdir().expect("root");
+        let open = std::fs::canonicalize(root.path()).expect("real");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let hosted = router(
+            RouterState::new(
+                api,
+                settings.clone(),
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_open_folders(
+                crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
+            )
+            .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        (hosted, settings, work, root, open, to)
+    }
+
+    async fn post_json(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = oneshot(app.clone(), request).await.expect("infallible");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// A key used again is refused with the node it saved, so a composer that
+    /// sent the same words can treat them as saved. The refusal says so in a
+    /// field, never only in words, and nothing new is written.
+    #[tokio::test]
+    async fn a_key_used_again_is_refused_naming_the_node_it_saved() {
+        let (hosted, _settings, work, _root, _open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+
+        let comment = |key: &str, text: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to,
+            })
+        };
+        let (status, said) =
+            post_json(&hosted, "/card_comment", comment("c-1", "First words.")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        let (status, again) =
+            post_json(&hosted, "/card_comment", comment("c-1", "New words.")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], said["node_id"], "{again}");
+        assert_eq!(
+            again["error"].as_str(),
+            Some("This was already saved. Check the board before sending it again.")
+        );
+
+        let (status, again) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "A new title", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], made["card_id"], "{again}");
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(read.title, "From the app");
+        assert_eq!(read.comments.len(), 1);
+        assert_eq!(read.comments[0].body, "First words.");
+    }
+
+    /// New words under a new key are written, and a file saved under the
+    /// earlier key links under the new one: the composer keeps that file in
+    /// its box when its key changes, so the file must survive the change.
+    #[tokio::test]
+    async fn a_new_key_is_written_and_links_a_file_saved_under_the_earlier_one() {
+        let (hosted, settings, work, _root, open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+        let comment = |key: &str, text: &str, files: &[String]| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to, "attachments": files,
+            })
+        };
+        let (status, said) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-1", "First words.", &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        // Added after the first send, while its key was still the box's.
+        let later = open.join("later.png");
+        std::fs::write(&later, b"\x89PNG\r\n\x1a\nlater").expect("png");
+        let later = later.display().to_string();
+        settings
+            .unsent_upload_record("c-1", &later)
+            .await
+            .expect("saved for the first send");
+
+        let (status, second) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-2", "New words.", std::slice::from_ref(&later)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["attached"], 1, "{second}");
+        assert_ne!(second["node_id"], said["node_id"]);
+        assert!(
+            std::path::Path::new(&later).exists(),
+            "the linked file stays"
+        );
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        let bodies: Vec<&str> = read.comments.iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, ["First words.", "New words."]);
+        assert_eq!(read.comments[1].attachments.len(), 1);
+        assert_eq!(read.comments[1].attachments[0].file_name, "later.png");
+    }
+
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
     /// with a 400 that leaves the saved one standing, and reset forgets it.
     #[tokio::test]
