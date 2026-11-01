@@ -138,6 +138,8 @@ CUT: <n> more characters unseen. Read before you act: <the one call that reads t
   - cards: about 0.32.
 - Those shares are in bytes on the wire. Read replies carry the item twice.
 - They are derived from one board. Tokens were not measured.
+- A test board with a made-up mix, read on the wire, gave about 0.26 for comments at 200 characters.
+- Read the entry, not the whole card. On that board the card read returned the whole thread and cost far more than the cut saved.
 
 ## Say you read it: `hylla_card_ack`
 
