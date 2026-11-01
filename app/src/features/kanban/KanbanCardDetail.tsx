@@ -1869,6 +1869,10 @@ function CommentForm({
     }[]
   >([]);
   const failureAttempt = useRef<string | null>(null);
+  const [recheckFailure, setRecheckFailure] = useState<{
+    keys: string[];
+    detail: string;
+  } | null>(null);
   const latest = useRef({
     text,
     to,
@@ -1921,6 +1925,11 @@ function CommentForm({
         }
         const done = new Set(confirmed.map(({ attempt }) => attempt.key));
         const checked = new Set(eligible.map((attempt) => attempt.key));
+        setRecheckFailure((previous) =>
+          previous !== null && previous.keys.every((key) => checked.has(key))
+            ? null
+            : previous,
+        );
         setUncertain((held) =>
           held
             .filter((attempt) => !done.has(attempt.key))
@@ -1943,14 +1952,19 @@ function CommentForm({
       },
       (error: unknown) => {
         if (!current || inFlight.current) return;
-        setFailure((previous) =>
-          previous === null
-            ? null
-            : {
-                ...previous,
-                detail: error instanceof Error ? error.message : String(error),
-              },
+        const detail = error instanceof Error ? error.message : String(error);
+        const ownsAlert = eligible.some(
+          (attempt) => attempt.key === failureAttempt.current,
         );
+        if (ownsAlert) {
+          setFailure((previous) =>
+            previous === null ? null : { ...previous, detail },
+          );
+        }
+        setRecheckFailure({
+          keys: eligible.map((attempt) => attempt.key),
+          detail,
+        });
       },
     );
     return () => {
@@ -1968,6 +1982,10 @@ function CommentForm({
     const paths = files.map((f) => f.path);
     const sentLinks = linksInText(text, links);
     const content = { text, to: sentTo, files: paths, links: sentLinks };
+    const startedCounts = { ...counts.current };
+    const previousAttempt = uncertain.find((attempt) =>
+      sameSendContent(attempt.content, content),
+    );
     let attemptedKey: string | null = null;
     try {
       const nodeId = await keys.send(content, async (key) => {
@@ -1996,14 +2014,18 @@ function CommentForm({
       onSaved(nodeId, sentTo);
     } catch (err) {
       const failed = sendFailure(err);
-      setFailure(failed);
+      const stillUncertain =
+        previousAttempt !== undefined &&
+        (failed.unsure ||
+          (err instanceof HyllaClientError && err.beforeSend === true));
+      setFailure(stillUncertain ? { ...failed, unsure: true } : failed);
       failureAttempt.current = attemptedKey;
       const key = attemptedKey;
       if (key !== null) {
-        const attempt = { key, content, ...counts.current };
+        const attempt = previousAttempt ?? { key, content, ...startedCounts };
         setUncertain((held) => [
           ...held.filter((previous) => previous.key !== key),
-          ...(failed.unsure ? [attempt] : []),
+          ...(failed.unsure || stillUncertain ? [attempt] : []),
         ]);
       }
     } finally {
@@ -2038,10 +2060,26 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        (failure !== null || board.clash !== null || notKept(board)) && (
+        (failure !== null ||
+          recheckFailure !== null ||
+          board.clash !== null ||
+          notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
             <DraftNotKeptNotice draft={board} />
+            {recheckFailure !== null &&
+              (failure === null ||
+                !recheckFailure.keys.includes(
+                  failureAttempt.current ?? "",
+                )) && (
+                <Alert variant="destructive" data-tone="error">
+                  <AlertTitle>Comment confirmation failed</AlertTitle>
+                  <AlertDescription>
+                    Hylla still cannot tell if an earlier comment was saved.{" "}
+                    {recheckFailure.detail}
+                  </AlertDescription>
+                </Alert>
+              )}
             {failure !== null && (
               <SendRefused
                 what="Comment"

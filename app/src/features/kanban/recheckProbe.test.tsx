@@ -20,6 +20,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { SendRefused } from "./Composer";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 await vi.hoisted(async () => {
@@ -440,6 +441,155 @@ describe("what makes a re-check read, and what it believes", () => {
     if (opener !== null) fireEvent.click(opener);
     await settle();
     expect(form.textContent).toContain("The re-check read failed.");
+  });
+});
+
+describe("progress and retry evidence", () => {
+  it("rechecks progress observed before a lost reply arrives", async () => {
+    const reply = deferred<unknown>();
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      more: { hylla_kanban_card: () => read() },
+      held: { 1: reply.promise },
+    });
+    read.mockImplementation(boardOf(() => d.sent()));
+    const { form, onAnswered, redraw } = panel(d);
+    write(form, FIRST);
+    press(form);
+    await waitFor(() => expect(d.sent()).toHaveLength(1));
+    redraw(1);
+    expect(read).not.toHaveBeenCalled();
+    reply.resolve(undefined);
+    await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    await savedClean(form);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("a preflight refusal on retry preserves the earlier uncertain write", async () => {
+    let good = true;
+    const settings = vi.fn(() => ({
+      mark_poll_ms: 1000,
+      archived_page_bytes: 262144,
+      comment_timeout_ms: good ? 60_000 : 0,
+    }));
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      more: {
+        hylla_kanban_card: () => read(),
+        hylla_board_sync_settings: settings,
+      },
+    });
+    read.mockImplementation(boardOf(() => d.sent()));
+    const { form, onAnswered, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    const before = settings.mock.calls.length;
+    good = false;
+    press(form);
+    await waitFor(() =>
+      expect(settings.mock.calls.length).toBeGreaterThan(before),
+    );
+    await within(form).findByRole("button", { name: "Send comment" });
+    expect(alerts(form).join()).not.toContain("Comment not saved");
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    expect(d.sent()).toHaveLength(1);
+    redraw(1);
+    await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    await savedClean(form);
+  });
+});
+
+describe("confirmation error ownership", () => {
+  it("has no empty More control", () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{ message: "", unsure: true }}
+        onDismiss={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /more/i })).toBeNull();
+  });
+
+  it("does not read again after an attempt is confirmed", async () => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({ more: { hylla_kanban_card: () => read() } });
+    read.mockImplementation(boardOf(() => d.sent()));
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await savedClean(form);
+    read.mockClear();
+    redraw(2);
+    await settle();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("shows a re-check error after its send alert was dismissed", async () => {
+    const read = vi.fn(() => {
+      throw "Read after dismissal failed.";
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    redraw(1);
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Read after dismissal failed."),
+    );
+    expect(boxOf(form).value).toBe(FIRST);
+  });
+
+  it("keeps an older re-check error separate from a newer refusal", async () => {
+    const read = vi.fn(() => {
+      throw "Older confirmation read failed.";
+    });
+    let calls = 0;
+    const d = commentDesk({
+      more: {
+        hylla_kanban_card: read,
+        hylla_card_comment: () => {
+          calls += 1;
+          if (calls === 1) throw new RemoteError("disconnected", "lost reply");
+          throw { error: "Newer comment refused." };
+        },
+      },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    await send(form, d);
+    redraw(1);
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Older confirmation read failed."),
+    );
+    const notices = within(form).getAllByRole("alert");
+    expect(notices).toHaveLength(2);
+    const refusal = notices.find((notice) =>
+      notice.textContent?.includes("Comment not saved"),
+    );
+    expect(refusal?.textContent).toContain("Newer comment refused.");
+    expect(refusal?.textContent).not.toContain(
+      "Older confirmation read failed.",
+    );
+  });
+
+  it("shows an older re-check error after a newer send landed", async () => {
+    const read = vi.fn(() => {
+      throw "Read after landing failed.";
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    await send(form, d);
+    await savedClean(form);
+    redraw(1);
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Read after landing failed."),
+    );
+    expect(boxOf(form).value).toBe("");
   });
 });
 

@@ -611,7 +611,9 @@ export function SendRefused({
   kept?: string;
 }): ReactElement {
   const more = failure.unsure
-    ? [...new Set([failure.message, failure.detail].filter(Boolean))].join("\n")
+    ? [...new Set([failure.message, failure.detail].filter(Boolean))].join(
+        "\n",
+      ) || undefined
     : failure.detail;
   const dismissTap = useTap(onDismiss);
   return (
