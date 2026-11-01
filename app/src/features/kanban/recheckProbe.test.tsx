@@ -555,6 +555,102 @@ describe("retry outcomes retain only live uncertainty", () => {
   });
 });
 
+describe("remaining mutation controls", () => {
+  it("matching confirmation restores the card's starting recipients", async () => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({ more: { hylla_kanban_card: () => read() } });
+    read.mockImplementation(boardOf(() => d.sent()));
+    const { form, redraw } = panel(d, boardCard({ to: ["lead", "reviewer"] }), [
+      "lead",
+    ]);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Remove reviewer" }),
+    );
+    await sendUnanswered(form, d, FIRST);
+    expect(d.sent()[0].to).toEqual(["lead"]);
+    redraw(1);
+    await savedClean(form);
+    await waitFor(() =>
+      expect(
+        within(form).getByRole("button", { name: "Remove reviewer" }),
+      ).toBeTruthy(),
+    );
+    expect(
+      within(form).getByRole("button", { name: "Remove lead" }),
+    ).toBeTruthy();
+  });
+
+  it("partly pruned notice keeps its remaining key after effects settle", async () => {
+    const pending = deferred<unknown>();
+    const read = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw "Two pending confirmations.";
+      })
+      .mockImplementation(() => pending.promise);
+    const d = commentDesk({
+      lostReplies: 2,
+      more: { hylla_kanban_card: read },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await sendUnanswered(form, d, SECOND);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Two pending confirmations."),
+    );
+    await send(form, d);
+    await waitFor(() => expect(boxOf(form).value).toBe(""));
+    await settle();
+    expect(alerts(form).join()).toContain("Two pending confirmations.");
+    write(form, FIRST);
+    await send(form, d);
+    await settle();
+    expect(alerts(form)).toEqual([]);
+    pending.resolve({ card: null, free_card: boardCard() });
+    await settle();
+    expect(alerts(form)).toEqual([]);
+  });
+  it("ordinary no-reply keeps retry guidance without inventing a refused retry", async () => {
+    const d = commentDesk();
+    const { form } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    expect(form.textContent).toContain(
+      "Send it again as it is and it is saved once.",
+    );
+    expect(form.textContent).not.toContain("This retry was refused");
+    expect(form.textContent).toContain("Your text is kept.");
+  });
+
+  it("a superseded read rejection cannot attach to the next progress", async () => {
+    let reject!: (error: unknown) => void;
+    const late = new Promise((_resolve, fail) => {
+      reject = fail;
+    });
+    const read = vi
+      .fn()
+      .mockImplementationOnce(() => late)
+      .mockImplementation(() => ({ card: null, free_card: boardCard() }));
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    redraw(2);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    reject("Superseded confirmation failure.");
+    await settle();
+    const more = within(form).queryByRole("button", { name: /more/i });
+    if (more !== null) fireEvent.click(more);
+    expect(form.textContent).not.toContain("Superseded confirmation failure.");
+    expect(within(form).getAllByRole("alert")).toHaveLength(1);
+  });
+});
+
 describe("person-facing send guards", () => {
   it.each([
     false,
