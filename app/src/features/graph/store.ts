@@ -1,7 +1,7 @@
 /**
  * Zustand store for the graph window — the single source of truth the graph
- * UI subscribes to (narrow selectors, never the whole store). {@link useGraphData}
- * is the ONLY writer; components read. WHY separate from the fetch hook: the
+ * UI subscribes to (narrow selectors, never the whole store). Graph hooks share
+ * publication ownership; components read. WHY separate from the fetch hook: the
  * store is a plain state container (trivially unit-testable, StrictMode-safe —
  * `getState()` writes are idempotent), the effects/polling live in the hook.
  */
@@ -20,6 +20,9 @@ export type GraphStatus = "idle" | "loading" | "ready" | "empty" | "error";
 export interface GraphState {
   /** Active view scope; `null` before bootstrap. `"Corpus"` = whole store. */
   scope: Scope | null;
+  requestGeneration: number;
+  headRequestSequence: number;
+  headSucceededSequence: number;
   /** Inspector selection — `null` = nothing selected. */
   selection: NodeId | null;
   /** Last observed cheap growth marker (F1); drives refetch in the hook. */
@@ -48,7 +51,7 @@ export interface GraphState {
   /** Record the latest growth marker. */
   setHead: (head: GraphHead) => void;
   /** Store a fetched view; derives `ready` vs `empty` from node count. */
-  setView: (view: GraphView) => void;
+  setView: (view: GraphView, ready?: boolean) => void;
   /** Enter the loading phase (fetch in flight). */
   setLoading: () => void;
   /** No artifacts / no nodes → the explicit "ingest first" phase. */
@@ -63,6 +66,9 @@ export interface GraphState {
  */
 export const useGraphStore = create<GraphState>((set) => ({
   scope: null,
+  requestGeneration: 0,
+  headRequestSequence: 0,
+  headSucceededSequence: 0,
   selection: null,
   head: null,
   view: null,
@@ -73,7 +79,7 @@ export const useGraphStore = create<GraphState>((set) => ({
   setScope: (scope) => set({ scope }),
   select: (selection) => set({ selection }),
   setHead: (head) => set({ head }),
-  setView: (view) =>
+  setView: (view, ready = true) =>
     // An empty payload is the "ingest first" state, not a (misleading) ready
     // canvas — keep the two phases distinct even once a view has arrived.
     //
@@ -91,8 +97,12 @@ export const useGraphStore = create<GraphState>((set) => ({
         // Bump per refetch so GraphPage gives the new data a fresh Cosmos owner;
         // the old renderer is destroyed during the keyed subtree replacement.
         revision: state.revision + 1,
-        status: view.nodes.length === 0 ? "empty" : "ready",
-        error: null,
+        status: ready
+          ? view.nodes.length === 0
+            ? "empty"
+            : "ready"
+          : state.status,
+        error: ready ? null : state.error,
         selection: stillPresent ? state.selection : null,
       };
     }),

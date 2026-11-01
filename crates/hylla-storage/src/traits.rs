@@ -28,6 +28,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IngestDigestError, StorageError};
 
+/// Counts over exactly the rows selected by a node query, without node payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeCounts {
+    /// All selected version rows, including working rows when the query selects them.
+    pub total: u64,
+    /// Selected rows with an enrichment record, including ineligible records.
+    pub summarized: u64,
+}
+
 /// Compact stored card facts for pinned board ordering, without discussion payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkCardFacts {
@@ -2909,6 +2918,121 @@ pub trait Storage: Send + Sync {
     /// matching row, full stop, with no implicit page-size cap.
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>>;
 
+    /// Selected display fields only, without transferring excluded identities.
+    fn selected_display_nodes_with_context(
+        &self,
+        _query: crate::DisplayQuery,
+        context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<crate::DisplayNode, StorageError>> {
+        Box::pin(futures::stream::once(async move {
+            context.check()?;
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "selected display nodes unsupported",
+            ))))
+        }))
+    }
+
+    /// Counts raw and excluded HEAD rows without transferring their identities.
+    async fn display_node_counts_with_context(
+        &self,
+        _query: crate::DisplayQuery,
+        context: crate::ReadContext,
+    ) -> Result<crate::DisplayNodeCounts, StorageError> {
+        context.check()?;
+        Err(StorageError::Backend(Box::new(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "display node counts unsupported",
+        ))))
+    }
+
+    /// Retains all legacy edges, with exact-scope HEAD endpoint classification.
+    fn classified_display_edges_with_context(
+        &self,
+        _query: crate::DisplayQuery,
+        context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<crate::ClassifiedDisplayEdge, StorageError>> {
+        Box::pin(futures::stream::once(async move {
+            context.check()?;
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "classified display edges unsupported",
+            ))))
+        }))
+    }
+
+    /// Display fields only; adapters must not fall back to payload hydration.
+    fn display_nodes_with_context(
+        &self,
+        _scope: Scope,
+        context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<crate::DisplayNode, StorageError>> {
+        Box::pin(futures::stream::once(async move {
+            context.check()?;
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this adapter does not support display node projection",
+            ))))
+        }))
+    }
+
+    /// Display edges retain parallel relations and unresolved endpoints.
+    fn display_edges_with_context(
+        &self,
+        _scope: Scope,
+        context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<crate::DisplayEdge, StorageError>> {
+        Box::pin(futures::stream::once(async move {
+            context.check()?;
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this adapter does not support display edge projection",
+            ))))
+        }))
+    }
+
+    /// Counts graph labels without reading node payloads or decoding full edges.
+    async fn graph_stats_with_context(
+        &self,
+        _scope: Option<Scope>,
+        _at: hylla_model::SnapshotPredicate,
+        context: crate::ReadContext,
+    ) -> Result<crate::GraphStats, StorageError> {
+        context.check()?;
+        Err(StorageError::Backend(Box::new(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this adapter does not support graph stats aggregates",
+        ))))
+    }
+
+    /// Counts matching rows without hydrating nodes. Unsupported adapters refuse;
+    /// a payload-draining fallback would hide the cost from aggregate consumers.
+    async fn node_counts_with_context(
+        &self,
+        _q: NodeQuery,
+        context: crate::ReadContext,
+    ) -> Result<NodeCounts, StorageError> {
+        context.check()?;
+        Err(StorageError::Backend(Box::new(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this adapter does not support cancellable node counts",
+        ))))
+    }
+
+    /// An adapter must opt in before it can serve an owner-cancellable drain.
+    fn nodes_with_context(
+        &self,
+        _q: NodeQuery,
+        _context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this adapter does not support cancellable node reads",
+            ))))
+        }))
+    }
+
     /// Streams the ID ONLY of every node matching `q` — same rows as
     /// [`Storage::nodes`], same cursor-drained no-cap contract, no payload.
     ///
@@ -2927,6 +3051,20 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// An adapter must opt in to cancellable ID-only reads without payload hydration.
+    fn node_ids_with_context(
+        &self,
+        _q: NodeQuery,
+        _context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this adapter does not support cancellable node ID reads",
+            ))))
+        }))
+    }
+
     /// Reads one bounded page of nodes matching `q`.
     ///
     /// `limit` is the ONLY way fewer-than-all rows are returned, and the
@@ -2942,6 +3080,20 @@ pub trait Storage: Send + Sync {
     /// Streams every edge matching `q` — see [`Storage::nodes`] for the
     /// cursor-drained-by-default contract this mirrors.
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>>;
+
+    /// An adapter must opt in before it can serve an owner-cancellable drain.
+    fn edges_with_context(
+        &self,
+        _q: EdgeQuery,
+        _context: crate::ReadContext,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::Backend(Box::new(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this adapter does not support cancellable edge reads",
+            ))))
+        }))
+    }
 
     /// Reads one bounded page of edges matching `q` — see
     /// [`Storage::nodes_page`] for the explicit-limit/`truncated` contract

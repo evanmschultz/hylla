@@ -261,6 +261,18 @@ export default function ArtifactPane({
                     </span>
                   )}
                 </button>
+                {row.statsError !== null && (
+                  <Alert variant="destructive" data-tone="error">
+                    <AlertTitle>Raw counts failed</AlertTitle>
+                    <AlertDescription>{row.statsError}</AlertDescription>
+                  </Alert>
+                )}
+                {row.coverageError !== null && (
+                  <Alert variant="destructive" data-tone="error">
+                    <AlertTitle>Summary coverage failed</AlertTitle>
+                    <AlertDescription>{row.coverageError}</AlertDescription>
+                  </Alert>
+                )}
               </li>
             );
           })}

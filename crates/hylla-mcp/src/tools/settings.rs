@@ -404,6 +404,16 @@ fn board_sync_dto(s: hylla_settings::BoardSync) -> BoardSyncDto {
     }
 }
 
+/// The lease for registrations whose read has not started.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphReadsDto {
+    /// Positive milliseconds that fit a monotonic deadline.
+    pub registration_lease_ms: u64,
+    /// Positive maximum unresolved registration IPC attempts per logical request.
+    pub registration_max_inflight: u32,
+}
+
 /// Wire shape of how long a session stays in the recipient picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -586,6 +596,38 @@ impl HyllaServer {
     ) -> Result<Json<BoardSyncGetOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_settings_board_sync_get")?;
         self.run_board_sync_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Reads the declared registration lease; absent or corrupt refuses loudly.
+    #[tool(
+        name = "hylla_settings_graph_reads_get",
+        description = "Orch-only: reads graph_reads.registration_lease_ms and registration_max_inflight; missing or corrupt declarations refuse graph registrations."
+    )]
+    async fn hylla_settings_graph_reads_get_tool(
+        &self,
+        Parameters(_params): Parameters<BoardSessionsGetParams>,
+    ) -> Result<Json<GraphReadsDto>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_graph_reads_get")?;
+        self.run_graph_reads_get()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Invalid leases write nothing.
+    #[tool(
+        name = "hylla_settings_graph_reads_set",
+        description = "Orch-only: declares graph_reads.registration_lease_ms, positive milliseconds that fit a monotonic deadline, and positive registration_max_inflight. Only unstarted registrations expire."
+    )]
+    async fn hylla_settings_graph_reads_set_tool(
+        &self,
+        Parameters(params): Parameters<GraphReadsDto>,
+    ) -> Result<Json<GraphReadsDto>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_graph_reads_set")?;
+        self.run_graph_reads_set(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -802,6 +844,27 @@ impl HyllaServer {
             found: sync.is_some(),
             sync,
         })
+    }
+
+    async fn run_graph_reads_get(&self) -> Result<GraphReadsDto, SettingsModelToolError> {
+        let declared = self.settings_db()?.graph_reads().await?;
+        Ok(GraphReadsDto {
+            registration_lease_ms: declared.registration_lease_ms,
+            registration_max_inflight: declared.registration_max_inflight,
+        })
+    }
+
+    async fn run_graph_reads_set(
+        &self,
+        params: GraphReadsDto,
+    ) -> Result<GraphReadsDto, SettingsModelToolError> {
+        self.settings_db()?
+            .graph_reads_set(&hylla_settings::GraphReads {
+                registration_lease_ms: params.registration_lease_ms,
+                registration_max_inflight: params.registration_max_inflight,
+            })
+            .await?;
+        self.run_graph_reads_get().await
     }
 
     /// Writes the window (a window of no days is refused before any write),
@@ -1278,10 +1341,73 @@ mod tests {
         }
     }
 
-    /// The picker's window round-trips through a real settings.db into the
-    /// row the board reads; a window of no days is refused as the caller's
-    /// own declaration, with the prior window left in place; both tools are
-    /// served.
+    /// A refused lease cannot replace a usable declaration.
+    #[tokio::test]
+    async fn graph_reads_set_get_refuses_missing_and_zero() {
+        let server = orch_server().await;
+        let db = server.settings.as_ref().expect("settings");
+        assert!(server.run_graph_reads_get().await.is_err());
+        let stored = server
+            .run_graph_reads_set(GraphReadsDto {
+                registration_lease_ms: 23,
+                registration_max_inflight: 3,
+            })
+            .await
+            .expect("set");
+        assert_eq!(stored.registration_lease_ms, 23);
+        assert_eq!(
+            server
+                .run_graph_reads_get()
+                .await
+                .expect("get")
+                .registration_lease_ms,
+            23
+        );
+        assert_eq!(stored.registration_max_inflight, 3);
+        assert!(
+            server
+                .run_graph_reads_set(GraphReadsDto {
+                    registration_lease_ms: 0,
+                    registration_max_inflight: 2
+                })
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .run_graph_reads_set(GraphReadsDto {
+                    registration_lease_ms: 23,
+                    registration_max_inflight: 0
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db.graph_reads()
+                .await
+                .expect("unchanged")
+                .registration_max_inflight,
+            3
+        );
+        assert_eq!(
+            db.graph_reads()
+                .await
+                .expect("unchanged")
+                .registration_lease_ms,
+            23
+        );
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for name in [
+            "hylla_settings_graph_reads_get",
+            "hylla_settings_graph_reads_set",
+        ] {
+            assert!(
+                tools.iter().any(|tool| tool.name.as_ref() == name),
+                "{name} is served"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn board_sessions_set_get_round_trips_and_zero_days_writes_nothing() {
         let server = orch_server().await;

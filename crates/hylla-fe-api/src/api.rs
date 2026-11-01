@@ -23,9 +23,9 @@ use hylla_search::analytics::GraphStats;
 use hylla_storage::{GraphHead, IngestCheckpointState, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
-    ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest, VectorMode,
-    passes_decl_level_filter,
+    ArtifactSummary, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphNode, GraphView,
+    GraphViewEdge, GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, SearchRequest,
+    VectorMode,
 };
 
 /// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
@@ -68,6 +68,19 @@ pub trait FeApi: Send + Sync {
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
+    async fn graph_view_with_context(
+        &self,
+        _q: GraphViewQuery,
+        _context: hylla_storage::ReadContext,
+    ) -> Result<GraphView, FeError> {
+        Err(FeError::Storage(StorageError::Backend(Box::new(
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this API does not support cancellable graph reads",
+            ),
+        ))))
+    }
+
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
     /// it cannot honour — never a different question answered `200`.
     ///
@@ -85,6 +98,21 @@ pub trait FeApi: Send + Sync {
 
     /// Whole-scope (or whole-store, if `scope` is `None`) graph counts.
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError>;
+
+    /// Owner-cancellable aggregate; implementations must opt in explicitly.
+    async fn graph_stats_with_context(
+        &self,
+        _scope: Option<Scope>,
+        context: hylla_storage::ReadContext,
+    ) -> Result<GraphStats, FeError> {
+        context.check()?;
+        Err(FeError::Storage(StorageError::Backend(Box::new(
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this API does not support cancellable graph stats",
+            ),
+        ))))
+    }
 
     /// Cheap O(1) live-head marker for `scope` (or whole store when `None`):
     /// [`GraphHead`] open node/edge counts + max open snapshot via a single
@@ -117,6 +145,20 @@ pub trait FeApi: Send + Sync {
         &self,
         artifact: ArtifactRef,
     ) -> Result<EnrichmentCoverage, FeError>;
+
+    /// Owner-cancellable coverage; implementations must opt in explicitly.
+    async fn enrichment_coverage_with_context(
+        &self,
+        _artifact: ArtifactRef,
+        _context: hylla_storage::ReadContext,
+    ) -> Result<EnrichmentCoverage, FeError> {
+        Err(FeError::Storage(StorageError::Backend(Box::new(
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this API does not support cancellable coverage reads",
+            ),
+        ))))
+    }
 }
 
 /// Maps a [`FeError`] to an HTTP response for the axum devserver:
@@ -1323,89 +1365,127 @@ impl FeApi for LiveFeApi {
     }
 
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError> {
+        self.graph_view_with_context(q, hylla_storage::ReadContext::default())
+            .await
+    }
+
+    async fn graph_view_with_context(
+        &self,
+        q: GraphViewQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<GraphView, FeError> {
+        #[cfg(feature = "graph-diagnostics")]
+        let diagnostic_started = std::time::Instant::now();
         checked_scope(&q.scope)?;
-        let mut node_stream = self.storage.nodes(NodeQuery {
-            scope: Some(q.scope.clone()),
-            ..Default::default()
-        });
-        let mut nodes = Vec::new();
-        // Counted AT the drop, never re-derived by a second scan: a separate
-        // pass could disagree with the filter and the viewer would have no way
-        // to tell which number lied.
-        let mut excluded = crate::dto::GraphExclusions::default();
-        let mut filtered_ids: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
-        while let Some(node) = node_stream.next().await {
-            let node = node?;
-            if passes_decl_level_filter(node.core.kind.as_str(), &q.kinds) {
-                nodes.push(node);
+        context.check()?;
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record_elapsed("nodes_begin", 0, 0, 0, 0);
+        let display_query = hylla_storage::DisplayQuery {
+            scope: q.scope.clone(),
+            include_kinds: q.kinds.clone(),
+            exclude_kinds: if q.kinds.is_empty() {
+                DECL_LEVEL_EXCLUDED_KINDS
+                    .iter()
+                    .map(|kind| (*kind).to_owned())
+                    .collect()
             } else {
-                excluded.nodes += 1;
-                *excluded
-                    .nodes_by_kind
-                    .entry(node.core.kind.to_string())
-                    .or_insert(0) += 1;
-                // Kept so an undrawable edge can name WHICH cause cost it an
-                // endpoint; a bare count cannot distinguish "widen `kinds`"
-                // from "this endpoint is not in scope at all".
-                filtered_ids.insert(node.core.id);
+                Vec::new()
+            },
+        };
+        let counts = self
+            .storage
+            .display_node_counts_with_context(display_query.clone(), context.clone())
+            .await?;
+        let mut excluded = crate::dto::GraphExclusions {
+            nodes: counts.excluded_by_kind.values().copied().sum(),
+            nodes_by_kind: counts.excluded_by_kind,
+            ..Default::default()
+        };
+        let mut node_stream = self
+            .storage
+            .selected_display_nodes_with_context(display_query.clone(), context.clone());
+        let mut nodes = Vec::new();
+        #[cfg(feature = "graph-diagnostics")]
+        let mut diagnostic_filter_elapsed = std::time::Duration::ZERO;
+        #[cfg(feature = "graph-diagnostics")]
+        let mut diagnostic_source_name_bytes = 0usize;
+        while let Some(node) = node_stream.next().await {
+            #[cfg(feature = "graph-diagnostics")]
+            let diagnostic_filter_started = std::time::Instant::now();
+            let node = node?;
+            #[cfg(feature = "graph-diagnostics")]
+            {
+                diagnostic_source_name_bytes += node.name.len();
+            }
+            nodes.push(node);
+            #[cfg(feature = "graph-diagnostics")]
+            {
+                diagnostic_filter_elapsed += diagnostic_filter_started.elapsed();
             }
         }
+        #[cfg(feature = "graph-diagnostics")]
+        {
+            crate::graph_diagnostics::record(
+                "nodes_consume_including_filter",
+                diagnostic_started,
+                nodes.len() + excluded.nodes as usize,
+                0,
+                diagnostic_source_name_bytes,
+            );
+            crate::graph_diagnostics::record_elapsed(
+                "node_filter_and_bookkeeping_elapsed",
+                diagnostic_filter_elapsed.as_micros(),
+                nodes.len() + excluded.nodes as usize,
+                0,
+                0,
+            );
+        }
+        #[cfg(feature = "graph-diagnostics")]
+        let diagnostic_edges_started = std::time::Instant::now();
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record_elapsed("edges_begin", 0, 0, 0, 0);
 
-        let mut edge_stream = self.storage.edges(EdgeQuery {
-            scope: Some(q.scope.clone()),
-            ..Default::default()
-        });
+        let mut edge_stream = self
+            .storage
+            .classified_display_edges_with_context(display_query, context.clone());
         let mut edges = Vec::new();
         while let Some(edge) = edge_stream.next().await {
-            edges.push(edge?);
+            let classified = edge?;
+            match classified.class {
+                hylla_storage::DisplayEdgeClass::Drawn => {}
+                hylla_storage::DisplayEdgeClass::Filtered => excluded.edges_dangling_filtered += 1,
+                hylla_storage::DisplayEdgeClass::Unresolved => {
+                    excluded.edges_dangling_unresolved += 1
+                }
+            }
+            edges.push(classified.edge);
         }
 
-        let has_children_from: std::collections::HashSet<&NodeId> = edges
-            .iter()
-            .filter(|e| e.edge_family == EdgeFamily::Contains)
-            .map(|e| &e.from)
-            .collect();
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record(
+            "edges_consume",
+            diagnostic_edges_started,
+            0,
+            edges.len(),
+            0,
+        );
+        #[cfg(feature = "graph-diagnostics")]
+        let diagnostic_projection_started = std::time::Instant::now();
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record_elapsed("projection_begin", 0, 0, 0, 0);
 
         let node_total = nodes.len() as u64;
         let edge_total = edges.len() as u64;
-        let drawn: std::collections::HashSet<&NodeId> = nodes.iter().map(|n| &n.core.id).collect();
-        for edge in &edges {
-            // ONE edge can miss a filtered endpoint AND an unresolved one, so
-            // the arms below are a precedence, not a partition: unresolved
-            // wins because it is the cause widening `kinds` cannot fix, and
-            // reporting the actionable cause would tell the viewer the edge
-            // comes back when it would not. The buckets stay disjoint so their
-            // sum is the true undrawable total.
-            let mut filtered = false;
-            let mut unresolved = false;
-            for endpoint in [&edge.from, &edge.to] {
-                if drawn.contains(endpoint) {
-                    continue;
-                }
-                if filtered_ids.contains(endpoint) {
-                    filtered = true;
-                } else {
-                    unresolved = true;
-                }
-            }
-            if unresolved {
-                excluded.edges_dangling_unresolved += 1;
-            } else if filtered {
-                excluded.edges_dangling_filtered += 1;
-            }
-        }
-        // SLIM projection (FE2A fork A): drop each node's heavy body — only
-        // identity + kind glyph + fold/enrich flags reach the graph wire; the
-        // full body lives on `node_detail`. `enriched` is a boolean presence
-        // flag, NEVER the summary payload.
-        let graph_nodes = nodes
+        // Storage supplies only display fields; full bodies belong to node_detail.
+        // The whole response still retains every drawn node and edge.
+        let graph_nodes: Vec<GraphNode> = nodes
             .into_iter()
             .map(|node| GraphNode {
-                has_children: has_children_from.contains(&node.core.id),
-                enriched: node.enrichment.is_some(),
-                id: node.core.id,
-                name: node.core.name.to_string(),
-                kind: node.core.kind.to_string(),
+                has_children: node.has_children,
+                enriched: node.enriched,
+                id: node.id,
+                name: node.name,
+                kind: node.kind,
             })
             .collect();
 
@@ -1421,12 +1501,48 @@ impl FeApi for LiveFeApi {
             })
             .collect();
 
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record(
+            "projection_and_edge_exclusions",
+            diagnostic_projection_started,
+            graph_nodes.len(),
+            edge_total as usize,
+            graph_nodes.iter().map(|node| node.name.len()).sum(),
+        );
+        #[cfg(feature = "graph-diagnostics")]
+        let diagnostic_concepts_started = std::time::Instant::now();
+        #[cfg(feature = "graph-diagnostics")]
+        crate::graph_diagnostics::record_elapsed("concepts_begin", 0, 0, 0, 0);
+
         let concept_groups = if q.include_concept_groups {
-            hylla_search::analytics::get_concept_group(self.storage.as_ref()).await?
+            hylla_search::analytics::get_concept_group_with_context(
+                self.storage.as_ref(),
+                context.clone(),
+            )
+            .await?
         } else {
             Vec::new()
         };
 
+        #[cfg(feature = "graph-diagnostics")]
+        {
+            crate::graph_diagnostics::record(
+                "concept_groups",
+                diagnostic_concepts_started,
+                concept_groups.len(),
+                0,
+                0,
+            );
+            crate::graph_diagnostics::record(
+                "api_return",
+                diagnostic_started,
+                node_total as usize,
+                edge_total as usize,
+                0,
+            );
+        }
+
+        context.check()?;
         Ok(GraphView {
             nodes: graph_nodes,
             edges: graph_edges,
@@ -1480,17 +1596,27 @@ impl FeApi for LiveFeApi {
     }
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
-        // Whole-store dashboard = current HEAD, all open rows (incl any open
-        // working-band). `graph_stats` is now snapshot-bounded (G14-B4a);
-        // `At(i64::MAX)` selects exactly the open-window rows — identical to the
-        // retired HEAD/`None` aggregate — since a closed row's `version_end` is
-        // never past `i64::MAX`. A per-artifact pinned dashboard is a separate
-        // FE surface, not this whole-store one.
+        self.graph_stats_with_context(scope, hylla_storage::ReadContext::default())
+            .await
+    }
+
+    async fn graph_stats_with_context(
+        &self,
+        scope: Option<Scope>,
+        context: hylla_storage::ReadContext,
+    ) -> Result<GraphStats, FeError> {
+        // The dashboard counts all open windows, including the working overlay.
         if let Some(scope) = &scope {
             checked_scope(scope)?;
         }
         let at = hylla_model::SnapshotPredicate::At(hylla_model::Snapshot::new(i64::MAX));
-        Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope, at).await?)
+        Ok(hylla_search::analytics::graph_stats_with_context(
+            self.storage.as_ref(),
+            scope,
+            at,
+            context,
+        )
+        .await?)
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError> {
@@ -1542,21 +1668,26 @@ impl FeApi for LiveFeApi {
         &self,
         artifact: ArtifactRef,
     ) -> Result<EnrichmentCoverage, FeError> {
+        self.enrichment_coverage_with_context(artifact, hylla_storage::ReadContext::default())
+            .await
+    }
+
+    async fn enrichment_coverage_with_context(
+        &self,
+        artifact: ArtifactRef,
+        context: hylla_storage::ReadContext,
+    ) -> Result<EnrichmentCoverage, FeError> {
         checked_artifact(&artifact)?;
-        let scope = Scope::Artifact(artifact);
-        let mut node_stream = self.storage.nodes(NodeQuery {
-            scope: Some(scope),
-            ..Default::default()
-        });
-        let mut total = 0u64;
-        let mut summarized = 0u64;
-        while let Some(node) = node_stream.next().await {
-            let node = node?;
-            total += 1;
-            if node.enrichment.is_some() {
-                summarized += 1;
-            }
-        }
+        let hylla_storage::NodeCounts { total, summarized } = self
+            .storage
+            .node_counts_with_context(
+                NodeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                },
+                context,
+            )
+            .await?;
         let coverage_ratio = if total == 0 {
             0.0
         } else {
@@ -2281,6 +2412,78 @@ mod tests {
         assert_eq!(rows[0].meta.display_name, "fixture");
     }
 
+    #[cfg(feature = "graph-diagnostics")]
+    #[tokio::test]
+    async fn graph_diagnostic_observes_real_filter_and_utf8_projection() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    node(&artifact, "visible", "code.Function", "é"),
+                    node(&artifact, "hidden", "registry.SlotAnchor", "隠"),
+                ],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("real adapter fixture");
+        let api = LiveFeApi::new(storage);
+        let query = GraphViewQuery {
+            scope,
+            kinds: Vec::new(),
+            include_concept_groups: false,
+        };
+        let (result, phases) =
+            crate::graph_diagnostics::collect(api.graph_view(query.clone())).await;
+        let view = result.expect("instrumented view");
+        let control = api.graph_view(query).await.expect("uncollected control");
+        assert_eq!(
+            serde_json::to_value(&view).expect("view"),
+            serde_json::to_value(&control).expect("control")
+        );
+        assert_eq!(phases.len(), 10);
+        let phase = |label| {
+            phases
+                .iter()
+                .find(|phase| phase.phase == label)
+                .expect("phase")
+        };
+        assert_eq!(phase("nodes_consume_including_filter").nodes, 2);
+        assert_eq!(phase("nodes_consume_including_filter").name_utf8_bytes, 5);
+        assert_eq!(phase("node_filter_and_bookkeeping_elapsed").nodes, 2);
+        assert_eq!(phase("projection_and_edge_exclusions").name_utf8_bytes, 2);
+        let labels: Vec<_> = phases.iter().map(|phase| phase.phase).collect();
+        assert_eq!(
+            labels,
+            [
+                "nodes_begin",
+                "nodes_consume_including_filter",
+                "node_filter_and_bookkeeping_elapsed",
+                "edges_begin",
+                "edges_consume",
+                "projection_begin",
+                "projection_and_edge_exclusions",
+                "concepts_begin",
+                "concept_groups",
+                "api_return",
+            ]
+        );
+        assert_eq!(view.nodes.len(), 1);
+        assert_eq!(
+            view.nodes[0].id,
+            node(&artifact, "visible", "code.Function", "é").core.id
+        );
+        assert_eq!(view.node_total, 1);
+        assert_eq!(view.edges.len(), 0);
+        assert_eq!(view.edge_total, 0);
+        assert!(!view.truncated);
+        assert!(view.concept_groups.is_empty());
+        assert_eq!(view.excluded.nodes, 1);
+    }
+
     #[tokio::test]
     async fn graph_view_excludes_bookkeeping_kinds_by_default_and_reports_true_totals() {
         let storage = store().await;
@@ -2516,6 +2719,7 @@ mod tests {
             // Precondition before verdict: a cell whose edge never came back
             // would report `B::None` and read as a pass.
             assert_eq!(view.edge_total, 1, "{cell}: the one edge must be returned");
+            assert_compact_graph_equivalent(&view);
 
             let counted = (
                 view.excluded.edges_dangling_filtered,
@@ -2530,6 +2734,272 @@ mod tests {
                 other => panic!("{cell}: one edge produced counts {other:?}"),
             };
             assert_eq!(got, expected, "{cell}");
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_view_real_sqlite_never_hydrates_payloads_or_decodes_full_edges() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("schema");
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let payload = "payload not needed to draw a node\n".repeat(2048);
+        let rows: Vec<_> = (0..301)
+            .map(|index| {
+                let mut row = node(
+                    &artifact,
+                    &format!("function-{index:04}"),
+                    "code.Function",
+                    &format!("function {index}"),
+                );
+                row.core.content = Some(payload.clone());
+                row
+            })
+            .collect();
+        let edges: Vec<_> = rows
+            .windows(2)
+            .map(|pair| hylla_model::Edge {
+                from: pair[0].core.id.clone(),
+                to: pair[1].core.id.clone(),
+                edge_family: hylla_model::EdgeFamily::Contains,
+                relation_kind: None,
+                scope: scope.clone(),
+                algo_provenance: "large-provenance".repeat(2048).into(),
+                confidence: 1.0,
+                confidence_tier: hylla_model::ConfidenceTier::Extracted,
+                veracity: None,
+                span: None,
+                version: SnapshotWindow::open(Snapshot::new(1)),
+            })
+            .collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: rows,
+                edges,
+            })
+            .await
+            .expect("seed large payloads across stream chunks");
+
+        // Controls prevent disconnected hydration observers from passing this guard.
+        let before = storage.reader_payload_row_count();
+        let mut nodes = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        let mut count = 0;
+        while let Some(row) = nodes.next().await {
+            assert_eq!(
+                row.expect("control node").core.content.as_deref(),
+                Some(payload.as_str())
+            );
+            count += 1;
+        }
+        assert_eq!(count, 301);
+        assert_eq!(storage.reader_payload_row_count() - before, 301);
+        let before = storage.reader_edge_stream_decode_count();
+        let mut edges = storage.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        let mut count = 0;
+        while let Some(row) = edges.next().await {
+            assert!(!row.expect("control edge").algo_provenance.is_empty());
+            count += 1;
+        }
+        assert_eq!(count, 300);
+        assert_eq!(storage.reader_edge_stream_decode_count() - before, 300);
+
+        let before = (
+            storage.reader_payload_row_count(),
+            storage.reader_edge_stream_decode_count(),
+        );
+        let view = api
+            .graph_view(GraphViewQuery {
+                scope,
+                kinds: Vec::new(),
+                include_concept_groups: false,
+            })
+            .await
+            .expect("real adapter view");
+        assert_eq!(view.node_total, 301);
+        assert_eq!(view.edge_total, 300);
+        assert_eq!(view.nodes.len(), 301);
+        assert_eq!(view.edges.len(), 300);
+        assert_eq!(
+            view.nodes.iter().filter(|row| row.has_children).count(),
+            300
+        );
+        assert!(view.nodes.iter().all(|row| !row.enriched));
+        assert_eq!(
+            (
+                storage.reader_payload_row_count() - before.0,
+                storage.reader_edge_stream_decode_count() - before.1,
+            ),
+            (0, 0),
+            "drawing must select only drawn fields, not hydrate full node or edge rows",
+        );
+    }
+
+    #[tokio::test]
+    async fn graph_view_real_sqlite_transfers_only_drawn_display_nodes() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("schema");
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let kinds = [
+            "code.Function",
+            "file.Source",
+            "registry.SlotAnchor",
+            "code.ImportTarget",
+        ];
+        let rows: Vec<_> = (0..101)
+            .flat_map(|index| {
+                kinds
+                    .iter()
+                    .enumerate()
+                    .map(move |(kind_index, kind)| (index, kind_index, *kind))
+            })
+            .map(|(index, kind_index, kind)| {
+                node(
+                    &artifact,
+                    &format!("mixed-{index:04}-{kind_index}"),
+                    kind,
+                    kind,
+                )
+            })
+            .collect();
+        let endpoint = |index: usize, state: usize| {
+            let segment = match state {
+                0 => format!("mixed-{index:04}-0"),
+                1 => format!("mixed-{index:04}-2"),
+                _ => format!("ghost-{index}"),
+            };
+            NodeIdBuilder::new(&artifact).segment(&segment).build()
+        };
+        let mut edges = Vec::new();
+        for from in 0..3 {
+            for to in 0..3 {
+                edges.push(hylla_model::Edge {
+                    from: endpoint(0, from),
+                    to: endpoint(1, to),
+                    edge_family: hylla_model::EdgeFamily::DependsOn,
+                    relation_kind: Some("imports".into()),
+                    scope: scope.clone(),
+                    algo_provenance: "projection-transfer-fixture".into(),
+                    confidence: 1.0,
+                    confidence_tier: hylla_model::ConfidenceTier::Extracted,
+                    veracity: None,
+                    span: None,
+                    version: SnapshotWindow::open(Snapshot::new(1)),
+                });
+            }
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: rows,
+                edges,
+            })
+            .await
+            .expect("seed mixed kinds across stream chunks");
+
+        // A drained control makes a disconnected observer fail before the consumer assertion.
+        let before = storage.reader_display_node_decode_count();
+        let mut control = storage
+            .display_nodes_with_context(scope.clone(), hylla_storage::ReadContext::default());
+        let mut returned = 0;
+        while let Some(row) = control.next().await {
+            row.expect("display control row");
+            returned += 1;
+        }
+        assert_eq!(returned, 404);
+        assert_eq!(storage.reader_display_node_decode_count() - before, 404);
+        assert_eq!(
+            storage.clone().reader_display_node_decode_count(),
+            storage.reader_display_node_decode_count()
+        );
+
+        let cases = [
+            (Vec::new(), vec!["code.Function", "file.Source"], 3),
+            (vec!["code.Function"], vec!["code.Function"], 3),
+            (vec!["registry.SlotAnchor"], vec!["registry.SlotAnchor"], 3),
+            (
+                vec!["code.Function", "registry.SlotAnchor"],
+                vec!["code.Function", "registry.SlotAnchor"],
+                0,
+            ),
+        ];
+        let mut transfers = Vec::new();
+        for (allow, drawn_kinds, filtered_edges) in cases {
+            for include_concept_groups in [false, true] {
+                let before = storage.reader_display_node_decode_count();
+                let view = api
+                    .graph_view(GraphViewQuery {
+                        scope: scope.clone(),
+                        kinds: allow.iter().map(|kind| (*kind).to_owned()).collect(),
+                        include_concept_groups,
+                    })
+                    .await
+                    .expect("real SQLite consumer");
+                let transferred = storage.reader_display_node_decode_count() - before;
+                let expected_drawn = (drawn_kinds.len() * 101) as u64;
+                assert_eq!(view.node_total, expected_drawn);
+                assert_eq!(view.nodes.len() as u64, expected_drawn);
+                assert!(
+                    view.nodes
+                        .iter()
+                        .all(|row| drawn_kinds.contains(&row.kind.as_str()))
+                );
+                for kind in &drawn_kinds {
+                    assert_eq!(
+                        view.nodes.iter().filter(|row| row.kind == *kind).count(),
+                        101
+                    );
+                }
+                let expected_excluded: std::collections::BTreeMap<String, u64> = kinds
+                    .iter()
+                    .filter(|kind| !drawn_kinds.contains(kind))
+                    .map(|kind| ((*kind).to_owned(), 101))
+                    .collect();
+                assert_eq!(view.excluded.nodes_by_kind, expected_excluded);
+                assert_eq!(view.excluded.nodes, 404 - expected_drawn);
+                assert_eq!(view.node_total + view.excluded.nodes, 404);
+                assert_eq!(view.edge_total, 9);
+                assert_eq!(
+                    view.edges.len(),
+                    9,
+                    "legacy response retains undrawable edges"
+                );
+                assert_eq!(view.excluded.edges_dangling_filtered, filtered_edges);
+                assert_eq!(
+                    view.excluded.edges_dangling_unresolved, 5,
+                    "unresolved wins over filtered"
+                );
+                assert!(!view.truncated);
+                assert!(view.concept_groups.is_empty(), "fixture has no concepts");
+                transfers.push((
+                    allow.clone(),
+                    include_concept_groups,
+                    transferred,
+                    expected_drawn,
+                ));
+            }
+        }
+        // All count and classification controls must succeed before the transfer guard.
+        for (allow, concepts, transferred, expected_drawn) in transfers {
+            assert_eq!(
+                transferred, expected_drawn,
+                "excluded display projections crossed SQLite into Rust: kinds={allow:?}, concepts={concepts}"
+            );
         }
     }
 
@@ -2594,6 +3064,111 @@ mod tests {
     /// the fork-A contract so a future full-`Node`/`Edge` re-flatten regresses
     /// here, not silently on the FE.
     #[tokio::test]
+    async fn compact_graph_preserves_real_api_parallel_self_and_undrawable_edges() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = node(&artifact, "a", "code.Function", "a");
+        let b = node(&artifact, "b", "code.Function", "b");
+        let filtered = node(&artifact, "filtered", "code.ImportTarget", "filtered");
+        let missing = NodeIdBuilder::new(&artifact).segment("missing").build();
+        let edges = [
+            (a.core.id.clone(), b.core.id.clone(), "calls"),
+            (a.core.id.clone(), b.core.id.clone(), "imports"),
+            (a.core.id.clone(), a.core.id.clone(), "calls"),
+            (a.core.id.clone(), filtered.core.id.clone(), "calls"),
+            (missing, a.core.id.clone(), "imports"),
+        ]
+        .into_iter()
+        .map(|(from, to, verb)| hylla_model::Edge {
+            from,
+            to,
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some(verb.into()),
+            scope: scope.clone(),
+            algo_provenance: "compact-test@1".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        })
+        .collect();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a, b, filtered],
+                edges,
+            })
+            .await
+            .expect("real SQLite apply");
+        let mut concept = node(
+            &hylla_concept::handlers::corpus_concept_namespace(),
+            "sense",
+            "concept.Concept",
+            "sense",
+        );
+        concept.core.scope = Scope::Corpus;
+        concept.core.content = Some("Grounded sense".into());
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        let view = api
+            .graph_view(GraphViewQuery {
+                scope,
+                kinds: Vec::new(),
+                include_concept_groups: true,
+            })
+            .await
+            .expect("real graph API");
+        assert_eq!(view.node_total, 2);
+        assert_eq!(view.edge_total, 5);
+        assert_eq!(view.excluded.edges_dangling_filtered, 1);
+        assert_eq!(view.excluded.edges_dangling_unresolved, 1);
+        assert!(
+            view.concept_groups
+                .iter()
+                .any(|group| group.concept_id == concept.core.id)
+        );
+        assert_compact_graph_equivalent(&view);
+    }
+
+    fn assert_compact_graph_equivalent(view: &GraphView) {
+        let compact = serde_json::to_value(crate::compact_graph::CompactGraphView(view.clone()))
+            .expect("compact wire");
+        let mut decoded = compact.clone();
+        let ids = compact["ids"].as_array().expect("identity table");
+        let relations = compact["relations"].as_array().expect("relation table");
+        decoded["nodes"] = compact["nodes"]
+            .as_array()
+            .expect("node tuples")
+            .iter()
+            .map(|row| {
+                assert_eq!(row.as_array().expect("node tuple").len(), 5);
+                serde_json::json!({"id": ids[row[0].as_u64().unwrap() as usize], "name": row[1],
+                "kind": row[2], "has_children": row[3], "enriched": row[4]})
+            })
+            .collect();
+        decoded["edges"] = compact["edges"].as_array().expect("edge tuples").iter().map(|row| {
+            assert_eq!(row.as_array().expect("edge tuple").len(), 3);
+            let relation = &relations[row[2].as_u64().unwrap() as usize];
+            serde_json::json!({"from": ids[row[0].as_u64().unwrap() as usize],
+                "to": ids[row[1].as_u64().unwrap() as usize], "edge_family": relation[0], "relation_kind": relation[1]})
+        }).collect();
+        decoded.as_object_mut().unwrap().remove("ids");
+        decoded.as_object_mut().unwrap().remove("relations");
+        assert_eq!(decoded, serde_json::to_value(view).expect("legacy wire"));
+    }
+
+    #[tokio::test]
     async fn graph_view_wire_shape_is_slim_and_enriched_tracks_presence() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
@@ -2643,6 +3218,7 @@ mod tests {
             .await
             .expect("graph_view");
 
+        assert_compact_graph_equivalent(&view);
         let v = serde_json::to_value(&view).expect("serialize");
 
         // Node wire: exactly the slim key set — NO heavy body keys.
@@ -3322,6 +3898,286 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn graph_stats_real_sqlite_counts_pinned_scope_without_payload_or_edge_decode() {
+        use hylla_model::{ConfidenceTier, EdgeFamily, SnapshotPredicate};
+        use hylla_search::analytics::{GraphStats, graph_stats};
+        use std::collections::BTreeMap;
+
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("schema");
+        let api = LiveFeApi::new(storage.clone());
+        let target = artifact();
+        let other = ArtifactRef::new("stats-other", "main").unwrap();
+        let branch = ArtifactRef::new(target.artifact_id.as_str(), "stats-other").unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let working = Snapshot::working(2, 1).unwrap();
+        let scope = Scope::Artifact(target.clone());
+        let make_node = |artifact: &ArtifactRef, index: usize, kind: &str, at: Snapshot| {
+            let mut row = node(artifact, &format!("stats-{index}"), kind, "stats");
+            row.version = SnapshotWindow::open(at);
+            row.core.content = Some("nonempty stats payload\n".repeat(512).into());
+            row
+        };
+        let make_edge = |from: &Node, to: &Node, family, relation: Option<&str>, tier, at| Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: family,
+            relation_kind: relation.map(Into::into),
+            scope: from.core.scope.clone(),
+            algo_provenance: "stats-fixture@1".into(),
+            confidence: 0.9,
+            confidence_tier: tier,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(at),
+        };
+        let mut rows = Vec::new();
+        for index in 0..300 {
+            let kind = if index < 150 {
+                "code.Function"
+            } else if index < 250 {
+                "registry.SlotAnchor"
+            } else {
+                "code.ImportTarget"
+            };
+            rows.push(make_node(&target, index, kind, c1));
+        }
+        let mut edges = Vec::new();
+        for index in 0..300 {
+            let (family, relation) = if index < 180 {
+                (EdgeFamily::DependsOn, Some("calls"))
+            } else if index < 270 {
+                (EdgeFamily::Contains, None)
+            } else {
+                (EdgeFamily::DependsOn, Some("imports"))
+            };
+            let tier = if index % 10 < 5 {
+                ConfidenceTier::Extracted
+            } else if index % 10 < 8 {
+                ConfidenceTier::Inferred
+            } else {
+                ConfidenceTier::Ambiguous
+            };
+            edges.push(make_edge(
+                &rows[index],
+                &rows[(index + 1) % 300],
+                family,
+                relation,
+                tier,
+                c1,
+            ));
+        }
+        let predecessor = make_node(&target, 300, "history.Old", c1);
+        let absent = make_node(&target, 999, "never.Stored", c1);
+        // Stats count edge rows, not the view's endpoint join or kind exclusions.
+        let historical_edge = make_edge(
+            &predecessor,
+            &absent,
+            EdgeFamily::DependsOn,
+            Some("dangling"),
+            ConfidenceTier::Extracted,
+            c1,
+        );
+        rows.push(predecessor);
+        edges.push(historical_edge.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: rows,
+                edges,
+            })
+            .await
+            .expect("seed more than one stream chunk");
+        for (artifact, count) in [(&other, 3), (&branch, 5)] {
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: (0..count)
+                        .map(|i| make_node(artifact, i, "foreign.Kind", c1))
+                        .collect(),
+                    edges: vec![make_edge(
+                        &make_node(artifact, 0, "foreign.Kind", c1),
+                        &make_node(artifact, 1, "foreign.Kind", c1),
+                        EdgeFamily::DefinesValueOf,
+                        None,
+                        ConfidenceTier::Inferred,
+                        c1,
+                    )],
+                })
+                .await
+                .expect("seed independent scope");
+        }
+        let successor = make_node(&target, 300, "history.New", c2);
+        let mut successor_edge = historical_edge;
+        successor_edge.version = SnapshotWindow::open(c2);
+        successor_edge.confidence_tier = ConfidenceTier::Ambiguous;
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![successor.clone()],
+                edges: vec![successor_edge],
+            })
+            .await
+            .expect("close predecessor node and edge windows");
+        let overlay = make_node(&target, 301, "working.Only", working);
+        let overlay_edge = make_edge(
+            &overlay,
+            &successor,
+            EdgeFamily::DependsOn,
+            Some("working"),
+            ConfidenceTier::Inferred,
+            working,
+        );
+        let mut replacement = successor.clone();
+        replacement.core.kind = "history.Working".into();
+        storage
+            .advance_working_set(vec![
+                WorkingSetOp::Advance(hylla_storage::WorkingAdvance {
+                    node: replacement,
+                    expected_snapshot: c2,
+                    expected_region_hash: successor.core.content_fingerprint(),
+                }),
+                WorkingSetOp::Open(hylla_storage::WorkingOpen { node: overlay }),
+                WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen { edge: overlay_edge }),
+            ])
+            .await
+            .expect("open working-only node and edge");
+
+        let expected = |new: bool, overlay: bool| {
+            let mut stats = GraphStats {
+                node_count: 301,
+                edge_count: 301,
+                nodes_by_kind: BTreeMap::from([
+                    ("code.Function".into(), 150),
+                    ("registry.SlotAnchor".into(), 100),
+                    ("code.ImportTarget".into(), 50),
+                    (if new { "history.New" } else { "history.Old" }.into(), 1),
+                ]),
+                edges_by_kind: BTreeMap::from([
+                    ("calls".into(), 180),
+                    ("contains".into(), 90),
+                    ("imports".into(), 30),
+                    ("dangling".into(), 1),
+                ]),
+                edges_by_confidence_tier: BTreeMap::from([
+                    ("EXTRACTED".into(), if new { 150 } else { 151 }),
+                    ("INFERRED".into(), 90),
+                    ("AMBIGUOUS".into(), if new { 61 } else { 60 }),
+                ]),
+            };
+            if overlay {
+                stats.node_count += 1;
+                stats.edge_count += 1;
+                stats.nodes_by_kind.remove("history.New");
+                stats.nodes_by_kind.insert("history.Working".into(), 1);
+                stats.nodes_by_kind.insert("working.Only".into(), 1);
+                stats.edges_by_kind.insert("working".into(), 1);
+                *stats.edges_by_confidence_tier.get_mut("INFERRED").unwrap() += 1;
+            }
+            stats
+        };
+
+        // Accepted controls prove both observers see the incumbent full streams.
+        let node_before = storage.reader_payload_row_count();
+        let mut nodes = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(c1)),
+            ..Default::default()
+        });
+        let mut node_count = 0;
+        while let Some(row) = nodes.next().await {
+            assert!(!row.expect("control node").core.content.unwrap().is_empty());
+            node_count += 1;
+        }
+        assert_eq!(node_count, 301);
+        assert_eq!(storage.reader_payload_row_count() - node_before, 301);
+        let edge_before = storage.reader_edge_stream_decode_count();
+        let mut edges = storage.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(c1)),
+            ..Default::default()
+        });
+        let mut edge_count = 0;
+        while let Some(row) = edges.next().await {
+            row.expect("control edge");
+            edge_count += 1;
+        }
+        assert_eq!(edge_count, 301);
+        assert_eq!(storage.reader_edge_stream_decode_count() - edge_before, 301);
+        assert_eq!(
+            storage.clone().reader_edge_stream_decode_count(),
+            storage.reader_edge_stream_decode_count()
+        );
+
+        let before = (
+            storage.reader_payload_row_count(),
+            storage.reader_edge_stream_decode_count(),
+        );
+        let statements_before = storage.reader_stats_statement_count();
+        for (at, new, overlay) in [(c1, false, false), (c2, true, false), (working, true, true)] {
+            assert_eq!(
+                graph_stats(
+                    storage.as_ref(),
+                    Some(scope.clone()),
+                    SnapshotPredicate::At(at)
+                )
+                .await
+                .expect("explicit pinned stats"),
+                expected(new, overlay)
+            );
+        }
+        assert_eq!(
+            api.graph_stats(Some(scope))
+                .await
+                .expect("LiveFeApi HEAD stats"),
+            expected(true, true)
+        );
+        for (artifact, count) in [(other, 3), (branch, 5)] {
+            assert_eq!(
+                api.graph_stats(Some(Scope::Artifact(artifact)))
+                    .await
+                    .expect("foreign scope stats"),
+                GraphStats {
+                    node_count: count,
+                    edge_count: 1,
+                    nodes_by_kind: BTreeMap::from([("foreign.Kind".into(), count)]),
+                    edges_by_kind: BTreeMap::from([("defines_value_of".into(), 1)]),
+                    edges_by_confidence_tier: BTreeMap::from([("INFERRED".into(), 1)])
+                }
+            );
+        }
+        let mut whole = expected(true, true);
+        whole.node_count += 8;
+        whole.nodes_by_kind.insert("foreign.Kind".into(), 8);
+        whole.edge_count += 2;
+        whole.edges_by_kind.insert("defines_value_of".into(), 2);
+        *whole.edges_by_confidence_tier.get_mut("INFERRED").unwrap() += 2;
+        assert_eq!(
+            api.graph_stats(None).await.expect("whole store HEAD stats"),
+            whole
+        );
+        assert_eq!(
+            storage.reader_stats_statement_count() - statements_before,
+            14,
+            "seven aggregate calls issue exactly two statements each"
+        );
+        assert_eq!(
+            (
+                storage.reader_payload_row_count() - before.0,
+                storage.reader_edge_stream_decode_count() - before.1
+            ),
+            (0, 0),
+            "stats must neither hydrate node payloads nor decode full edge rows"
+        );
+    }
+
+    #[tokio::test]
     async fn enrichment_coverage_is_zero_for_an_unenriched_scope() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
@@ -3345,6 +4201,139 @@ mod tests {
         assert_eq!(coverage.total_nodes, 1);
         assert_eq!(coverage.summarized_nodes, 0);
         assert_eq!(coverage.coverage_ratio, 0.0);
+    }
+
+    #[tokio::test]
+    async fn enrichment_coverage_counts_open_scope_without_hydrating_payloads() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("ensure_schema");
+        let api = LiveFeApi::new(storage.clone());
+        let target = artifact();
+        let other_artifact = ArtifactRef::new("coverage-other", "main").unwrap();
+        let other_branch = ArtifactRef::new(target.artifact_id.as_str(), "coverage-other").unwrap();
+        let fixture_node = |artifact: &ArtifactRef, index: usize, summarized: bool| {
+            let kind = match index % 3 {
+                0 => "code.Function",
+                1 => "registry.SlotAnchor",
+                _ => "code.ImportTarget",
+            };
+            let mut row = node(artifact, &format!("coverage-{index}"), kind, "coverage");
+            row.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+            row.core.content = Some("nonempty coverage payload\n".repeat(128).into());
+            if summarized {
+                row.enrichment = Some(hylla_model::Enrichment {
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                    review_due: false,
+                    last_reviewed_at: None,
+                    review_pass: 1,
+                    status: hylla_model::EnrichmentStatus::Enriched,
+                    summary: "nonempty summary\n".repeat(128),
+                });
+            }
+            row
+        };
+        for (artifact, count, all_summarized) in [
+            (&target, 300, false),
+            (&other_artifact, 5, false),
+            (&other_branch, 7, true),
+        ] {
+            let rows = (0..count)
+                .map(|index| {
+                    fixture_node(
+                        artifact,
+                        index,
+                        all_summarized || (artifact == &target && index % 3 == 0),
+                    )
+                })
+                .collect();
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: rows,
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("seed independent artifact/branch scope");
+        }
+
+        // A closed enriched predecessor must not inflate either HEAD count.
+        let mut replacement = fixture_node(&target, 0, false);
+        replacement.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(target.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![replacement],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("close enriched predecessor with a plain successor");
+        for (index, summarized) in [(300, true), (301, false)] {
+            let mut row = fixture_node(&target, index, summarized);
+            row.version = SnapshotWindow::open(Snapshot::working(2, 1).unwrap());
+            storage
+                .advance_working_set(vec![WorkingSetOp::Open(hylla_storage::WorkingOpen {
+                    node: row,
+                })])
+                .await
+                .expect("open working-only node");
+        }
+
+        let before = storage.reader_payload_row_count();
+        let statements_before = storage.reader_node_count_statement_count();
+        // These expectations come from the fixture, not another storage query.
+        for (artifact, total, summarized) in [
+            (target, 302, 100),
+            (other_artifact, 5, 0),
+            (other_branch, 7, 7),
+        ] {
+            let coverage = api
+                .enrichment_coverage(artifact)
+                .await
+                .expect("coverage over real SQLite");
+            assert_eq!(coverage.total_nodes, total);
+            assert_eq!(coverage.summarized_nodes, summarized);
+            assert_eq!(coverage.coverage_ratio, summarized as f32 / total as f32);
+        }
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before,
+            "coverage must not hydrate node content or enrichment payloads"
+        );
+        assert_eq!(
+            storage.reader_node_count_statement_count() - statements_before,
+            3,
+            "each coverage request submits exactly one real aggregate statement"
+        );
+    }
+
+    #[tokio::test]
+    async fn enrichment_coverage_preserves_typed_read_cancellation() {
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("ensure_schema");
+        let api = LiveFeApi::new(storage.clone());
+        let context = hylla_storage::ReadContext::default();
+        context.cancel();
+        let before = storage.reader_node_count_statement_count();
+        let error = api
+            .enrichment_coverage_with_context(artifact(), context)
+            .await
+            .expect_err("cancelled coverage cannot report an empty success");
+        assert!(matches!(
+            error,
+            FeError::Storage(StorageError::Backend(ref source))
+                if matches!(
+                    source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                    Some(hylla_storage_sqlite::SqliteError::ReadCancelled)
+                )
+        ));
+        assert_eq!(storage.reader_node_count_statement_count(), before);
     }
 
     #[tokio::test]

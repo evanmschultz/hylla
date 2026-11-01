@@ -28,7 +28,7 @@ use hylla_sqlite::Fault;
 use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
 use rusqlite::Connection;
 
-use crate::contention::with_lock_retry;
+use crate::contention::{with_lock_retry, with_read_lock_retry};
 use crate::{BackendError, SqliteCode, SqliteError, WriteContention};
 
 /// What an in-memory store names itself in a contention error.
@@ -74,6 +74,7 @@ impl From<Fault> for SqliteError {
             Fault::Driver(source) => Self::from(source),
             Fault::TransactionLeftOpen => Self::TransactionLeftOpen,
             Fault::OperationNeverRan => Self::OperationNeverRan,
+            Fault::ReadCancelled => Self::ReadCancelled,
         }
     }
 }
@@ -98,6 +99,8 @@ pub(crate) struct Conn {
     reads_apart: Arc<OnceLock<()>>,
     /// Whole-operation retry observations shared by this handle's clones.
     retry_counters: RetryCounters,
+    #[cfg(feature = "read-test-hook")]
+    read_test_hook: Arc<std::sync::Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>>,
 }
 
 impl Conn {
@@ -152,6 +155,8 @@ impl Conn {
             contention: Arc::new(OnceLock::new()),
             reads_apart: Arc::new(OnceLock::new()),
             retry_counters: RetryCounters::default(),
+            #[cfg(feature = "read-test-hook")]
+            read_test_hook: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -243,20 +248,50 @@ impl Conn {
         F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
         T: Send + 'static,
     {
+        self.with_read_context(hylla_storage::ReadContext::default(), operation)
+            .await
+    }
+
+    pub(crate) async fn with_read_context<T, F>(
+        &self,
+        context: hylla_storage::ReadContext,
+        operation: F,
+    ) -> Result<T, SqliteError>
+    where
+        F: Fn(&mut Connection) -> Result<T, SqliteError> + Send + Sync + 'static,
+        T: Send + 'static,
+    {
+        #[cfg(feature = "read-test-hook")]
+        let hook = self.read_test_hook.lock().expect("read test hook").clone();
+        #[cfg(feature = "read-test-hook")]
+        if let Some(hook) = &hook {
+            hook(false);
+        }
         let policy = self.contention.get();
         let snapshot = move |conn: &mut Connection| {
+            #[cfg(feature = "read-test-hook")]
+            if let Some(hook) = &hook {
+                hook(true);
+            }
             conn.execute_batch("BEGIN DEFERRED")?;
             // A failure leaves the transaction open; the seam rolls it back.
             let value = operation(conn)?;
             conn.execute_batch("COMMIT")?;
             Ok(value)
         };
-        Self::run_on(
-            self.read_seam(),
+        let snapshot = Arc::new(snapshot);
+        let context =
+            hylla_sqlite::ReadContext::from_cancellation_signal(context.cancellation_signal());
+        with_read_lock_retry(
             policy,
             &self.database,
-            &self.retry_counters,
-            snapshot,
+            Some(&self.retry_counters),
+            &context,
+            || {
+                let snapshot = Arc::clone(&snapshot);
+                self.read_seam()
+                    .with_read_context(context.clone(), move |conn| snapshot(conn))
+            },
         )
         .await
     }
@@ -278,6 +313,11 @@ impl Conn {
             seam.with_conn(move |conn| operation(conn))
         })
         .await
+    }
+
+    #[cfg(feature = "read-test-hook")]
+    pub(crate) fn set_read_test_hook(&self, hook: Option<Arc<dyn Fn(bool) + Send + Sync>>) {
+        *self.read_test_hook.lock().expect("read test hook") = hook;
     }
 
     pub(crate) fn observe_reads(
@@ -397,6 +437,7 @@ where
         // A function belongs to the connection, not the file, so every
         // connection that may run a vector search registers it.
         crate::distance::register(&conn)?;
+        crate::reads::register_count_enrichment_validation(&conn)?;
         conn.set_prepared_statement_cache_capacity(crate::apply::APPLY_STATEMENTS);
         Ok(conn)
     })
@@ -895,6 +936,129 @@ mod tests {
         assert_eq!(store.lock_retry_snapshot(), both);
         independent.with_read(keys).await.unwrap();
         assert_eq!(independent.lock_retry_snapshot(), RetrySnapshot::default());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn explicit_read_cancellation_interrupts_async_lock_backoff() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cancel-backoff.db");
+        let store = Conn::open_local(&path).await.unwrap();
+        store.with_conn(create_table).await.unwrap();
+        store.with_conn(|conn| insert(conn, "seed")).await.unwrap();
+        let backoff = Duration::from_secs(10);
+        let prompt_bound = Duration::from_secs(2);
+        let policy = WriteContention::new(
+            Duration::ZERO,
+            std::num::NonZeroU32::new(3).unwrap(),
+            backoff,
+            backoff,
+        )
+        .unwrap();
+        store.declare_contention(policy).await.unwrap();
+
+        // The same read is accepted without a rival, on the persistent reader.
+        assert_eq!(
+            store
+                .with_read_context(hylla_storage::ReadContext::default(), keys)
+                .await
+                .unwrap(),
+            vec!["seed".to_owned()]
+        );
+        let before = store.lock_retry_snapshot();
+        let entries_before = store.retry_counters.backoff_entries();
+        let rival = Connection::open(&path).unwrap();
+        rival.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        // One logical request can contain several whole-operation/SQL attempts.
+        let sql_attempts = Arc::new(AtomicU32::new(0));
+        let attempts = Arc::clone(&sql_attempts);
+        let context = hylla_storage::ReadContext::default();
+        let mut read = Box::pin(store.with_read_context(context.clone(), move |conn| {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            keys(conn)
+        }));
+        let entered = tokio::time::timeout(
+            TEST_PATIENCE,
+            poll_fn(|cx| match read.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(Err(result)),
+                Poll::Pending if store.retry_counters.backoff_entries() > entries_before => {
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Pending => Poll::Pending,
+            }),
+        )
+        .await;
+        let at_entry = store.lock_retry_snapshot();
+        let entries_at_entry = store.retry_counters.backoff_entries();
+        let attempts_at_entry = sql_attempts.load(Ordering::SeqCst);
+        let cancelled_at = std::time::Instant::now();
+        context.cancel();
+        // Retain ownership on timeout so cleanup also runs when cancellation stalls.
+        let outcome = if matches!(&entered, Ok(Ok(()))) {
+            Some(tokio::time::timeout(prompt_bound, read.as_mut()).await)
+        } else {
+            None
+        };
+        let cancellation_elapsed = cancelled_at.elapsed();
+        let after_cancel = store.lock_retry_snapshot();
+        let attempts_after_cancel = sql_attempts.load(Ordering::SeqCst);
+        drop(read);
+        let released = rival.execute_batch("ROLLBACK");
+        drop(rival);
+
+        // Check reuse and durability before asserting the cancellation oracle.
+        let fresh = tokio::time::timeout(TEST_PATIENCE, store.with_read(keys)).await;
+        let written = tokio::time::timeout(
+            TEST_PATIENCE,
+            store.with_conn(|conn| insert(conn, "durable")),
+        )
+        .await;
+        let observed = Connection::open(&path)
+            .map_err(SqliteError::from)
+            .and_then(|mut conn| {
+                conn.busy_timeout(Duration::ZERO)?;
+                keys(&mut conn)
+            });
+
+        released.unwrap();
+        assert_eq!(
+            fresh.expect("fresh read completed").unwrap(),
+            vec!["seed".to_owned()]
+        );
+        written.expect("generic write completed").unwrap();
+        assert_eq!(
+            observed.unwrap(),
+            vec!["durable".to_owned(), "seed".to_owned()]
+        );
+        assert!(
+            matches!(&entered, Ok(Ok(()))),
+            "read never suspended in async backoff: {entered:?}"
+        );
+        assert_eq!(entries_at_entry - entries_before, 1, "one backoff entered");
+        assert_eq!(attempts_at_entry, 1, "one refused SQL query attempt");
+        assert_eq!(
+            at_entry, before,
+            "no retry attempt starts before the sleep ends"
+        );
+        assert_eq!(
+            attempts_after_cancel, 1,
+            "cancellation must not run SQL again"
+        );
+        assert_eq!(
+            after_cancel.lock_retries, before.lock_retries,
+            "cancellation must not start a retry"
+        );
+        assert!(
+            matches!(&outcome, Some(Ok(Err(SqliteError::ReadCancelled)))),
+            "explicit cancellation must return ReadCancelled during async lock backoff, before the declared sleep expires: {outcome:?}"
+        );
+        assert!(
+            cancellation_elapsed < backoff,
+            "cancellation waited for the declared backoff"
+        );
     }
 
     /// Both settings are per connection, so the reader that serves every

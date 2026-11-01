@@ -18,12 +18,8 @@
  * rows an `IntersectionObserver` reports visible, so cost tracks what a user
  * actually SEES (viewport-bounded, ~5-8 rows) rather than total corpus size.
  *
- * KNOWN GAP (surfaced, not fixed here — outside this unit's file allowlist):
- * {@link useGraphData}'s background poller tracks its OWN bootstrap-resolved
- * scope in a closure and can refetch/overwrite the store if THAT scope's
- * `graph_head` moves while a different artifact is manually selected here. At
- * rest (no concurrent ingest) this never fires — reconciling the poller with
- * externally-driven scope changes is a follow-up unit.
+ * Scope intents share a publication generation with the background poller, so
+ * late replies cannot replace the user's current selection.
  */
 
 import {
@@ -35,6 +31,12 @@ import {
   type Scope,
 } from "@/lib/hylla";
 import { useEffect, useRef, useState } from "react";
+import {
+  graphHeadRequestCurrent,
+  graphRequestOwner,
+  publishGraphView,
+  retainGraphViewer,
+} from "./graphRequestOwner";
 import { useGraphStore } from "./store";
 import { POLL_INTERVAL_MS } from "./useGraphData";
 
@@ -48,6 +50,8 @@ export interface ArtifactRow {
   stats: GraphStats | null;
   /** `null` until {@link requestStats} resolves for this row (never fetched, in flight, or failed). */
   coverage: EnrichmentCoverage | null;
+  statsError: string | null;
+  coverageError: string | null;
 }
 
 /** Picker lifecycle — mirrors {@link GraphStatus} shape (idle/loading/ready/error). */
@@ -107,6 +111,7 @@ export function useArtifacts(client?: HyllaClient): {
   const inFlightRef = useRef(0);
 
   useEffect(() => {
+    const releaseViewer = retainGraphViewer();
     const ac = new AbortController();
     let retry: ReturnType<typeof setTimeout> | null = null;
     // StrictMode double-invokes THIS effect (mount, cleanup, mount again) on
@@ -128,6 +133,8 @@ export function useArtifacts(client?: HyllaClient): {
             structuralOnly: a.meta.structural_only === true,
             stats: null,
             coverage: null,
+            statsError: null,
+            coverageError: null,
           })),
         );
         setStatus("ready");
@@ -144,6 +151,7 @@ export function useArtifacts(client?: HyllaClient): {
     return () => {
       ac.abort();
       abortedRef.current = true;
+      releaseViewer();
       if (retry) clearTimeout(retry);
     };
   }, [api]);
@@ -178,6 +186,14 @@ export function useArtifacts(client?: HyllaClient): {
                       coverageResult.status === "fulfilled"
                         ? coverageResult.value
                         : r.coverage,
+                    statsError:
+                      statsResult.status === "rejected"
+                        ? describeError(statsResult.reason)
+                        : null,
+                    coverageError:
+                      coverageResult.status === "rejected"
+                        ? describeError(coverageResult.reason)
+                        : null,
                   }
                 : r,
             ),
@@ -199,20 +215,32 @@ export function useArtifacts(client?: HyllaClient): {
   }
 
   async function switchTo(scope: Scope): Promise<void> {
+    const owner = graphRequestOwner(() => !abortedRef.current);
     const store = useGraphStore.getState();
+    store.setScope(scope);
     store.setLoading();
+    const headCurrent = graphHeadRequestCurrent(owner);
+    const headReady = api.graphHead(scope).then(
+      (head) => {
+        if (!headCurrent()) return false;
+        useGraphStore.setState({
+          headSucceededSequence: useGraphStore.getState().headRequestSequence,
+        });
+        store.setHead(head);
+        return true;
+      },
+      (err) => {
+        if (headCurrent()) store.setError(describeError(err));
+        return false;
+      },
+    );
     try {
-      const [view, head] = await Promise.all([
-        // Concepts on every view the store holds, so switching scope never
-        // empties the pane (this writes the SAME store `useGraphData` does).
-        api.graphView({ scope, kinds: [], include_concept_groups: true }),
-        api.graphHead(scope),
+      await Promise.all([
+        publishGraphView(api, scope, owner, headReady),
+        headReady,
       ]);
-      store.setScope(scope);
-      store.setHead(head);
-      store.setView(view);
     } catch (err) {
-      store.setError(describeError(err));
+      if (headCurrent()) store.setError(describeError(err));
     }
   }
 

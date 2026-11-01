@@ -15,7 +15,9 @@
 //!    reported over it is refused.
 //! 4. Dropping a caller before its turn runs nothing. Dropping it after its
 //!    turn began lets the closure finish and only then frees the connection,
-//!    so cancellation never leaves half an operation behind.
+//!    so cancellation never leaves half an operation behind. Opt-in reads via
+//!    [`Conn::with_read`] also skip queued work and interrupt running SQLite
+//!    work when cancelled. Their workers retain the connection through cleanup.
 //! 5. Between handles and processes SQLite's file lock is the authority. A
 //!    new connection waits on it not at all; a store that should wait sets the
 //!    wait its host DECLARED, inside an operation, and spends the declared
@@ -50,7 +52,7 @@ macro_rules! uuid_v4_default {
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -79,6 +81,64 @@ pub enum Fault {
     /// came, so none of it ran.
     #[error("the runtime shut down before the database operation ran; nothing was read or written")]
     OperationNeverRan,
+
+    /// An opt-in read was cancelled before entry or after its worker cleaned up.
+    #[error("the database read was cancelled; no read worker remains active")]
+    ReadCancelled,
+}
+
+/// Cancellation shared by one opt-in read and its owner.
+///
+/// Cancellation is permanent. Use a new context for an independent read.
+#[derive(Clone, Debug)]
+pub struct ReadContext {
+    cancelled: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for ReadContext {
+    fn default() -> Self {
+        Self {
+            cancelled: tokio::sync::watch::channel(false).0,
+        }
+    }
+}
+
+impl ReadContext {
+    /// Shares the owning logical read's cancellation signal across cursor chunks.
+    pub fn from_cancellation_signal(cancelled: tokio::sync::watch::Sender<bool>) -> Self {
+        Self { cancelled }
+    }
+
+    /// Cancels admission and requests interruption at SQLite progress checkpoints.
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+
+    /// Waits for this read's permanent cancellation signal, including prior cancellation.
+    pub async fn cancelled(&self) {
+        let mut receiver = self.cancelled.subscribe();
+        drop(
+            receiver
+                .wait_for(|cancelled| *cancelled)
+                .await
+                .expect("the context retains the cancellation sender"),
+        );
+    }
+}
+
+struct CancelReadOnDrop(Option<ReadContext>);
+
+impl Drop for CancelReadOnDrop {
+    fn drop(&mut self) {
+        if let Some(context) = &self.0 {
+            context.cancel();
+        }
+    }
 }
 
 /// One store's connection. Clones share the connection and its turn order.
@@ -182,8 +242,71 @@ impl Conn {
         T: Send + 'static,
         E: From<Fault> + Send + 'static,
     {
+        self.with_operation(None, |_| false, operation).await
+    }
+
+    /// Runs a cancellable read. Dropping its future also requests cancellation.
+    ///
+    /// The caller must supply read-only work. SQLite checks cancellation between
+    /// VM instruction batches; blocking user functions must return on their own.
+    /// A polled caller waits for worker exit and transaction cleanup.
+    ///
+    /// # Errors
+    /// The errors from [`Self::with_conn`], plus [`Fault::ReadCancelled`].
+    pub async fn with_read<T, E, F>(&self, operation: F) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: std::error::Error + From<Fault> + Send + 'static,
+    {
+        self.with_read_context(ReadContext::default(), operation)
+            .await
+    }
+
+    /// Like [`Self::with_read`], with an owner's explicit cancellation context.
+    ///
+    /// # Errors
+    /// The errors from [`Self::with_read`].
+    pub async fn with_read_context<T, E, F>(
+        &self,
+        context: ReadContext,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: std::error::Error + From<Fault> + Send + 'static,
+    {
+        let mut guard = CancelReadOnDrop(Some(context.clone()));
+        let result = self
+            .with_operation(Some(context), is_interrupted_error::<E>, operation)
+            .await;
+        guard.0 = None;
+        result
+    }
+
+    async fn with_operation<T, E, F>(
+        &self,
+        context: Option<ReadContext>,
+        interrupted_error: fn(&E) -> bool,
+        operation: F,
+    ) -> Result<T, E>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+        T: Send + 'static,
+        E: From<Fault> + Send + 'static,
+    {
         let started = std::time::Instant::now();
-        let mut conn = Arc::clone(&self.gate).lock_owned().await;
+        let admission = Arc::clone(&self.gate).lock_owned();
+        let mut conn = if let Some(context) = &context {
+            tokio::select! {
+                biased;
+                () = context.cancelled() => return Err(E::from(Fault::ReadCancelled)),
+                conn = admission => conn,
+            }
+        } else {
+            admission.await
+        };
         self.timing
             .gate_ns
             .fetch_add(elapsed_ns(started), Ordering::Relaxed);
@@ -193,9 +316,40 @@ impl Conn {
             timing
                 .queue_ns
                 .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
+            if context.as_ref().is_some_and(ReadContext::is_cancelled) {
+                return Err(E::from(Fault::ReadCancelled));
+            }
             end_stray_transaction(&conn)?;
             let started = std::time::Instant::now();
+            if context.as_ref().is_some_and(ReadContext::is_cancelled) {
+                return Err(E::from(Fault::ReadCancelled));
+            }
+            let interrupted = Arc::new(AtomicBool::new(false));
+            if let Some(context) = &context {
+                let context = context.clone();
+                let interrupted = Arc::clone(&interrupted);
+                // A VM checkpoint cannot target a later operation on this connection.
+                conn.progress_handler(
+                    1000,
+                    Some(move || {
+                        let cancelled = context.is_cancelled();
+                        if cancelled {
+                            interrupted.store(true, Ordering::Relaxed);
+                        }
+                        cancelled
+                    }),
+                )
+                .map_err(Fault::from)?;
+            }
             let outcome = catch_unwind(AssertUnwindSafe(|| operation(&mut conn)));
+            // Rollback must not encounter the cancelled read's progress callback.
+            let handler_cleanup = if context.is_some() {
+                conn.progress_handler(0, None::<fn() -> bool>)
+                    .map_err(Fault::from)
+            } else {
+                Ok(())
+            };
+            let stray = handler_cleanup.and_then(|()| end_stray_transaction(&conn));
             timing
                 .operation_ns
                 .fetch_add(elapsed_ns(started), Ordering::Relaxed);
@@ -207,16 +361,23 @@ impl Conn {
             {
                 intervals.push((started, std::time::Instant::now()));
             }
-            let stray = end_stray_transaction(&conn);
             match outcome {
-                // The operation's own panic or failure is the cause to report.
-                // A rollback that failed beside it leaves the transaction open;
-                // the check on entry retries it, and refuses the next operation
-                // if it fails again.
+                // An unrelated error or panic stays primary. Entry cleanup refuses
+                // reuse if the transaction still cannot be ended.
                 Err(panic) => resume_unwind(panic),
-                Ok(Err(failure)) => Err(failure),
+                Ok(Err(failure)) => {
+                    if interrupted.load(Ordering::Relaxed) && interrupted_error(&failure) {
+                        stray?;
+                        Err(E::from(Fault::ReadCancelled))
+                    } else {
+                        Err(failure)
+                    }
+                }
                 Ok(Ok(value)) => {
-                    if stray? {
+                    let stray = stray?;
+                    if context.as_ref().is_some_and(ReadContext::is_cancelled) {
+                        Err(E::from(Fault::ReadCancelled))
+                    } else if stray {
                         Err(E::from(Fault::TransactionLeftOpen))
                     } else {
                         Ok(value)
@@ -245,6 +406,26 @@ impl Conn {
         Self {
             gate: Arc::new(Mutex::new(conn)),
             timing: Arc::new(OperationTiming::default()),
+        }
+    }
+}
+
+// Read cancellation must not replace an unrelated store failure.
+fn is_interrupted_error<E: std::error::Error + 'static>(failure: &E) -> bool {
+    let mut source: &(dyn std::error::Error + 'static) = failure;
+    loop {
+        let driver = source.downcast_ref::<rusqlite::Error>().or_else(|| {
+            match source.downcast_ref::<Fault>() {
+                Some(Fault::Driver(driver)) => Some(driver),
+                _ => None,
+            }
+        });
+        if let Some(driver) = driver {
+            return driver.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted);
+        }
+        match source.source() {
+            Some(next) => source = next,
+            None => return false,
         }
     }
 }
@@ -286,22 +467,12 @@ mod tests {
 
     /// A store's error, as the seam sees one: its own failures, and the
     /// seam's faults arriving through `From`.
-    #[derive(Debug)]
+    #[derive(Debug, thiserror::Error)]
     enum StoreError {
-        Sqlite(rusqlite::Error),
-        Seam(Fault),
-    }
-
-    impl From<rusqlite::Error> for StoreError {
-        fn from(source: rusqlite::Error) -> Self {
-            Self::Sqlite(source)
-        }
-    }
-
-    impl From<Fault> for StoreError {
-        fn from(fault: Fault) -> Self {
-            Self::Seam(fault)
-        }
+        #[error("{0}")]
+        Sqlite(#[from] rusqlite::Error),
+        #[error("{0}")]
+        Seam(#[from] Fault),
     }
 
     /// The extended result code SQLite attached to `err`, wherever it rode.
@@ -585,6 +756,468 @@ mod tests {
         release.send(()).unwrap();
         let stored = store.with_conn(keys).await.unwrap();
         assert_eq!(stored, vec!["abandoned".to_string()]);
+    }
+
+    #[derive(Clone, Copy)]
+    enum QueuedReadCaller {
+        Accepted,
+        Dropped,
+        Aborted,
+        DroppedWrite,
+    }
+
+    // A dropped future is only a local cancellation signal. These tests do not
+    // prove graph-request identity, transport cancellation, or write cancellation.
+    fn queued_read_observation(caller: QueuedReadCaller) -> (bool, Option<i64>, i64) {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        const RESCUE: Duration = Duration::from_secs(5);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("queued-read.db");
+        runtime.block_on(async move {
+            let store = Conn::open(move || Connection::open(path)).await.unwrap();
+            store
+                .with_conn(|conn| {
+                    conn.execute_batch(
+                        "CREATE TABLE sample (value INTEGER NOT NULL);
+                         INSERT INTO sample VALUES (42)",
+                    )?;
+                    Ok::<_, StoreError>(())
+                })
+                .await
+                .unwrap();
+
+            // Saturating this pool distinguishes an admitted, queued closure
+            // from a future still waiting for the connection's async mutex.
+            let (holder_entered_tx, holder_entered_rx) = tokio::sync::oneshot::channel();
+            let (holder_release_tx, holder_release_rx) = mpsc::channel();
+            let holder = tokio::task::spawn_blocking(move || {
+                let entered = holder_entered_tx.send(());
+                let released = holder_release_rx.recv_timeout(RESCUE);
+                (entered, released)
+            });
+            let holder_entered = tokio::time::timeout(RESCUE, holder_entered_rx).await;
+
+            let (read_entered_tx, read_entered_rx) = tokio::sync::oneshot::channel();
+            let (read_release_tx, read_release_rx) = mpsc::channel();
+            let (read_done_tx, read_done_rx) = tokio::sync::oneshot::channel();
+            let read_store = store.clone();
+            let (polled_tx, polled_rx) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let operation = move |conn: &mut Connection| {
+                    read_entered_tx
+                        .send(())
+                        .expect("entry receiver stays alive");
+                    read_release_rx
+                        .recv_timeout(RESCUE)
+                        .expect("the read has a finite rescue");
+                    if matches!(caller, QueuedReadCaller::DroppedWrite) {
+                        conn.execute("UPDATE sample SET value = 43", [])?;
+                    }
+                    let value = integer(conn, "SELECT value FROM sample");
+                    read_done_tx
+                        .send(value.as_ref().ok().copied())
+                        .expect("completion receiver stays alive");
+                    value
+                };
+                let mut read: std::pin::Pin<
+                    Box<dyn Future<Output = Result<i64, StoreError>> + Send + '_>,
+                > = if matches!(caller, QueuedReadCaller::DroppedWrite) {
+                    Box::pin(read_store.with_conn(operation))
+                } else {
+                    Box::pin(read_store.with_read(operation))
+                };
+                let pending =
+                    poll_fn(|cx| Poll::Ready(matches!(read.as_mut().poll(cx), Poll::Pending)))
+                        .await;
+                polled_tx.send(pending).expect("the test awaits admission");
+                match caller {
+                    QueuedReadCaller::Dropped | QueuedReadCaller::DroppedWrite => None,
+                    QueuedReadCaller::Accepted | QueuedReadCaller::Aborted => Some(read.await),
+                }
+            });
+            let queued = tokio::time::timeout(RESCUE, polled_rx).await;
+            if matches!(caller, QueuedReadCaller::Aborted) {
+                task.abort();
+            }
+            // Wait for the drop or abort before freeing the blocking thread.
+            let mut task = task;
+            let cancelled_task = if matches!(caller, QueuedReadCaller::Accepted) {
+                None
+            } else {
+                Some(tokio::time::timeout(RESCUE, &mut task).await)
+            };
+
+            // Release every synchronous wait before any assertion, including
+            // when setup or cancellation is broken.
+            let holder_released = holder_release_tx.send(());
+            let entered = tokio::time::timeout(RESCUE, read_entered_rx).await;
+            let read_released = read_release_tx.send(());
+            let done = tokio::time::timeout(RESCUE, read_done_rx).await;
+            let holder_finished = tokio::time::timeout(RESCUE, holder).await;
+            let accepted_task = if matches!(caller, QueuedReadCaller::Accepted) {
+                Some(tokio::time::timeout(RESCUE, &mut task).await)
+            } else {
+                None
+            };
+            let control = tokio::time::timeout(
+                RESCUE,
+                store.with_conn(|conn| integer(conn, "SELECT value FROM sample")),
+            )
+            .await;
+
+            assert!(matches!(holder_entered, Ok(Ok(()))));
+            assert!(matches!(queued, Ok(Ok(true))), "read was not queued");
+            assert!(holder_released.is_ok());
+            let (announced, released) = holder_finished.unwrap().unwrap();
+            assert!(announced.is_ok());
+            assert!(released.is_ok());
+            match caller {
+                QueuedReadCaller::Dropped | QueuedReadCaller::DroppedWrite => {
+                    assert!(matches!(cancelled_task, Some(Ok(Ok(None)))));
+                }
+                QueuedReadCaller::Aborted => {
+                    let lost = cancelled_task.unwrap().unwrap().unwrap_err();
+                    assert!(lost.is_cancelled());
+                }
+                QueuedReadCaller::Accepted => {
+                    assert!(matches!(accepted_task, Some(Ok(Ok(Some(Ok(42)))))));
+                }
+            }
+            assert!(entered.is_ok(), "read entry observation timed out");
+            assert!(done.is_ok(), "read completion observation timed out");
+            let entered = entered.unwrap().is_ok();
+            if entered {
+                assert!(read_released.is_ok());
+            }
+            (
+                entered,
+                done.unwrap().ok().flatten(),
+                control.unwrap().unwrap(),
+            )
+        })
+    }
+
+    #[test]
+    fn queued_read_cancellation_preserves_a_dropped_generic_write() {
+        assert_eq!(
+            queued_read_observation(QueuedReadCaller::DroppedWrite),
+            (true, Some(43), 43),
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_read_cancellation_explicit_context_releases_a_mutex_waiter() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let store = store_with_table().await;
+        let held = store.gate.lock().await;
+        let context = ReadContext::default();
+        let entered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&entered);
+        let mut read = Box::pin(store.with_read_context(context.clone(), move |_| {
+            flag.store(true, Ordering::SeqCst);
+            Ok::<_, StoreError>(())
+        }));
+        let pending = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await;
+        context.cancel();
+        let outcome = tokio::time::timeout(STILL_WAITING, read).await;
+        drop(held);
+
+        assert!(pending, "the accepted read must wait for the mutex");
+        assert!(matches!(
+            outcome,
+            Ok(Err(StoreError::Seam(Fault::ReadCancelled)))
+        ));
+        assert!(!entered.load(Ordering::SeqCst));
+        assert!(store.with_conn(keys).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_read_cancellation_rejects_an_already_cancelled_context() {
+        let store = open_in_memory().await;
+        let context = ReadContext::default();
+        context.cancel();
+        let entered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&entered);
+        let outcome = store
+            .with_read_context(context, move |_| {
+                flag.store(true, Ordering::SeqCst);
+                Ok::<_, StoreError>(())
+            })
+            .await;
+        assert!(matches!(
+            outcome,
+            Err(StoreError::Seam(Fault::ReadCancelled))
+        ));
+        assert!(!entered.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn queued_read_cancellation_accepts_a_normal_on_disk_read() {
+        assert_eq!(
+            queued_read_observation(QueuedReadCaller::Accepted),
+            (true, Some(42), 42),
+        );
+    }
+
+    #[test]
+    fn queued_read_cancellation_dropped_caller_must_not_enter_after_release() {
+        let (entered, value, control) = queued_read_observation(QueuedReadCaller::Dropped);
+        assert_eq!(control, 42, "the next ordinary read must work");
+        assert!(
+            !entered,
+            "a dropped queued read entered its blocking closure; value={value:?}"
+        );
+    }
+
+    #[test]
+    fn queued_read_cancellation_aborted_caller_must_not_enter_after_release() {
+        let (entered, value, control) = queued_read_observation(QueuedReadCaller::Aborted);
+        assert_eq!(control, 42, "the next ordinary read must work");
+        assert!(
+            !entered,
+            "an aborted queued read entered its blocking closure; value={value:?}"
+        );
+    }
+
+    const RUNNING_READ_SQL: &str = "WITH RECURSIVE numbers(n) AS (
+             VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1000000
+         ) SELECT sum(running_read_checkpoint(n)) FROM numbers";
+
+    async fn running_read_observation(cancel: bool) {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        const RESCUE: Duration = Duration::from_secs(5);
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("running-read.db");
+        let store = Conn::open(move || Connection::open(path)).await.unwrap();
+        let interrupt = store.gate.lock().await.get_interrupt_handle();
+        let (checkpoint_tx, checkpoint_rx) = tokio::sync::oneshot::channel();
+        let (sql_release_tx, sql_release_rx) = mpsc::channel();
+        let (sql_done_tx, sql_done_rx) = tokio::sync::oneshot::channel();
+        let (exit_release_tx, exit_release_rx) = mpsc::channel();
+        let (disarm_tx, disarm_rx) = mpsc::channel();
+        let rescued = Arc::new(AtomicBool::new(false));
+        let rescue_flag = Arc::clone(&rescued);
+        let rescue_sql = sql_release_tx.clone();
+        let rescue_exit = exit_release_tx.clone();
+        // This thread does not depend on the runtime or its blocking pool.
+        // Its interrupt is cleanup only, never evidence of cancellation.
+        let rescue = std::thread::spawn(move || {
+            if disarm_rx.recv_timeout(RESCUE).is_err() {
+                rescue_flag.store(true, Ordering::SeqCst);
+                interrupt.interrupt();
+                // A completed worker may already have dropped either rescue receiver.
+                let _ = rescue_sql.send(());
+                let _ = rescue_exit.send(());
+            }
+        });
+        let context = ReadContext::default();
+        let mut read = Box::pin(store.with_read_context(context.clone(), move |conn| {
+            let checkpoint_tx = std::sync::Mutex::new(Some(checkpoint_tx));
+            conn.create_scalar_function(
+                "running_read_checkpoint",
+                1,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |args| {
+                    let n = args.get::<i64>(0)?;
+                    if n == 1024 {
+                        if let Some(entered) =
+                            checkpoint_tx.lock().expect("checkpoint sender").take()
+                        {
+                            // Failed setup can drop the observer before the rescue runs.
+                            let _ = entered.send(());
+                        }
+                        sql_release_rx.recv_timeout(RESCUE * 2).map_err(|err| {
+                            rusqlite::Error::UserFunctionError(Box::new(std::io::Error::other(
+                                err.to_string(),
+                            )))
+                        })?;
+                    }
+                    Ok(n)
+                },
+            )?;
+            conn.execute_batch("BEGIN")?;
+            let result = integer(conn, RUNNING_READ_SQL);
+            let interrupted = matches!(
+                &result,
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                    if error.code == rusqlite::ErrorCode::OperationInterrupted
+            );
+            // The finite rescue must still release a worker if its observer timed out.
+            let _ = sql_done_tx.send((result.as_ref().ok().copied(), interrupted));
+            // Keep the closure alive after SQLite finishes, so an acknowledgement
+            // of SQL alone cannot pass for acknowledgement of worker exit.
+            let exit = exit_release_rx.recv_timeout(RESCUE * 2);
+            if !cancel {
+                conn.execute_batch("ROLLBACK")?;
+            }
+            exit.map_err(|err| {
+                StoreError::Sqlite(rusqlite::Error::UserFunctionError(Box::new(
+                    std::io::Error::other(err.to_string()),
+                )))
+            })?;
+            result
+        }));
+        let admitted = poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await;
+        let checkpoint = tokio::time::timeout(RESCUE, checkpoint_rx).await;
+        if cancel {
+            context.cancel();
+        }
+        let pending_in_sql =
+            poll_fn(|cx| Poll::Ready(matches!(read.as_mut().poll(cx), Poll::Pending))).await;
+        let sql_released = sql_release_tx.send(());
+        let sql_done = tokio::time::timeout(RESCUE, sql_done_rx).await;
+        // Do not poll a future twice after an early Ready result.
+        let pending_at_exit = if pending_in_sql {
+            Some(poll_fn(|cx| Poll::Ready(read.as_mut().poll(cx).is_pending())).await)
+        } else {
+            None
+        };
+        let exit_released = exit_release_tx.send(());
+        let acknowledgement = if pending_at_exit == Some(true) {
+            Some(tokio::time::timeout(RESCUE, &mut read).await)
+        } else {
+            None
+        };
+        // Inspect the gate itself: with_conn would repair a stray transaction
+        // and hide an acknowledgement that arrived before rollback.
+        let autocommit = store.gate.try_lock().map(|conn| conn.is_autocommit());
+        let replacement =
+            tokio::time::timeout(RESCUE, store.with_conn(|conn| integer(conn, "SELECT 42"))).await;
+        // An activated rescue has already dropped its disarm receiver.
+        let _ = disarm_tx.send(());
+        let rescue_finished = rescue.join();
+
+        // All barriers are released before checking even a failed setup.
+        assert!(rescue_finished.is_ok(), "rescue thread panicked");
+        assert!(
+            !rescued.load(Ordering::SeqCst),
+            "rescue activated; no SQL proof"
+        );
+        assert!(admitted, "read never entered its blocking worker");
+        assert!(
+            matches!(checkpoint, Ok(Ok(()))),
+            "SQL checkpoint not reached"
+        );
+        assert!(sql_released.is_ok());
+        assert!(exit_released.is_ok());
+        assert!(
+            pending_in_sql,
+            "cancellation acknowledged while SQL checkpoint was held"
+        );
+        assert_eq!(
+            pending_at_exit,
+            Some(true),
+            "acknowledged before worker exit"
+        );
+        assert!(
+            matches!(autocommit, Ok(true)),
+            "transaction open after acknowledgement"
+        );
+        assert!(matches!(replacement, Ok(Ok(42))), "replacement read failed");
+        if cancel {
+            assert!(
+                matches!(sql_done, Ok(Ok((None, true)))),
+                "running SQL must return actual OperationInterrupted: {sql_done:?}"
+            );
+            assert!(matches!(
+                acknowledgement,
+                Some(Ok(Err(StoreError::Seam(Fault::ReadCancelled))))
+            ));
+        } else {
+            assert!(
+                matches!(sql_done, Ok(Ok((Some(500000500000), false)))),
+                "accepted SQL must finish the complete aggregate: {sql_done:?}"
+            );
+            assert!(matches!(acknowledgement, Some(Ok(Ok(500000500000)))));
+        }
+    }
+
+    #[tokio::test]
+    async fn running_read_cancellation_accepts_the_same_finite_sql() {
+        running_read_observation(false).await;
+    }
+
+    #[tokio::test]
+    async fn running_read_cancellation_interrupts_sql_and_waits_for_worker_cleanup() {
+        running_read_observation(true).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_preserves_an_unrelated_error_and_removes_its_handler() {
+        let store = open_in_memory().await;
+        let context = ReadContext::default();
+        let cancel = context.clone();
+        let failure = store
+            .with_read_context(context, move |conn| {
+                conn.execute_batch("BEGIN")?;
+                cancel.cancel();
+                Err::<(), _>(StoreError::Sqlite(rusqlite::Error::InvalidQuery))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            StoreError::Sqlite(rusqlite::Error::InvalidQuery)
+        ));
+        assert!(store.gate.try_lock().unwrap().is_autocommit());
+        let value = store
+            .with_conn(|conn| {
+                integer(
+                    conn,
+                    "WITH RECURSIVE n(x) AS (
+                VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 10000
+            ) SELECT sum(x) FROM n",
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(value, 50005000);
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_reports_a_refused_rollback_instead_of_clean_cancellation() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
+
+        let store = open_in_memory().await;
+        let context = ReadContext::default();
+        let cancel = context.clone();
+        let failure = store
+            .with_read_context(context, move |conn| {
+                conn.execute_batch("BEGIN")?;
+                conn.authorizer(Some(|action: AuthContext<'_>| {
+                    if matches!(
+                        action.action,
+                        AuthAction::Transaction {
+                            operation: TransactionOperation::Rollback,
+                        }
+                    ) {
+                        Authorization::Deny
+                    } else {
+                        Authorization::Allow
+                    }
+                }))?;
+                cancel.cancel();
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(failure, StoreError::Seam(Fault::Driver(_))));
+        let conn = store.gate.lock().await;
+        assert!(!conn.is_autocommit());
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
     }
 
     #[tokio::test]

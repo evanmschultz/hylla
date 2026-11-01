@@ -114,14 +114,53 @@ pub async fn get_concept_group_bounded(
     member_scope: Option<Scope>,
     member_at: Option<SnapshotPredicate>,
 ) -> Result<Vec<ConceptGroup>, SearchError> {
-    let present = open_node_ids(storage, member_scope.clone(), member_at).await?;
+    get_concept_group_read(storage, member_scope, member_at, None).await
+}
 
-    let mut concepts = storage.nodes(NodeQuery {
+pub async fn get_concept_group_with_context(
+    storage: &dyn Storage,
+    context: hylla_storage::ReadContext,
+) -> Result<Vec<ConceptGroup>, SearchError> {
+    get_concept_group_read(storage, None, None, Some(context)).await
+}
+
+async fn get_concept_group_read(
+    storage: &dyn Storage,
+    member_scope: Option<Scope>,
+    member_at: Option<SnapshotPredicate>,
+    context: Option<hylla_storage::ReadContext>,
+) -> Result<Vec<ConceptGroup>, SearchError> {
+    let query = NodeQuery {
         scope: Some(Scope::Corpus),
         kinds: vec![CONCEPT_NODE_KIND.into()],
         ..Default::default()
-    });
+    };
+    let mut concepts = match &context {
+        Some(context) => storage.nodes_with_context(query, context.clone()),
+        None => storage.nodes(query),
+    };
 
+    let Some(first_concept) = concepts.next().await.transpose()? else {
+        return Ok(Vec::new());
+    };
+    let present = if let Some(context) = &context {
+        let mut stream = storage.node_ids_with_context(
+            NodeQuery {
+                scope: member_scope.clone(),
+                snapshot: member_at,
+                ..Default::default()
+            },
+            context.clone(),
+        );
+        let mut present = std::collections::HashSet::new();
+        while let Some(id) = stream.next().await {
+            present.insert(id?);
+        }
+        present
+    } else {
+        open_node_ids(storage, member_scope.clone(), member_at).await?
+    };
+    let mut concepts = Box::pin(futures::stream::once(async { Ok(first_concept) }).chain(concepts));
     let mut groups = Vec::new();
     while let Some(concept) = concepts.next().await {
         let concept = concept?;
@@ -139,13 +178,17 @@ pub async fn get_concept_group_bounded(
         };
 
         let mut members = Vec::new();
-        let mut member_edges = storage.edges(EdgeQuery {
+        let query = EdgeQuery {
             scope: member_scope.clone(),
             kinds: vec![EXPRESSES_EDGE_KIND.into()],
             to: Some(concept.core.id.clone()),
             snapshot: member_at,
             ..Default::default()
-        });
+        };
+        let mut member_edges = match &context {
+            Some(context) => storage.edges_with_context(query, context.clone()),
+            None => storage.edges(query),
+        };
         while let Some(edge) = member_edges.next().await {
             let edge = edge?;
             if !present.contains(&edge.from) {
@@ -433,6 +476,138 @@ mod tests {
             .await
             .expect("get_concept_group");
         assert!(groups.is_empty());
+    }
+
+    async fn large_payload_members(storage: &SqliteStorage) -> Vec<Node> {
+        let artifact = artifact();
+        let mut nodes: Vec<_> = (0..513)
+            .map(|index| {
+                let mut node = member_node(&artifact, &format!("member-{index:04}"));
+                node.core.content = Some("large member payload\n".repeat(1024));
+                node
+            })
+            .collect();
+        nodes[1].version = nodes[1]
+            .version
+            .close(Snapshot::committed(2).unwrap())
+            .expect("closed member window");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("large payload members");
+        nodes
+    }
+
+    #[tokio::test]
+    async fn context_empty_concept_catalogue_skips_membership_id_statements() {
+        let storage = store().await;
+        let nodes = large_payload_members(&storage).await;
+        assert!(nodes.len() > 256);
+        let id_statements = storage.reader_node_id_statement_count();
+        let payload_rows = storage.reader_payload_row_count();
+
+        let groups =
+            get_concept_group_with_context(&storage, hylla_storage::ReadContext::default())
+                .await
+                .expect("empty concept catalogue");
+
+        assert!(groups.is_empty(), "ordinary nodes are not concept groups");
+        assert_eq!(
+            storage.reader_node_id_statement_count() - id_statements,
+            0,
+            "an empty concept catalogue must not scan membership IDs"
+        );
+        assert_eq!(
+            storage.reader_payload_row_count() - payload_rows,
+            0,
+            "an empty catalogue must not decode ordinary node payloads"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_concept_catalogue_keeps_global_live_members_across_id_chunks() {
+        let storage = store().await;
+        let nodes = large_payload_members(&storage).await;
+        let concept = concept_node("global-live-members");
+        let foreign_artifact =
+            ArtifactRef::new("github.com/hylla-io/concept-group-other-fixture", "dev").unwrap();
+        let foreign = member_node(&foreign_artifact, "foreign");
+        let scope = Scope::Artifact(artifact());
+        let mut closed_edge = expresses_edge(scope.clone(), &nodes[2], &concept);
+        closed_edge.version = closed_edge
+            .version
+            .close(Snapshot::committed(2).unwrap())
+            .expect("closed edge window");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("corpus concept");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![
+                    expresses_edge(scope.clone(), &nodes[0], &concept),
+                    expresses_edge(scope.clone(), &nodes[512], &concept),
+                    expresses_edge(scope, &nodes[1], &concept),
+                    closed_edge,
+                ],
+            })
+            .await
+            .expect("live and closed memberships");
+        let foreign_scope = Scope::Artifact(foreign_artifact);
+        storage
+            .apply(ChangeSet {
+                scope: foreign_scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![foreign.clone()],
+                edges: vec![expresses_edge(foreign_scope, &foreign, &concept)],
+            })
+            .await
+            .expect("membership in another artifact and branch");
+        let id_statements = storage.reader_node_id_statement_count();
+        let payload_rows = storage.reader_payload_row_count();
+
+        let groups =
+            get_concept_group_with_context(&storage, hylla_storage::ReadContext::default())
+                .await
+                .expect("global concept groups");
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].concept_id, concept.core.id);
+        assert_eq!(groups[0].summary, grounded("global-live-members"));
+        let mut actual = groups[0].members.clone();
+        actual.sort();
+        let mut expected = vec![
+            nodes[0].core.id.clone(),
+            nodes[512].core.id.clone(),
+            foreign.core.id,
+        ];
+        expected.sort();
+        assert_eq!(
+            actual, expected,
+            "closed nodes and closed edges are not members"
+        );
+        assert!(
+            storage.reader_node_id_statement_count() - id_statements > 1,
+            "the real ID projection must cross a chunk boundary"
+        );
+        assert_eq!(
+            storage.reader_payload_row_count() - payload_rows,
+            1,
+            "only the corpus concept needs its payload decoded"
+        );
     }
 
     /// The dangling-endpoint defence: a member whose NODE window closed while

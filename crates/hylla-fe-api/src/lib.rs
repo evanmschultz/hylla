@@ -32,11 +32,14 @@ pub mod card_answer;
 /// The person makes a card or comments on one, with the files they added.
 #[cfg(feature = "work-board")]
 pub mod card_write;
+pub mod compact_graph;
 /// The person's comment and answer drafts, kept on the board so every device
 /// opens them (DL-738).
 #[cfg(feature = "work-board")]
 pub mod drafts;
 pub mod dto;
+#[cfg(feature = "graph-diagnostics")]
+pub mod graph_diagnostics;
 /// What the `[[` picker offers and what a card's links read as today.
 #[cfg(feature = "work-board")]
 pub mod links;

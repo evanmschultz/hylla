@@ -35,6 +35,13 @@ import {
   type Scope,
 } from "@/lib/hylla";
 import { useEffect } from "react";
+import {
+  type GraphRequestOwner,
+  graphHeadRequestCurrent,
+  graphRequestOwner,
+  publishGraphView,
+  retainGraphViewer,
+} from "./graphRequestOwner";
 import { useGraphStore } from "./store";
 
 /** Poll cadence for the cheap growth marker (F1). ~2s per the acceptance. */
@@ -97,9 +104,10 @@ export function useGraphData(client?: HyllaClient): void {
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional `[]` — see above.
   useEffect(() => {
     const api = client ?? createHyllaClient();
+    const releaseViewer = retainGraphViewer();
     const ac = new AbortController();
     let timer: ReturnType<typeof setInterval> | null = null;
-    let inFlight = false;
+    let inFlight: GraphRequestOwner | null = null;
     let lastHead: GraphHead | null = null;
     // Resolved during bootstrap (URL override, else largest artifact). The
     // whole-`Corpus` scope holds ONLY corpus-scoped concept nodes on the storage
@@ -111,24 +119,17 @@ export function useGraphData(client?: HyllaClient): void {
     // next tick retries bootstrap (transient-failure recovery).
     let scope: Scope | null = null;
 
-    async function refetchView(): Promise<void> {
-      if (scope === null) return;
-      // Concepts ride THIS call rather than a surface of their own: `graph_view`
-      // is already in the remote RPC relay table, so ConceptPane works on the
-      // phone by construction. A bespoke command would have to be relayed too,
-      // and the last one that was not left the phone silently concept-less.
-      const view = await api.graphView({
-        scope,
-        kinds: [],
-        include_concept_groups: true,
-      });
-      if (ac.signal.aborted) return;
-      useGraphStore.getState().setView(view);
+    let owner = graphRequestOwner(() => !ac.signal.aborted);
+
+    async function refetchView(intent: GraphRequestOwner): Promise<void> {
+      if (scope === null || !intent.current()) return;
+      await publishGraphView(api, scope, intent);
     }
 
     // Resolves `scope` + seeds head/view. Idempotent: safe to retry after a
     // transient failure (a partial run leaves `scope` null → next tick retries).
-    async function bootstrap(): Promise<void> {
+    async function bootstrap(intent: GraphRequestOwner): Promise<void> {
+      const headCurrent = graphHeadRequestCurrent(intent);
       const urlScope = scopeFromUrl();
       if (urlScope.kind === "partial") {
         // Malformed deep-link — surface it, never silently fall back to the
@@ -144,7 +145,7 @@ export function useGraphData(client?: HyllaClient): void {
       // list_artifacts serves BOTH the default largest-artifact pick AND the
       // existence check for an override, so fetch it on both paths.
       const artifacts = await api.listArtifacts();
-      if (ac.signal.aborted) return;
+      if (!intent.current()) return;
       if (urlScope.kind === "override") {
         const target = urlScope.ref;
         const known = artifacts.some(
@@ -166,8 +167,9 @@ export function useGraphData(client?: HyllaClient): void {
         }
         scope = { Artifact: target };
         useGraphStore.getState().setScope(scope);
-        lastHead = await api.graphHead(scope);
-        if (ac.signal.aborted) return;
+        const head = await api.graphHead(scope);
+        if (!intent.current()) return;
+        lastHead = head;
       } else {
         if (artifacts.length === 0) {
           // No corpus yet → explicit "ingest first", never a blank canvas.
@@ -179,11 +181,11 @@ export function useGraphData(client?: HyllaClient): void {
         // head as the initial marker (no redundant refetch).
         let bestScope: Scope = { Artifact: artifacts[0].artifact };
         let bestHead = await api.graphHead(bestScope);
-        if (ac.signal.aborted) return;
+        if (!intent.current()) return;
         for (let i = 1; i < artifacts.length; i += 1) {
           const candidate: Scope = { Artifact: artifacts[i].artifact };
           const head = await api.graphHead(candidate);
-          if (ac.signal.aborted) return;
+          if (!intent.current()) return;
           if (head.node_count > bestHead.node_count) {
             bestScope = candidate;
             bestHead = head;
@@ -193,38 +195,66 @@ export function useGraphData(client?: HyllaClient): void {
         lastHead = bestHead;
         useGraphStore.getState().setScope(scope);
       }
+      if (!headCurrent()) return;
+      useGraphStore.setState({
+        headSucceededSequence: useGraphStore.getState().headRequestSequence,
+      });
       useGraphStore.getState().setHead(lastHead);
-      await refetchView();
+      await refetchView(intent);
     }
 
     // One tick drives BOTH bootstrap-retry AND the steady-state poll. `inFlight`
     // collapses any overlap so the chain never fans out.
     async function tick(): Promise<void> {
-      if (inFlight || ac.signal.aborted) return;
-      inFlight = true;
+      if (ac.signal.aborted) return;
+      if (!owner.current()) {
+        // A picker intent replaces bootstrap's scope and marker together.
+        const state = useGraphStore.getState();
+        const generation = state.requestGeneration;
+        owner = {
+          generation,
+          observed: new WeakSet<Promise<unknown>>(),
+          current: () =>
+            !ac.signal.aborted &&
+            useGraphStore.getState().requestGeneration === generation,
+        };
+        scope = state.scope;
+        lastHead = state.head;
+      }
+      if (inFlight?.current()) return;
+      const intent = owner;
+      inFlight = intent;
+      let headCurrent = intent.current;
       try {
         if (scope === null) {
           // Bootstrap never completed (backend blip at load / empty corpus).
           // Retry so a recovered backend re-arms the page — never a dead page.
-          await bootstrap();
+          await bootstrap(intent);
           return;
         }
+        headCurrent = graphHeadRequestCurrent(intent);
         const head = await api.graphHead(scope);
-        if (ac.signal.aborted) return;
+        if (!headCurrent()) return;
+        useGraphStore.setState({
+          headSucceededSequence: useGraphStore.getState().headRequestSequence,
+        });
         // Recover from a transient poll failure: a healthy head after an error
         // MUST clear the alert even when the marker did not move (the only other
         // path back to ready is a data delta, which may never come).
-        const recovering = useGraphStore.getState().status === "error";
+        const status = useGraphStore.getState().status;
+        // The selected scope can still carry the previous scope's view after
+        // its picker unmounts. Equal head markers do not make that view current.
+        const recovering = status === "error" || status === "loading";
         if (recovering || headMoved(head, lastHead)) {
           lastHead = head;
           useGraphStore.getState().setHead(head);
-          await refetchView();
+          await refetchView(intent);
         }
       } catch (err) {
-        if (!ac.signal.aborted)
+        if (headCurrent())
           useGraphStore.getState().setError(describeError(err));
       } finally {
-        inFlight = false;
+        if (inFlight === intent) inFlight = null;
       }
     }
 
@@ -236,6 +266,7 @@ export function useGraphData(client?: HyllaClient): void {
 
     return () => {
       ac.abort();
+      releaseViewer();
       if (timer) clearInterval(timer);
     };
     // Intentionally `[]`: the effect owns its own client + lifecycle and must

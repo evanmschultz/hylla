@@ -514,9 +514,28 @@ function invokeFailure(cause: unknown): HyllaClientError {
  *
  * @typeParam T the command's return shape (matches the Rust command signature)
  */
-export async function tauriInvoke<T>(
+export function tauriInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
+): Promise<T> {
+  return invokeDisplay(command, tauriCompletion<T>(command, args), timeoutMs);
+}
+
+/** Native completion remains observable after the display wait expires. */
+export function tauriCompletion<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  return invoke<T>(command, args).catch((cause: unknown) => {
+    throw invokeFailure(cause);
+  });
+}
+
+/** The display deadline does not cancel the underlying native command. */
+export async function invokeDisplay<T>(
+  command: string,
+  completion: Promise<T>,
   timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -534,7 +553,7 @@ export async function tauriInvoke<T>(
     );
   });
   try {
-    return await Promise.race([invoke<T>(command, args), deadline]);
+    return await Promise.race([completion, deadline]);
   } catch (cause) {
     throw invokeFailure(cause);
   } finally {

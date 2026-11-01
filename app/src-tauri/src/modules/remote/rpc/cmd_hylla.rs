@@ -151,11 +151,31 @@ macro_rules! remote {
 }
 
 pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
+    // The authenticated connection supplies ownership, never the caller's args.
+    // Disconnect currently leaves unstarted entries to their declared lease;
+    // started work needs explicit cancellation or its actual caller future to end.
+    for command in ["hylla_graph_view_register", "hylla_graph_view_cancel", "hylla_graph_view", "hylla_graph_view_compact"] {
+        let app = app.clone();
+        table.add(command, move |args: Args, out| {
+            let app = app.clone();
+            async move {
+                let state = managed(&app)?;
+                let id: String = arg(command, "requestId", &args)?;
+                let owner = hylla::GraphReadOwner::Remote(out.connection);
+                match command {
+                    "hylla_graph_view_register" => answer(hylla::register_graph_read(&state, id, owner).await),
+                    "hylla_graph_view_cancel" => answer(hylla::cancel_graph_read(&state, &id, &owner)),
+                    "hylla_graph_view_compact" => answer(hylla::owned_graph_view_compact(&state, arg(command, "query", &args)?, id, &owner).await),
+                    _ => answer(hylla::owned_graph_view(&state, arg(command, "query", &args)?, id, &owner).await),
+                }
+            }
+        });
+    }
     remote!(
         table,
         app,
         hylla::hylla_list_artifacts(),
-        hylla::hylla_graph_view("query"),
+        hylla::hylla_graph_reads_settings(),
         hylla::hylla_search("query"),
         hylla::hylla_node_detail("scope", "id"),
         hylla::hylla_graph_stats("scope"),
@@ -856,6 +876,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
+        eprintln!("parity wrapper entered; body future bytes: {}", std::mem::size_of_val(&c_group_parity_body()));
+        Box::pin(c_group_parity_body()).await;
+    }
+
+    async fn c_group_parity_body() {
+        eprintln!("parity body entered");
         let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let repo_dir = tempfile::tempdir().expect("tempdir");
@@ -935,10 +961,39 @@ mod tests {
         // whole `query` opaquely, so a `false` here would leave the one flag the
         // pane depends on unexercised on the phone leg.
         let view = json!({"scope": scope_a, "kinds": [], "include_concept_groups": true});
-        let r = p.call("hylla_graph_view", json!({"query": view})).await;
-        let d = seen(hylla::hylla_graph_view(st(), from(&view)).await);
+        st().settings().seed_default_graph_reads().await.expect("lease seed");
+        let r = p.call("hylla_graph_reads_settings", json!({})).await;
+        let d = seen(hylla::hylla_graph_reads_settings(st()).await);
+        assert_eq!(r.as_ref().expect("declared policy")["registration_max_inflight"], json!(2));
+        pairs.push(("hylla_graph_reads_settings", r, d));
+        let r = p.call("hylla_graph_view_register", json!({"requestId": "remote-view"})).await;
+        let d = seen(hylla::register_graph_read(&st(), "direct-view".into(), hylla::GraphReadOwner::Test).await);
+        r.as_ref().expect("remote registration");
+        d.as_ref().expect("direct registration");
+        pairs.push(("hylla_graph_view_register", r, d));
+        let r = p.call("hylla_graph_view", json!({"query": view, "requestId": "remote-view"})).await;
+        let d = seen(hylla::owned_graph_view(&st(), from(&view), "direct-view".into(), &hylla::GraphReadOwner::Test).await);
         let node_id = r.as_ref().expect("a graph view")["nodes"][0]["id"].clone();
         pairs.push(("hylla_graph_view", r, d));
+        p.call("hylla_graph_view_register", json!({"requestId": "remote-compact"})).await.expect("compact registration");
+        hylla::register_graph_read(&st(), "direct-compact".into(), hylla::GraphReadOwner::Test).await.expect("direct compact registration");
+        let r = p.call("hylla_graph_view_compact", json!({"query": view, "requestId": "remote-compact"})).await;
+        let direct_compact_state = st();
+        let direct_compact_owner = hylla::GraphReadOwner::Test;
+        let direct_compact = hylla::owned_graph_view_compact(
+            &direct_compact_state, from(&view), "direct-compact".into(), &direct_compact_owner,
+        );
+        eprintln!("direct compact future bytes: {}", std::mem::size_of_val(&direct_compact));
+        let direct_compact_reply = Box::pin(direct_compact).await;
+        eprintln!("direct compact await returned");
+        let d = seen(direct_compact_reply);
+        eprintln!("direct compact serialization returned");
+        assert!(r.as_ref().expect("compact view")["nodes"][0].is_array());
+        pairs.push(("hylla_graph_view_compact", r, d));
+        let r = p.call("hylla_graph_view_cancel", json!({"requestId": "remote-view"})).await;
+        let d = seen(hylla::cancel_graph_read(&st(), "direct-view", &hylla::GraphReadOwner::Test));
+        pairs.push(("hylla_graph_view_cancel", r, d));
+        eprintln!("parity checkpoint: graph cancel complete");
 
         let r = p
             .call(
@@ -974,6 +1029,7 @@ mod tests {
             .await;
         let d = seen(hylla::hylla_enrichment_coverage(st(), from(&art_a)).await);
         pairs.push(("hylla_enrichment_coverage", r, d));
+        eprintln!("parity checkpoint: graph read routes complete");
 
         let answer = json!({
             "card_id": "hylla.work@main/card/no-such-card",
@@ -981,15 +1037,25 @@ mod tests {
             "text": "yes",
             "to": ["orchestrator"]
         });
+        eprintln!("parity checkpoint: card answer RPC begin");
         let r = p
             .call("hylla_card_answer", json!({"request": answer}))
             .await;
-        let d = seen(
-            hylla::hylla_card_answer(st(), handle.state::<WorkspaceRegistry>(), from(&answer))
-                .await,
-        );
+        eprintln!("parity checkpoint: card answer RPC returned");
+        let direct_answer_handle = handle.clone();
+        let direct_answer_request = from(&answer);
+        let direct_answer_reply = tokio::spawn(async move {
+            hylla::hylla_card_answer(
+                direct_answer_handle.state::<HyllaState>(),
+                direct_answer_handle.state::<WorkspaceRegistry>(),
+                direct_answer_request,
+            ).await
+        }).await.expect("direct card answer task must complete");
+        eprintln!("parity checkpoint: direct card answer returned");
+        let d = seen(direct_answer_reply);
         assert!(r.is_err(), "an unknown card is refused: {r:?}");
         pairs.push(("hylla_card_answer", r, d));
+        eprintln!("parity checkpoint: card answer complete");
 
         let attachment = seed_attachment(st().work(), root.path()).await;
         // Not asked yet: both are refused, with the same facts.
@@ -1080,6 +1146,7 @@ mod tests {
         );
         assert!(r.is_err(), "no folder is open: {r:?}");
         pairs.push(("hylla_link_probe", r, d));
+        eprintln!("parity checkpoint: initial attachment and links complete");
         let r = p
             .call(
                 "hylla_attachment_trust_set",
@@ -1183,6 +1250,7 @@ mod tests {
             "both sides' trust writes landed"
         );
         pairs.push(("hylla_trust_list", r, d));
+        eprintln!("parity checkpoint: attachment and trust complete");
 
         // Harness profiles.
         let listed = p.call("hylla_harness_list", json!({})).await;
@@ -1257,6 +1325,7 @@ mod tests {
             .await;
         let d = seen(settings_cmds::hylla_harness_delete(st(), "desk-h".into()).await);
         pairs.push(("hylla_harness_delete", r, d));
+        eprintln!("parity checkpoint: harness and route settings complete");
 
         // Prompt groups: the typed refusal reaches the phone as its JSON.
         let r = p
@@ -1367,6 +1436,7 @@ mod tests {
             .await;
         let d = seen_typed(settings_groups::hylla_group_delete(st(), "math-books".into()).await);
         pairs.push(("hylla_group_delete", r, d));
+        eprintln!("parity checkpoint: prompts and groups complete");
 
         // Model settings.
         let model = |algo: &str| json!({"algo_id": algo, "setting": {"model": "openrouter/z-ai/glm-5.3-flash", "reasoning_effort": "medium"}});
@@ -1491,6 +1561,7 @@ mod tests {
         let d =
             seen(settings_cmds::hylla_provider_settings_delete(st(), "desk_router".into()).await);
         pairs.push(("hylla_provider_settings_delete", r, d));
+        eprintln!("parity checkpoint: settings routes complete");
 
         // Workflows, events and the board.
         let r = p
@@ -1747,6 +1818,7 @@ mod tests {
             "{r:?}"
         );
         pairs.push(("hylla_draft_clear", r, d));
+        eprintln!("parity checkpoint: board routes complete");
 
         // A new attachment's place, and its refusals, read the same on both.
         let open = || handle.state::<WorkspaceRegistry>();

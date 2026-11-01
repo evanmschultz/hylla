@@ -44,6 +44,27 @@ const CHANGED_VIEW: GraphView = {
   nodes: VIEW.nodes.map((node) => ({ ...node, enriched: true })),
 };
 
+// Keep wire construction independent of the client's decoder and store oracle.
+function compactFixture(view: GraphView) {
+  return {
+    ids: view.nodes.map((node) => node.id),
+    relations: [["contains", null]],
+    nodes: view.nodes.map((node, index) => [
+      index,
+      node.name,
+      node.kind,
+      node.has_children,
+      node.enriched,
+    ]),
+    edges: [[0, 1, 0]],
+    node_total: view.node_total,
+    edge_total: view.edge_total,
+    truncated: view.truncated,
+    excluded: view.excluded,
+    concept_groups: view.concept_groups,
+  };
+}
+
 type Phase = "artifacts" | "head" | "view";
 type Start = { phase: Phase; at: number };
 
@@ -88,7 +109,7 @@ function graphServer() {
       payload = head;
     } else if (
       url.origin === BASE_URL &&
-      url.pathname === "/graph_view" &&
+      url.pathname === "/graph_view_compact" &&
       url.search === "" &&
       init?.method === "POST" &&
       init.body ===
@@ -99,7 +120,7 @@ function graphServer() {
         })
     ) {
       phase = "view";
-      payload = view;
+      payload = compactFixture(view);
     } else {
       const message = `Unexpected request: ${init?.method} ${url} ${String(init?.body)}`;
       unexpected.push(message);
@@ -173,6 +194,20 @@ let server: ReturnType<typeof graphServer>;
 let savedStore: ReturnType<typeof useGraphStore.getState>;
 let savedUrl: string;
 let savedHistoryState: unknown;
+
+/** Poll bookkeeping may change without publishing new graph data. */
+function expectPublishedStateUnchanged(
+  previous: ReturnType<typeof useGraphStore.getState>,
+) {
+  const current = useGraphStore.getState();
+  expect(current.scope).toBe(previous.scope);
+  expect(current.selection).toBe(previous.selection);
+  expect(current.head).toBe(previous.head);
+  expect(current.view).toBe(previous.view);
+  expect(current.revision).toBe(previous.revision);
+  expect(current.status).toBe(previous.status);
+  expect(current.error).toBe(previous.error);
+}
 
 async function advance(ms: number) {
   await act(async () => {
@@ -314,7 +349,7 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     await advance(POLL_INTERVAL_MS);
     expect(server.count("head") - baseline).toBe(3);
     expect(server.count("view")).toBe(2);
-    expect(useGraphStore.getState()).toBe(recovered);
+    expectPublishedStateUnchanged(recovered);
   });
 
   it("discards a held poll rejection after unmount without a store write", async () => {
@@ -353,12 +388,12 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     expect(server.maxActiveHeads).toBe(1);
     expect(server.activeHeads).toBe(1);
     expect(server.count("view")).toBe(1);
-    expect(useGraphStore.getState()).toBe(stable);
+    expectPublishedStateUnchanged(stable);
     // A browser window opened after the held request sees no new starts.
     expect(server.starts.filter((start) => start.at > 2_000)).toEqual([]);
 
     await release();
-    expect(useGraphStore.getState()).toBe(stable);
+    expectPublishedStateUnchanged(stable);
     await advance(1_000);
     expect(server.count("head") - baseline).toBe(2);
     expect(server.starts[server.starts.length - 1]).toEqual({
@@ -367,7 +402,7 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     });
     expect(server.maxActiveHeads).toBe(1);
     expect(server.count("view")).toBe(1);
-    expect(useGraphStore.getState()).toBe(stable);
+    expectPublishedStateUnchanged(stable);
   });
 
   it("keeps the chain occupied until the changed view lands exactly once", async () => {
@@ -404,7 +439,7 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     expect(server.count("head") - baseline).toBe(2);
     expect(server.count("view")).toBe(2);
     expect(server.maxActiveHeads).toBe(1);
-    expect(useGraphStore.getState()).toBe(refreshed);
+    expectPublishedStateUnchanged(refreshed);
   });
 
   it.each<Exclude<Phase, "artifacts">>([

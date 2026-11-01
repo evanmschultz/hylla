@@ -123,7 +123,101 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
 
+// Presence is the coverage contract, not status or nonempty summary.
+const INVALID_COUNT_ENRICHMENT: &str = "hylla_invalid_count_enrichment(enrichment_json)";
+
+/// Reuse the payload reader's exact enrichment and timestamp validation.
+/// SQLite still reads enrichment bytes and Rust parses them inside the scalar
+/// callback; only aggregate scalars leave the statement. This avoids Node
+/// hydration and payload result transfer, not enrichment I/O or parsing.
+///
+/// # Errors
+/// The driver's error if SQLite refuses the connection-local registration.
+pub(crate) fn register_count_enrichment_validation(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    use rusqlite::types::ValueRef;
+
+    conn.create_scalar_function(
+        "hylla_invalid_count_enrichment",
+        1,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Null => false,
+                ValueRef::Text(bytes) => serde_json::from_slice::<Enrichment>(bytes).is_err(),
+                _ => true,
+            })
+        },
+    )
+}
+
+fn display_kind_predicate(table: &str) -> String {
+    format!(
+        "((json_array_length(?) = 0 OR {table}.kind IN (SELECT value FROM json_each(?))) AND {table}.kind NOT IN (SELECT value FROM json_each(?)))"
+    )
+}
+
+fn display_kind_params(query: &hylla_storage::DisplayQuery) -> Vec<Value> {
+    let include = serde_json::to_string(&query.include_kinds).expect("string kinds");
+    vec![
+        Value::Text(include.clone()),
+        Value::Text(include),
+        Value::Text(serde_json::to_string(&query.exclude_kinds).expect("string kinds")),
+    ]
+}
+
 impl SqliteStorage {
+    /// Counts the same version rows as `nodes`, without hydrating Nodes.
+    /// A SQLite scalar callback parses enrichment bytes with the payload
+    /// reader's type, including timestamp tuples. No node payload is returned;
+    /// unrelated node fields remain payload-read checks.
+    ///
+    /// # Errors
+    /// Typed cancellation, SQLite read failures, or malformed enrichment fields.
+    pub async fn node_counts_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::NodeCounts, SqliteError> {
+        let (clauses, params) = node_predicates(&q);
+        let sql = format!(
+            "SELECT COUNT(*), COUNT(enrichment_json), \
+             COALESCE(SUM({INVALID_COUNT_ENRICHMENT}), 0) FROM nodes WHERE {}",
+            clauses.join(" AND ")
+        );
+        let statements = Arc::clone(&self.reader_node_count_statements);
+        #[cfg(test)]
+        let captured = Arc::clone(&self.node_count_sql);
+        self.conn
+            .with_read_context(context, move |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                count_payload(&statements);
+                #[cfg(test)]
+                captured
+                    .lock()
+                    .expect("node count SQL capture")
+                    .push(sql.clone());
+                let (total, summarized, invalid): (i64, i64, i64) = stmt
+                    .query_row(rusqlite::params_from_iter(params.iter()), |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+                if invalid != 0 {
+                    return Err(SqliteError::CorruptRow(format!(
+                        "{invalid} selected node rows have malformed enrichment fields"
+                    )));
+                }
+                let total = u64::try_from(total)
+                    .map_err(|_| SqliteError::CorruptRow("negative node count".into()))?;
+                let summarized = u64::try_from(summarized).map_err(|_| {
+                    SqliteError::CorruptRow("negative summarized node count".into())
+                })?;
+                Ok(hylla_storage::NodeCounts { total, summarized })
+            })
+            .await
+    }
+
     /// A change token comparable only across samples on this handle or its clones.
     ///
     /// The persistent query-only reader sees commits from this handle's writer
@@ -809,6 +903,167 @@ impl SqliteStorage {
         self.nodes_chunked(q, STREAM_CHUNK_ROWS)
     }
 
+    /// Child presence covers all open edges of the node's scope, not drawn children.
+    pub fn display_nodes_with_context(
+        &self,
+        scope: Scope,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<hylla_storage::DisplayNode, SqliteError>> {
+        self.selected_display_nodes_with_context(
+            hylla_storage::DisplayQuery {
+                scope,
+                include_kinds: Vec::new(),
+                exclude_kinds: Vec::new(),
+            },
+            context,
+        )
+    }
+
+    pub fn selected_display_nodes_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<hylla_storage::DisplayNode, SqliteError>> {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(query.scope.clone()),
+                ..Default::default()
+            },
+            "node_id, CAST(name AS BLOB), CAST(kind AS BLOB), enrichment_json IS NOT NULL, EXISTS (SELECT 1 FROM edges WHERE edges.scope_kind = nodes.scope_kind AND edges.artifact_id = nodes.artifact_id AND edges.branch = nodes.branch AND edges.from_id = nodes.node_id AND edges.edge_family = 'contains' AND edges.version_end IS NULL)",
+        );
+        read.clauses.push(display_kind_predicate("nodes"));
+        read.params.extend(display_kind_params(&query));
+        let decoded = Arc::clone(&self.reader_display_node_decode_rows);
+        Box::pin(row_stream_with_context(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&decoded);
+                Ok(hylla_storage::DisplayNode {
+                    id: parse_node_id(&row.get::<_, String>(0)?)?,
+                    name: crate::text::blob_text(row, 1, "name")?
+                        .ok_or_else(|| SqliteError::CorruptRow("NULL name".into()))?,
+                    kind: crate::text::blob_text(row, 2, "kind")?
+                        .ok_or_else(|| SqliteError::CorruptRow("NULL kind".into()))?,
+                    enriched: row.get(3)?,
+                    has_children: row.get(4)?,
+                })
+            },
+            STREAM_CHUNK_ROWS,
+            context,
+        ))
+    }
+
+    /// Shares HEAD/scope predicates and the full relation key with ordinary edge reads.
+    pub fn display_edges_with_context(
+        &self,
+        scope: Scope,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<hylla_storage::DisplayEdge, SqliteError>> {
+        let mut read = edge_keyset_read(&EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        });
+        read.projection = "from_id, to_id, edge_family, relation_kind";
+        Box::pin(row_stream_with_context(
+            self.conn.clone(),
+            read,
+            row_to_display_edge,
+            STREAM_CHUNK_ROWS,
+            context,
+        ))
+    }
+
+    pub async fn display_node_counts_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::DisplayNodeCounts, SqliteError> {
+        let (clauses, scope_params) = node_predicates(&NodeQuery {
+            scope: Some(query.scope.clone()),
+            ..Default::default()
+        });
+        let sql = format!(
+            "SELECT CAST(kind AS BLOB), COUNT(*), {} FROM nodes WHERE {} GROUP BY kind",
+            display_kind_predicate("nodes"),
+            clauses.join(" AND ")
+        );
+        let mut params = display_kind_params(&query);
+        params.extend(scope_params);
+        self.conn
+            .with_read_context(context, move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut counts = hylla_storage::DisplayNodeCounts::default();
+                while let Some(row) = rows.next()? {
+                    let kind = crate::text::blob_text(row, 0, "kind")?
+                        .ok_or_else(|| SqliteError::CorruptRow("NULL kind".into()))?;
+                    let count = u64::try_from(row.get::<_, i64>(1)?)
+                        .map_err(|_| SqliteError::CorruptRow("negative display count".into()))?;
+                    counts.raw += count;
+                    if !row.get::<_, bool>(2)? {
+                        counts.excluded_by_kind.insert(kind, count);
+                    }
+                }
+                Ok(counts)
+            })
+            .await
+    }
+
+    pub fn classified_display_edges_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<hylla_storage::ClassifiedDisplayEdge, SqliteError>> {
+        let mut read = edge_keyset_read(&EdgeQuery {
+            scope: Some(query.scope.clone()),
+            ..Default::default()
+        });
+        read.projection = "from_id, to_id, edge_family, relation_kind, CASE WHEN NOT EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=edges.scope_kind AND n.artifact_id=edges.artifact_id AND n.branch=edges.branch AND n.node_id=edges.from_id AND n.version_end IS NULL) OR NOT EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=edges.scope_kind AND n.artifact_id=edges.artifact_id AND n.branch=edges.branch AND n.node_id=edges.to_id AND n.version_end IS NULL) THEN 2 WHEN NOT EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=edges.scope_kind AND n.artifact_id=edges.artifact_id AND n.branch=edges.branch AND n.node_id=edges.from_id AND n.version_end IS NULL AND ((json_array_length(?)=0 OR n.kind IN (SELECT value FROM json_each(?))) AND n.kind NOT IN (SELECT value FROM json_each(?)))) OR NOT EXISTS (SELECT 1 FROM nodes n WHERE n.scope_kind=edges.scope_kind AND n.artifact_id=edges.artifact_id AND n.branch=edges.branch AND n.node_id=edges.to_id AND n.version_end IS NULL AND ((json_array_length(?)=0 OR n.kind IN (SELECT value FROM json_each(?))) AND n.kind NOT IN (SELECT value FROM json_each(?)))) THEN 1 ELSE 0 END";
+        let mut params = display_kind_params(&query);
+        params.extend(display_kind_params(&query));
+        params.extend(read.params);
+        read.params = params;
+        Box::pin(row_stream_with_context(
+            self.conn.clone(),
+            read,
+            |row| {
+                let edge = row_to_display_edge(row)?;
+                let class = match row.get::<_, i64>(4)? {
+                    0 => hylla_storage::DisplayEdgeClass::Drawn,
+                    1 => hylla_storage::DisplayEdgeClass::Filtered,
+                    2 => hylla_storage::DisplayEdgeClass::Unresolved,
+                    other => {
+                        return Err(SqliteError::CorruptRow(format!(
+                            "invalid display edge class {other}"
+                        )));
+                    }
+                };
+                Ok(hylla_storage::ClassifiedDisplayEdge { edge, class })
+            },
+            STREAM_CHUNK_ROWS,
+            context,
+        ))
+    }
+
+    pub fn nodes_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream_with_context(
+            self.conn.clone(),
+            node_keyset_read(&q, NODE_COLUMNS),
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            STREAM_CHUNK_ROWS,
+            context,
+        ))
+    }
+
     /// Pinned identity sets share the ordinary temporal and drain predicates.
     pub fn nodes_by_ids_at(
         &self,
@@ -977,12 +1232,23 @@ impl SqliteStorage {
     /// predicates come from the same [`node_predicates`] the row read uses, so
     /// the two answers cannot drift.
     pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        self.node_ids_with_context(q, hylla_storage::ReadContext::default())
+    }
+
+    /// Keeps membership payload-free while sharing cancellation across cursor chunks.
+    pub fn node_ids_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
         let read = node_keyset_read(&q, NODE_ID_COLUMN);
-        Box::pin(row_stream(
+        Box::pin(row_stream_with_context_observed(
             self.conn.clone(),
             read,
             row_to_node_id,
             STREAM_CHUNK_ROWS,
+            context,
+            Some(Arc::clone(&self.reader_node_id_statements)),
         ))
     }
 
@@ -1062,6 +1328,24 @@ impl SqliteStorage {
         self.edges_chunked(q, STREAM_CHUNK_ROWS)
     }
 
+    pub fn edges_with_context(
+        &self,
+        q: EdgeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        let decoded = Arc::clone(&self.reader_edge_decode_rows);
+        Box::pin(row_stream_with_context(
+            self.conn.clone(),
+            edge_keyset_read(&q),
+            move |row| {
+                count_payload(&decoded);
+                row_to_edge(row)
+            },
+            STREAM_CHUNK_ROWS,
+            context,
+        ))
+    }
+
     /// [`SqliteStorage::edges`] fetching `chunk_rows` rows per statement.
     pub(crate) fn edges_chunked(
         &self,
@@ -1069,7 +1353,16 @@ impl SqliteStorage {
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Edge, SqliteError>> {
         let read = edge_keyset_read(&q);
-        Box::pin(row_stream(self.conn.clone(), read, row_to_edge, chunk_rows))
+        let decoded = Arc::clone(&self.reader_edge_decode_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&decoded);
+                row_to_edge(row)
+            },
+            chunk_rows,
+        ))
     }
 
     /// Reads one bounded page of edges matching `q` — see
@@ -1228,7 +1521,36 @@ fn row_stream<T: Send + 'static>(
     decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
     chunk_rows: NonZeroU32,
 ) -> impl futures::Stream<Item = Result<T, SqliteError>> {
+    row_stream_with_context(
+        handle,
+        read,
+        decode,
+        chunk_rows,
+        hylla_storage::ReadContext::default(),
+    )
+}
+
+fn row_stream_with_context<T: Send + 'static>(
+    handle: Conn,
+    read: KeysetRead,
+    decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
+    chunk_rows: NonZeroU32,
+    context: hylla_storage::ReadContext,
+) -> impl futures::Stream<Item = Result<T, SqliteError>> {
+    row_stream_with_context_observed(handle, read, decode, chunk_rows, context, None)
+}
+
+fn row_stream_with_context_observed<T: Send + 'static>(
+    handle: Conn,
+    read: KeysetRead,
+    decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
+    chunk_rows: NonZeroU32,
+    context: hylla_storage::ReadContext,
+    statement_count: Option<Arc<std::sync::atomic::AtomicU64>>,
+) -> impl futures::Stream<Item = Result<T, SqliteError>> {
     let state = ChunkedStream {
+        context,
+        statement_count,
         handle,
         read,
         decode: Arc::new(decode),
@@ -1239,6 +1561,9 @@ fn row_stream<T: Send + 'static>(
     };
     try_unfold(state, |mut state| async move {
         loop {
+            if state.context.is_cancelled() {
+                return Err(SqliteError::from(hylla_sqlite::Fault::ReadCancelled));
+            }
             if let Some(item) = state.buffered.pop_front() {
                 return Ok(Some((item, state)));
             }
@@ -1255,6 +1580,8 @@ fn row_stream<T: Send + 'static>(
 type RowDecoder<T> = dyn Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync;
 
 struct ChunkedStream<T> {
+    context: hylla_storage::ReadContext,
+    statement_count: Option<Arc<std::sync::atomic::AtomicU64>>,
     handle: Conn,
     read: KeysetRead,
     decode: Arc<RowDecoder<T>>,
@@ -1273,14 +1600,22 @@ impl<T: Send + 'static> ChunkedStream<T> {
         record_issued_statement(&sql);
         let decode = Arc::clone(&self.decode);
         let keys = self.read.keys.clone();
+        let context = self.context.clone();
+        let statement_count = self.statement_count.clone();
         let (chunk, last_key) = self
             .handle
-            .with_read(move |conn| {
+            .with_read_context(self.context.clone(), move |conn| {
+                if let Some(count) = &statement_count {
+                    count_payload(count);
+                }
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut chunk = Vec::new();
                 let mut last_key = None;
                 while let Some(row) = rows.next()? {
+                    if context.is_cancelled() {
+                        return Err(SqliteError::from(hylla_sqlite::Fault::ReadCancelled));
+                    }
                     chunk.push(decode(row)?);
                     last_key = Some(chunk_row_key(row, &keys, keys.len())?);
                 }
@@ -1351,7 +1686,7 @@ fn take_issued_statements() -> Vec<String> {
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `nodes`/`nodes_page` query, from `q`'s filters.
-fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -1389,7 +1724,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
 /// `edges`/`edges_page` query, from `q`'s filters.
-fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
     let mut clauses = Vec::new();
     let mut params = Vec::new();
 
@@ -1852,7 +2187,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, SqliteError> {
 /// # Errors
 /// [`SqliteError::CorruptRow`] on any value other than the three the writer
 /// ever stores (`crate::apply` is this column's only writer).
-fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
+pub(crate) fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
     match raw {
         "EXTRACTED" => Ok(ConfidenceTier::Extracted),
         "INFERRED" => Ok(ConfidenceTier::Inferred),
@@ -1861,6 +2196,33 @@ fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
+}
+
+fn row_to_display_edge(row: &Row<'_>) -> Result<hylla_storage::DisplayEdge, SqliteError> {
+    let from = parse_node_id(&row.get::<_, String>(0)?)?;
+    let to = parse_node_id(&row.get::<_, String>(1)?)?;
+    let family: String = row.get(2)?;
+    let edge_family = EdgeFamily::from_token(&family).ok_or_else(|| {
+        SqliteError::CorruptRow(format!("unknown stored edge_family: {family:?}"))
+    })?;
+    let relation: String = row.get(3)?;
+    let relation_kind = (!relation.is_empty()).then_some(relation);
+    edge_family
+        .validate_relation_kind(relation_kind.as_deref())
+        .map_err(|error| SqliteError::CorruptRow(error.to_string()))?;
+    if from == to
+        && !(edge_family == EdgeFamily::DependsOn && relation_kind.as_deref() == Some("calls"))
+    {
+        return Err(SqliteError::CorruptRow(
+            "invalid display edge self-loop".into(),
+        ));
+    }
+    Ok(hylla_storage::DisplayEdge {
+        from,
+        to,
+        edge_family,
+        relation_kind,
+    })
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
@@ -2036,6 +2398,515 @@ mod tests {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[tokio::test]
+    async fn display_projection_cancellation_covers_buffered_rows_and_next_chunks() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: (0..301)
+                    .map(|index| make_node(&artifact, &format!("node-{index:04}"), 1))
+                    .collect(),
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed multiple chunks");
+        for cancel_after in [1, 256] {
+            let context = hylla_storage::ReadContext::default();
+            let mut stream = storage.display_nodes_with_context(scope.clone(), context.clone());
+            for _ in 0..cancel_after {
+                stream.next().await.expect("row").expect("accepted control");
+            }
+            context.cancel();
+            assert!(stream.next().await.expect("cancellation result").is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn display_projection_keeps_scope_head_parallel_loops_and_all_children() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = make_node(&artifact, "parent", 1);
+        let mut filtered = make_node(&artifact, "filtered", 1);
+        filtered.core.kind = "code.ImportTarget".into();
+        let closed = make_node(&artifact, "closed", 1);
+        let orphan = NodeIdBuilder::new(&artifact).segment("orphan").build();
+        let edge = |from: NodeId, to: NodeId, family, relation: Option<&str>| Edge {
+            from,
+            to,
+            edge_family: family,
+            relation_kind: relation.map(Into::into),
+            scope: scope.clone(),
+            algo_provenance: "fixture".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: None,
+            span: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), filtered.clone(), closed.clone()],
+                edges: vec![
+                    edge(
+                        parent.core.id.clone(),
+                        filtered.core.id.clone(),
+                        EdgeFamily::Contains,
+                        None,
+                    ),
+                    edge(
+                        parent.core.id.clone(),
+                        orphan.clone(),
+                        EdgeFamily::Contains,
+                        None,
+                    ),
+                    edge(
+                        parent.core.id.clone(),
+                        orphan.clone(),
+                        EdgeFamily::DependsOn,
+                        Some("imports"),
+                    ),
+                    edge(
+                        parent.core.id.clone(),
+                        orphan.clone(),
+                        EdgeFamily::DependsOn,
+                        Some("calls"),
+                    ),
+                    edge(
+                        parent.core.id.clone(),
+                        parent.core.id.clone(),
+                        EdgeFamily::DependsOn,
+                        Some("calls"),
+                    ),
+                    edge(
+                        closed.core.id.clone(),
+                        parent.core.id.clone(),
+                        EdgeFamily::Contains,
+                        None,
+                    ),
+                    edge(
+                        filtered.core.id.clone(),
+                        parent.core.id.clone(),
+                        EdgeFamily::Contains,
+                        None,
+                    ),
+                ],
+            })
+            .await
+            .expect("seed");
+        let other = ArtifactRef::new("other-display", "main").unwrap();
+        let other_parent = make_node(&other, "parent", 1);
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(other.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![other_parent],
+                edges: vec![Edge {
+                    scope: Scope::Artifact(other),
+                    ..edge(
+                        filtered.core.id.clone(),
+                        parent.core.id.clone(),
+                        EdgeFamily::Contains,
+                        None,
+                    )
+                }],
+            })
+            .await
+            .expect("foreign scope");
+        let closed_id = closed.core.id.to_string();
+        let filtered_id = filtered.core.id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET version_end = 2 WHERE node_id = ?",
+                    [&closed_id],
+                )?;
+                conn.execute(
+                    "UPDATE edges SET version_end = 2 WHERE from_id IN (?, ?)",
+                    [&closed_id, &filtered_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("close history");
+        let context = hylla_storage::ReadContext::default();
+        let nodes: Vec<_> = storage
+            .display_nodes_with_context(scope.clone(), context.clone())
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .expect("nodes");
+        assert_eq!(nodes.len(), 2);
+        let drawn = nodes
+            .iter()
+            .find(|row| row.id == parent.core.id)
+            .expect("parent");
+        assert!(
+            drawn.has_children,
+            "filtered and unresolved children still fold"
+        );
+        assert!(
+            !nodes
+                .iter()
+                .find(|row| row.id == filtered.core.id)
+                .unwrap()
+                .has_children,
+            "closed Contains edges do not fold"
+        );
+        let edges = storage
+            .display_edges_with_context(scope, context)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("edges");
+        assert_eq!(edges.len(), 5);
+        assert_eq!(edges.iter().filter(|row| row.to == orphan).count(), 3);
+        assert_eq!(edges.iter().filter(|row| row.from == row.to).count(), 1);
+        assert_eq!(storage.reader_payload_row_count(), 0);
+        assert_eq!(storage.reader_edge_stream_decode_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn node_counts_through_trait_keep_scope_history_and_working_without_payloads() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = Snapshot::committed(1).unwrap();
+        let second = Snapshot::committed(2).unwrap();
+        let working = Snapshot::working(2, 1).unwrap();
+        let mut enriched = make_node(&artifact, "revised", first.value());
+        enriched.core.content = Some("aggregate payload".repeat(1024));
+        enriched.enrichment = Some(Enrichment {
+            algo_provenance: "test".into(),
+            algo_version: "1".into(),
+            review_due: true,
+            last_reviewed_at: None,
+            review_pass: 0,
+            status: hylla_model::EnrichmentStatus::EnrichmentIneligible,
+            summary: String::new(),
+        });
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![enriched, make_node(&artifact, "unchanged", first.value())],
+            ))
+            .await
+            .unwrap();
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![make_node(&artifact, "revised", second.value())],
+            ))
+            .await
+            .unwrap();
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Open(
+                hylla_storage::WorkingOpen {
+                    node: make_node(&artifact, "working", working.value()),
+                },
+            )])
+            .await
+            .unwrap();
+        let other = ArtifactRef::new(artifact.artifact_id.as_str(), "other").unwrap();
+        let other_scope = Scope::Artifact(other.clone());
+        storage
+            .apply(make_changeset(
+                other_scope.clone(),
+                vec![make_node(&other, "other", first.value())],
+            ))
+            .await
+            .unwrap();
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let before = storage.reader_payload_row_count();
+        for (selected_scope, snapshot, total, summarized) in [
+            (Some(scope.clone()), None, 3, 0),
+            (
+                Some(scope.clone()),
+                Some(SnapshotPredicate::at(first)),
+                2,
+                1,
+            ),
+            (
+                Some(scope.clone()),
+                Some(SnapshotPredicate::at(second)),
+                2,
+                0,
+            ),
+            (Some(scope), Some(SnapshotPredicate::at(working)), 3, 0),
+            (Some(other_scope), None, 1, 0),
+            (None, None, 4, 0),
+        ] {
+            storage.node_count_sql.lock().unwrap().clear();
+            let counts = by_trait
+                .node_counts_with_context(
+                    NodeQuery {
+                        scope: selected_scope,
+                        snapshot,
+                        ..Default::default()
+                    },
+                    hylla_storage::ReadContext::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(counts, hylla_storage::NodeCounts { total, summarized });
+            let issued = storage.node_count_sql.lock().unwrap();
+            assert_eq!(issued.len(), 1, "capture the actual aggregate statement");
+            assert!(issued[0].starts_with("SELECT COUNT(*), COUNT(enrichment_json), "));
+            assert!(!issued[0].contains("CAST(content AS BLOB)"));
+        }
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let context = hylla_storage::ReadContext::default();
+        context.cancel();
+        let statements = storage.reader_node_count_statement_count();
+        let error = by_trait
+            .node_counts_with_context(NodeQuery::default(), context)
+            .await
+            .expect_err("cancelled aggregate");
+        assert!(
+            matches!(error, hylla_storage::StorageError::Backend(ref source)
+            if matches!(source.downcast_ref::<SqliteError>(), Some(SqliteError::ReadCancelled)))
+        );
+        assert_eq!(storage.reader_node_count_statement_count(), statements);
+    }
+
+    #[tokio::test]
+    async fn node_counts_cancel_while_queued_without_submitting_sql() {
+        let storage = store().await;
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let entered = std::sync::Mutex::new(Some(entered));
+        let (release, released) = std::sync::mpsc::channel();
+        let released = std::sync::Mutex::new(released);
+        let occupied = storage.clone();
+        let holder = tokio::spawn(async move {
+            occupied
+                .conn
+                .with_conn(move |_| {
+                    entered.lock().unwrap().take().unwrap().send(()).unwrap();
+                    released.lock().unwrap().recv().unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        let context = hylla_storage::ReadContext::default();
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let pending = by_trait.node_counts_with_context(NodeQuery::default(), context.clone());
+        tokio::pin!(pending);
+        assert!(
+            futures::poll!(&mut pending).is_pending(),
+            "aggregate waits on occupied connection"
+        );
+        context.cancel();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), pending).await;
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let error = outcome
+            .expect("queued cancellation completes before writer release")
+            .expect_err("queued cancellation");
+        assert!(
+            matches!(error, hylla_storage::StorageError::Backend(ref source)
+            if matches!(source.downcast_ref::<SqliteError>(), Some(SqliteError::ReadCancelled)))
+        );
+        assert_eq!(storage.reader_node_count_statement_count(), 0);
+    }
+
+    #[cfg(feature = "read-test-hook")]
+    #[tokio::test]
+    async fn node_counts_cancel_inside_active_read_and_keep_connection_usable() {
+        let storage = store().await;
+        let context = hylla_storage::ReadContext::default();
+        let cancel = context.clone();
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = Arc::clone(&active);
+        storage.set_read_test_hook(Some(Arc::new(move |started| {
+            if started {
+                observed.store(true, Ordering::SeqCst);
+                cancel.cancel();
+            }
+        })));
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let result = by_trait
+            .node_counts_with_context(NodeQuery::default(), context)
+            .await;
+        storage.set_read_test_hook(None);
+        assert!(
+            active.load(Ordering::SeqCst),
+            "the operation actually started"
+        );
+        assert!(
+            matches!(result, Err(hylla_storage::StorageError::Backend(ref source))
+            if matches!(source.downcast_ref::<SqliteError>(), Some(SqliteError::ReadCancelled)))
+        );
+        assert_eq!(
+            by_trait
+                .node_counts_with_context(
+                    NodeQuery::default(),
+                    hylla_storage::ReadContext::default()
+                )
+                .await
+                .unwrap(),
+            hylla_storage::NodeCounts {
+                total: 0,
+                summarized: 0
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn node_counts_reject_malformed_enrichment_without_loading_payloads() {
+        let storage = store().await;
+        let artifact = artifact();
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![make_node(&artifact, "aggregate", 1)],
+            ))
+            .await
+            .unwrap();
+        let valid = serde_json::json!({
+            "algo_provenance": "test", "algo_version": "1", "summary": "",
+            "review_due": false, "review_pass": 0, "status": "enrichment_ineligible",
+            "last_reviewed_at": null
+        });
+        let mut records = vec!["{".to_owned(), "null".to_owned(), "[]".to_owned()];
+        for (field, value) in [
+            ("summary", serde_json::json!(null)),
+            ("algo_provenance", serde_json::json!(3)),
+            ("algo_version", serde_json::json!(false)),
+            ("review_due", serde_json::json!(1)),
+            ("review_pass", serde_json::json!(-1)),
+            ("review_pass", serde_json::json!(4294967296_u64)),
+            ("status", serde_json::json!("unknown")),
+            ("last_reviewed_at", serde_json::json!("invalid")),
+        ] {
+            let mut record = valid.clone();
+            record[field] = value;
+            records.push(record.to_string());
+        }
+        for field in [
+            "summary",
+            "algo_provenance",
+            "algo_version",
+            "review_due",
+            "review_pass",
+            "status",
+        ] {
+            let mut record = valid.clone();
+            record.as_object_mut().unwrap().remove(field);
+            records.push(record.to_string());
+        }
+        records.push(
+            valid
+                .to_string()
+                .replacen("{", "{\"summary\":\"duplicate\",", 1),
+        );
+        for timestamp in [
+            serde_json::json!([]),
+            serde_json::json!([2024, 60, 12, 34, 56, 123456789, 0, 0]),
+            serde_json::json!([2024, 60, 12, 34, 56, 123456789, 0, 0, 0, 0]),
+        ] {
+            let mut record = valid.clone();
+            record["last_reviewed_at"] = timestamp;
+            assert!(serde_json::from_value::<Enrichment>(record.clone()).is_err());
+            records.push(record.to_string());
+        }
+        let mut component_cases = Vec::new();
+        for (component, candidate) in [
+            (0, serde_json::json!(2147483648_u64)),
+            (1, serde_json::json!(0)),
+            (1, serde_json::json!(367)),
+            (2, serde_json::json!(24)),
+            (3, serde_json::json!(60)),
+            (4, serde_json::json!(60)),
+            (5, serde_json::json!(1000000000)),
+            (6, serde_json::json!(24)),
+            (6, serde_json::json!(-24)),
+            (7, serde_json::json!(60)),
+            (7, serde_json::json!(-60)),
+            (8, serde_json::json!(60)),
+            (8, serde_json::json!(-60)),
+            (5, serde_json::json!(-1)),
+            (2, serde_json::json!(1.5)),
+            (3, serde_json::json!("34")),
+            (4, serde_json::json!(null)),
+        ] {
+            let mut record = valid.clone();
+            let mut timestamp = serde_json::json!([2024, 60, 12, 34, 56, 123456789, 0, 0, 0]);
+            timestamp[component] = candidate;
+            record["last_reviewed_at"] = timestamp;
+            let decoded = serde_json::from_value::<Enrichment>(record.clone());
+            component_cases.push((record.to_string(), decoded.is_ok()));
+        }
+        let mut non_leap = valid.clone();
+        non_leap["last_reviewed_at"] = serde_json::json!([2023, 366, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(serde_json::from_value::<Enrichment>(non_leap.clone()).is_err());
+        records.push(non_leap.to_string());
+        let mut cases: Vec<_> = records.into_iter().map(|json| (json, false)).collect();
+        // The payload decoder defines acceptance; boundary-looking values may be valid.
+        cases.extend(component_cases);
+        for timestamp in [
+            serde_json::Value::Null,
+            serde_json::json!([1970, 1, 0, 0, 0, 0, 0, 0, 0]),
+            serde_json::json!([2024, 366, 23, 59, 59, 999999999, 23, 59, 59]),
+            serde_json::json!([2023, 365, 12, 34, 56, 123456789, -23, -59, -59]),
+        ] {
+            let mut record = valid.clone();
+            record["last_reviewed_at"] = timestamp;
+            let enrichment: Enrichment =
+                serde_json::from_value(record).expect("valid typed control");
+            cases.push((serde_json::to_string(&enrichment).unwrap(), true));
+        }
+        let mut missing_timestamp = valid.clone();
+        missing_timestamp
+            .as_object_mut()
+            .unwrap()
+            .remove("last_reviewed_at");
+        cases.push((missing_timestamp.to_string(), true));
+        let before = storage.reader_payload_row_count();
+        for (json, accepted) in cases {
+            assert_eq!(serde_json::from_str::<Enrichment>(&json).is_ok(), accepted);
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    conn.execute("UPDATE nodes SET enrichment_json = ?", [&json])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let by_trait: &dyn hylla_storage::Storage = &storage;
+            let result = by_trait
+                .node_counts_with_context(
+                    NodeQuery::default(),
+                    hylla_storage::ReadContext::default(),
+                )
+                .await;
+            if accepted {
+                assert_eq!(
+                    result.unwrap(),
+                    hylla_storage::NodeCounts {
+                        total: 1,
+                        summarized: 1
+                    }
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(hylla_storage::StorageError::Backend(ref source))
+                    if matches!(source.downcast_ref::<SqliteError>(), Some(SqliteError::CorruptRow(_))))
+                );
+            }
+        }
+        assert_eq!(storage.reader_payload_row_count(), before);
     }
 
     #[tokio::test]
@@ -3751,6 +4622,99 @@ mod tests {
             projection,
             format!("{NODE_ID_COLUMN}, node_id"),
             "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_node_ids_through_the_trait_project_only_ids_and_cancel_between_chunks() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let mut nodes = make_many_nodes(&artifact, 513, 1);
+        let payload = "nonempty payload ".repeat(1024);
+        for node in &mut nodes {
+            node.core.content = Some(payload.clone());
+        }
+        let mut expected: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        expected.sort();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), nodes),
+        )
+        .await;
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let before = storage.reader_payload_row_count();
+        let _ = take_issued_statements();
+
+        let ids: Vec<_> = by_trait
+            .node_ids_with_context(q.clone(), hylla_storage::ReadContext::default())
+            .try_collect()
+            .await
+            .expect("accepted context drains every ID");
+        assert_eq!(ids, expected, "no missing, duplicate or out-of-order IDs");
+        let issued = take_issued_statements();
+        assert_eq!(issued.len(), 3, "513 IDs require two resumed chunks");
+        for (index, sql) in issued.iter().enumerate() {
+            let projection = sql
+                .strip_prefix("SELECT ")
+                .and_then(|statement| statement.split_once(" FROM "))
+                .expect("a SELECT over one table")
+                .0;
+            assert_eq!(
+                projection, "node_id, node_id",
+                "chunk {index}: ID and cursor only"
+            );
+            assert_eq!(
+                sql.contains("(node_id) > (?)"),
+                index > 0,
+                "only resumed chunks carry the cursor predicate"
+            );
+        }
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before,
+            "no payload hydration"
+        );
+
+        let context = hylla_storage::ReadContext::default();
+        let mut stream = by_trait.node_ids_with_context(q, context.clone());
+        for expected_id in &expected[..256] {
+            assert_eq!(
+                stream.try_next().await.expect("first chunk").as_ref(),
+                Some(expected_id)
+            );
+        }
+        assert_eq!(
+            take_issued_statements().len(),
+            1,
+            "cancel at a real chunk boundary"
+        );
+        context.cancel();
+        let error = stream
+            .try_next()
+            .await
+            .expect_err("cancellation must be an error, not silent end-of-stream");
+        assert!(
+            matches!(
+                error,
+                hylla_storage::StorageError::Backend(ref source)
+                    if matches!(source.downcast_ref::<SqliteError>(), Some(SqliteError::ReadCancelled))
+            ),
+            "expected typed cancellation, got {error:?}"
+        );
+        assert!(
+            take_issued_statements().is_empty(),
+            "cancelled read issues no later SQL"
+        );
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before,
+            "cancelled read hydrates no payload"
         );
     }
 

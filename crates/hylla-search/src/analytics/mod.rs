@@ -26,10 +26,12 @@ pub use community_projection::{
     CommunityError, CommunityProjection, DroppedRows, EdgeKindWeights, WeightedEdge,
     community_projection,
 };
-pub use concept_group::{ConceptGroup, get_concept_group, get_concept_group_bounded};
+pub use concept_group::{
+    ConceptGroup, get_concept_group, get_concept_group_bounded, get_concept_group_with_context,
+};
 pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
 pub use neighbourhood::{
     Direction, Subgraph, SubgraphNode, TraversalBounds, Truncation, neighbourhood,
 };
 pub use shortest_path::shortest_path;
-pub use stats::{GraphStats, graph_stats};
+pub use stats::{GraphStats, graph_stats, graph_stats_with_context};

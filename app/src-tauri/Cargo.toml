@@ -107,9 +107,11 @@ tauri-plugin-wdio-webdriver = { version = "=1.4.0", optional = true }
 [features]
 # The real-app test tier: a WebDriver server inside the running app, which is the
 # only way to reach a real WKWebView on macOS. NEVER enable for a release build.
-wdio = ["dep:tauri-plugin-wdio-webdriver"]
+wdio = ["dep:tauri-plugin-wdio-webdriver", "hylla-fe-api/graph-diagnostics"]
 
 [dev-dependencies]
+# WHY: request admission is observed before SQLite's own serial connection gate.
+hylla-storage-sqlite = { path = "../../crates/hylla-storage-sqlite", features = ["read-test-hook"] }
 # WHY: decodes the rendered QR so a test proves it carries exactly the link the panel shows.
 rqrr = { version = "=0.11.0", default-features = false }
 # The resolver proof drives the real fixture rather than a hand-rolled double; `apns` is the

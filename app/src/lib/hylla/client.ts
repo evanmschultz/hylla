@@ -9,6 +9,7 @@
  * + the `hylla_*` Tauri commands in `app/src-tauri/src/hylla.rs`.
  */
 
+import { decodeCompactGraph } from "./compactGraph";
 import {
   DEFAULT_FE_API_URL,
   HyllaClientError,
@@ -16,6 +17,8 @@ import {
   httpPostBytes,
   httpRequest,
   isTauriRuntime,
+  invokeDisplay,
+  tauriCompletion,
   resolveFeApiUrl,
   type Transport,
   tauriInvoke,
@@ -720,6 +723,18 @@ export interface HyllaClient {
   listArtifacts(): Promise<ArtifactSummary[]>;
   /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups, SPEC §4.20.1). */
   graphView(query: GraphViewQuery): Promise<GraphView>;
+  /** Display wait and actual completion have different native lifetimes. */
+  graphViewRequest?(query: GraphViewQuery): {
+    display: Promise<GraphView>;
+    completion: Promise<GraphView>;
+    cancel?: () => Promise<void>;
+  };
+  /** Explicit viewer transport; decoded graph semantics stay unchanged. */
+  graphViewCompactRequest?(query: GraphViewQuery): {
+    display: Promise<GraphView>;
+    completion: Promise<GraphView>;
+    cancel?: () => Promise<void>;
+  };
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;
   /** One node's full detail (itself + every incoming/outgoing edge). */
@@ -1285,6 +1300,19 @@ export interface HyllaClient {
  * Each method dispatches on `transport.kind`; the HTTP arm targets the
  * `bin/devserver.rs` routes, the Tauri arm the `hylla_*` commands.
  */
+// Cancellation removes a publisher, not the unresolved IPC callbacks it left behind.
+const nativeGraphRegistrations = new Map<string, number>();
+
+const nativeGraphViews = new Map<
+  string,
+  {
+    display: Promise<GraphView>;
+    completion: Promise<GraphView>;
+    cancel: () => Promise<void>;
+    refreshDisplay: () => void;
+  }
+>();
+
 class HyllaTransportClient implements HyllaClient {
   constructor(private readonly transport: Transport) {}
 
@@ -1295,17 +1323,193 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest(t.baseUrl, "/artifacts");
   }
 
-  async graphView(query: GraphViewQuery): Promise<GraphView> {
+  graphView(query: GraphViewQuery): Promise<GraphView> {
+    return this.graphViewRequest(query).display;
+  }
+
+  graphViewCompactRequest(query: GraphViewQuery) {
+    return this.graphViewRequest(query, true);
+  }
+
+  graphViewRequest(
+    query: GraphViewQuery,
+    compact = false,
+  ): {
+    display: Promise<GraphView>;
+    completion: Promise<GraphView>;
+    cancel?: () => Promise<void>;
+  } {
     const t = this.transport;
-    // In the backend's words: the graph page shows this refusal as its alert.
-    const view = await refusedInWords(() =>
-      t.kind === "tauri"
-        ? tauriInvoke<GraphView>("hylla_graph_view", { query })
-        : httpRequest<GraphView>(t.baseUrl, "/graph_view", {
-            body: query,
-          }),
-    );
-    return { ...view, edges: view.edges.map(parseGraphViewEdge) };
+    const command = compact ? "hylla_graph_view_compact" : "hylla_graph_view";
+    const decode = (raw: unknown): GraphView => {
+      if (compact) return decodeCompactGraph(raw);
+      const view = raw as GraphView;
+      return { ...view, edges: view.edges.map(parseGraphViewEdge) };
+    };
+    if (t.kind === "http") {
+      const completion = refusedInWords(() =>
+        httpRequest<unknown>(
+          t.baseUrl,
+          compact ? "/graph_view_compact" : "/graph_view",
+          { body: query },
+        ),
+      ).then(decode);
+      return { display: completion, completion };
+    }
+    const key = JSON.stringify([
+      command,
+      query.scope === "Corpus"
+        ? "Corpus"
+        : [query.scope.Artifact.artifact_id, query.scope.Artifact.branch],
+      query.kinds,
+      query.include_concept_groups,
+    ]);
+    let request = nativeGraphViews.get(key);
+    if (!request) {
+      const requestId = crypto.randomUUID();
+      let cancelled = false;
+      let settled = false;
+      let cancellation: Promise<void> | undefined;
+      // Any acknowledgement for this identity may unlock the one read. A lost
+      // response must not pin every later equal-query display to a rejected timer.
+      let acknowledged = false;
+      let registrationStarted = false;
+      let acceptRegistration!: () => void;
+      let refuseRegistration!: (error: unknown) => void;
+      const registered = new Promise<void>((resolve, reject) => {
+        acceptRegistration = resolve;
+        refuseRegistration = reject;
+      });
+      let registrationDeadline: number | undefined;
+      const policy = tauriInvoke<unknown>("hylla_graph_reads_settings").then(
+        (raw) => {
+          const declaration = raw as {
+            registration_lease_ms?: unknown;
+            registration_max_inflight?: unknown;
+          } | null;
+          const lease = declaration?.registration_lease_ms;
+          const limit = declaration?.registration_max_inflight;
+          if (
+            !Number.isSafeInteger(lease) ||
+            (lease as number) <= 0 ||
+            !Number.isSafeInteger(limit) ||
+            (limit as number) <= 0
+          ) {
+            throw new HyllaClientError(
+              "decode",
+              "Invalid graph_reads registration policy",
+            );
+          }
+          return { lease: lease as number, limit: limit as number };
+        },
+      );
+      const retryRegistration = async () => {
+        const { lease, limit } = await policy;
+        if (cancelled && !registrationStarted) {
+          refuseRegistration(new Error("Graph view was cancelled"));
+          return;
+        }
+        if (acknowledged || cancelled || settled) return;
+        const now = performance.now();
+        registrationDeadline ??= now + lease;
+        if (now >= registrationDeadline) {
+          throw new HyllaClientError(
+            "tauri",
+            "Graph registration lease expired; retry the graph read",
+          );
+        }
+        const pending = nativeGraphRegistrations.get(key) ?? 0;
+        if (pending >= limit) {
+          throw new HyllaClientError(
+            "tauri",
+            `Graph registration limit reached (${limit} unresolved acknowledgements)`,
+          );
+        }
+        registrationStarted = true;
+        nativeGraphRegistrations.set(key, pending + 1);
+        // Each callback owns exactly one slot, including callbacks for cancelled
+        // or replaced requests. A display deadline cannot release that slot.
+        void tauriCompletion<void>("hylla_graph_view_register", { requestId })
+          .then(
+            () => {
+              acknowledged = true;
+              acceptRegistration();
+            },
+            (error: unknown) => {
+              if (!acknowledged) refuseRegistration(error);
+            },
+          )
+          .finally(() => {
+            const remaining = nativeGraphRegistrations.get(key)! - 1;
+            if (remaining === 0) nativeGraphRegistrations.delete(key);
+            else nativeGraphRegistrations.set(key, remaining);
+          });
+      };
+      void retryRegistration().catch(refuseRegistration);
+      const completion = refusedInWords(async () => {
+        await registered;
+        if (cancelled) throw new Error("Graph view was cancelled");
+        return tauriCompletion<unknown>(command, { query, requestId });
+      }).then(decode);
+      let displaySettled = false;
+      const display = () => {
+        displaySettled = false;
+        const pending = invokeDisplay(command, completion);
+        void pending.then(
+          () => {
+            displaySettled = true;
+          },
+          () => {
+            displaySettled = true;
+          },
+        );
+        return pending;
+      };
+      request = {
+        display: display(),
+        completion,
+        refreshDisplay: () => {
+          if (!displaySettled || settled || cancelled || acknowledged) return;
+          displaySettled = false;
+          request!.display = retryRegistration().then(() => display());
+          void request!.display.then(
+            () => {
+              displaySettled = true;
+            },
+            () => {
+              displaySettled = true;
+            },
+          );
+        },
+        cancel: () => {
+          if (cancellation) return cancellation;
+          if (settled) return Promise.resolve();
+          cancelled = true;
+          if (nativeGraphViews.get(key) === request)
+            nativeGraphViews.delete(key);
+          // Unknown acknowledgements leave only an unstarted, leased entry.
+          // Once acknowledged, cancellation is ordered after registration.
+          cancellation = registered.then(
+            () =>
+              tauriCompletion<void>("hylla_graph_view_cancel", { requestId }),
+            (error: unknown) => {
+              // No native identity exists when admission failed before invoke.
+              if (registrationStarted) throw error;
+            },
+          );
+          return cancellation;
+        },
+      };
+      nativeGraphViews.set(key, request);
+      const release = () => {
+        settled = true;
+        if (nativeGraphViews.get(key) === request) nativeGraphViews.delete(key);
+      };
+      void completion.then(release, release);
+    } else {
+      request.refreshDisplay();
+    }
+    return request;
   }
 
   async search(query: SearchQuery): Promise<Page<SearchHit>> {

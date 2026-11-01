@@ -309,6 +309,55 @@ describe("httpRequest transport primitive", () => {
  * typed `tauri` error rather than pending forever and latching a poller.
  */
 describe("tauriInvoke deadline and refusals", () => {
+  it("uses compact native bytes only for the explicit viewer entry", async () => {
+    const commands: string[] = [];
+    mockIPC((command) => {
+      commands.push(command);
+      if (command === "hylla_graph_reads_settings")
+        return { registration_lease_ms: 30000, registration_max_inflight: 2 };
+      if (command === "hylla_graph_view_register") return null;
+      expect(command).toBe("hylla_graph_view_compact");
+      return {
+        ids: ["a@main/f"],
+        relations: [["depends_on", "calls"]],
+        nodes: [[0, "f", "code.Function", false, true]],
+        edges: [[0, 0, 0]],
+        node_total: 1,
+        edge_total: 1,
+        truncated: false,
+        concept_groups: [],
+        excluded: {
+          nodes: 0,
+          nodes_by_kind: {},
+          edges_dangling_filtered: 0,
+          edges_dangling_unresolved: 0,
+        },
+      };
+    });
+    const api = createHyllaClient({ transport: { kind: "tauri" } });
+    const view = await api.graphViewCompactRequest!({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: false,
+    }).completion;
+    expect(view.nodes[0]).toEqual({
+      id: "a@main/f",
+      name: "f",
+      kind: "code.Function",
+      has_children: false,
+      enriched: true,
+    });
+    expect(view.edges).toEqual([
+      {
+        from: "a@main/f",
+        to: "a@main/f",
+        edge_family: "depends_on",
+        relation_kind: "calls",
+      },
+    ]);
+    expect(commands).not.toContain("hylla_graph_view");
+  });
+
   it("rejects with a typed tauri timeout when invoke never settles", async () => {
     vi.useFakeTimers();
     mockIPC(() => new Promise<never>(() => {}));
@@ -330,6 +379,130 @@ describe("tauriInvoke deadline and refusals", () => {
       ),
     ).resolves.toEqual({ items: [], truncated: false });
     expect(HTTP_TIMEOUT_MS).toBe(10_000);
+  });
+
+  it("keeps the graph client timed out when its underlying invoke resolves late", async () => {
+    vi.useFakeTimers();
+    let release!: (value: unknown) => void;
+    let underlyingSettled = false;
+    const reply = {
+      nodes: [],
+      edges: [],
+      node_total: 0,
+      edge_total: 0,
+      truncated: false,
+      concept_groups: [],
+      excluded: {
+        nodes: 0,
+        nodes_by_kind: {},
+        edges_dangling_filtered: 0,
+        edges_dangling_unresolved: 0,
+      },
+    };
+    mockIPC((command) => {
+      if (command === "hylla_graph_reads_settings")
+        return { registration_lease_ms: 30000, registration_max_inflight: 2 };
+      if (command === "hylla_graph_view_register") return null;
+      expect(command).toBe("hylla_graph_view");
+      return new Promise((resolve) => {
+        release = resolve;
+      }).then((value) => {
+        underlyingSettled = true;
+        return value;
+      });
+    });
+    const result = createHyllaClient({
+      transport: { kind: "tauri" },
+    }).graphView({
+      scope: "Corpus",
+      kinds: [],
+      include_concept_groups: false,
+    });
+    let outcome = "pending";
+    const observed = result.then(
+      () => {
+        outcome = "resolved";
+        return undefined;
+      },
+      (error: unknown) => {
+        outcome = "rejected";
+        return error;
+      },
+    );
+    expect(HTTP_TIMEOUT_MS).toBe(10_000);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(outcome).toBe("pending");
+    expect(underlyingSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await observed).toMatchObject({ kind: "tauri", timeoutMs: 10_000 });
+    expect(outcome).toBe("rejected");
+    expect(underlyingSettled).toBe(false);
+    release(reply);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(underlyingSettled).toBe(true);
+    expect(outcome).toBe("rejected");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("recovers a lost registration ack with the same identity and only one read", async () => {
+    vi.useFakeTimers();
+    const ids: unknown[] = [];
+    let registrations = 0;
+    let reads = 0;
+    let lateAck!: () => void;
+    const reply = {
+      nodes: [],
+      edges: [],
+      node_total: 0,
+      edge_total: 0,
+      truncated: false,
+      concept_groups: [],
+      excluded: {
+        nodes: 0,
+        nodes_by_kind: {},
+        edges_dangling_filtered: 0,
+        edges_dangling_unresolved: 0,
+      },
+    };
+    mockIPC((command, payload) => {
+      if (command === "hylla_graph_reads_settings")
+        return { registration_lease_ms: 30000, registration_max_inflight: 2 };
+      ids.push((payload as { requestId: unknown }).requestId);
+      if (command === "hylla_graph_view_register") {
+        registrations += 1;
+        if (registrations === 1)
+          return new Promise<void>((resolve) => {
+            lateAck = resolve;
+          });
+        return null;
+      }
+      expect(command).toBe("hylla_graph_view");
+      reads += 1;
+      return reply;
+    });
+    const api = createHyllaClient({ transport: { kind: "tauri" } });
+    const query = {
+      scope: "Corpus" as const,
+      kinds: [],
+      include_concept_groups: false,
+    };
+    const first = api.graphViewRequest!(query);
+    const timedOut = expect(first.display).rejects.toMatchObject({
+      kind: "tauri",
+      timeoutMs: HTTP_TIMEOUT_MS,
+    });
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+    await timedOut;
+    expect(reads).toBe(0);
+    const retry = api.graphViewRequest!(query);
+    expect(retry.completion).toBe(first.completion);
+    await expect(retry.display).resolves.toMatchObject(reply);
+    lateAck();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(registrations).toBe(2);
+    expect(reads).toBe(1);
+    expect(new Set(ids).size).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("wraps a plain-string rejection as a typed tauri error", async () => {

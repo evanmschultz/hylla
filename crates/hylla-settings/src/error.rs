@@ -370,6 +370,13 @@ pub enum SettingsError {
         reason: &'static str,
     },
 
+    /// A lease must be positive and fit the monotonic clock.
+    #[error("graph read registration refused: {reason}")]
+    InvalidGraphReads {
+        /// The unusable declaration.
+        reason: &'static str,
+    },
+
     /// A concept-link thresholds row that is incomplete, names a blank model,
     /// or holds a threshold outside 0 to 1 or a zero budget.
     #[error("concept link thresholds refused: {reason}")]
@@ -851,6 +858,7 @@ impl SettingsError {
             | Self::InvalidBoardRecipients { .. }
             | Self::InvalidBoardNames { .. }
             | Self::InvalidBoardSessions { .. }
+            | Self::InvalidGraphReads { .. }
             | Self::InvalidConceptAnalogyPolicy { .. }
             | Self::EnvValuesNotPersistable { .. }
             | Self::InvalidApiKeyEnvVar { .. }

@@ -216,6 +216,63 @@ fn seeded_concept_groups_reach_the_graph_view_wire() {
         .unwrap_or_else(|| panic!("no header/body split in {response}"));
     let view: serde_json::Value = serde_json::from_str(body)
         .unwrap_or_else(|e| panic!("graph_view body is not JSON ({e}): {response}"));
+    let compact_response = post(
+        addr,
+        "/graph_view_compact",
+        r#"{"scope":{"Artifact":{"artifact_id":"hylla-fixture/e2e-seed","branch":"main"}},"kinds":[],"include_concept_groups":true}"#,
+    );
+    let compact_body = compact_response
+        .split_once("\r\n\r\n")
+        .expect("compact body")
+        .1;
+    let compact: serde_json::Value = serde_json::from_str(compact_body).expect("compact JSON");
+    assert_eq!(compact["concept_groups"], view["concept_groups"]);
+    assert_eq!(compact["excluded"], view["excluded"]);
+    assert_eq!(compact["node_total"], view["node_total"]);
+    assert_eq!(compact["edge_total"], view["edge_total"]);
+    for (row, legacy) in compact["nodes"]
+        .as_array()
+        .expect("tuples")
+        .iter()
+        .zip(view["nodes"].as_array().expect("legacy nodes"))
+    {
+        assert_eq!(row.as_array().expect("tuple").len(), 5);
+        assert_eq!(
+            compact["ids"][row[0].as_u64().expect("id index") as usize],
+            legacy["id"]
+        );
+        assert_eq!(row[1], legacy["name"]);
+        assert_eq!(row[2], legacy["kind"]);
+        assert_eq!(row[3], legacy["has_children"]);
+        assert_eq!(row[4], legacy["enriched"]);
+    }
+    assert_eq!(
+        compact["nodes"].as_array().unwrap().len(),
+        view["nodes"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        compact["edges"].as_array().unwrap().len(),
+        view["edges"].as_array().unwrap().len()
+    );
+    for (row, legacy) in compact["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(view["edges"].as_array().unwrap())
+    {
+        assert_eq!(row.as_array().expect("edge tuple").len(), 3);
+        let relation = &compact["relations"][row[2].as_u64().expect("relation index") as usize];
+        assert_eq!(
+            compact["ids"][row[0].as_u64().unwrap() as usize],
+            legacy["from"]
+        );
+        assert_eq!(
+            compact["ids"][row[1].as_u64().unwrap() as usize],
+            legacy["to"]
+        );
+        assert_eq!(relation[0], legacy["edge_family"]);
+        assert_eq!(relation[1], legacy["relation_kind"]);
+    }
     let groups = view["concept_groups"]
         .as_array()
         .unwrap_or_else(|| panic!("no concept_groups array in {body}"));

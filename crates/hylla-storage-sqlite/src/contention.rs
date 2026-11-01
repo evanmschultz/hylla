@@ -13,7 +13,9 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use hylla_sqlite::LockPolicy;
-use hylla_sqlite::contention::{Refusal, RetryCounters, Stopped, retry_on_lock_observed};
+use hylla_sqlite::contention::{
+    Refusal, RetryCounters, Stopped, retry_on_lock_observed, retry_on_lock_with_backoff,
+};
 
 use crate::SqliteError;
 
@@ -138,11 +140,53 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, SqliteError>>,
 {
+    map_stopped(
+        database,
+        retry_on_lock_observed(policy.map(|p| &p.0), counters, classify, attempt).await,
+    )
+}
+
+/// Read cancellation can stop backoff only after the previous worker has drained.
+pub(crate) async fn with_read_lock_retry<T, F, Fut>(
+    policy: Option<&WriteContention>,
+    database: &str,
+    counters: Option<&RetryCounters>,
+    context: &hylla_sqlite::ReadContext,
+    attempt: F,
+) -> Result<T, SqliteError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, SqliteError>>,
+{
+    let outcome = retry_on_lock_with_backoff(
+        policy.map(|p| &p.0),
+        counters,
+        classify,
+        attempt,
+        |delay| async move {
+            tokio::select! {
+                biased;
+                () = context.cancelled() => Err(SqliteError::ReadCancelled),
+                () = async {
+                    tokio::time::sleep(delay).await;
+                    tokio::task::yield_now().await;
+                } => Ok(()),
+            }
+        },
+    )
+    .await;
+    map_stopped(database, outcome)
+}
+
+fn map_stopped<T>(
+    database: &str,
+    outcome: Result<T, Stopped<SqliteError>>,
+) -> Result<T, SqliteError> {
     let lock_backend = |err: SqliteError| match err {
         SqliteError::Backend(source) => source,
         other => unreachable!("only a backend failure classifies as a lock: {other:?}"),
     };
-    match retry_on_lock_observed(policy.map(|p| &p.0), counters, classify, attempt).await {
+    match outcome {
         Ok(value) => Ok(value),
         Err(Stopped::Final(err)) => Err(err),
         Err(Stopped::Exhausted { attempts, last }) => Err(SqliteError::WriteContention {

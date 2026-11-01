@@ -2,45 +2,18 @@
 //! confidence-tier breakdown (graphify parity: an aggregate view of the
 //! whole scope).
 //!
-//! Counts are exhaustive, never sampled: this drains
-//! [`hylla_storage::Storage::nodes`]/[`hylla_storage::Storage::edges`] (both
-//! cursor-drained by default per SPEC §1.1.22 NO SILENT CAPS) to completion
-//! rather than reading one bounded page and extrapolating — a "count" that
-//! silently stopped at an internal page size would just be a differently
-//! shaped silent cap.
+//! Counts are exhaustive SQL aggregates, never sampled or payload-hydrated.
 
-use std::collections::BTreeMap;
-
-use futures::StreamExt;
-use hylla_model::{ConfidenceTier, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
-use hylla_storage::Storage;
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use hylla_model::ConfidenceTier;
+use hylla_model::{Scope, SnapshotPredicate};
+pub use hylla_storage::GraphStats;
+use hylla_storage::{ReadContext, Storage};
 
 use crate::SearchError;
 
-/// Whole-scope graph counts: totals, per-kind breakdowns for both nodes and
-/// edges, and edges bucketed by [`ConfidenceTier`].
-///
-/// Kind/tier keys are plain `String` (not `SmolStr`) because this is an
-/// aggregation result assembled fresh per call, not a hot-path graph value
-/// carried through the storage layer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GraphStats {
-    /// Total node count across every kind.
-    pub node_count: u64,
-    /// Total edge count across every kind.
-    pub edge_count: u64,
-    /// Node count per structural kind (e.g. `code.Function` -> 42).
-    pub nodes_by_kind: BTreeMap<String, u64>,
-    /// Edge count per relationship kind (e.g. `imports` -> 17).
-    pub edges_by_kind: BTreeMap<String, u64>,
-    /// Edge count per [`ConfidenceTier`], keyed by its wire label
-    /// (`EXTRACTED`/`INFERRED`/`AMBIGUOUS`).
-    pub edges_by_confidence_tier: BTreeMap<String, u64>,
-}
-
 /// Computes [`GraphStats`] for `scope` (or the whole store when `scope` is
-/// `None`), by draining `storage`'s node and edge streams to completion.
+/// `None`), through storage's payload-free aggregate.
 ///
 /// `at` bounds BOTH aggregations to ONE snapshot (temporal correctness,
 /// RISKY): counts are AS OF the resolved pin, so a later-band row is excluded
@@ -55,52 +28,17 @@ pub async fn graph_stats(
     scope: Option<Scope>,
     at: SnapshotPredicate,
 ) -> Result<GraphStats, SearchError> {
-    let mut stats = GraphStats::default();
-
-    let mut nodes = storage.nodes(NodeQuery {
-        scope: scope.clone(),
-        snapshot: Some(at),
-        ..Default::default()
-    });
-    while let Some(node) = nodes.next().await {
-        let node = node?;
-        stats.node_count += 1;
-        *stats
-            .nodes_by_kind
-            .entry(node.core.kind.to_string())
-            .or_insert(0) += 1;
-    }
-
-    let mut edges = storage.edges(EdgeQuery {
-        scope,
-        snapshot: Some(at),
-        ..Default::default()
-    });
-    while let Some(edge) = edges.next().await {
-        let edge = edge?;
-        stats.edge_count += 1;
-        *stats
-            .edges_by_kind
-            .entry(edge.label().to_string())
-            .or_insert(0) += 1;
-        *stats
-            .edges_by_confidence_tier
-            .entry(confidence_tier_label(edge.confidence_tier).to_string())
-            .or_insert(0) += 1;
-    }
-
-    Ok(stats)
+    graph_stats_with_context(storage, scope, at, ReadContext::default()).await
 }
 
-/// The wire label for a [`ConfidenceTier`], matching its own
-/// `SCREAMING_SNAKE_CASE` serde rename so `GraphStats` keys agree with the
-/// tier's JSON representation elsewhere in the graph.
-fn confidence_tier_label(tier: ConfidenceTier) -> &'static str {
-    match tier {
-        ConfidenceTier::Extracted => "EXTRACTED",
-        ConfidenceTier::Inferred => "INFERRED",
-        ConfidenceTier::Ambiguous => "AMBIGUOUS",
-    }
+/// Aggregates both tables under the same cancellable logical read.
+pub async fn graph_stats_with_context(
+    storage: &dyn Storage,
+    scope: Option<Scope>,
+    at: SnapshotPredicate,
+    context: ReadContext,
+) -> Result<GraphStats, SearchError> {
+    Ok(storage.graph_stats_with_context(scope, at, context).await?)
 }
 
 #[cfg(test)]

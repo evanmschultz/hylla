@@ -28,6 +28,7 @@ pub struct RetryCounters(Arc<RetryCountState>);
 
 #[derive(Debug, Default)]
 struct RetryCountState {
+    backoff_entries: AtomicU64,
     lock_retries: AtomicU64,
     unknown_retries: AtomicU64,
     final_failures: AtomicU64,
@@ -51,6 +52,13 @@ pub struct RetrySnapshot {
 }
 
 impl RetryCounters {
+    /// Backoff waits entered, including waits that cancellation may abandon.
+    /// This counts neither fresh attempts nor SQLite statements.
+    #[must_use]
+    pub fn backoff_entries(&self) -> u64 {
+        self.0.backoff_entries.load(Ordering::Relaxed)
+    }
+
     /// Reads cumulative counts without resetting another caller's observations.
     #[must_use]
     pub fn snapshot(&self) -> RetrySnapshot {
@@ -302,12 +310,44 @@ pub async fn retry_on_lock_observed<T, E, F, Fut, C>(
     policy: Option<&LockPolicy>,
     counters: Option<&RetryCounters>,
     classify: C,
-    mut attempt: F,
+    attempt: F,
 ) -> Result<T, Stopped<E>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, E>>,
     C: Fn(&E) -> Refusal,
+{
+    retry_on_lock_with_backoff(policy, counters, classify, attempt, |delay| async move {
+        tokio::time::sleep(delay).await;
+        // A sleep already due may not suspend at all, and a holder on
+        // this runtime must get a turn to release.
+        tokio::task::yield_now().await;
+        Ok(())
+    })
+    .await
+}
+
+/// The shared retry policy with a caller-owned backoff wait.
+///
+/// Attempts always finish before backoff starts, so a cancelled wait cannot
+/// abandon an active database worker. Only subsequent attempts count as retries.
+///
+/// # Errors
+/// The same [`Stopped`] outcomes as [`retry_on_lock`]; a refused backoff is
+/// [`Stopped::Final`] with the callback's error unchanged.
+pub async fn retry_on_lock_with_backoff<T, E, F, Fut, C, B, Wait>(
+    policy: Option<&LockPolicy>,
+    counters: Option<&RetryCounters>,
+    classify: C,
+    mut attempt: F,
+    mut backoff: B,
+) -> Result<T, Stopped<E>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+    C: Fn(&E) -> Refusal,
+    B: FnMut(Duration) -> Wait,
+    Wait: Future<Output = Result<(), E>>,
 {
     let mut made: u32 = 0;
     let mut previous = None;
@@ -331,10 +371,16 @@ where
         if let Some(policy) = policy
             && made < policy.max_attempts.get()
         {
-            tokio::time::sleep(policy.backoff_after(made)).await;
-            // A sleep already due may not suspend at all, and a holder on
-            // this runtime must get a turn to release.
-            tokio::task::yield_now().await;
+            if let Some(counters) = counters {
+                increment(&counters.0.backoff_entries);
+            }
+            if let Err(err) = backoff(policy.backoff_after(made)).await {
+                let stopped = Stopped::Final(err);
+                if let Some(counters) = counters {
+                    counters.record_stop(&stopped);
+                }
+                return Err(stopped);
+            }
             previous = Some(refusal);
             continue;
         }
@@ -410,6 +456,8 @@ mod tests {
         .unwrap();
         assert_eq!(affected, 1);
         assert_eq!(calls, 2);
+        assert_eq!(shared.backoff_entries(), 1);
+        assert_eq!(independent.backoff_entries(), 0);
         assert_eq!(
             shared.snapshot(),
             RetrySnapshot {

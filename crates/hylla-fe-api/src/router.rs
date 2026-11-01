@@ -251,6 +251,7 @@ pub fn router(state: RouterState) -> Router {
     Router::new()
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
+        .route("/graph_view_compact", post(graph_view_compact))
         .route("/search", post(search))
         .route("/node", get(node_detail))
         .route("/graph_stats", get(graph_stats))
@@ -439,6 +440,15 @@ async fn list_artifacts(
     Ok(Json(state.api.list_artifacts().await?))
 }
 
+async fn graph_view_compact(
+    State(state): State<RouterState>,
+    Json(q): Json<GraphViewQuery>,
+) -> Result<Json<crate::compact_graph::CompactGraphView>, FeError> {
+    Ok(Json(crate::compact_graph::CompactGraphView(
+        state.api.graph_view(q).await?,
+    )))
+}
+
 async fn graph_view(
     State(state): State<RouterState>,
     Json(q): Json<GraphViewQuery>,
@@ -512,11 +522,26 @@ async fn node_detail(
     ))
 }
 
+struct CancelStatsOnDrop(hylla_storage::ReadContext);
+
+impl Drop for CancelStatsOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 async fn graph_stats(
     State(state): State<RouterState>,
     Query(params): Query<ScopeParams>,
 ) -> Result<Json<GraphStats>, FeError> {
-    Ok(Json(state.api.graph_stats(params.scope()?).await?))
+    let context = hylla_storage::ReadContext::default();
+    let _owner = CancelStatsOnDrop(context.clone());
+    Ok(Json(
+        state
+            .api
+            .graph_stats_with_context(params.scope()?, context)
+            .await?,
+    ))
 }
 
 /// `GET /graph_head`: the cheap O(1) live-growth poll marker. Same
@@ -2005,6 +2030,7 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidBoardNames { .. }
                     // A recipient-picker window of no days.
                     | SettingsError::InvalidBoardSessions { .. }
+                    | SettingsError::InvalidGraphReads { .. }
                     // A thresholds row with a missing field, a blank model or
                     // a score outside 0 to 1.
                     | SettingsError::InvalidConceptAnalogyPolicy { .. }

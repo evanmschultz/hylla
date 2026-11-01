@@ -2571,12 +2571,22 @@ pub fn run() {
         // pairing's networks close with it.
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
+                if let Some(state) = window.app_handle().try_state::<hylla::HyllaState>() {
+                    if let Err(error) = hylla::release_graph_window(&state, window.label()) {
+                        log::error!("Graph window cleanup failed: {error}");
+                    }
+                }
                 forget_pairing_page(window.app_handle(), window.label());
                 quit_guard::page_gone(window.label());
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(state) = webview.app_handle().try_state::<hylla::HyllaState>() {
+                    if let Err(error) = hylla::release_graph_window(&state, webview.label()) {
+                        log::error!("Graph window cleanup failed: {error}");
+                    }
+                }
                 forget_pairing_page(webview.app_handle(), webview.label());
                 quit_guard::page_gone(webview.label());
                 // A test build's parked windows, each one, stay visible to
@@ -2684,6 +2694,8 @@ fn announce_terminal_owner<R: tauri::Runtime>(emitter: tauri::AppHandle<R>) {
 fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
 {
     tauri::generate_handler![
+        #[cfg(feature = "wdio")]
+        hylla::hylla_graph_view_diagnostic,
         pty::pty_open,
         pty::pty_write,
         pty::pty_resize,
@@ -2803,6 +2815,10 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         history::history_list,
         hylla::hylla_list_artifacts,
         hylla::hylla_graph_view,
+        hylla::hylla_graph_view_compact,
+        hylla::hylla_graph_reads_settings,
+        hylla::hylla_graph_view_register,
+        hylla::hylla_graph_view_cancel,
         hylla::hylla_search,
         hylla::hylla_node_detail,
         hylla::hylla_graph_stats,

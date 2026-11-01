@@ -31,6 +31,7 @@ pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod snapshot_time;
+mod stats;
 mod text;
 pub mod vector;
 mod work_receipts;
@@ -896,6 +897,10 @@ pub enum SqliteError {
     #[error("the runtime shut down before the storage operation ran; nothing was read or written")]
     OperationNeverRan,
 
+    /// An opt-in read was cancelled and its connection operation drained.
+    #[error("the storage read was cancelled")]
+    ReadCancelled,
+
     /// A [`WriteContention`] declaration that describes no coherent policy.
     #[error("invalid write contention declaration: {detail}")]
     InvalidWriteContention {
@@ -1301,6 +1306,13 @@ pub struct SqliteStorage {
     /// Reader high-water aggregates only, not all SQL or write-side checks.
     reader_high_water_queries: Arc<AtomicU64>,
     reader_payload_rows: Arc<AtomicU64>,
+    reader_edge_decode_rows: Arc<AtomicU64>,
+    reader_display_node_decode_rows: Arc<AtomicU64>,
+    reader_node_count_statements: Arc<AtomicU64>,
+    reader_node_id_statements: Arc<AtomicU64>,
+    reader_stats_statements: Arc<AtomicU64>,
+    #[cfg(test)]
+    node_count_sql: Arc<std::sync::Mutex<Vec<String>>>,
     cas_commits: Arc<AtomicU64>,
     work_projection_schema: Arc<AtomicBool>,
     /// The CONFIGURED vector width (components per embedding), or
@@ -1337,6 +1349,13 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_display_node_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_node_count_statements: Arc::new(AtomicU64::new(0)),
+            reader_node_id_statements: Arc::new(AtomicU64::new(0)),
+            reader_stats_statements: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            node_count_sql: Arc::new(std::sync::Mutex::new(Vec::new())),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
@@ -1359,6 +1378,13 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_display_node_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_node_count_statements: Arc::new(AtomicU64::new(0)),
+            reader_node_id_statements: Arc::new(AtomicU64::new(0)),
+            reader_stats_statements: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            node_count_sql: Arc::new(std::sync::Mutex::new(Vec::new())),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
@@ -1375,6 +1401,13 @@ impl SqliteStorage {
             embedding_dim: Arc::new(OnceLock::new()),
             reader_high_water_queries: Arc::new(AtomicU64::new(0)),
             reader_payload_rows: Arc::new(AtomicU64::new(0)),
+            reader_edge_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_display_node_decode_rows: Arc::new(AtomicU64::new(0)),
+            reader_node_count_statements: Arc::new(AtomicU64::new(0)),
+            reader_node_id_statements: Arc::new(AtomicU64::new(0)),
+            reader_stats_statements: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            node_count_sql: Arc::new(std::sync::Mutex::new(Vec::new())),
             cas_commits: Arc::new(AtomicU64::new(0)),
             work_projection_schema: Arc::new(AtomicBool::new(false)),
         })
@@ -1446,10 +1479,50 @@ impl SqliteStorage {
         self.reader_payload_rows.load(Ordering::Relaxed)
     }
 
+    /// Full edge rows decoded by edge streams, including buffered rows.
+    /// Clones share the count; independent opens do not. Page and bulk reads are excluded.
+    #[must_use]
+    pub fn reader_edge_stream_decode_count(&self) -> u64 {
+        self.reader_edge_decode_rows.load(Ordering::Relaxed)
+    }
+
+    /// Display node rows decoded from SQLite, including buffered rows.
+    /// Clones share the count; independent opens do not.
+    #[must_use]
+    pub fn reader_display_node_decode_count(&self) -> u64 {
+        self.reader_display_node_decode_rows.load(Ordering::Relaxed)
+    }
+
+    /// Node-count statements submitted to SQLite, including failed attempts.
+    /// Retries count again; queued reads cancelled before execution do not.
+    #[must_use]
+    pub fn reader_node_count_statement_count(&self) -> u64 {
+        self.reader_node_count_statements.load(Ordering::Relaxed)
+    }
+
+    /// ID-only node statements attempted inside SQLite reads, including retries.
+    /// Clones share the count; reads cancelled before execution do not count.
+    #[must_use]
+    pub fn reader_node_id_statement_count(&self) -> u64 {
+        self.reader_node_id_statements.load(Ordering::Relaxed)
+    }
+
+    /// Aggregate statements attempted, including retries but excluding cancelled admission.
+    pub fn reader_stats_statement_count(&self) -> u64 {
+        self.reader_stats_statements.load(Ordering::Relaxed)
+    }
+
     /// Successful CAS transactions on this handle and its clones.
     #[must_use]
     pub fn cas_commit_count(&self) -> u64 {
         self.cas_commits.load(Ordering::Relaxed)
+    }
+
+    /// A feature-scoped observer for request-lifetime tests over the real adapter.
+    /// `false` marks a read request; `true` runs inside its blocking operation.
+    #[cfg(feature = "read-test-hook")]
+    pub fn set_read_test_hook(&self, hook: Option<Arc<dyn Fn(bool) + Send + Sync>>) {
+        self.conn.set_read_test_hook(hook);
     }
 
     /// Starts reader interval capture, or drains and disables it.
@@ -2036,12 +2109,120 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    async fn graph_stats_with_context(
+        &self,
+        scope: Option<Scope>,
+        at: hylla_model::SnapshotPredicate,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::GraphStats, StorageError> {
+        SqliteStorage::graph_stats_with_context(self, scope, at, context)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn node_counts_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::NodeCounts, StorageError> {
+        SqliteStorage::node_counts_with_context(self, q, context)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn selected_display_nodes_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<hylla_storage::DisplayNode, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::selected_display_nodes_with_context(self, query, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    async fn display_node_counts_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::DisplayNodeCounts, StorageError> {
+        SqliteStorage::display_node_counts_with_context(self, query, context)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn classified_display_edges_with_context(
+        &self,
+        query: hylla_storage::DisplayQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<hylla_storage::ClassifiedDisplayEdge, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::classified_display_edges_with_context(self, query, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn display_nodes_with_context(
+        &self,
+        scope: Scope,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<hylla_storage::DisplayNode, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::display_nodes_with_context(self, scope, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn display_edges_with_context(
+        &self,
+        scope: Scope,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<hylla_storage::DisplayEdge, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::display_edges_with_context(self, scope, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn nodes_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::nodes_with_context(self, q, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
+    fn edges_with_context(
+        &self,
+        q: EdgeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::edges_with_context(self, q, context),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     // Overrides the trait's `nodes`-projecting default: this adapter can select
     // the id column itself, so a membership drain never hydrates the payload.
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         Box::pin(futures::StreamExt::map(
             SqliteStorage::node_ids(self, q),
             |r| r.map_err(StorageError::from),
+        ))
+    }
+
+    fn node_ids_with_context(
+        &self,
+        q: NodeQuery,
+        context: hylla_storage::ReadContext,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_ids_with_context(self, q, context),
+            |row| row.map_err(StorageError::from),
         ))
     }
 

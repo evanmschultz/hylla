@@ -54,6 +54,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [features]
+# Only the instrumented desktop test host enables graph phase collection.
+graph-diagnostics = []
 # The FE HTTP route table as a library (`router` module), so every host serves
 # ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
 router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]

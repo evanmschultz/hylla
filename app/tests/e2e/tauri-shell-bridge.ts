@@ -110,6 +110,7 @@ export const KANBAN_ROUTES: Record<string, string> = {
 export const GRAPH_ROUTES: Record<string, string> = {
   hylla_list_artifacts: "GET /artifacts",
   hylla_graph_view: "POST /graph_view query",
+  hylla_graph_view_compact: "POST /graph_view_compact query",
   hylla_graph_head: "GET /graph_head scope",
   hylla_graph_stats: "GET /graph_stats scope",
   hylla_enrichment_coverage: "GET /enrichment_coverage artifact",

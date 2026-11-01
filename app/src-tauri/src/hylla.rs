@@ -130,6 +130,11 @@ impl std::error::Error for StartupError {
 /// Hylla command via `tauri::State`.
 pub struct HyllaState {
     api: Arc<dyn FeApi>,
+    // A response can disappear while SQLite still owns its connection turn.
+    picker_reads: Arc<tokio::sync::Semaphore>,
+    graph_requests: GraphRequests,
+    #[cfg(test)]
+    picker_workers_created: std::sync::atomic::AtomicUsize,
     /// The migrated `settings.db` handle, held open for the app's lifetime so
     /// the persistent seam (harness tuples / prompt templates / workflow defs,
     /// HYLLA.md §1 persistence split) stays live. Read by the trust authority
@@ -243,17 +248,367 @@ pub async fn hylla_list_artifacts(
     list_artifacts_impl(&state).await
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PickerRead {
+    Graph,
+    Stats,
+    Coverage,
+}
+
+impl PickerRead {
+    #[cfg(feature = "wdio")]
+    fn diagnostic_label(self) -> &'static str {
+        match self {
+            Self::Graph => "view",
+            Self::Stats => "stats",
+            Self::Coverage => "coverage",
+        }
+    }
+}
+
+async fn picker_read<T, F, Fut>(state: &HyllaState, route: PickerRead, read: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<dyn FeApi>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, FeError>> + Send + 'static,
+{
+    #[cfg(feature = "wdio")]
+    {
+        let (result, phases) = hylla_fe_api::graph_diagnostics::collect_route(
+            route.diagnostic_label(), picker_read_inner(state, read),
+        ).await;
+        hylla_fe_api::graph_diagnostics::append_collected(phases);
+        result
+    }
+    #[cfg(not(feature = "wdio"))]
+    {
+        let _ = route;
+        picker_read_inner(state, read).await
+    }
+}
+
+async fn picker_read_inner<T, F, Fut>(state: &HyllaState, read: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<dyn FeApi>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, FeError>> + Send + 'static,
+{
+    #[cfg(feature = "wdio")]
+    let diagnostic_started = std::time::Instant::now();
+    #[cfg(feature = "wdio")]
+    hylla_fe_api::graph_diagnostics::record_elapsed("picker_read_entry", 0, 0, 0, 0);
+    // Wait in the caller, so cancelling a queued request creates no worker.
+    let permit = Arc::clone(&state.picker_reads)
+        .acquire_owned()
+        .await
+        .map_err(|error| format!("Native picker admission failed: {error}"))?;
+    #[cfg(feature = "wdio")]
+    hylla_fe_api::graph_diagnostics::record("picker_read_acquired", diagnostic_started, 0, 0, 0);
+    let api = Arc::clone(&state.api);
+    // Only the admitted worker can outlive its response. It retains the turn
+    // until all of the API's reads finish, not merely its first blocking chunk.
+    #[cfg(feature = "wdio")]
+    let diagnostic_context = hylla_fe_api::graph_diagnostics::context();
+    let worker = tokio::spawn({
+        // Count creation synchronously: a worker need not have been polled yet.
+        #[cfg(test)]
+        state
+            .picker_workers_created
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            let _permit = permit;
+            #[cfg(feature = "wdio")]
+            {
+                hylla_fe_api::graph_diagnostics::collect_context(diagnostic_context, read(api)).await
+            }
+            #[cfg(not(feature = "wdio"))]
+            {
+                read(api).await
+            }
+        }
+    });
+    let result = worker
+        .await
+        .map_err(|error| format!("Native picker worker failed: {error}"))?;
+    #[cfg(feature = "wdio")]
+    let result = {
+        let (result, phases) = result;
+        hylla_fe_api::graph_diagnostics::append_collected(phases);
+        result
+    };
+    #[cfg(feature = "wdio")]
+    hylla_fe_api::graph_diagnostics::record("picker_read_return", diagnostic_started, 0, 0, 0);
+    result.map_err(to_wire_err)
+}
+
+#[derive(Default, Clone)]
+struct GraphRequests(Arc<std::sync::Mutex<std::collections::HashMap<String, GraphRequest>>>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GraphReadOwner {
+    Window(String),
+    Remote(u64),
+    #[cfg(test)]
+    Test,
+}
+
+struct GraphRequest {
+    context: hylla_storage::ReadContext,
+    owner: GraphReadOwner,
+    deadline: std::time::Instant,
+    timer_done: tokio::sync::watch::Sender<bool>,
+    started: bool,
+}
+
+impl GraphRequests {
+    fn register_owned(&self, id: String, owner: GraphReadOwner, lease: std::time::Duration) -> Result<(), String> {
+        if id.trim().is_empty() {
+            return Err("Graph request id must not be empty".into());
+        }
+        let now = std::time::Instant::now();
+        let deadline = now.checked_add(lease).filter(|_| !lease.is_zero())
+            .ok_or("Graph registration lease must be positive and representable")?;
+        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        if let Some(request) = requests.get(&id) {
+            if request.owner != owner {
+                return Err("Graph request belongs to another caller".into());
+            }
+            // A retry recovers the acknowledgement, not a new context or lease.
+            if request.started || request.deadline > now {
+                return Ok(());
+            }
+            requests.remove(&id);
+        }
+        let (timer_done, mut done) = tokio::sync::watch::channel(false);
+        requests.insert(id.clone(), GraphRequest {
+            context: hylla_storage::ReadContext::default(),
+            owner,
+            deadline,
+            timer_done,
+            started: false,
+        });
+        let registry = Arc::downgrade(&self.0);
+        // There is one timer per unstarted entry. Start/removal ends it immediately.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = done.changed() => {},
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                    if let Some(registry) = registry.upgrade() {
+                        match registry.lock() {
+                            Ok(mut requests) => {
+                                if requests.get(&id).is_some_and(|r| !r.started && r.deadline == deadline) {
+                                    requests.remove(&id);
+                                }
+                            }
+                            Err(error) => log::error!("Graph lease cleanup failed: {error}"),
+                        };
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn cancel_owned(&self, id: &str, owner: &GraphReadOwner) -> Result<(), String> {
+        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        if let Some(request) = requests.get(id) {
+            if &request.owner != owner {
+                return Err("Graph request belongs to another caller".into());
+            }
+            request.context.cancel();
+            if !request.started {
+                requests.remove(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn release_owner(&self, owner: &GraphReadOwner) -> Result<(), String> {
+        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        requests.retain(|_, request| {
+            if &request.owner == owner {
+                request.context.cancel();
+                // A started worker owns its entry and permit until it actually stops.
+                request.started
+            } else { true }
+        });
+        Ok(())
+    }
+
+    fn start_owned(&self, id: String, owner: &GraphReadOwner) -> Result<Arc<RegisteredGraphRead>, String> {
+        let mut requests = self.0.lock().map_err(|_| "Graph request registry poisoned")?;
+        let request = requests.get(&id).ok_or_else(|| format!("Unknown graph request id: {id}"))?;
+        if &request.owner != owner {
+            return Err("Graph request belongs to another caller".into());
+        }
+        if !request.started && request.deadline <= std::time::Instant::now() {
+            requests.remove(&id);
+            return Err(format!("Graph registration expired: {id}"));
+        }
+        let request = requests.get_mut(&id).expect("entry held under lock");
+        if request.started {
+            return Err(format!("Graph request already started: {id}"));
+        }
+        request.started = true;
+        request.timer_done.send_replace(true);
+        Ok(Arc::new(RegisteredGraphRead {
+            registry: self.clone(),
+            id,
+            context: request.context.clone(),
+        }))
+    }
+
+    #[cfg(test)]
+    fn register(&self, id: String) -> Result<(), String> {
+        self.register_owned(id, GraphReadOwner::Test, std::time::Duration::from_secs(30))
+    }
+
+    #[cfg(test)]
+    fn cancel(&self, id: &str) -> Result<(), String> {
+        self.cancel_owned(id, &GraphReadOwner::Test)
+    }
+
+    #[cfg(test)]
+    fn start(&self, id: String) -> Result<Arc<RegisteredGraphRead>, String> {
+        self.start_owned(id, &GraphReadOwner::Test)
+    }
+}
+
+struct RegisteredGraphRead {
+    registry: GraphRequests,
+    id: String,
+    context: hylla_storage::ReadContext,
+}
+
+impl Drop for RegisteredGraphRead {
+    fn drop(&mut self) {
+        // The last owner is the worker when a response disappears during a read.
+        match self.registry.0.lock() {
+            Ok(mut requests) => { requests.remove(&self.id); }
+            Err(error) => log::error!("Graph request cleanup failed: {error}"),
+        }
+    }
+}
+
+pub(crate) async fn register_graph_read(state: &HyllaState, request_id: String, owner: GraphReadOwner) -> Result<(), String> {
+    let lease = state.settings.graph_reads().await.map_err(|e| e.to_string())?
+        .lease().map_err(|e| e.to_string())?;
+    state.graph_requests.register_owned(request_id, owner, lease)
+}
+
+pub(crate) fn cancel_graph_read(state: &HyllaState, request_id: &str, owner: &GraphReadOwner) -> Result<(), String> {
+    state.graph_requests.cancel_owned(request_id, owner)
+}
+
+pub(crate) fn release_graph_window(state: &HyllaState, label: &str) -> Result<(), String> {
+    state.graph_requests.release_owner(&GraphReadOwner::Window(label.into()))
+}
+
+/// The webview must use the same declaration as native registration.
+#[tauri::command]
+pub async fn hylla_graph_reads_settings(state: State<'_, HyllaState>) -> Result<hylla_settings::GraphReads, String> {
+    state.settings.graph_reads().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn hylla_graph_view_register<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, request_id: String) -> Result<(), String> {
+    register_graph_read(&state, request_id, GraphReadOwner::Window(window.label().into())).await
+}
+
+#[tauri::command]
+pub async fn hylla_graph_view_cancel<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, request_id: String) -> Result<(), String> {
+    cancel_graph_read(&state, &request_id, &GraphReadOwner::Window(window.label().into()))
+}
+
+#[cfg(test)]
+async fn registered_graph_view_impl(state: &HyllaState, query: GraphViewQuery, request_id: String) -> Result<GraphView, String> {
+    owned_graph_view(state, query, request_id, &GraphReadOwner::Test).await
+}
+
+pub(crate) async fn owned_graph_view(state: &HyllaState, query: GraphViewQuery, request_id: String, owner: &GraphReadOwner) -> Result<GraphView, String> {
+    let request = state.graph_requests.start_owned(request_id, owner)?;
+    let context = request.context.clone();
+    let _owner = CancelGraphReadOnDrop(context.clone());
+    let mut cancelled = context.cancellation_signal().subscribe();
+    let read = picker_read(state, PickerRead::Graph, move |api| async move {
+        let _request = request;
+        api.graph_view_with_context(query, context).await
+    });
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|value| *value) => Err("Graph view was cancelled".into()),
+        result = read => result,
+    }
+}
+
+struct CancelGraphReadOnDrop(hylla_storage::ReadContext);
+
+impl Drop for CancelGraphReadOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 async fn graph_view_impl(state: &HyllaState, query: GraphViewQuery) -> Result<GraphView, String> {
-    state.api.graph_view(query).await.map_err(to_wire_err)
+    let context = hylla_storage::ReadContext::default();
+    let _owner = CancelGraphReadOnDrop(context.clone());
+    picker_read(state, PickerRead::Graph, move |api| async move {
+        api.graph_view_with_context(query, context).await
+    }).await
+}
+
+pub(crate) async fn owned_graph_view_compact(state: &HyllaState, query: GraphViewQuery, request_id: String, owner: &GraphReadOwner) -> Result<hylla_fe_api::compact_graph::CompactGraphView, String> {
+    owned_graph_view(state, query, request_id, owner).await.map(hylla_fe_api::compact_graph::CompactGraphView)
+}
+
+#[tauri::command]
+pub async fn hylla_graph_view_compact<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, HyllaState>,
+    query: GraphViewQuery,
+    request_id: String,
+) -> Result<hylla_fe_api::compact_graph::CompactGraphView, String> {
+    owned_graph_view_compact(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
 }
 
 /// A filtered, decl-level-by-default graph view for the FE's graph canvas.
 #[tauri::command]
-pub async fn hylla_graph_view(
+pub async fn hylla_graph_view<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     state: State<'_, HyllaState>,
     query: GraphViewQuery,
+    request_id: String,
 ) -> Result<GraphView, String> {
-    graph_view_impl(&state, query).await
+    owned_graph_view(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
+}
+
+#[cfg(feature = "wdio")]
+#[derive(serde::Serialize)]
+pub struct GraphDiagnostic {
+    request_id: u32,
+    native_return_us: u128,
+    phases: Vec<hylla_fe_api::graph_diagnostics::Phase>,
+    view: GraphView,
+}
+
+/// Count-only evidence; the graph payload still crosses the real IPC boundary.
+#[cfg(feature = "wdio")]
+#[tauri::command]
+pub async fn hylla_graph_view_diagnostic(
+    state: State<'_, HyllaState>,
+    query: GraphViewQuery,
+    request_id: u32,
+) -> Result<GraphDiagnostic, String> {
+    let started = std::time::Instant::now();
+    let (result, phases) =
+        hylla_fe_api::graph_diagnostics::collect(graph_view_impl(&state, query)).await;
+    let view = result?;
+    Ok(GraphDiagnostic {
+        request_id,
+        native_return_us: started.elapsed().as_micros(),
+        phases,
+        view,
+    })
 }
 
 async fn search_impl(state: &HyllaState, query: SearchRequest) -> Result<Page<SearchHit>, String> {
@@ -294,7 +649,14 @@ pub async fn hylla_node_detail(
 }
 
 async fn graph_stats_impl(state: &HyllaState, scope: Option<Scope>) -> Result<GraphStats, String> {
-    state.api.graph_stats(scope).await.map_err(to_wire_err)
+    let context = hylla_storage::ReadContext::default();
+    let _owner = CancelGraphReadOnDrop(context.clone());
+    picker_read(
+        state,
+        PickerRead::Stats,
+        move |api| async move { api.graph_stats_with_context(scope, context).await },
+    )
+    .await
 }
 
 /// Whole-scope (or whole-store) graph counts for the FE's status bar.
@@ -373,11 +735,10 @@ async fn enrichment_coverage_impl(
     state: &HyllaState,
     artifact: ArtifactRef,
 ) -> Result<EnrichmentCoverage, String> {
-    state
-        .api
-        .enrichment_coverage(artifact)
-        .await
-        .map_err(to_wire_err)
+    picker_read(state, PickerRead::Coverage, move |api| async move {
+        api.enrichment_coverage(artifact).await
+    })
+    .await
 }
 
 /// Bottom-up-summary coverage for one artifact's scope, for the FE's enrichment
@@ -718,6 +1079,10 @@ async fn build_state_from(
     .map_err(|e| StoreOpenError::at(&work_path, e))?;
     Ok(HyllaState {
         api,
+        picker_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+        graph_requests: GraphRequests::default(),
+        #[cfg(test)]
+        picker_workers_created: std::sync::atomic::AtomicUsize::new(0),
         settings,
         harness_ts_donor,
         kept_edits,
@@ -834,6 +1199,7 @@ async fn seed_and_capture_donor(
     settings.seed_default_board_recipients().await?;
     // Insert-if-absent: how long a session stays in the recipient picker.
     settings.seed_default_board_sessions().await?;
+    settings.seed_default_graph_reads().await?;
     settings.seed_default_notices().await?;
     settings.seed_default_terminal_sessions().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
@@ -1155,6 +1521,9 @@ pub(crate) async fn test_state(root: &std::path::Path) -> (HyllaState, Arc<Sqlit
     (
         HyllaState {
             api,
+            picker_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+        graph_requests: GraphRequests::default(),
+            picker_workers_created: std::sync::atomic::AtomicUsize::new(0),
             settings,
             harness_ts_donor,
             kept_edits,
@@ -1255,6 +1624,919 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (state, storage) = test_state(dir.path()).await;
         (state, storage, dir)
+    }
+
+    #[cfg(all(feature = "wdio", target_os = "macos"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires reviewed clone identity receipt; startup writes only to the owned clone"]
+    async fn native_clone_picker_diagnostic() {
+        use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
+        use sha2::{Digest, Sha256};
+        use hylla_fe_api::graph_diagnostics::{collect_route, record, record_elapsed};
+
+        const ROOT: &str = "/Volumes/HyllaBuild/hylla-lanetest-dogfoodview/data";
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Identity {
+            path: String,
+            dev: u64,
+            ino: u64,
+            nlink: u64,
+            size: u64,
+            sha256: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Receipt {
+            root: String,
+            reviewed: bool,
+            files: Vec<Identity>,
+            absent: Vec<String>,
+        }
+        let receipt: Receipt = serde_json::from_str(
+            &std::env::var("HYLLA_NATIVE_DIAGNOSTIC_IDENTITY_RECEIPT")
+                .expect("caller-provided reviewed identity receipt JSON required"),
+        ).expect("identity receipt JSON");
+        assert!(receipt.reviewed, "receipt must be reviewed before this run");
+        assert_eq!(receipt.root, ROOT, "only the exact owned clone is allowed");
+        let root = Path::new(ROOT);
+        assert_eq!(std::fs::canonicalize(root).expect("clone root"), root);
+        assert!(std::fs::symlink_metadata(root).expect("root metadata").is_dir());
+        let mut expected = std::collections::BTreeSet::new();
+        for name in ["hylla.db", "settings.db", "work.db", "audit.db"] {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let path = root.join(format!("{name}{suffix}"));
+                let text = path.to_str().expect("UTF-8 path").to_owned();
+                assert!(expected.insert(text.clone()));
+                let identities: Vec<_> = receipt.files.iter().filter(|file| file.path == text).collect();
+                let absent = receipt.absent.iter().filter(|file| **file == text).count();
+                assert_eq!(identities.len() + absent, 1, "each DB and sidecar needs one receipt entry");
+                if absent == 1 {
+                    assert!(!suffix.is_empty(), "all four databases must already exist");
+                    assert_eq!(std::fs::symlink_metadata(&path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                    continue;
+                }
+                let identity = identities[0];
+                let before = std::fs::symlink_metadata(&path).expect("file metadata");
+                assert!(before.is_file(), "database or sidecar must be a regular file");
+                assert_eq!(std::fs::canonicalize(&path).expect("canonical file"), path);
+                assert_eq!((before.dev(), before.ino(), before.nlink(), before.len()),
+                    (identity.dev, identity.ino, identity.nlink, identity.size), "reviewed identity changed");
+                assert_eq!(before.nlink(), 1, "refuse hard-linked database state");
+                let mut file = std::fs::File::open(&path).expect("identity hash input");
+                let opened = file.metadata().expect("opened metadata");
+                assert_eq!((opened.dev(), opened.ino()), (before.dev(), before.ino()));
+                let mut hash = Sha256::new();
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let count = file.read(&mut buffer).expect("identity bytes");
+                    if count == 0 { break; }
+                    hash.update(&buffer[..count]);
+                }
+                let digest = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                assert_eq!(digest, identity.sha256, "reviewed hash changed");
+                let after = std::fs::symlink_metadata(&path).expect("identity after hashing");
+                assert_eq!((after.dev(), after.ino(), after.len(), after.mtime(), after.mtime_nsec()),
+                    (before.dev(), before.ino(), before.len(), before.mtime(), before.mtime_nsec()), "state changed during preflight");
+            }
+        }
+        assert_eq!(receipt.files.len() + receipt.absent.len(), expected.len(), "unexpected receipt entries");
+        let query: GraphViewQuery = serde_json::from_str(
+            &std::env::var("HYLLA_GRAPH_DIAGNOSTIC_QUERY").expect("explicit query JSON required"),
+        ).expect("graph query");
+        let Scope::Artifact(artifact) = &query.scope else { panic!("artifact scope required") };
+        let artifact = artifact.clone();
+        let mut cascade = Cascade::new();
+        for definition in hylla_config::SHIPPED_DEFAULTS_TOML {
+            cascade.push(Layer::defaults(definition).expect("shipped definition"));
+        }
+        // No environment or user-config layer can redirect the four stores.
+        cascade.push(Layer::defaults(&format!("data_dir = {ROOT:?}\n")).expect("clone root declaration"));
+        let dirs = resolve_data_dirs(&cascade, None).expect("clone paths");
+        assert_eq!(dirs.root.path.as_str(), ROOT);
+        assert_eq!(dirs.corpus_db.path, Utf8PathBuf::from(ROOT).join("hylla.db"));
+        let (state, _) = collect_route("startup", async {
+            record_elapsed("startup_begin", 0, 0, 0, 0);
+            let started = std::time::Instant::now();
+            let rows = open_settings(&cascade, &dirs.settings_db.path)
+                .await.expect("reviewed clone settings")
+                .declared_layer().await.expect("clone declarations");
+            cascade.push(rows);
+            let declared_dirs = resolve_data_dirs(&cascade, None).expect("declared clone paths");
+            assert_eq!(declared_dirs.root.path, dirs.root.path, "settings redirect root");
+            assert_eq!(declared_dirs.corpus_db.path, dirs.corpus_db.path, "settings redirect corpus");
+            assert_eq!(declared_dirs.settings_db.path, dirs.settings_db.path, "settings redirect settings");
+            assert_eq!(declared_dirs.work_db(), dirs.work_db(), "settings redirect work");
+            assert_eq!(declared_dirs.audit_db(), dirs.audit_db(), "settings redirect audit");
+            let state = build_state_from(cascade, None).await.expect("actual desktop startup");
+            record("startup_return", started, 0, 0, 0);
+            state
+        }).await;
+        for route in [PickerRead::Coverage, PickerRead::Stats, PickerRead::Graph,
+                      PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+            let (_, phases) = collect_route(route.diagnostic_label(), async {
+                record_elapsed("native_call_begin", 0, 0, 0, 0);
+                let started = std::time::Instant::now();
+                let (nodes, edges) = match route {
+                    PickerRead::Coverage => {
+                        let value = enrichment_coverage_impl(&state, artifact.clone()).await.expect("coverage");
+                        (value.total_nodes as usize, 0)
+                    }
+                    PickerRead::Stats => {
+                        let value = graph_stats_impl(&state, Some(query.scope.clone())).await.expect("stats");
+                        (value.node_count as usize, value.edge_count as usize)
+                    }
+                    PickerRead::Graph => {
+                        let value = graph_view_impl(&state, query.clone()).await.expect("view");
+                        let counts = (value.nodes.len(), value.edges.len());
+                        drop(value);
+                        counts
+                    }
+                };
+                record("native_call_return", started, nodes, edges, 0);
+            }).await;
+            assert!(!phases.is_empty());
+            assert!(phases.iter().all(|phase| phase.collection_id == phases[0].collection_id
+                && phase.route == route.diagnostic_label()));
+        }
+    }
+
+    async fn picker_read_control(state: &HyllaState, route: PickerRead) -> Result<(), String> {
+        use hylla_test_support::fixtures::make_many_nodes;
+
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        match route {
+            PickerRead::Graph => {
+                let view = graph_view_impl(
+                    state,
+                    GraphViewQuery {
+                        scope: Scope::Artifact(artifact.clone()),
+                        kinds: Vec::new(),
+                        include_concept_groups: false,
+                    },
+                )
+                .await?;
+                let expected: std::collections::BTreeSet<_> = make_many_nodes(&artifact, 257, 1)
+                    .into_iter()
+                    .map(|node| node.core.id)
+                    .collect();
+                let actual: std::collections::BTreeSet<_> =
+                    view.nodes.iter().map(|node| node.id.clone()).collect();
+                if actual != expected
+                    || view.nodes.len() != 257
+                    || view.node_total != 257
+                    || view.edge_total != 0
+                    || !view.edges.is_empty()
+                    || view.truncated
+                {
+                    return Err("native graph lost fixture identities or totals".into());
+                }
+            }
+            PickerRead::Stats => {
+                let stats = graph_stats_impl(state, Some(Scope::Artifact(artifact))).await?;
+                if stats.node_count != 257 || stats.edge_count != 0 {
+                    return Err("native stats lost fixture totals".into());
+                }
+            }
+            PickerRead::Coverage => {
+                let coverage = enrichment_coverage_impl(state, artifact).await?;
+                if coverage.total_nodes != 257
+                    || coverage.summarized_nodes != 0
+                    || coverage.coverage_ratio != 0.0
+                {
+                    return Err("native coverage lost fixture totals".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Serial admission is the chosen contract: all three routes share one turn,
+    // and abandoning the response must not release work that still owns that turn.
+    async fn picker_admission_case(first_route: PickerRead, deadline: bool) -> usize {
+        use hylla_test_support::fixtures::{make_changeset, make_many_nodes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let (state, storage, _dir) = state().await;
+        let state = Arc::new(state);
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 257, 1),
+            ))
+            .await
+            .expect("real SQLite fixture");
+        // Accepted controls also prove the fixture and all native routes before contention.
+        for route in [PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+            tokio::time::timeout(Duration::from_secs(2), picker_read_control(&state, route))
+                .await
+                .expect("accepted native control bound")
+                .expect("accepted native control");
+        }
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let operations = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let (finished_tx, finished_rx) = mpsc::channel();
+        storage.set_read_test_hook(Some(Arc::new({
+            let requests = Arc::clone(&requests);
+            let operations = Arc::clone(&operations);
+            move |inside| {
+                if !inside {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                } else if operations.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // A finite rescue works even if the async owner panics or disappears.
+                    let _receiver_gone = entered_tx.send(());
+                    let released = release_rx
+                        .lock()
+                        .expect("release receiver")
+                        .recv_timeout(Duration::from_secs(5));
+                    let _receiver_gone = finished_tx.send(released.is_ok());
+                }
+            }
+        })));
+
+        let workers_before_first = state.picker_workers_created.load(Ordering::SeqCst);
+        let first_state = Arc::clone(&state);
+        let mut first = tokio::spawn(async move {
+            if deadline {
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    picker_read_control(&first_state, first_route),
+                )
+                .await
+                .is_err()
+            } else {
+                picker_read_control(&first_state, first_route).await.is_ok()
+            }
+        });
+        let entered = entered_rx.recv_timeout(Duration::from_secs(2));
+        let workers_with_first = state.picker_workers_created.load(Ordering::SeqCst);
+        let abandonment = if deadline {
+            tokio::time::timeout(Duration::from_secs(2), &mut first)
+                .await
+                .map(|result| matches!(result, Ok(true)))
+        } else {
+            first.abort();
+            tokio::time::timeout(Duration::from_secs(2), &mut first)
+                .await
+                .map(|result| result.is_err_and(|error| error.is_cancelled()))
+        };
+
+        let routes = match first_route {
+            PickerRead::Graph => [PickerRead::Stats, PickerRead::Coverage, PickerRead::Graph],
+            PickerRead::Stats => [PickerRead::Coverage, PickerRead::Graph, PickerRead::Stats],
+            PickerRead::Coverage => [PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage],
+        };
+        let (attempt_tx, attempt_rx) = mpsc::channel();
+        let contender = |route| {
+            let attempt_tx = attempt_tx.clone();
+            let state = Arc::clone(&state);
+            async move {
+                let _receiver_gone = attempt_tx.send(route);
+                picker_read_control(&state, route).await
+            }
+        };
+        let mut second = Box::pin(contender(routes[0]));
+        let mut third = Box::pin(contender(routes[1]));
+        let mut fourth = Box::pin(contender(routes[2]));
+        let second_poll = futures_util::poll!(&mut second);
+        let third_poll = futures_util::poll!(&mut third);
+        let fourth_poll = futures_util::poll!(&mut fourth);
+        let attempts = (0..3)
+            .map(|_| attempt_rx.recv_timeout(Duration::from_secs(1)))
+            .collect::<Vec<_>>();
+        let requests_while_held = requests.load(Ordering::SeqCst);
+        let workers_while_held = state.picker_workers_created.load(Ordering::SeqCst);
+        // Release BEFORE any assertion or join, including setup/liveness assertions.
+        let released = release_tx.send(());
+        let finished = finished_rx.recv_timeout(Duration::from_secs(2));
+        if abandonment.is_err() {
+            first.abort();
+            let _cancelled_first = first.await;
+        }
+        // Every queued route must keep polling: an earlier waiter can own the
+        // connection turn needed by a later read of another route.
+        let (second_result, third_result, fourth_result) = tokio::join!(
+            async move {
+                match second_poll {
+                    std::task::Poll::Ready(value) => Ok(value),
+                    std::task::Poll::Pending => {
+                        tokio::time::timeout(Duration::from_secs(2), second).await
+                    }
+                }
+            },
+            async move {
+                match third_poll {
+                    std::task::Poll::Ready(value) => Ok(value),
+                    std::task::Poll::Pending => {
+                        tokio::time::timeout(Duration::from_secs(2), third).await
+                    }
+                }
+            },
+            async move {
+                match fourth_poll {
+                    std::task::Poll::Ready(value) => Ok(value),
+                    std::task::Poll::Pending => {
+                        tokio::time::timeout(Duration::from_secs(2), fourth).await
+                    }
+                }
+            },
+        );
+        storage.set_read_test_hook(None);
+        // A cancelled read can leave a started blocking chunk behind. Taking
+        // the same connection turn proves those chunks released it before panic.
+        let drained = tokio::time::timeout(
+            Duration::from_secs(2),
+            storage.graph_head(Some(Scope::Artifact(artifact))),
+        )
+        .await;
+        assert!(
+            entered.is_ok(),
+            "phase=first_read_enter first={first_route:?} deadline={deadline} result={entered:?}"
+        );
+        assert_eq!(
+            workers_with_first,
+            workers_before_first + 1,
+            "first holder did not create exactly one observed worker: {first_route:?}"
+        );
+        assert_eq!(
+            workers_while_held, workers_with_first,
+            "queued callers created workers while SQLite was held: first={first_route:?} deadline={deadline}"
+        );
+        assert!(
+            matches!(abandonment, Ok(true)),
+            "phase=outer_abandonment first={first_route:?} deadline={deadline} result={abandonment:?}"
+        );
+        assert!(
+            attempts.iter().all(Result::is_ok),
+            "a contender never attempted admission"
+        );
+        assert!(released.is_ok());
+        assert_eq!(
+            finished.expect("blocking read did not finish"),
+            true,
+            "read needed its finite rescue instead of explicit release"
+        );
+        assert!(
+            matches!(drained, Ok(Ok(_))),
+            "phase=cleanup_connection_turn first={first_route:?} deadline={deadline} result={drained:?}"
+        );
+        for (route, result) in routes
+            .into_iter()
+            .zip([second_result, third_result, fourth_result])
+        {
+            assert!(
+                matches!(result, Ok(Ok(()))),
+                "phase=post_release_contender first={first_route:?} deadline={deadline} route={route:?} result={result:?}"
+            );
+        }
+        for route in routes {
+            tokio::time::timeout(Duration::from_secs(2), picker_read_control(&state, route))
+                .await
+                .expect("post-release native control bound")
+                .expect("post-release native control");
+        }
+        eprintln!(
+            "phase=admission_observation first={first_route:?} deadline={deadline} contenders={routes:?} requests_while_held={requests_while_held}"
+        );
+        requests_while_held
+    }
+
+    fn registered_query() -> GraphViewQuery {
+        GraphViewQuery {
+            scope: Scope::Artifact(ArtifactRef::new("native/picker-admission", "main").expect("artifact")),
+            kinds: Vec::new(),
+            include_concept_groups: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_registration_lease_retry_and_window_cleanup() {
+        use std::time::Duration;
+        let (state, _storage, _dir) = state().await;
+        state.settings.seed_default_graph_reads().await.expect("seed lease");
+        let window = GraphReadOwner::Window("graph-test".into());
+        let other = GraphReadOwner::Window("other-test".into());
+        register_graph_read(&state, "retry".into(), window.clone()).await.expect("register");
+        let (deadline, signal) = {
+            let requests = state.graph_requests.0.lock().expect("registry");
+            let request = requests.get("retry").expect("entry");
+            (request.deadline, request.context.cancellation_signal().subscribe())
+        };
+        register_graph_read(&state, "retry".into(), window.clone()).await.expect("retry ack");
+        assert_eq!(state.graph_requests.0.lock().expect("registry")["retry"].deadline, deadline);
+        assert!(state.graph_requests.register_owned("retry".into(), other.clone(), Duration::from_millis(1)).is_err());
+        assert!(state.graph_requests.register_owned("retry".into(), GraphReadOwner::Remote(7), Duration::from_millis(1)).is_err());
+        assert!(cancel_graph_read(&state, "retry", &other).is_err());
+        assert!(state.graph_requests.start_owned("retry".into(), &other).is_err());
+        release_graph_window(&state, "other-test").expect("unrelated window");
+        assert!(!*signal.borrow());
+        release_graph_window(&state, "graph-test").expect("destroyed window");
+        assert!(*signal.borrow(), "retry must preserve the original context");
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        cancel_graph_read(&state, "retry", &window).expect("repeat cancel");
+
+        // Test-declared short lease, not a product timeout or cap.
+        state.graph_requests.register_owned("expires".into(), window.clone(), Duration::from_millis(5)).expect("short lease");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !state.graph_requests.0.lock().expect("registry").contains_key("expires") { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("unstarted lease cleanup");
+        assert!(state.graph_requests.start_owned("expires".into(), &window).is_err());
+        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
+        state.settings.setting_delete(hylla_settings::GRAPH_READS_KEY).await.expect("remove policy");
+        assert!(register_graph_read(&state, "missing".into(), window.clone()).await.is_err());
+        state.settings.setting_set(hylla_settings::GRAPH_READS_KEY, &serde_json::json!({"registration_lease_ms":0})).await.expect("bad policy");
+        assert!(register_graph_read(&state, "corrupt".into(), window).await.is_err());
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+    }
+
+    #[tokio::test]
+    async fn graph_page_reload_cleanup_helper_removes_unstarted_registration() {
+        use std::sync::atomic::Ordering;
+        let (state, _storage, _dir) = state().await;
+        state.settings.seed_default_graph_reads().await.expect("seed lease");
+        let owner = GraphReadOwner::Window("reload-graph".into());
+        register_graph_read(&state, "reload".into(), owner.clone()).await.expect("register");
+        let signal = state.graph_requests.0.lock().expect("registry")["reload"]
+            .context.cancellation_signal().subscribe();
+        release_graph_window(&state, "other-page").expect("unrelated page cleanup");
+        assert!(!*signal.borrow());
+        assert!(state.graph_requests.0.lock().expect("registry").contains_key("reload"));
+        release_graph_window(&state, "reload-graph").expect("page cleanup helper");
+        assert!(*signal.borrow(), "page cleanup must cancel the original context");
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert!(owned_graph_view(&state, registered_query(), "reload".into(), &owner).await.is_err());
+        assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 0);
+        release_graph_window(&state, "reload-graph").expect("repeat page cleanup");
+        register_graph_read(&state, "reload-control".into(), owner.clone()).await.expect("new page registration");
+        owned_graph_view(&state, registered_query(), "reload-control".into(), &owner).await.expect("real SQLite control");
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn graph_registration_started_admission_wait_never_expires() {
+        use std::time::Duration;
+        let (state, _storage, _dir) = state().await;
+        let window = GraphReadOwner::Window("waiting-graph".into());
+        let turn = Arc::clone(&state.picker_reads).acquire_owned().await.expect("hold admission");
+        state.graph_requests.register_owned("waiting".into(), window.clone(), Duration::from_millis(5)).expect("lease");
+        let mut read = Box::pin(owned_graph_view(&state, registered_query(), "waiting".into(), &window));
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut read).await.is_err());
+        assert!(state.graph_requests.0.lock().expect("registry")["waiting"].started);
+        state.graph_requests.register_owned("waiting".into(), window.clone(), Duration::from_millis(5)).expect("started retry ack");
+        assert!(state.graph_requests.start_owned("waiting".into(), &window).is_err());
+        release_graph_window(&state, "waiting-graph").expect("destroy window");
+        assert!(tokio::time::timeout(Duration::from_secs(2), read).await.expect("cancel bound").is_err());
+        assert_eq!(state.picker_reads.available_permits(), 0, "owner cleanup cannot release another permit");
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop(turn);
+        state.graph_requests.register("control".into()).expect("control");
+        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_registration_cancel_before_read_removes_entry_without_worker() {
+        let (state, _storage, _dir) = state().await;
+        state.graph_requests.register("before-read".into()).expect("register");
+        state.graph_requests.register("before-read".into()).expect("idempotent registration");
+        assert!(state.graph_requests.register(" ".into()).is_err());
+        state.graph_requests.cancel("before-read").expect("cancel registered read");
+        state.graph_requests.cancel("before-read").expect("idempotent cancel");
+        assert!(registered_graph_view_impl(&state, registered_query(), "before-read".into()).await.is_err());
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 0);
+        state.graph_requests.register("control".into()).expect("register control");
+        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(state.picker_workers_created.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_registration_explicit_cancel_queued_has_no_worker() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let (state, _storage, _dir) = state().await;
+        let state = Arc::new(state);
+        let turn = Arc::clone(&state.picker_reads).acquire_owned().await.expect("hold admission");
+        state.graph_requests.register("queued".into()).expect("register");
+        let mut read = Box::pin(registered_graph_view_impl(&state, registered_query(), "queued".into()));
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut read).await.is_err());
+        assert!(state.graph_requests.start("queued".into()).is_err());
+        state.graph_requests.cancel("queued").expect("explicit cancel");
+        assert!(tokio::time::timeout(Duration::from_secs(2), read).await.expect("cancel bound").is_err());
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 0);
+        drop(turn);
+        state.graph_requests.register("control".into()).expect("register control");
+        registered_graph_view_impl(&state, registered_query(), "control".into()).await.expect("real SQLite control");
+        assert_eq!(state.picker_workers_created.load(Ordering::SeqCst), 1);
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_registration_explicit_cancel_running_retains_turn_until_drain() {
+        graph_registration_running_cleanup(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_registration_window_destroyed_running_retains_turn_until_drain() {
+        graph_registration_running_cleanup(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_page_reload_cleanup_helper_cancels_context_and_drains_held_sqlite() {
+        graph_registration_running_cleanup(true).await;
+    }
+
+    async fn graph_registration_running_cleanup(window_destroyed: bool) {
+        use hylla_test_support::fixtures::{make_changeset, make_many_nodes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+        let (state, storage, _dir) = state().await;
+        let state = Arc::new(state);
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        storage.apply(make_changeset(Scope::Artifact(artifact.clone()), make_many_nodes(&artifact, 257, 1))).await.expect("SQLite fixture");
+        picker_read_control(&state, PickerRead::Graph).await.expect("accepted identities control");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let operations = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        storage.set_read_test_hook(Some(Arc::new({
+            let requests = Arc::clone(&requests);
+            let operations = Arc::clone(&operations);
+            move |inside| {
+                if !inside { requests.fetch_add(1, Ordering::SeqCst); }
+                else if operations.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _receiver_gone = entered_tx.send(());
+                    release_rx.lock().expect("release receiver").recv_timeout(Duration::from_secs(5)).expect("release held SQLite chunk");
+                }
+            }
+        })));
+        let owner = GraphReadOwner::Window("held-graph".into());
+        state.graph_requests.register_owned("running".into(), owner.clone(), Duration::from_secs(30)).expect("register");
+        let signal = state.graph_requests.0.lock().expect("registry")["running"]
+            .context.cancellation_signal().subscribe();
+        let owner_state = Arc::clone(&state);
+        let read = tokio::spawn(async move { owned_graph_view(&owner_state, registered_query(), "running".into(), &owner).await });
+        let entered = entered_rx.recv_timeout(Duration::from_secs(2));
+        if window_destroyed {
+            release_graph_window(&state, "held-graph").expect("destroyed window cleanup");
+        } else {
+            state.graph_requests.cancel_owned("running", &GraphReadOwner::Window("held-graph".into())).expect("explicit running cancel");
+        }
+        let context_cancelled = *signal.borrow();
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), read).await;
+        let retained_turn = state.picker_reads.available_permits() == 0;
+        let retained_entry = state.graph_requests.0.lock().expect("registry").contains_key("running");
+        let release = release_tx.send(());
+        let turn = tokio::time::timeout(Duration::from_secs(2), Arc::clone(&state.picker_reads).acquire_owned()).await;
+        let drained = tokio::time::timeout(Duration::from_secs(2), storage.graph_head(Some(Scope::Artifact(artifact)))).await;
+        let counts = (requests.load(Ordering::SeqCst), operations.load(Ordering::SeqCst));
+        storage.set_read_test_hook(None);
+        assert!(entered.is_ok(), "chunk never entered: {entered:?}");
+        assert!(context_cancelled, "cleanup did not cancel the original read context");
+        assert!(matches!(cancelled, Ok(Ok(Err(_)))), "cancel did not settle: {cancelled:?}");
+        assert!(retained_turn, "cancel freed admission before SQLite drained");
+        assert!(retained_entry, "registry forgot a still-running worker");
+        assert!(release.is_ok());
+        assert!(matches!(turn, Ok(Ok(_))));
+        assert!(matches!(drained, Ok(Ok(_))));
+        assert!(state.graph_requests.0.lock().expect("registry").is_empty());
+        assert_eq!(counts, (2, 2), "cancelled graph read beyond held chunk and cleanup");
+        drop(turn);
+        picker_read_control(&state, PickerRead::Graph).await.expect("post-cancel identities control");
+    }
+
+    /// Abandoning an admitted graph must stop its remaining adapter reads, not
+    /// only discard the response while a detached worker drains the graph.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn graph_native_abandonment_stops_after_the_held_sqlite_chunk() {
+        use hylla_test_support::fixtures::{make_changeset, make_many_nodes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let (state, storage, _dir) = state().await;
+        let state = Arc::new(state);
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 257, 1),
+            ))
+            .await
+            .expect("real SQLite fixture spanning two node chunks");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            picker_read_control(&state, PickerRead::Graph),
+        )
+        .await
+        .expect("accepted control bound")
+        .expect("accepted control checks all 257 node identities");
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let operations = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let (released_tx, released_rx) = mpsc::channel();
+        storage.set_read_test_hook(Some(Arc::new({
+            let requests = Arc::clone(&requests);
+            let operations = Arc::clone(&operations);
+            move |inside| {
+                if !inside {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                } else if operations.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _receiver_gone = entered_tx.send(());
+                    let released = release_rx
+                        .lock()
+                        .expect("release receiver")
+                        .recv_timeout(Duration::from_secs(5));
+                    let _receiver_gone = released_tx.send(released.is_ok());
+                }
+            }
+        })));
+        let owner_state = Arc::clone(&state);
+        let mut owner =
+            tokio::spawn(async move { picker_read_control(&owner_state, PickerRead::Graph).await });
+        let entered = entered_rx.recv_timeout(Duration::from_secs(2));
+        let requests_before_abort = requests.load(Ordering::SeqCst);
+        owner.abort();
+        let abandoned = tokio::time::timeout(Duration::from_secs(2), &mut owner).await;
+        // Release before assertions; a broken cancellation path must not hang cleanup.
+        let release_sent = release_tx.send(());
+        let released = released_rx.recv_timeout(Duration::from_secs(2));
+        // This turn follows the abandoned worker, if it retained admission.
+        let turn = tokio::time::timeout(
+            Duration::from_secs(2),
+            Arc::clone(&state.picker_reads).acquire_owned(),
+        )
+        .await;
+        let drained = tokio::time::timeout(
+            Duration::from_secs(2),
+            storage.graph_head(Some(Scope::Artifact(artifact))),
+        )
+        .await;
+        // graph_head uses with_read too; exclude that explicit cleanup request.
+        let requests_after_drain = requests.load(Ordering::SeqCst);
+        let operations_after_drain = operations.load(Ordering::SeqCst);
+        storage.set_read_test_hook(None);
+        let admission_drained = matches!(&turn, Ok(Ok(_)));
+        drop(turn);
+        let accepted_after = tokio::time::timeout(
+            Duration::from_secs(2),
+            picker_read_control(&state, PickerRead::Graph),
+        )
+        .await;
+
+        assert!(
+            entered.is_ok(),
+            "first SQLite chunk never entered: {entered:?}"
+        );
+        assert_eq!(
+            requests_before_abort, 1,
+            "owner was not held on its first read"
+        );
+        assert!(
+            matches!(abandoned, Ok(Err(ref error)) if error.is_cancelled()),
+            "native owner did not abort: {abandoned:?}"
+        );
+        assert!(
+            release_sent.is_ok(),
+            "held operation lost its release channel"
+        );
+        assert!(
+            admission_drained,
+            "abandoned worker did not release native admission"
+        );
+        assert_eq!(
+            released.expect("held hook did not return"),
+            true,
+            "finite rescue fired"
+        );
+        assert!(
+            matches!(drained, Ok(Ok(_))),
+            "connection did not drain: {drained:?}"
+        );
+        assert!(
+            matches!(accepted_after, Ok(Ok(()))),
+            "post-abort control failed: {accepted_after:?}"
+        );
+        assert_eq!(
+            (requests_after_drain, operations_after_drain),
+            (2, 2),
+            "abandoned native graph issued more than its held chunk plus the explicit cleanup read"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn picker_native_admission_survives_outer_abandonment() {
+        let mut observations = Vec::new();
+        for route in [PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+            observations.push(picker_admission_case(route, false).await);
+        }
+        assert_eq!(
+            observations,
+            [1, 1, 1],
+            "graph/stats/coverage admitted another request while abandoned work still ran"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn picker_native_admission_survives_transport_deadline() {
+        let mut observations = Vec::new();
+        for route in [PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+            observations.push(picker_admission_case(route, true).await);
+        }
+        assert_eq!(
+            observations,
+            [1, 1, 1],
+            "graph/stats/coverage admitted another request after the response deadline"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn picker_native_admission_cancels_queued_waiters_without_leaking() {
+        use hylla_test_support::fixtures::{make_changeset, make_many_nodes};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let (state, storage, _dir) = state().await;
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 257, 1),
+            ))
+            .await
+            .expect("real SQLite fixture");
+        for route in [PickerRead::Graph, PickerRead::Stats, PickerRead::Coverage] {
+            let requests = Arc::new(AtomicUsize::new(0));
+            storage.set_read_test_hook(Some(Arc::new({
+                let requests = Arc::clone(&requests);
+                move |inside| {
+                    if !inside {
+                        requests.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            })));
+            let workers_before_control = state.picker_workers_created.load(Ordering::SeqCst);
+            let accepted =
+                tokio::time::timeout(Duration::from_secs(2), picker_read_control(&state, route))
+                    .await;
+            let workers_after_control = state.picker_workers_created.load(Ordering::SeqCst);
+            let expected_requests = requests.swap(0, Ordering::SeqCst);
+            assert!(
+                matches!(accepted, Ok(Ok(()))),
+                "accepted control failed: {route:?}"
+            );
+            assert!(
+                expected_requests > 0,
+                "accepted control was vacuous: {route:?}"
+            );
+            // Own the production admission turn without blocking a SQLite thread.
+            let holder = Arc::clone(&state.picker_reads)
+                .acquire_owned()
+                .await
+                .expect("holder turn");
+            let attempted = AtomicUsize::new(0);
+            let mut waiter = Box::pin(async {
+                attempted.fetch_add(1, Ordering::SeqCst);
+                picker_read_control(&state, route).await
+            });
+            let queued = futures_util::poll!(&mut waiter).is_pending();
+            let waiter_attempts = attempted.load(Ordering::SeqCst);
+            let before_cancel = requests.load(Ordering::SeqCst);
+            let workers_before_cancel = state.picker_workers_created.load(Ordering::SeqCst);
+            drop(waiter);
+            let mut third = Box::pin(picker_read_control(&state, route));
+            let third_poll = futures_util::poll!(&mut third);
+            let third_queued = third_poll.is_pending();
+            let after_cancel = requests.load(Ordering::SeqCst);
+            let workers_after_cancel = state.picker_workers_created.load(Ordering::SeqCst);
+            // Release before assertions so even a broken admission guard is rescued.
+            drop(holder);
+            let third_result = match third_poll {
+                std::task::Poll::Ready(result) => Ok(result),
+                std::task::Poll::Pending => {
+                    tokio::time::timeout(Duration::from_secs(2), third).await
+                }
+            };
+            let accepted_requests = requests.load(Ordering::SeqCst);
+            storage.set_read_test_hook(None);
+            let drained = tokio::time::timeout(
+                Duration::from_secs(2),
+                storage.graph_head(Some(Scope::Artifact(artifact.clone()))),
+            )
+            .await;
+            assert_eq!(
+                workers_after_control,
+                workers_before_control + 1,
+                "accepted control did not create exactly one observed worker: {route:?}"
+            );
+            assert_eq!(
+                workers_before_cancel, workers_after_control,
+                "queued waiter created a worker: {route:?}"
+            );
+            assert_eq!(
+                workers_after_cancel, workers_after_control,
+                "contender created a worker while admission was held: {route:?}"
+            );
+            assert_eq!(waiter_attempts, 1, "waiter was never polled: {route:?}");
+            assert!(
+                queued && third_queued,
+                "requests bypassed occupied turn: {route:?}"
+            );
+            assert_eq!(before_cancel, 0, "queued waiter entered storage: {route:?}");
+            assert_eq!(after_cancel, 0, "cancelled waiter admitted work: {route:?}");
+            assert!(
+                matches!(third_result, Ok(Ok(()))),
+                "contender stalled: {route:?} {third_result:?}"
+            );
+            assert_eq!(
+                accepted_requests, expected_requests,
+                "cancelled waiter ran or accepted control was vacuous: {route:?}"
+            );
+            assert!(
+                matches!(drained, Ok(Ok(_))),
+                "connection did not drain: {route:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn picker_native_admission_joins_stats_and_coverage() {
+        use hylla_test_support::fixtures::{make_changeset, make_many_nodes};
+        use std::time::Duration;
+
+        let (state, storage, _dir) = state().await;
+        let artifact = ArtifactRef::new("native/picker-admission", "main").expect("artifact");
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 257, 1),
+            ))
+            .await
+            .expect("real SQLite fixture");
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                picker_read_control(&state, PickerRead::Stats),
+                picker_read_control(&state, PickerRead::Coverage),
+            )
+        })
+        .await;
+        assert!(
+            matches!(result, Ok((Ok(()), Ok(())))),
+            "picker pair stalled: {result:?}"
+        );
+    }
+
+    #[cfg(feature = "wdio")]
+    #[tokio::test]
+    async fn graph_diagnostic_command_correlates_concurrent_requests() {
+        use tauri::Manager as _;
+
+        let (state, _storage, _dir) = state().await;
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("test host");
+        app.manage(state);
+        let query = GraphViewQuery {
+            scope: Scope::Artifact(
+                ArtifactRef::new("diagnostic/control", "main").expect("artifact"),
+            ),
+            kinds: Vec::new(),
+            include_concept_groups: false,
+        };
+        let (first, second) = tokio::join!(
+            hylla_graph_view_diagnostic(app.state::<HyllaState>(), query.clone(), 17),
+            hylla_graph_view_diagnostic(app.state::<HyllaState>(), query, 29),
+        );
+        for (reply, request_id) in [(first, 17), (second, 29)] {
+            let reply = reply.expect("diagnostic command");
+            assert_eq!(reply.request_id, request_id);
+            assert_eq!(reply.phases.len(), 13);
+            assert_eq!(reply.phases[0].phase, "picker_read_entry");
+            assert_eq!(reply.phases[1].phase, "picker_read_acquired");
+            assert_eq!(reply.phases[11].phase, "api_return");
+            assert_eq!(reply.phases[11].nodes, 0);
+            assert_eq!(reply.phases[12].phase, "picker_read_return");
+            assert_eq!(reply.view.nodes.len(), 0);
+            assert_eq!(reply.view.edges.len(), 0);
+        }
     }
 
     /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with an
