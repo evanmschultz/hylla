@@ -21452,3 +21452,58 @@ given; a web fetch ingests without the trust question.
 Broken if: a metadata declaration is forced into column-only state; a permitted nested child cannot
 finish without leaving its parent; one mode silently behaves as another; or a stricter fixed board
 ships without the developer's approval.
+
+## DL-754 · VERSION, GIT AND SNAPSHOT ARE THREE AXES, EACH WITH ITS OWN TOP-LEVEL INTEGER START AND END; CONTAINERS FOLLOW THE LANGUAGE; STRUCTURAL EDGES COME FROM THE LANGUAGE SERVER (dev-ruled 2026-10-31, cards three-window-axes-on-every-row-2026-10-31, graph-containers-every-path-segment-2026-10-31, q-dogfood-pass-rules-plain-2026-10-31; amends DL-219 "one pair", DL-348 item 2 "never file nodes")
+
+The developer:
+
+1. "Version is NOT fucking snapshot, and snapshot is NOT FUCKING GIT HASH AND SO ON!!!!" "The reason
+   the starts and ends all have different things and are tope level data in a node is so they can be
+   looked up fast. But version uses our mother fucking semver conversion to int and _end is bigint
+   64, so it is effectively inf, and fit does the same and snapshot does the same. They are converted
+   to ints so ge, le, eq and shit like that can happen when searching them!!!" "snapshots are just
+   when a full ingest was run, typically on a merge or a full ingest. It is just a count of when
+   things were ingested. So, it could hold many git commit hashes and shit! Likely multiple snapshots
+   and git shit would be there per version!" A mapping table alone does not meet this. DL-496 item 3
+   and DL-515 item 1 already ruled the same direction; DL-219's single pair is superseded. How each
+   axis reads where a project has no release or no git is open on the card.
+2. "Crates are absoruckinglutely supposed to be in the fucking structural graph. Same as go modules,
+   or pythong packages and so on! Those are fucking containers and the structural makes nodes for
+   them, they just don't get embeddings without a summary. We embed the summary." Then, narrowing:
+   "Files being a part of the id and whether they get a node themselves is lang dependent. Python,
+   files are modules, so they get them. Go, files don't matter, it is packages (the containing dir)
+   so structural is lan dependent!!! If files are imported like python in rust, then rust does do
+   files as containers. Otherwise it doesn't!" "the file to file gets the edge and the code block
+   gets edges straight to the code blocks".
+3. "Settings files are code files. They aren't containers. They just don't connect via lsp as well,
+   so we need to do what I said in 2 and make sure our system is connecting them to code by id
+   right." "Structural is e supposed to use lsp to create the fucking edges for shit like this, the
+   same way we store ids for stdlib and third-party deps in the nodes so, if the db does ingest those
+   as well, edges can be made immediately and easily!!!"
+4. Separate nodes get separate embeddings, even with overlapping text; one node embedded twice is a
+   defect.
+5. Search check for dogfooding on embeddings: Hylla scores higher than graphify on the right file in
+   the top 10 and on how near the top it is, over 60 to 80 spot checks including known groups and
+   chains checked with the language server. Speed is shown and does not gate. Replacing graphify
+   stays a separate talk with him. His graph walkthrough gates summaries only.
+
+Broken if: a row has one window standing for three axes; a version pair holds a commit count; an open
+end does not compare as infinity; a real crate or package has no node; every folder gets a node by
+default in a language that does not import folders; a settings file is treated as a container.
+
+## DL-755 · ORDER OF WORK, ORCH'S JOB, THE LOAD LIMIT, AND THE WHOLE OF HYLLA.MD GOES (dev-ruled 2026-10-31, cards mac-freeze-memory-load-2026-10-31, q-dogfood-pass-rules-plain-2026-10-31, order-agents-talk-direct-2026-10-31; amends DL-747 on the limit; clarifies DL-729 item 3 "most of")
+
+1. **HYLLA.md is deleted whole.** His words: "Fucking hylla fucking Md is already supposed to be fucking deleted!" The load condition stands: nothing leaves until its replacement is proven to load (DL-729 item 3, DL-739 item 3).
+2. **The queue load limit is 76,** "temp drop the load mod and python stuff to 76", amending DL-747.
+3. **Order of work:** board queuing, context pressure, board speed and our systems jamming his Mac first; then proper ingest and the foundation; then merging and installing current work and the rest.
+4. **Agents message each other and get their own work.** They message orch for a question, a problem, or no work ready. "as orch, your main job is keeping board correct and as a single conduit to me!" Constitutions change "when we have things right". The ledger and PROGRESS stay until board queuing is proven on stable.
+5. **This is our contributor workflow.** "hylla itself is built to be flexible!" Nothing here is compiled into Hylla.
+
+Broken if: part of HYLLA.md survives once its rules load elsewhere; a rule leaves before its load proof; agents route routine work through orch once queuing is proven; this workflow is hardcoded in the product.
+
+## DL-756 · THE DL WINS OVER EVERY DETAIL FILE; WORKTREE CONSENT COVERS ONLY DISCARDING UNMERGED WORK (orch-ruled 2026-10-31 under DL-337 item 10, card hylla-md-delete-state-2026-10-31, on the record for the developer to overturn; widens HYLLA.md's "Where a line and its DL disagree, the DL wins"; narrows `process.md` "Worktree completion")
+
+1. **Where a detail file in `docs/constitution/`, or a brief of one in a constitution, disagrees with its DL, the DL wins.** The old line reached `architecture.md` only, so a stale line in another detail file could beat a ruling.
+2. **Worktree completion is consent-gated only where it discards unmerged work.** Removal after a merge stands. The old line also gated fetch, pull, merge, rebase, push and branch removal. No DL ruled that wide gate, and DL-675 and `process.md` §6 already give those acts their own rules. Every other outward or destructive act still asks.
+
+Broken if: a stale detail line is cited over a DL on a question the DL rules; an agent discards unmerged work without consent; a merged lane stays because its removal waits on consent.

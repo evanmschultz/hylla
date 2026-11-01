@@ -51,6 +51,20 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// The cards one compact facts read covers, so its cost follows those cards and
+/// a bad row anywhere else neither costs it nor fails it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkCardSelection {
+    /// The cards with these ids; an id with no card at the pin is left out.
+    Ids(Vec<NodeId>),
+    /// The cards whose id starts with this text.
+    IdsStarting(String),
+    /// The open cards each of these columns holds. A row that holds no such
+    /// column as text is in none of them, and an archived card has no place in
+    /// a column's order, so neither is read.
+    Columns(Vec<String>),
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -2767,13 +2781,16 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
-    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    /// Reads compact card ordering facts of the selected cards alone, at one pin, with
+    /// activity grouped per card.
     ///
     /// # Errors
-    /// Storage failure or an adapter without the compact projection.
-    async fn work_card_facts(
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_facts_of(
         &self,
         _scope: &Scope,
+        _cards: &WorkCardSelection,
         _at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
