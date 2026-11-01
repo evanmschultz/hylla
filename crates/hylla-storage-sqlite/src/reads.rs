@@ -986,6 +986,27 @@ impl SqliteStorage {
         ))
     }
 
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, cursor-drained like [`SqliteStorage::nodes`]. It seeks the id range
+    /// on the primary key, so its cost follows the rows it returns and not the
+    /// scope's size.
+    pub fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            id_prefix_read(scope, prefix),
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
     /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
     /// way fewer-than-all rows come back, and [`Page::truncated`] reports it
     /// explicitly.
@@ -1713,6 +1734,39 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
         params,
         keys,
     }
+}
+
+/// The first string above every string that starts with `prefix`, or `None` when
+/// nothing is. UTF-8 orders by code point, and ids compare by byte, so the last
+/// character that has a successor is what moves.
+fn id_prefix_end(prefix: &str) -> Option<String> {
+    let mut end = prefix.to_owned();
+    while let Some(last) = end.pop() {
+        if let Some(next) = (u32::from(last) + 1..=u32::from(char::MAX)).find_map(char::from_u32) {
+            end.push(next);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// The open rows of `scope` whose id starts with `prefix`, as a range the primary
+/// key can seek.
+fn id_prefix_read(scope: &Scope, prefix: &str) -> KeysetRead {
+    let mut read = node_keyset_read(
+        &NodeQuery {
+            scope: Some(scope.clone()),
+            ..NodeQuery::default()
+        },
+        NODE_COLUMNS,
+    );
+    read.clauses.push("node_id >= ?".to_owned());
+    read.params.push(Value::Text(prefix.to_owned()));
+    if let Some(end) = id_prefix_end(prefix) {
+        read.clauses.push("node_id < ?".to_owned());
+        read.params.push(Value::Text(end));
+    }
+    read
 }
 
 /// The stream read over `edges` for `q`; see [`node_keyset_read`].
@@ -3600,6 +3654,50 @@ mod tests {
             }
             Ok(())
         }).await.expect("measure production delta SQL");
+    }
+
+    /// The end of an id range sits above everything the prefix starts, whichever
+    /// character it ends in, and stays valid text.
+    #[test]
+    fn an_id_prefix_ends_at_the_next_character_with_a_successor() {
+        assert_eq!(id_prefix_end("work/card/").as_deref(), Some("work/card0"));
+        assert_eq!(id_prefix_end("work.").as_deref(), Some("work/"));
+        assert_eq!(id_prefix_end("a\u{D7FF}").as_deref(), Some("a\u{E000}"));
+        assert_eq!(id_prefix_end("ab\u{10FFFF}").as_deref(), Some("ac"));
+        assert_eq!(id_prefix_end("\u{10FFFF}"), None);
+        assert_eq!(id_prefix_end(""), None);
+    }
+
+    /// One id range on a scope of many other rows steps past none of them, in
+    /// the production statement.
+    #[tokio::test]
+    async fn an_id_prefix_read_seeks_past_unrelated_rows() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 SELECT 'artifact', 'history', 'main', 'history@main/comment/' || n, 'work.comment', 'n', n * 1000000 FROM seq;
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', 'history', 'main', 'history@main/assignment/one', 'work.assignment', 'n', 1000000);"
+            )?;
+            let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
+            let (sql, params) = id_prefix_read(&scope, "history@main/assignment/").chunk_sql(None, 1024)?;
+            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut statement = conn.prepare(&sql)?;
+            let mut count = 0;
+            {
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                while rows.next()?.is_some() { count += 1; }
+            }
+            let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+            eprintln!("ID_PREFIX_PLAN rows={count} vm_steps={steps} plan={plan:?}");
+            assert_eq!(count, 1, "the one row in the range: {plan:?}");
+            assert!(steps < 1000, "a one-row range stepped {steps} times: {plan:?}");
+            Ok(())
+        }).await.expect("measure the id range");
     }
 
     /// Execute the production aggregates, not an equivalent benchmark query.

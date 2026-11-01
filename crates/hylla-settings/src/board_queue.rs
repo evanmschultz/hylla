@@ -1,8 +1,9 @@
 //! How the board queues work, as one declared `settings` row
 //! ([`BOARD_QUEUE_KEY`]): the words an assignment's state may take and what
 //! each means to the queue, which columns hold work to hand out, which release
-//! what waits on a card, how long before a silent owner counts as quiet, and
-//! which events hand out the next work.
+//! what waits on a card, how long before a silent owner counts as quiet, how
+//! often a session's serve looks for work it is owed, and which events hand out
+//! the next work.
 //!
 //! Shipped as seeded, editable data (`seed/board_queue.json`), never compiled:
 //! what the queue does is the user's to declare. An absent row refuses, so a
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
-use crate::{SettingsDb, SettingsError};
+use crate::{BoardAliases, BoardNames, SettingsDb, SettingsError};
 
 /// The `settings` key holding [`BoardQueue`].
 pub const BOARD_QUEUE_KEY: &str = "board.queue";
@@ -54,10 +55,18 @@ pub enum QueueTrigger {
     Available,
     /// The agent finished or stopped its work.
     Finished,
-    /// What held the agent's work ended: an assignment finished, a card reached
-    /// a releasing column, a question was answered, or the work's own card
-    /// reached a column work is handed out from.
+    /// What held the agent's work ended, or a write stopped the work it had: an
+    /// assignment finished, a card reached a releasing column, a question was
+    /// answered, the work's own card reached a column work is handed out from or
+    /// came back from the archive, or any work of the agent's stopped, so it goes
+    /// on to what is next. A session running work that stopped is also told to stop
+    /// under this event, since nothing else would reach it.
     Released,
+    /// A session's own serve found work the session is owed, as its channel started
+    /// or at [`BoardQueue::owed_check_seconds`]. The session said nothing and no board
+    /// write caused it, so none of the other events would say truly what happened, and
+    /// leaving this out turns the look off alone.
+    OwedCheck,
 }
 
 /// How the board queues work.
@@ -70,15 +79,23 @@ pub struct BoardQueue {
     pub eligible_columns: Vec<String>,
     /// Columns that release whatever names the card as its blocker.
     pub released_columns: Vec<String>,
-    /// Whole minutes an addressed item may wait unread before its owner counts
+    /// Whole seconds an addressed item may wait unread before its owner counts
     /// as quiet, and with no word from them before they show no signal.
-    pub quiet_minutes: u32,
+    pub quiet_seconds: u32,
+    /// Whole seconds between a channel serve's looks for work its session is owed.
+    /// A line can be lost and a write can fail, so a session that hears nothing is
+    /// told again by its own serve, whatever it does or does not ask.
+    pub owed_check_seconds: u32,
     /// The events that hand out next work.
     pub triggers: Vec<QueueTrigger>,
     /// The name a handed-over line is written under. Never an assignee's: a
     /// channel sends nothing a recipient wrote themselves, so assigning to
     /// this name, or an alias of it, is refused.
     pub writes_as: String,
+    /// The board name who alone sets or lifts a hold and hears an escalation
+    /// on a row with no owner. Required, so a board never gets a name it did
+    /// not declare.
+    pub holds_by: String,
 }
 
 impl BoardQueue {
@@ -109,11 +126,68 @@ impl BoardQueue {
         if self.eligible_columns.is_empty() {
             return refuse("eligible_columns is empty, so no work could be handed out".to_owned());
         }
-        if self.quiet_minutes == 0 {
-            return refuse("quiet_minutes is 0, so every owner would count as quiet".to_owned());
+        if self.quiet_seconds == 0 {
+            return refuse("quiet_seconds is 0, so every owner would count as quiet".to_owned());
+        }
+        if self.owed_check_seconds == 0 {
+            return refuse(
+                "owed_check_seconds is 0, so a serve would look on its every tick".to_owned(),
+            );
         }
         if self.writes_as.trim().is_empty() || self.writes_as.trim() != self.writes_as {
             return refuse(format!("writes_as {:?} is blank or padded", self.writes_as));
+        }
+        if self.holds_by.trim().is_empty() || self.holds_by.trim() != self.holds_by {
+            return refuse(format!("holds_by {:?} is blank or padded", self.holds_by));
+        }
+        if self.holds_by == self.writes_as {
+            return refuse(format!(
+                "holds_by and writes_as are both {:?}, and a channel sends nothing a recipient \
+                 wrote themselves, so the holder would never hear an escalation",
+                self.holds_by
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses a holder and a writer that aliases make one name, which
+    /// [`Self::check`] cannot see: the row alone says nothing about aliases.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardQueue`] saying why.
+    pub fn check_names(&self, names: &BoardNames) -> Result<(), SettingsError> {
+        if names.current(&self.holds_by) == names.current(&self.writes_as) {
+            return Err(SettingsError::InvalidBoardQueue {
+                reason: format!(
+                    "holds_by {:?} and writes_as {:?} mean one name, and a channel sends nothing \
+                     a recipient wrote themselves, so the holder would never hear an escalation",
+                    self.holds_by, self.writes_as
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Refuses an alias touching the name the queue writes as: a session made to
+    /// mean it could never read its own lines. This judges only a declaration being
+    /// set: a row already on the board stays that session's, and every queue call
+    /// goes on past it, so [`Self::check_names`], which each call runs, must not
+    /// carry this. A row like that is reported by the queue's holes, because aliases
+    /// stored before the queue, or a writer redeclared later, still make one.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidBoardQueue`] naming the pair.
+    pub fn check_aliases(&self, aliases: &BoardAliases) -> Result<(), SettingsError> {
+        for (alias, name) in &aliases.aliases {
+            if *alias == self.writes_as || *name == self.writes_as {
+                return Err(SettingsError::InvalidBoardQueue {
+                    reason: format!(
+                        "alias {alias:?} of {name:?} touches {:?}, the name the board's queue \
+                         writes as, and a channel sends nothing a recipient wrote themselves",
+                        self.writes_as
+                    ),
+                });
+            }
         }
         Ok(())
     }
@@ -186,6 +260,70 @@ impl SettingsDb {
 mod tests {
     use super::*;
 
+    /// A default here would be a compiled name, so a stored row without the
+    /// field refuses loud and names it.
+    #[tokio::test]
+    async fn a_stored_row_without_holds_by_is_refused_and_never_filled_in() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut row = serde_json::to_value(shipped_board_queue().expect("seed")).expect("JSON");
+        row.as_object_mut().expect("object").remove("holds_by");
+        db.setting_set(BOARD_QUEUE_KEY, &row).await.expect("store");
+        let refused = db.board_queue().await.expect_err("refused");
+        assert!(matches!(refused, SettingsError::CorruptRow(_)), "{refused}");
+        assert!(refused.to_string().contains("holds_by"), "{refused}");
+    }
+
+    /// A default here would be a compiled interval, so a stored row without the
+    /// field refuses loud and names it.
+    #[tokio::test]
+    async fn a_stored_row_without_owed_check_seconds_is_refused_and_never_filled_in() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut row = serde_json::to_value(shipped_board_queue().expect("seed")).expect("JSON");
+        row.as_object_mut()
+            .expect("object")
+            .remove("owed_check_seconds");
+        db.setting_set(BOARD_QUEUE_KEY, &row).await.expect("store");
+        let refused = db.board_queue().await.expect_err("refused");
+        assert!(matches!(refused, SettingsError::CorruptRow(_)), "{refused}");
+        assert!(
+            refused.to_string().contains("owed_check_seconds"),
+            "{refused}"
+        );
+    }
+
+    /// Aliases can make a holder and a writer that differ as text one name, in
+    /// either direction. Aliases of other names change nothing.
+    #[test]
+    fn a_holder_and_writer_that_aliases_make_one_name_are_refused() {
+        let good = shipped_board_queue().expect("the seed");
+        let names = |pairs: &[(&str, &str)]| {
+            BoardNames::new(
+                crate::BoardAliases {
+                    aliases: pairs
+                        .iter()
+                        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                        .collect(),
+                },
+                Vec::new(),
+            )
+        };
+        for bad in [
+            names(&[(good.writes_as.as_str(), good.holds_by.as_str())]),
+            names(&[(good.holds_by.as_str(), good.writes_as.as_str())]),
+        ] {
+            let refused = good.check_names(&bad).expect_err("one name");
+            assert!(
+                matches!(refused, SettingsError::InvalidBoardQueue { .. }),
+                "{refused:?}"
+            );
+            assert!(refused.to_string().contains(&good.holds_by), "{refused}");
+            assert!(refused.to_string().contains(&good.writes_as), "{refused}");
+        }
+        good.check_names(&names(&[])).expect("no aliases");
+        good.check_names(&names(&[("b-old", "b-new")]))
+            .expect("unrelated aliases");
+    }
+
     /// The shipped row passes its own check, and each way a declaration could
     /// not be acted on is refused saying what is wrong.
     #[test]
@@ -204,15 +342,36 @@ mod tests {
         no_column.eligible_columns.clear();
         let mut no_writer = good.clone();
         no_writer.writes_as = " ".to_owned();
+        let mut empty_writer = good.clone();
+        empty_writer.writes_as = String::new();
+        let mut padded_writer = good.clone();
+        padded_writer.writes_as = " queue".to_owned();
+        let mut no_holder = good.clone();
+        no_holder.holds_by = " ".to_owned();
+        let mut empty_holder = good.clone();
+        empty_holder.holds_by = String::new();
+        let mut padded_holder = good.clone();
+        padded_holder.holds_by = " lead".to_owned();
+        let mut holder_is_writer = good.clone();
+        holder_is_writer.holds_by.clone_from(&good.writes_as);
+        let mut no_look = good.clone();
+        no_look.owed_check_seconds = 0;
         let mut no_wait = good;
-        no_wait.quiet_minutes = 0;
+        no_wait.quiet_seconds = 0;
         for (what, bad) in [
             ("no_writer", no_writer),
+            ("empty_writer", empty_writer),
+            ("padded_writer", padded_writer),
+            ("no_holder", no_holder),
+            ("empty_holder", empty_holder),
+            ("padded_holder", padded_holder),
+            ("holder_is_writer", holder_is_writer),
             ("twice", twice),
             ("padded", padded),
             ("no_finish", no_finish),
             ("no_column", no_column),
             ("no_wait", no_wait),
+            ("no_look", no_look),
         ] {
             assert!(
                 matches!(bad.check(), Err(SettingsError::InvalidBoardQueue { .. })),

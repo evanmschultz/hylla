@@ -277,11 +277,15 @@ impl SettingsDb {
 
     /// Declares the aliases, replacing any earlier declaration. An alias that
     /// is already a bound identity's own name is refused, since that name
-    /// would then mean two sessions. A refused declaration writes nothing.
+    /// would then mean two sessions. So is one making the declared queue's
+    /// holder and writer one name, which [`BoardQueue::check`](crate::BoardQueue::check)
+    /// cannot see, and one touching the name the queue writes as. A refused
+    /// declaration writes nothing.
     ///
     /// # Errors
-    /// [`SettingsError::InvalidBoardNames`], serialization, timestamp, or
-    /// driver failures.
+    /// [`SettingsError::InvalidBoardNames`],
+    /// [`SettingsError::InvalidBoardQueue`], a corrupt queue row, serialization,
+    /// timestamp, or driver failures.
     pub async fn board_aliases_set(&self, aliases: &BoardAliases) -> Result<(), SettingsError> {
         aliases.check()?;
         for identity in self.board_identities().await? {
@@ -293,6 +297,10 @@ impl SettingsDb {
                     ),
                 });
             }
+        }
+        if let Some(queue) = self.board_queue().await? {
+            queue.check_names(&BoardNames::new(aliases.clone(), Vec::new()))?;
+            queue.check_aliases(aliases)?;
         }
         self.setting_set(BOARD_ALIASES_KEY, &serde_json::to_value(aliases)?)
             .await
@@ -554,6 +562,70 @@ mod tests {
             );
             assert_eq!(db.board_aliases().await.expect("read"), before, "{bad:?}");
         }
+    }
+
+    /// An alias making the queue's holder and writer one name would leave the
+    /// holder deaf to every escalation, so it is refused in either direction and
+    /// the declaration stays as it was. An unrelated alias lands.
+    #[tokio::test]
+    async fn an_alias_collapsing_the_queues_holder_and_writer_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_aliases().await.expect("seed aliases");
+        db.seed_default_board_queue().await.expect("seed queue");
+        let before = db.board_aliases().await.expect("read");
+        for bad in [aliases(&[("queue", "orch")]), aliases(&[("orch", "queue")])] {
+            let e = db.board_aliases_set(&bad).await.expect_err("refused");
+            assert!(
+                matches!(e, SettingsError::InvalidBoardQueue { .. }),
+                "{bad:?}: {e:?}"
+            );
+            assert_eq!(db.board_aliases().await.expect("read"), before, "{bad:?}");
+        }
+        let fine = aliases(&[("b-old", "b-new")]);
+        db.board_aliases_set(&fine).await.expect("the control");
+        assert_eq!(db.board_aliases().await.expect("read"), fine);
+    }
+
+    /// An alias making a session mean the queue's writer would leave that session
+    /// deaf to its own work, and aliasing the writer away would lose its name, so
+    /// each is refused and the declaration stays as it was. An unrelated alias lands.
+    #[tokio::test]
+    async fn an_alias_touching_the_queues_writer_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_board_queue().await.expect("seed queue");
+        let before = db.board_aliases().await.expect("read");
+        for (alias, name) in [("b-old", "queue"), ("queue", "b-new")] {
+            let bad = aliases(&[(alias, name)]);
+            let e = db.board_aliases_set(&bad).await.expect_err("refused");
+            assert!(
+                matches!(e, SettingsError::InvalidBoardQueue { .. }),
+                "{bad:?}: {e:?}"
+            );
+            let said = e.to_string();
+            assert!(said.contains(&format!("{alias:?} of {name:?}")), "{said}");
+            assert_eq!(db.board_aliases().await.expect("read"), before, "{bad:?}");
+        }
+        let fine = aliases(&[("b-old", "b-new")]);
+        db.board_aliases_set(&fine).await.expect("the control");
+        assert_eq!(db.board_aliases().await.expect("read"), fine);
+    }
+
+    /// With no queue declared the writer has no name yet, so the alias lands.
+    #[tokio::test]
+    async fn an_alias_of_the_shipped_writer_with_no_queue_declared_lands() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let edited = aliases(&[("b-old", "queue")]);
+        db.board_aliases_set(&edited).await.expect("lands");
+        assert_eq!(db.board_aliases().await.expect("read"), edited);
+    }
+
+    /// With no queue declared there is nothing to collapse, so the alias lands.
+    #[tokio::test]
+    async fn an_alias_with_no_queue_declared_has_nothing_to_collapse() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let edited = aliases(&[("queue", "orch")]);
+        db.board_aliases_set(&edited).await.expect("lands");
+        assert_eq!(db.board_aliases().await.expect("read"), edited);
     }
 
     /// A name bound twice keeps its first id; a second name gets its own; an

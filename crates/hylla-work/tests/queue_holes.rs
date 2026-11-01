@@ -209,6 +209,112 @@ impl Fixture {
     }
 }
 
+/// A row its assignee has come to mean the queue's own name can never get a line, so
+/// the queue's holes say so, wherever it stands, naming who to tell: its owner, else
+/// the holder. Finished, out of sight or held by someone else, it is no hole of this
+/// kind.
+#[tokio::test]
+async fn a_row_the_queues_name_holds_is_a_hole() {
+    let mut f = Fixture::new().await;
+    let (eligible, _) = f.assigned("named-eligible", false).await;
+    let (outside, _) = f
+        .assigned_in("named-outside", "outside", "worker", false)
+        .await;
+    f.assigned("named-finished", true).await;
+    f.assigned_in(
+        "someone-else",
+        &f.queue.eligible_columns[0].clone(),
+        "other",
+        false,
+    )
+    .await;
+    let (unowned, _) = f.assigned("named-unowned", false).await;
+    let row = f
+        .work
+        .assignment(&unowned.id, None)
+        .await
+        .unwrap()
+        .expect("its row");
+    f.work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: unowned.id.clone(),
+                duty: None,
+                owner: None,
+                assignee: Some("worker".into()),
+                rank: Some(9),
+                state: row.record.state.clone(),
+                blocked_by: vec![],
+                scope: "scope".into(),
+                author: Author::new("orch").unwrap(),
+            },
+            Some(row.version),
+            f.rules(),
+            &["worker".into()],
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    f.queue.writes_as = "worker".to_owned();
+    f.queue.holds_by = "lead".to_owned();
+
+    let developer = Author::new("human").unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let read = f
+        .work
+        .queue_holes(
+            Some(f.rules()),
+            &developer,
+            now,
+            |_, _| panic!("no deleted cards"),
+            |_, _| Ok(HoleEvidence::default()),
+        )
+        .await
+        .unwrap();
+    let found: BTreeMap<&str, &hylla_work::queue_holes::QueueHole> = read
+        .rows
+        .iter()
+        .filter(|r| r.state == HoleState::QueueName)
+        .map(|r| (r.card_key.as_str(), r))
+        .collect();
+    assert_eq!(
+        found.keys().copied().collect::<Vec<_>>(),
+        ["named-eligible", "named-outside", "named-unowned"],
+        "{read:?}"
+    );
+    let named = found["named-eligible"];
+    assert_eq!(named.source, HoleSource::Assignment);
+    assert_eq!(named.assignee.as_deref(), Some("worker"));
+    assert_eq!(named.escalate_to, "orch", "its owner");
+    assert_eq!(
+        found["named-unowned"].escalate_to, "lead",
+        "no owner: the holder"
+    );
+
+    let hiding = Sight::new(
+        Reader::Agent,
+        BTreeSet::from([eligible.column.unwrap(), outside.column.unwrap()]),
+    );
+    let hidden = f
+        .work
+        .queue_holes(
+            Some(QueueRules {
+                sight: &hiding,
+                ..f.rules()
+            }),
+            &developer,
+            now,
+            |_, _| panic!("no deleted cards"),
+            |_, _| Ok(HoleEvidence::default()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !hidden.rows.iter().any(|r| r.state == HoleState::QueueName),
+        "{hidden:?}"
+    );
+}
+
 #[tokio::test]
 async fn finished_deleted_needs_no_placement_and_current_private_needs_no_evidence() {
     let f = Fixture::new().await;
@@ -325,7 +431,7 @@ async fn old_offer_survives_recent_owner_rank_edit_without_actual_signal() {
         &time::format_description::well_known::Rfc3339,
     )
     .unwrap();
-    let quiet = time::Duration::minutes(i64::from(f.queue.quiet_minutes));
+    let quiet = time::Duration::seconds(i64::from(f.queue.quiet_seconds));
     let now = offered_at + quiet;
     assert!(
         edited_at > offered_at,
@@ -495,11 +601,11 @@ async fn current_alias_rank_ties_disappear_when_one_card_becomes_private() {
 
 #[tokio::test]
 async fn source_time_and_identity_survive_observation_and_snapshot_mismatch_refuses() {
-    use hylla_work::queue_holes::{ActualSignal, Observed, UnreceivedItem};
+    use hylla_work::queue_holes::{ActualSignal, HolderStatus, Observed, UnreceivedItem};
     let f = Fixture::new().await;
     let (card, _) = f.assigned("source", false).await;
     let now = time::OffsetDateTime::now_utc();
-    let old = now - time::Duration::minutes(i64::from(f.queue.quiet_minutes) + 1);
+    let old = now - time::Duration::seconds(i64::from(f.queue.quiet_seconds) + 60);
     let read = f
         .work
         .queue_holes(
@@ -510,6 +616,7 @@ async fn source_time_and_identity_survive_observation_and_snapshot_mismatch_refu
             |_, head| {
                 Ok(HoleEvidence {
                     read_at: Some(head.at()),
+                    holder: Observed::Known(HolderStatus::Present),
                     last_write_or_ack: Observed::Known(Some(ActualSignal {
                         at: old,
                         node: card.id.clone(),
@@ -518,14 +625,45 @@ async fn source_time_and_identity_survive_observation_and_snapshot_mismatch_refu
                         item: card.id.clone(),
                         sent_at: old,
                     }]),
-                    ..HoleEvidence::default()
                 })
             },
         )
         .await
         .unwrap();
-    for state in [HoleState::NoSignal, HoleState::Quiet] {
-        let row = read.rows.iter().find(|r| r.state == state).unwrap();
+    // Something is pending, so this session is `quiet` and never `no_signal`.
+    assert!(!read.rows.iter().any(|r| r.state == HoleState::NoSignal));
+    let silent = f
+        .work
+        .queue_holes(
+            Some(f.rules()),
+            &Author::new("human").unwrap(),
+            now,
+            |_, _| panic!("live"),
+            |_, head| {
+                Ok(HoleEvidence {
+                    read_at: Some(head.at()),
+                    holder: Observed::Known(HolderStatus::Present),
+                    last_write_or_ack: Observed::Known(Some(ActualSignal {
+                        at: old,
+                        node: card.id.clone(),
+                    })),
+                    pending: Observed::Known(vec![]),
+                })
+            },
+        )
+        .await
+        .unwrap();
+    for row in [
+        read.rows
+            .iter()
+            .find(|r| r.state == HoleState::Quiet)
+            .unwrap(),
+        silent
+            .rows
+            .iter()
+            .find(|r| r.state == HoleState::NoSignal)
+            .unwrap(),
+    ] {
         assert_eq!(
             row.source_at.as_deref(),
             Some(
@@ -536,7 +674,7 @@ async fn source_time_and_identity_survive_observation_and_snapshot_mismatch_refu
         );
         assert_ne!(row.source_at.as_deref(), Some(row.observed_at.as_str()));
     }
-    assert!(read.rows.iter().any(|r| r.source
+    assert!(silent.rows.iter().any(|r| r.source
         == HoleSource::Signal {
             node: card.id.clone()
         }));
@@ -775,4 +913,851 @@ async fn evidence_receives_captured_head_even_when_another_handle_writes() {
         .unwrap();
     assert!(f.work.high_water().await.unwrap() > before);
     assert!(!read.rows.iter().any(|r| r.card_key == "later-card"));
+}
+
+fn comment_as(who: &str, body: &str, to: &[&str]) -> hylla_work::NewWorkNode {
+    hylla_work::NewWorkNode {
+        kind: hylla_work::WorkNodeKind::Comment,
+        key: uuid::Uuid::new_v4().to_string(),
+        author: Author::new(who).unwrap(),
+        body: body.to_owned(),
+        to: to.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+/// A clock read before the head would see this write as coming from the future
+/// and refuse the whole read, on any board busy enough to be worth reading.
+#[tokio::test]
+async fn a_write_landing_as_the_clock_runs_is_after_the_head_and_refuses_nothing() {
+    use hylla_work::queue_holes::fresh_signal;
+    let f = Fixture::new().await;
+    let (card, _) = f.assigned("busy", false).await;
+    let before = f.work.high_water().await.unwrap();
+    let path = Utf8PathBuf::from_path_buf(f._dir.path().join("work.db")).unwrap();
+    let names = vec!["worker".to_owned()];
+    let quiet = time::Duration::seconds(i64::from(f.queue.quiet_seconds));
+    let on = card.id.clone();
+    let read = f
+        .work
+        .board_holes(
+            Some(f.rules()),
+            &Author::new("human").unwrap(),
+            || {
+                let now = time::OffsetDateTime::now_utc();
+                std::thread::spawn(move || {
+                    tokio::runtime::Runtime::new()
+                        .unwrap()
+                        .block_on(async move {
+                            let mut cascade = Cascade::new();
+                            cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).unwrap());
+                            cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).unwrap());
+                            let writer = WorkGraph::open_at(&path, &cascade).await.unwrap();
+                            writer
+                                .create(
+                                    comment_as("worker", "landed as the clock ran", &[]),
+                                    &[(hylla_work::WorkEdgeKind::On, on)],
+                                )
+                                .await
+                                .unwrap();
+                        });
+                })
+                .join()
+                .unwrap();
+                now
+            },
+            |_, head, now| {
+                Ok(HoleEvidence {
+                    read_at: Some(head.at()),
+                    last_write_or_ack: fresh_signal(head, &names, &f.sight, now, quiet)?,
+                    ..HoleEvidence::default()
+                })
+            },
+        )
+        .await
+        .expect("a later write is not evidence from the future");
+    assert_eq!(read.snapshot, before);
+    assert!(f.work.high_water().await.unwrap() > before);
+}
+
+/// A deleted card's row comes from the card's own stored history, and is
+/// authorized against the column it last stood in as that column is declared now.
+#[tokio::test]
+async fn the_wired_read_places_a_deleted_card_from_its_history() {
+    let f = Fixture::new().await;
+    let (original, assignment) = f.assigned("deleted", false).await;
+    let revised = f
+        .work
+        .revise(&original, Author::new("orch").unwrap(), "revised body")
+        .await
+        .unwrap();
+    f.work.delete_card(&revised).await.unwrap();
+    let closed_at = f.work.high_water().await.unwrap();
+    let human = Author::new("human").unwrap();
+    let read = f
+        .work
+        .board_holes(
+            Some(f.rules()),
+            &human,
+            time::OffsetDateTime::now_utc,
+            |_, _, _| panic!("a deleted card has no evidence"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.rows.len(), 1, "{:?}", read.rows);
+    assert_eq!(read.rows[0].state, HoleState::CardGone);
+    assert_eq!(read.rows[0].card_key, "deleted");
+    assert_eq!(read.rows[0].assignment_id.as_ref(), Some(&assignment.id));
+    assert_eq!(
+        read.rows[0].source,
+        HoleSource::LastPlacement {
+            card: revised.id.clone(),
+            version: revised.uuid,
+            closed_at,
+        }
+    );
+
+    let private = Sight::new(Reader::Agent, BTreeSet::from([revised.column.unwrap()]));
+    let hidden = f
+        .work
+        .board_holes(
+            Some(QueueRules {
+                sight: &private,
+                ..f.rules()
+            }),
+            &human,
+            time::OffsetDateTime::now_utc,
+            |_, _, _| panic!("a deleted card has no evidence"),
+        )
+        .await
+        .unwrap();
+    assert!(hidden.rows.is_empty(), "{:?}", hidden.rows);
+    assert!(matches!(
+        f.work
+            .board_holes(None, &human, time::OffsetDateTime::now_utc, |_, _, _| {
+                panic!("no queue to read")
+            })
+            .await,
+        Err(QueueHolesError::QueueAbsent)
+    ));
+}
+
+/// What counts as a session's own recent act: a comment it wrote or a Received
+/// receipt it gave, each only where the reader may see it. Nothing fresh is
+/// Unknown, never "no signal".
+#[tokio::test]
+async fn a_fresh_signal_is_real_visible_and_never_inferred() {
+    use hylla_work::ReceiptStage;
+    use hylla_work::queue_holes::{Observed, fresh_signal};
+    let f = Fixture::new().await;
+    let eligible = f.queue.eligible_columns[0].clone();
+    let (public, _) = f.assigned_in("public", &eligible, "worker", false).await;
+    let (vault, _) = f
+        .assigned_in("vault", "vault-column", "worker", false)
+        .await;
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let worker = Author::new("worker").unwrap();
+    let names = vec!["worker".to_owned()];
+    let quiet = time::Duration::seconds(i64::from(f.queue.quiet_seconds));
+    let on = |card: &hylla_work::WorkNode| [(hylla_work::WorkEdgeKind::On, card.id.clone())];
+
+    let head = f.work.head().await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    assert!(
+        matches!(
+            fresh_signal(&head, &names, &sight, now, quiet).unwrap(),
+            Observed::Unknown
+        ),
+        "the assignment row and the card row are not its acts"
+    );
+
+    let mine = f
+        .work
+        .create(comment_as("worker", "in the vault", &[]), &on(&vault))
+        .await
+        .unwrap();
+    let hidden = f
+        .work
+        .create(comment_as("orch", "in the vault", &["worker"]), &on(&vault))
+        .await
+        .unwrap();
+    f.work
+        .record_receipt(&hidden.id, &worker, ReceiptStage::Received)
+        .await
+        .unwrap();
+    let head = f.work.head().await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    assert!(
+        matches!(
+            fresh_signal(&head, &names, &sight, now, quiet).unwrap(),
+            Observed::Unknown
+        ),
+        "a private comment and a private ack say nothing"
+    );
+    let everyone = Sight::new(Reader::Agent, BTreeSet::new());
+    assert!(
+        matches!(
+            fresh_signal(&head, &names, &everyone, now, quiet).unwrap(),
+            Observed::Known(Some(_))
+        ),
+        "the control: the same facts seen {}",
+        mine.id
+    );
+
+    let item = f
+        .work
+        .create(comment_as("orch", "for you", &["worker"]), &on(&public))
+        .await
+        .unwrap();
+    f.work
+        .record_receipt(&item.id, &worker, ReceiptStage::Delivered)
+        .await
+        .unwrap();
+    let head = f.work.head().await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    assert!(
+        matches!(
+            fresh_signal(&head, &names, &sight, now, quiet).unwrap(),
+            Observed::Unknown
+        ),
+        "delivered is not received"
+    );
+
+    let received = f
+        .work
+        .record_receipt(&item.id, &worker, ReceiptStage::Received)
+        .await
+        .unwrap();
+    let head = f.work.head().await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    match fresh_signal(&head, &names, &sight, now, quiet).unwrap() {
+        Observed::Known(Some(signal)) => assert_eq!(signal.node, received.node.id),
+        other => panic!("a fresh ack: {other:?}"),
+    }
+    assert!(
+        matches!(
+            fresh_signal(&head, &names, &sight, now + quiet, quiet).unwrap(),
+            Observed::Unknown
+        ),
+        "an old signal does not say the session is silent"
+    );
+
+    let said = f
+        .work
+        .create(
+            comment_as("worker-old", "under my older name", &[]),
+            &on(&public),
+        )
+        .await
+        .unwrap();
+    let head = f.work.head().await.unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    assert!(
+        matches!(
+            fresh_signal(&head, &["nobody".to_owned()], &sight, now, quiet).unwrap(),
+            Observed::Unknown
+        ),
+        "another session's act is not this one's"
+    );
+    match fresh_signal(
+        &head,
+        &["worker".to_owned(), "worker-old".to_owned()],
+        &sight,
+        now,
+        quiet,
+    )
+    .unwrap()
+    {
+        Observed::Known(Some(signal)) => assert_eq!(signal.node, said.id),
+        other => panic!("an alias is the same session: {other:?}"),
+    }
+}
+
+/// A session must hold its name for `quiet` or `no_signal` to mean anything, and
+/// `no_signal` needs nothing pending. A free name says `gone` and nothing else.
+#[tokio::test]
+async fn quiet_and_no_signal_speak_only_of_a_held_name() {
+    use hylla_work::queue_holes::{
+        ActualSignal, HolderStatus, MissingObservation, Observed, UnreceivedItem,
+    };
+    let f = Fixture::new().await;
+    let (card, _) = f.assigned("held-name", false).await;
+    let now = time::OffsetDateTime::now_utc();
+    let old = now - time::Duration::seconds(i64::from(f.queue.quiet_seconds) + 60);
+    let read = async |holder: Observed<HolderStatus>, pending: Vec<UnreceivedItem>| {
+        f.work
+            .queue_holes(
+                Some(f.rules()),
+                &Author::new("human").unwrap(),
+                now,
+                |_, _| panic!("live"),
+                |_, head| {
+                    Ok(HoleEvidence {
+                        read_at: Some(head.at()),
+                        holder: holder.clone(),
+                        last_write_or_ack: Observed::Known(Some(ActualSignal {
+                            at: old,
+                            node: card.id.clone(),
+                        })),
+                        pending: Observed::Known(pending.clone()),
+                    })
+                },
+            )
+            .await
+            .unwrap()
+    };
+    let unread = || {
+        vec![UnreceivedItem {
+            item: card.id.clone(),
+            sent_at: old,
+        }]
+    };
+    let states =
+        |holes: &hylla_work::QueueHoles| holes.rows.iter().map(|row| row.state).collect::<Vec<_>>();
+
+    let free = read(Observed::Known(HolderStatus::Absent), unread()).await;
+    assert_eq!(states(&free), [HoleState::Gone]);
+    let silent_free = read(Observed::Known(HolderStatus::Absent), vec![]).await;
+    assert_eq!(states(&silent_free), [HoleState::Gone]);
+
+    let unobserved = read(Observed::Unknown, unread()).await;
+    assert!(states(&unobserved).is_empty(), "{unobserved:?}");
+    assert!(
+        unobserved
+            .unknown_evidence
+            .iter()
+            .any(|u| u.observation == MissingObservation::Holder)
+    );
+
+    let quiet = read(Observed::Known(HolderStatus::Present), unread()).await;
+    assert_eq!(states(&quiet), [HoleState::Quiet]);
+    let silent = read(Observed::Known(HolderStatus::Present), vec![]).await;
+    assert_eq!(states(&silent), [HoleState::NoSignal]);
+}
+
+/// `not_started` also means the line was never read, for work handed over
+/// already running. Work its assignee began by its own report needs no line, and
+/// a stop is not a failure to start.
+#[tokio::test]
+async fn a_running_handover_with_its_line_unread_has_not_started() {
+    use hylla_settings::QueueStateMeans;
+    use hylla_work::ReceiptStage;
+    let mut f = Fixture::new().await;
+    f.queue.triggers = vec![hylla_settings::QueueTrigger::Assigned];
+    let means = |wanted: QueueStateMeans| {
+        shipped_board_queue()
+            .unwrap()
+            .states
+            .into_iter()
+            .find(|state| state.means == wanted)
+            .unwrap()
+            .name
+    };
+    let column = f.queue.eligible_columns[0].clone();
+    let columns = DeclaredColumns::new([column.as_str()]).unwrap();
+    let card = f
+        .work
+        .create_card(
+            NewCard {
+                key: "running".into(),
+                author: Author::new("orch").unwrap(),
+                title: "running".into(),
+                column: column.clone(),
+                body: "stored".into(),
+                to: vec![],
+            },
+            &columns,
+        )
+        .await
+        .unwrap();
+    let handed = f
+        .work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: card.id.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some("worker".into()),
+                rank: Some(1),
+                state: means(QueueStateMeans::Active),
+                blocked_by: vec![],
+                scope: "scope".into(),
+                author: Author::new("orch").unwrap(),
+            },
+            None,
+            f.rules(),
+            &["worker".into()],
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    let offer = handed.record.offer.clone().expect("handed over");
+    let offered_at =
+        time::OffsetDateTime::parse(&offer.at, &time::format_description::well_known::Rfc3339)
+            .unwrap();
+    let late = offered_at + time::Duration::seconds(i64::from(f.queue.quiet_seconds));
+    let not_started = async |at: time::OffsetDateTime| {
+        f.work
+            .queue_holes(
+                Some(f.rules()),
+                &Author::new("human").unwrap(),
+                at,
+                |_, _| panic!("live"),
+                |_, _| Ok(HoleEvidence::default()),
+            )
+            .await
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|row| row.state == HoleState::NotStarted)
+            .map(|row| row.source.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        not_started(late).await,
+        [HoleSource::Offer {
+            line: offer.line.clone()
+        }]
+    );
+    assert!(
+        not_started(offered_at).await.is_empty(),
+        "not yet past quiet"
+    );
+
+    // Delivered is not read.
+    let worker = Author::new("worker").unwrap();
+    f.work
+        .record_receipt(&offer.line, &worker, ReceiptStage::Delivered)
+        .await
+        .unwrap();
+    assert_eq!(not_started(late).await.len(), 1);
+    f.work
+        .record_receipt(&offer.line, &worker, ReceiptStage::Received)
+        .await
+        .unwrap();
+    assert!(not_started(late).await.is_empty());
+
+    let (own, given) = f.assigned_in("own-start", &column, "other", false).await;
+    let offer = given.record.offer.clone().expect("handed over");
+    let late =
+        time::OffsetDateTime::parse(&offer.at, &time::format_description::well_known::Rfc3339)
+            .unwrap()
+            + time::Duration::seconds(i64::from(f.queue.quiet_seconds));
+    assert_eq!(not_started(late).await.len(), 1, "still waiting");
+    let started = f
+        .work
+        .assignment_report(
+            "other",
+            &given.id,
+            given.version,
+            &means(QueueStateMeans::Active),
+            None,
+            f.rules(),
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    assert!(
+        not_started(late).await.is_empty(),
+        "it began this itself, line read or not"
+    );
+    let stopped = f
+        .work
+        .assignment_report(
+            "other",
+            &started.id,
+            started.version,
+            &means(QueueStateMeans::Held),
+            Some("needs a look".into()),
+            f.rules(),
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped.record.card, own.id);
+    assert!(not_started(late).await.is_empty(), "a stop");
+}
+
+/// The queue read joins each duty to the exact card version, keeps a gone card's
+/// row marked as gone, and gives no sign of a row out of sight.
+#[tokio::test]
+async fn queue_rows_pin_the_card_and_stop_at_sight() {
+    let f = Fixture::new().await;
+    let eligible = f.queue.eligible_columns[0].clone();
+    let (open, open_row) = f.assigned_in("open", &eligible, "worker", false).await;
+    let (hidden, _) = f
+        .assigned_in("hidden", "vault-column", "worker", false)
+        .await;
+    let (gone, gone_row) = f.assigned_in("gone", &eligible, "worker", false).await;
+    f.work.delete_card(&gone).await.unwrap();
+    let (ghost, _) = f
+        .assigned_in("ghost", "vault-column", "worker", false)
+        .await;
+    f.work.delete_card(&ghost).await.unwrap();
+
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let rules = QueueRules {
+        sight: &sight,
+        ..f.rules()
+    };
+    let read = f.work.queue_rows(Some(rules), None, None).await.unwrap();
+    assert!(!read.truncated);
+    let keys: Vec<&str> = read.rows.iter().map(|row| row.card_key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert!(
+        !keys.contains(&hidden.id.as_str().rsplit('/').next().unwrap()),
+        "{keys:?}"
+    );
+    let live = read.rows.iter().find(|row| row.card_key == "open").unwrap();
+    assert_eq!(live.card_version, open.uuid);
+    assert!(live.card_on_board);
+    assert_eq!(live.assignment, open_row);
+    let closed = read.rows.iter().find(|row| row.card_key == "gone").unwrap();
+    assert_eq!(closed.card_version, gone.uuid);
+    assert!(!closed.card_on_board);
+    assert_eq!(closed.assignment.id, gone_row.id);
+
+    let everything = f
+        .work
+        .queue_rows(Some(f.rules()), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        everything.rows.len(),
+        4,
+        "the control sees what sight bounds"
+    );
+    assert!(matches!(
+        f.work.queue_rows(None, None, None).await,
+        Err(QueueHolesError::QueueAbsent)
+    ));
+}
+
+/// A deleted card's row pins and is authorized by its LAST version: its first
+/// version would give a stale pin, and a column it has since left.
+#[tokio::test]
+async fn queue_rows_place_a_deleted_card_by_its_last_version() {
+    let f = Fixture::new().await;
+    let eligible = f.queue.eligible_columns[0].clone();
+    let (card, _) = f.assigned_in("moved", &eligible, "worker", false).await;
+    let orch = || Author::new("orch").unwrap();
+    let revised = f.work.revise(&card, orch(), "revised").await.unwrap();
+    let columns = DeclaredColumns::new([eligible.as_str(), "vault-column"]).unwrap();
+    let moved = f
+        .work
+        .move_card(&revised, orch(), "vault-column", &columns)
+        .await
+        .unwrap();
+    f.work.delete_card(&moved).await.unwrap();
+
+    let seen = f
+        .work
+        .queue_rows(Some(f.rules()), None, None)
+        .await
+        .unwrap();
+    assert_eq!(seen.rows.len(), 1, "{:?}", seen.rows);
+    assert_eq!(seen.rows[0].card_version, moved.uuid);
+    assert!(!seen.rows[0].card_on_board);
+
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let hidden = f
+        .work
+        .queue_rows(
+            Some(QueueRules {
+                sight: &sight,
+                ..f.rules()
+            }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(hidden.rows.is_empty(), "{:?}", hidden.rows);
+}
+
+/// A session's reading or starting under an older name is that session's own act.
+#[tokio::test]
+async fn a_line_read_or_work_started_under_an_old_name_is_the_sessions() {
+    use hylla_settings::QueueStateMeans;
+    use hylla_work::ReceiptStage;
+    let mut f = Fixture::new().await;
+    f.queue.triggers = vec![hylla_settings::QueueTrigger::Assigned];
+    let means = |wanted: QueueStateMeans| {
+        shipped_board_queue()
+            .unwrap()
+            .states
+            .into_iter()
+            .find(|state| state.means == wanted)
+            .unwrap()
+            .name
+    };
+    let column = f.queue.eligible_columns[0].clone();
+
+    let columns = DeclaredColumns::new([column.as_str()]).unwrap();
+    let card = f
+        .work
+        .create_card(
+            NewCard {
+                key: "read-it".into(),
+                author: Author::new("orch").unwrap(),
+                title: "read-it".into(),
+                column: column.clone(),
+                body: "stored".into(),
+                to: vec![],
+            },
+            &columns,
+        )
+        .await
+        .unwrap();
+    let handed = f
+        .work
+        .assignment_set(
+            hylla_work::AssignmentSet {
+                card: card.id.clone(),
+                duty: None,
+                owner: Some("orch".into()),
+                assignee: Some("reader-old".into()),
+                rank: Some(1),
+                state: means(QueueStateMeans::Active),
+                blocked_by: vec![],
+                scope: "scope".into(),
+                author: Author::new("orch").unwrap(),
+            },
+            None,
+            f.rules(),
+            &["reader-old".into()],
+            &f.limits,
+        )
+        .await
+        .unwrap();
+    let offer = handed.record.offer.clone().expect("handed over");
+    f.work
+        .record_receipt(
+            &offer.line,
+            &Author::new("reader-old").unwrap(),
+            ReceiptStage::Received,
+        )
+        .await
+        .unwrap();
+
+    let (_, given) = f
+        .assigned_in("start-it", &column, "starter-old", false)
+        .await;
+    f.work
+        .assignment_report(
+            "starter-old",
+            &given.id,
+            given.version,
+            &means(QueueStateMeans::Active),
+            None,
+            f.rules(),
+            &f.limits,
+        )
+        .await
+        .unwrap();
+
+    f.names = BoardNames::new(
+        BoardAliases {
+            aliases: BTreeMap::from([
+                ("reader-old".to_owned(), "reader-new".to_owned()),
+                ("starter-old".to_owned(), "starter-new".to_owned()),
+            ]),
+        },
+        vec![],
+    );
+    let late = time::OffsetDateTime::now_utc()
+        + time::Duration::seconds(i64::from(f.queue.quiet_seconds) + 60);
+    let read = f
+        .work
+        .queue_holes(
+            Some(f.rules()),
+            &Author::new("human").unwrap(),
+            late,
+            |_, _| panic!("live"),
+            |_, _| Ok(HoleEvidence::default()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !read.rows.iter().any(|r| r.state == HoleState::NotStarted),
+        "{:?}",
+        read.rows
+    );
+}
+
+/// `no_signal` needs nothing pending, and an unread count that could not be read
+/// is not nothing.
+#[tokio::test]
+async fn no_signal_is_never_inferred_when_pending_is_unknown() {
+    use hylla_work::queue_holes::{ActualSignal, HolderStatus, MissingObservation, Observed};
+    let f = Fixture::new().await;
+    let (card, _) = f.assigned("unread-unknown", false).await;
+    let now = time::OffsetDateTime::now_utc();
+    let old = now - time::Duration::seconds(i64::from(f.queue.quiet_seconds) + 60);
+    let read = f
+        .work
+        .queue_holes(
+            Some(f.rules()),
+            &Author::new("human").unwrap(),
+            now,
+            |_, _| panic!("live"),
+            |_, head| {
+                Ok(HoleEvidence {
+                    read_at: Some(head.at()),
+                    holder: Observed::Known(HolderStatus::Present),
+                    last_write_or_ack: Observed::Known(Some(ActualSignal {
+                        at: old,
+                        node: card.id.clone(),
+                    })),
+                    pending: Observed::Unknown,
+                })
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        !read.rows.iter().any(|r| r.state == HoleState::NoSignal),
+        "{:?}",
+        read.rows
+    );
+    assert!(
+        read.unknown_evidence
+            .iter()
+            .any(|u| u.observation == MissingObservation::PendingReceived)
+    );
+}
+
+/// A time after the observation would read as a negative age, so as fresh, and
+/// hide a late session. Each source refuses on its own, and the same facts at the
+/// observation time are the control.
+#[tokio::test]
+async fn evidence_from_after_the_observation_refuses() {
+    use hylla_work::queue_holes::{ActualSignal, Observed, UnreceivedItem};
+    let mut f = Fixture::new().await;
+    f.queue.triggers = vec![hylla_settings::QueueTrigger::Assigned];
+    let (card, given) = f.assigned("future", false).await;
+    let offered_at = time::OffsetDateTime::parse(
+        &given.record.offer.expect("handed over").at,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    let later = now + time::Duration::hours(1);
+    let read = async |at: time::OffsetDateTime,
+                      pending: Observed<Vec<UnreceivedItem>>,
+                      signal: Observed<Option<ActualSignal>>| {
+        f.work
+            .queue_holes(
+                Some(f.rules()),
+                &Author::new("human").unwrap(),
+                at,
+                |_, _| panic!("live"),
+                |_, head| {
+                    Ok(HoleEvidence {
+                        read_at: Some(head.at()),
+                        holder: Observed::Unknown,
+                        last_write_or_ack: signal.clone(),
+                        pending: pending.clone(),
+                    })
+                },
+            )
+            .await
+    };
+    let item = |sent_at| {
+        Observed::Known(vec![UnreceivedItem {
+            item: card.id.clone(),
+            sent_at,
+        }])
+    };
+    let signal = |at| {
+        Observed::Known(Some(ActualSignal {
+            at,
+            node: card.id.clone(),
+        }))
+    };
+
+    assert!(matches!(
+        read(now, item(later), Observed::Unknown).await,
+        Err(QueueHolesError::FutureEvidence)
+    ));
+    assert!(matches!(
+        read(now, Observed::Unknown, signal(later)).await,
+        Err(QueueHolesError::FutureEvidence)
+    ));
+    assert!(matches!(
+        read(
+            offered_at - time::Duration::hours(1),
+            Observed::Unknown,
+            Observed::Unknown
+        )
+        .await,
+        Err(QueueHolesError::FutureEvidence)
+    ));
+    read(now, item(now), signal(now))
+        .await
+        .expect("the control");
+}
+
+/// A row that cannot decode cannot say it is visible, and an assignment's id
+/// carries its card's key. Both reads fail loud with no id in the answer.
+#[tokio::test]
+async fn a_malformed_row_on_a_private_card_refuses_and_names_nothing() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    let f = Fixture::new().await;
+    let (_, given) = f
+        .assigned_in("secret-plan", "vault-column", "worker", false)
+        .await;
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut row = f.work.storage().get_node(&scope, &given.id).await.unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().unwrap()).unwrap();
+    assert!(
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("assignment")
+            .is_some()
+    );
+    row.core.content = Some(payload.to_string());
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(f.work.high_water().await.unwrap().value() / Snapshot::SCALE + 1)
+            .unwrap(),
+    );
+    f.work
+        .storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let rules = QueueRules {
+        sight: &sight,
+        ..f.rules()
+    };
+    let holes = f
+        .work
+        .board_holes(
+            Some(rules),
+            &Author::new("human").unwrap(),
+            time::OffsetDateTime::now_utc,
+            |_, _, _| panic!("nothing is visible"),
+        )
+        .await
+        .expect_err("a malformed row fails loud");
+    let rows = f
+        .work
+        .queue_rows(Some(rules), None, None)
+        .await
+        .expect_err("a malformed row fails loud");
+    for refused in [holes, rows] {
+        assert!(
+            matches!(refused, QueueHolesError::MalformedRow),
+            "{refused:?}"
+        );
+        assert!(!refused.to_string().contains("secret-plan"), "{refused}");
+    }
 }

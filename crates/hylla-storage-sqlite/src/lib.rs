@@ -2045,6 +2045,19 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    // Overrides the trait's whole-scope default: the primary key leads with the
+    // id inside a scope, so this seeks the range and never touches another row.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::open_nodes_with_id_prefix(self, scope, prefix),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,

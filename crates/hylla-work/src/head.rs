@@ -1265,6 +1265,71 @@ impl WorkGraph {
         })
     }
 
+    /// A view holding only `rows`, the open rows `ids` name, what those rows point at
+    /// by edge, and who answers them, for a rule that reads just these on a board it
+    /// must not pay for. It is no pinned reading of `rows`, which the caller read just
+    /// before it, so its answer is a hint a write must check again on a real head.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub(crate) async fn narrow_head(
+        &self,
+        rows: Vec<Node>,
+        ids: Vec<NodeId>,
+    ) -> Result<WorkHead, WorkError> {
+        let at = self.high_water().await?;
+        let named: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        let found: Vec<NodeId> = named.iter().map(|row| row.core.id.clone()).collect();
+        let outgoing: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(&self.scope, &found, false, &[], at)
+            .try_collect()
+            .await?;
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &found,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let rows: HashMap<NodeId, Arc<Node>> = rows
+            .into_iter()
+            .chain(named)
+            .map(|row| (row.core.id.clone(), Arc::new(row)))
+            .collect();
+        let decoded = rows
+            .keys()
+            .map(|id| (id.clone(), Arc::new(std::sync::OnceLock::new())))
+            .collect();
+        let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
+        for edge in outgoing.into_iter().chain(answers) {
+            let edge = Arc::new(edge);
+            into.entry(edge.to.clone())
+                .or_default()
+                .push(Arc::clone(&edge));
+            from.entry(edge.from.clone()).or_default().push(edge);
+        }
+        Ok(WorkHead {
+            at,
+            scope: self.scope.clone(),
+            rows,
+            from,
+            into,
+            decoded,
+            delivery_candidates: None,
+            decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        })
+    }
+
     /// Every work row at an already captured write mark.
     ///
     /// # Errors

@@ -5,7 +5,8 @@
 //! Items are written by ANOTHER process — the desktop app, the phone through
 //! it, or another agent's serve — so this serve cannot see them happen; it
 //! polls `work.db` at the declared interval and reads the board only when
-//! something was written.
+//! something was written. It also looks for work its session is owed, at channel
+//! start and at the interval `board.queue` declares.
 //!
 //! Delivery is at least once until the recipient says it read the item. A
 //! `delivered` receipt records that this serve handed the item over; only a
@@ -42,7 +43,7 @@ pub struct BoardChannel {
     author: Author,
     card: Option<String>,
     /// This serve's hold on its name, kept for as long as the channel lives.
-    _claim: Option<Arc<hylla_settings::BoardNameClaim>>,
+    claim: Option<Arc<hylla_settings::BoardNameClaim>>,
 }
 
 impl BoardChannel {
@@ -54,7 +55,7 @@ impl BoardChannel {
             poll_interval,
             author,
             card,
-            _claim: None,
+            claim: None,
         }
     }
 
@@ -62,9 +63,18 @@ impl BoardChannel {
     #[must_use]
     pub fn holding(self, claim: hylla_settings::BoardNameClaim) -> Self {
         Self {
-            _claim: Some(Arc::new(claim)),
+            claim: Some(Arc::new(claim)),
             ..self
         }
+    }
+
+    /// Whether this serve holds the live lock on `name` and speaks as exactly
+    /// it. The lock is on the literal name, so an alias of it proves nothing: a
+    /// serve on a name that later became an alias of `name` never held `name`.
+    pub(crate) fn holds_name(&self, name: &str) -> bool {
+        self.card.is_none()
+            && self.author.as_str() == name
+            && self.claim.as_ref().is_some_and(|c| c.name() == name)
     }
 
     /// Who the channel speaks for: the recipient its items are addressed to,
@@ -274,6 +284,11 @@ pub(crate) struct ChannelEvent {
 }
 
 impl ChannelEvent {
+    /// When the item was sent, when it says.
+    pub(crate) fn sent_at(&self) -> Option<OffsetDateTime> {
+        self.order.0
+    }
+
     fn notification(&self) -> ServerNotification {
         ServerNotification::CustomNotification(CustomNotification::new(
             CHANNEL_METHOD,
@@ -453,6 +468,87 @@ pub(crate) fn due_events(
     }
     events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
     Ok(events)
+}
+
+/// What is due to the session going by `names` and has no Received receipt from
+/// it, by the same rule that decides what a channel sends, so "due" has one
+/// definition. Read-only: the projection refreshes behind the pending tool write,
+/// so its read is not used here.
+///
+/// No column is treated as private below, because each item is then authorized
+/// on its own card through `sight`, which also drops the one line a channel
+/// would send about a card going private.
+///
+/// A card's age starts when one of `names` was added to it, since a card keeps
+/// its creation time and a name added today would otherwise read as long
+/// overdue. An item that cannot say when it was sent makes the whole answer
+/// Unknown: dropping it would claim less was pending than is.
+///
+/// # Errors
+/// A malformed row.
+pub(crate) fn unreceived_items(
+    head: &WorkHead,
+    who: &Author,
+    names: &[String],
+    sight: &hylla_work::Sight,
+) -> Result<hylla_work::Observed<Vec<hylla_work::UnreceivedItem>>, WorkError> {
+    let channel = BoardChannel::new(Duration::ZERO, who.clone(), None);
+    let mut items = Vec::new();
+    for due in due_events(head, &channel, names, &HashSet::new(), &BTreeSet::new())? {
+        let is_card = head.node_ref(&due.item)?.kind == WorkNodeKind::Card;
+        let subject = if is_card {
+            hylla_work::Subject::Card(&due.item)
+        } else {
+            hylla_work::Subject::Entry(&due.item)
+        };
+        if !sight.sees(head, None, subject)? {
+            continue;
+        }
+        let added = if is_card {
+            added_at(head, &due.item, names)?
+        } else {
+            None
+        };
+        let Some(sent_at) = added.unwrap_or_else(|| due.sent_at()) else {
+            return Ok(hylla_work::Observed::Unknown);
+        };
+        items.push(hylla_work::UnreceivedItem {
+            item: due.item,
+            sent_at,
+        });
+    }
+    Ok(hylla_work::Observed::Known(items))
+}
+
+/// When the newest recipients line on `card` added one of `names`: `None` when
+/// no line did, and an inner `None` when that line cannot say.
+fn added_at(
+    head: &WorkHead,
+    card: &NodeId,
+    names: &[String],
+) -> Result<Option<Option<OffsetDateTime>>, WorkError> {
+    let mut newest: Option<Option<OffsetDateTime>> = None;
+    for id in head.sources_into(card, WorkEdgeKind::On) {
+        let line = head.node_ref(&id)?;
+        let adds = matches!(
+            &line.change,
+            Some(BoardChange::Recipients { added, .. }) if added.iter().any(|a| names.contains(a))
+        );
+        if !adds {
+            continue;
+        }
+        let at = line
+            .sent_at
+            .as_deref()
+            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok());
+        if at.is_none() {
+            return Ok(Some(None));
+        }
+        if newest.is_none_or(|was| at > was) {
+            newest = Some(at);
+        }
+    }
+    Ok(newest)
 }
 
 /// Whether a line sent `card` whole, out of the person's own column, to a
@@ -648,8 +744,42 @@ pub(crate) struct Watcher {
     columns_completed: Option<hylla_settings::SettingsChangeToken>,
     eligibility_completed: Option<hylla_settings::SettingsChangeToken>,
     work_completed: Option<i64>,
+    /// How often to look for work this session is owed, as last read from the queue;
+    /// `None` while no queue declares it.
+    owed_every: Option<Duration>,
+    /// The settings sample [`Self::owed_every`] was read at. A tick only compares it,
+    /// so a usual tick pays nothing and a redeclared interval still counts at once.
+    owed_declared: Option<hylla_settings::SettingsChangeToken>,
+    /// When this session last looked; `None` until the look at channel start.
+    owed_looked: Option<tokio::time::Instant>,
     #[cfg(test)]
     read_calls: ReadCalls,
+}
+
+/// Hands `who` the work it is owed, under what the board declares now.
+async fn hand_over_owed(
+    work: &WorkGraph,
+    settings: &hylla_settings::SettingsDb,
+    who: &str,
+) -> Result<Option<NodeId>, BoardChannelError> {
+    let Some(queue) = settings.board_queue().await? else {
+        return Ok(None);
+    };
+    let names = settings.board_names().await?;
+    queue.check_names(&names)?;
+    let columns = hylla_work::board_columns(settings).await?;
+    let sight = hylla_work::Sight::of(hylla_work::Reader::Agent, &columns);
+    let handed = work
+        .queue_owed_check(
+            who,
+            hylla_work::QueueRules {
+                queue: &queue,
+                sight: &sight,
+                names: &names,
+            },
+        )
+        .await?;
+    Ok(handed.map(|row| row.id))
 }
 
 /// Counts calls at the real read boundary, not returned rows: an empty board
@@ -684,8 +814,62 @@ impl Watcher {
             columns_completed: None,
             eligibility_completed: None,
             work_completed: None,
+            owed_every: None,
+            owed_declared: None,
+            owed_looked: None,
             #[cfg(test)]
             read_calls: ReadCalls::default(),
+        }
+    }
+
+    /// Hands this session what it is owed when the declared interval has passed, so
+    /// a line lost or a push failed does not leave it waiting, whether it asks or not.
+    /// A failure is logged and the session goes on: its channel and its tools matter
+    /// more, and the next look tries again. A pinned serve has no queue, and a serve
+    /// with no `settings.db` or no declared queue has no interval, so each does nothing.
+    /// Call [`Self::columns_changed`] first: its sample says if the row may have moved.
+    async fn look_for_owed(&mut self) {
+        let (Some(settings), None) = (&self.settings, &self.channel.card) else {
+            return;
+        };
+        let recipient = self.channel.author.as_str();
+        if self.owed_declared != self.columns_completed {
+            match settings.board_queue().await {
+                Ok(queue) => {
+                    self.owed_every =
+                        queue.map(|queue| Duration::from_secs(u64::from(queue.owed_check_seconds)));
+                    self.owed_declared = self.columns_completed;
+                }
+                // A refused row stays refused until it is written again, so it is
+                // said once per write of settings rather than on every tick.
+                Err(error @ hylla_settings::SettingsError::CorruptRow(_)) => {
+                    tracing::error!(
+                        recipient,
+                        %error,
+                        "the board's queue row is refused, so this serve looks for no owed work"
+                    );
+                    self.owed_every = None;
+                    self.owed_declared = self.columns_completed;
+                }
+                Err(error) => {
+                    tracing::error!(recipient, %error, "the board's queue could not be read");
+                    return;
+                }
+            }
+        }
+        let Some(every) = self.owed_every else {
+            return;
+        };
+        if self.owed_looked.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        self.owed_looked = Some(tokio::time::Instant::now());
+        match hand_over_owed(&self.work, settings, recipient).await {
+            Ok(Some(row)) => tracing::info!(recipient, %row, "owed work handed over"),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(recipient, %error, "the look for owed work failed; the serve goes on");
+            }
         }
     }
 
@@ -883,6 +1067,7 @@ impl Watcher {
     /// as a message (DL-574 item 5): the tools that take a column name them.
     pub(crate) async fn run(mut self, peer: Peer<RoleServer>) -> Result<(), BoardChannelError> {
         self.columns_changed().await?;
+        self.look_for_owed().await;
         let mut pending = Vec::new();
         loop {
             tokio::time::sleep(self.channel.poll_interval).await;
@@ -894,6 +1079,7 @@ impl Watcher {
                     Err(other) => return Err(BoardChannelError::Send(other)),
                 }
             }
+            self.look_for_owed().await;
             let before = (self.last, self.eligibility_completed);
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
@@ -1021,6 +1207,47 @@ mod tests {
         drop(clone);
         let _released = hylla_settings::claim_board_name(dir.path(), "guard-reader")
             .expect("last channel released claim");
+    }
+
+    /// Only the live lock on the literal name, spoken as exactly that name, counts.
+    /// A serve holding another name's lock, or naming one with no lock, proves
+    /// nothing, and a pinned serve is no session.
+    #[test]
+    fn holds_name_needs_the_lock_and_the_literal_name() {
+        let dir = tempfile::tempdir().expect("claim directory");
+        let bound = |by: &str, card: Option<&str>, lock: Option<&str>| {
+            let channel = BoardChannel::new(
+                Duration::from_millis(1),
+                author(by),
+                card.map(str::to_owned),
+            );
+            match lock {
+                Some(lock) => channel
+                    .holding(hylla_settings::claim_board_name(dir.path(), lock).expect("claim")),
+                None => channel,
+            }
+        };
+        let holder = bound("orch", None, Some("orch"));
+        assert!(holder.holds_name("orch"), "the control");
+        assert!(!holder.holds_name("b-x"), "another name");
+        drop(holder);
+        assert!(!bound("orch", None, None).holds_name("orch"), "no lock");
+        assert!(
+            !bound("orch", None, Some("b-x")).holds_name("orch"),
+            "another name's lock"
+        );
+        assert!(
+            !bound("orch", Some("a-card"), Some("orch")).holds_name("orch"),
+            "pinned to a card"
+        );
+        assert!(
+            !bound("b-y", None, Some("b-y")).holds_name("orch"),
+            "a name that an alias may make mean the holder is still not the holder's lock"
+        );
+        assert!(
+            !bound("b-y", None, Some("orch")).holds_name("orch"),
+            "the holder's lock, spoken for by another name"
+        );
     }
 
     #[test]
@@ -2530,6 +2757,112 @@ mod tests {
         );
         let mut fresh = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
         assert!(take(&mut fresh).await.is_empty(), "nor in a new session");
+    }
+
+    /// What is overdue for a session is what a channel would still send it, aged
+    /// from when it was added to a card, stopped only by Received, and bounded by
+    /// the reader's sight.
+    #[tokio::test]
+    async fn unreceived_items_age_from_the_add_and_stop_at_received_and_sight() {
+        use hylla_work::{Observed, Reader, Sight};
+        let known =
+            |head: &WorkHead, who: &str, as_names: &[&str], sight: &Sight| match unreceived_items(
+                head,
+                &author(who),
+                &names(as_names),
+                sight,
+            )
+            .expect("read")
+            {
+                Observed::Known(items) => items,
+                Observed::Unknown => panic!("every item here says when it was sent"),
+            };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let on = work
+            .create_card(
+                NewCard {
+                    key: "c1".to_owned(),
+                    author: author("developer"),
+                    title: "Title c1".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "body of c1".to_owned(),
+                    to: names(&["planner"]),
+                },
+                &declared,
+            )
+            .await
+            .expect("card");
+        let board = hylla_work::Board::new(&work, &settings);
+        let on = board
+            .set_recipients(
+                &on,
+                &author(hylla_work::DEVELOPER),
+                names(&["planner", "b-late"]),
+            )
+            .await
+            .expect("added");
+
+        let sees_all = Sight::new(Reader::Agent, BTreeSet::new());
+        let head = work.head().await.expect("head");
+        let added = head
+            .sources_into(&on.id, WorkEdgeKind::On)
+            .into_iter()
+            .map(|id| head.node(&id).expect("line"))
+            .find(|line| matches!(line.change, Some(BoardChange::Recipients { .. })))
+            .expect("the line that added it");
+        let items = known(&head, "b-late", &["b-late"], &sees_all);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].item, on.id);
+        assert_eq!(
+            Some(items[0].sent_at),
+            added
+                .sent_at
+                .as_deref()
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()),
+            "its age starts at the add"
+        );
+
+        let hidden = Sight::new(Reader::Agent, BTreeSet::from(["ready".to_owned()]));
+        assert!(
+            known(&head, "b-late", &["b-late"], &hidden).is_empty(),
+            "a private card gives nothing"
+        );
+
+        work.record_receipt(&on.id, &author("b-late"), ReceiptStage::Delivered)
+            .await
+            .expect("delivered");
+        let head = work.head().await.expect("head");
+        assert_eq!(
+            known(&head, "b-late", &["b-late"], &sees_all).len(),
+            1,
+            "delivered is not received"
+        );
+        work.record_receipt(&on.id, &author("b-late"), ReceiptStage::Received)
+            .await
+            .expect("received");
+        let head = work.head().await.expect("head");
+        assert!(known(&head, "b-late", &["b-late"], &sees_all).is_empty());
+
+        let by_alias = comment(&work, &on, "to-old", "planner", &["b-older"]).await;
+        comment(&work, &on, "own", "b-late", &["planner"]).await;
+        let head = work.head().await.expect("head");
+        assert!(known(&head, "b-late", &["b-late"], &sees_all).is_empty());
+        let items = known(&head, "b-late", &["b-late", "b-older"], &sees_all);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].item, by_alias.id, "not its own comment");
+        assert!(
+            known(&head, "b-late", &["b-late", "b-older"], &hidden).is_empty(),
+            "a comment on a private card gives nothing, as the card does"
+        );
     }
 
     /// Nothing on a card in a column that is the person's alone reaches the

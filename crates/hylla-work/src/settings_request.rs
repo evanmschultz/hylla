@@ -84,6 +84,16 @@ pub struct Decided {
     pub queue_push_failed: Option<String>,
 }
 
+/// What a catch-up pass over recorded decisions did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FinishedDecisions {
+    /// The questions it answered.
+    pub answered: Vec<NodeId>,
+    /// Why what those answers released was not pushed to the agents it held.
+    /// The answers stand, and each agent is handed its work by its next event.
+    pub queue_push_failed: Option<String>,
+}
+
 impl WorkGraph {
     /// Raises the question asking the person to approve the settings change
     /// `calls` would make, on the board card `card`, with the agent's
@@ -402,7 +412,8 @@ pub async fn decide(
 }
 
 /// Hands over what a landed decision released: its question, now answered, and
-/// the card the question is on, now in the column a decision leaves it.
+/// the card the question is on, now in the column a decision leaves it. One
+/// failing keeps nothing from the other, and the first failure is the one said.
 async fn push_decided(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -410,13 +421,16 @@ async fn push_decided(
     developer: &Author,
 ) -> Result<(), crate::board::BoardControlError> {
     let board = crate::board::Board::new(work, settings);
-    board.release(question, developer).await?;
+    let mut failed = board.release(question, developer).await.err();
     for edge in work.edges_from(question).await? {
-        if edge.kind == crate::WorkEdgeKind::On {
-            board.release(&edge.to, developer).await?;
+        if edge.kind == crate::WorkEdgeKind::On
+            && let Err(error) = board.release(&edge.to, developer).await
+            && failed.is_none()
+        {
+            failed = Some(error);
         }
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// A decision `settings.db` holds on a settings request, as [`record`] found
@@ -820,7 +834,8 @@ impl DecisionsAhead {
 /// ([`DecisionsAhead`]).
 ///
 /// Returns the questions it answered. Another process finishing the same
-/// request first is no failure: its answer is the one.
+/// request first is no failure: its answer is the one. A push that fails once
+/// its answer has landed fails nothing the answer did, so the outcome says it.
 ///
 /// # Errors
 /// A board that declares no column for [`DECIDED_EVENT`]; storage or
@@ -830,11 +845,11 @@ pub async fn finish_decided(
     work: &WorkGraph,
     settings: &SettingsDb,
     developer: &Author,
-) -> Result<Vec<NodeId>, WorkError> {
+) -> Result<FinishedDecisions, WorkError> {
     let head = work.head().await?;
     let ahead = DecisionsAhead::read(work, &head, settings).await?;
     if ahead.is_empty() {
-        return Ok(Vec::new());
+        return Ok(FinishedDecisions::default());
     }
     let mut unfinished = Vec::new();
     for (id, decided) in ahead.by_question {
@@ -851,17 +866,18 @@ pub async fn finish_decided(
         declared: &declared,
         done: &done,
     };
-    let mut finished = Vec::new();
-    let mut push_failed = None;
+    let mut finished = FinishedDecisions::default();
     for (question, recorded, to) in unfinished {
         let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
             continue;
         };
         match write_answer(work, &question, shown, developer, &recorded, to, &settle).await {
             Ok(_) => {
-                finished.push(question.id.clone());
+                finished.answered.push(question.id.clone());
                 if let Err(e) = push_decided(work, settings, &question.id, developer).await {
-                    push_failed = push_failed.or(Some(e));
+                    finished
+                        .queue_push_failed
+                        .get_or_insert_with(|| e.to_string());
                 }
             }
             Err(e) => {
@@ -871,16 +887,7 @@ pub async fn finish_decided(
             }
         }
     }
-    // Every answer above has landed. This says the push failed, and each agent
-    // held is handed its work by its next event.
-    match push_failed {
-        None => Ok(finished),
-        Some(crate::board::BoardControlError::Work(e)) => Err(*e),
-        Some(crate::board::BoardControlError::Settings(e)) => Err(WorkError::SettingsDecision(e)),
-        Some(other) => Err(WorkError::BadAssignment {
-            reason: format!("a decision's push failed: {other}"),
-        }),
-    }
+    Ok(finished)
 }
 
 /// How many changes, as the person was shown them.

@@ -1360,6 +1360,7 @@ async fn get_board_sessions(env: &common::HostEnv) -> anyhow::Result<RowEntry> {
 async fn set_board_queue(db: &SettingsDb, value: &str) -> anyhow::Result<Json> {
     let queue: BoardQueue = serde_json::from_str(value).map_err(|e| invalid(BOARD_QUEUE_KEY, e))?;
     queue.check()?;
+    queue.check_names(&db.board_names().await?)?;
     db.setting_set(BOARD_QUEUE_KEY, &serde_json::to_value(&queue)?)
         .await?;
     let stored = db
@@ -1615,14 +1616,14 @@ mod tests {
         let mut changed = shipped.clone();
         changed.states[0].name = "custom_wait".into();
         changed.triggers = vec![hylla_settings::QueueTrigger::Released];
-        changed.quiet_minutes += 1;
+        changed.quiet_seconds += 1;
         let value = serde_json::to_string(&changed).expect("JSON");
         assert_eq!(
             set_board_queue(&db, &value).await.expect("set"),
             json!(changed)
         );
         let mut bad = json!(changed);
-        bad["quiet_minutes"] = json!(0);
+        bad["quiet_seconds"] = json!(0);
         assert!(set_board_queue(&db, &bad.to_string()).await.is_err());
         assert_eq!(db.board_queue().await.expect("read"), Some(changed));
         set_board_queue(&db, &serde_json::to_string(&shipped).expect("JSON"))
@@ -1633,6 +1634,35 @@ mod tests {
             .await
             .expect("corrupt");
         assert!(db.board_queue().await.is_err());
+    }
+
+    /// The person's own route refuses a holder and writer that aliases make one
+    /// name, the same as the agent's does, and the row stays as it was.
+    #[tokio::test]
+    async fn board_queue_set_refuses_a_holder_and_writer_aliases_make_one_name() {
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.seed_default_board_queue().await.expect("seed");
+        let before = db.board_queue().await.expect("read");
+        let shipped = shipped_board_queue().expect("seed");
+        let value = serde_json::to_string(&shipped).expect("JSON");
+        for (alias, to) in [("queue", "orch"), ("orch", "queue")] {
+            db.setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &json!({"aliases": {alias: to}}),
+            )
+            .await
+            .expect("aliases");
+            let refused = set_board_queue(&db, &value).await.expect_err(alias);
+            assert!(refused.to_string().contains("mean one name"), "{refused}");
+            assert_eq!(db.board_queue().await.expect("read"), before, "{alias}");
+        }
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        set_board_queue(&db, &value).await.expect("the control");
     }
 
     /// The review names only what changed, one field per line, so the reader never scans an

@@ -1494,7 +1494,9 @@ pub struct CardAnswerOutcome {
     /// The resumed run's disposition: `completed`, `failed`, `cancelled` or `suspended`.
     pub run_status: Option<String>,
     /// Why what the answer released was not pushed to the agents it held. The
-    /// answer stands, and each of them is handed its work by its next event.
+    /// answer stands, and each of them is handed its work by its next event. A
+    /// settings decision is pushed after its reply, so on one this says what an
+    /// earlier decision's push did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
 }
@@ -1985,6 +1987,11 @@ pub struct CardChangeOutcome {
     /// Its colour now.
     #[serde(default)]
     pub colour: Option<String>,
+    /// Why what a move, an archive or a restore released was not pushed to the
+    /// agents it held. The write stands, and each of them is handed its work by
+    /// its next event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// A move keeps the card state separate from the person who requested it,
@@ -1998,10 +2005,6 @@ pub struct CardMoveOutcome {
     pub actor: String,
     /// Whether the move wrote a column change or an order.
     pub changed: bool,
-    /// Why what the move released was not pushed to the agents it held. The
-    /// move stands, and each of them is handed its work by its next event.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue_push_failed: Option<String>,
 }
 
 /// The person makes a board card, with any files they added in the composer.
@@ -2296,6 +2299,10 @@ pub struct CardDeleteOutcome {
     /// so the person who deleted it hears what is still owed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assignments_left: Vec<String>,
+    /// Why what the delete stopped could not be settled on the queue. The delete
+    /// stands, and an agent holding that work may not be told when it is freed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// What the developer presents to start one DECLARED workflow at one corpus scope.

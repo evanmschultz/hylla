@@ -507,6 +507,10 @@ pub struct HyllaServer {
     /// Whether answers to this session's board questions are pushed to it.
     /// `None` = no channel capability declared and no watcher run.
     board_channel: Option<board_channel::BoardChannel>,
+    /// Where sessions hold their board names, read to observe who holds one. A
+    /// serve with no channel still observes them. `None` makes every holder
+    /// Unknown, never free.
+    board_sessions_dir: Option<std::path::PathBuf>,
     /// The prompt profile this serve's agent summarizes under (DL-253). PINNED
     /// rather than an argument, exactly as the card is: the agent picks no
     /// profile and cannot name another one, so what an operator edited is what
@@ -799,6 +803,7 @@ impl HyllaServer {
             terminal_identity: None,
             card_pin: None,
             board_channel: None,
+            board_sessions_dir: None,
             prompt_profile: None,
             taxonomy_declaration: std::sync::OnceLock::new(),
             workflow_control: None,
@@ -1152,6 +1157,13 @@ impl HyllaServer {
     #[must_use]
     pub fn with_board_channel(mut self, channel: board_channel::BoardChannel) -> Self {
         self.board_channel = Some(channel);
+        self
+    }
+
+    /// Where sessions hold their board names.
+    #[must_use]
+    pub fn with_board_sessions_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.board_sessions_dir = Some(dir);
         self
     }
 

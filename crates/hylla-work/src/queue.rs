@@ -7,12 +7,22 @@
 //! line that cannot say why. A row with no offer is handed over by the next
 //! event of its assignee's, whichever event that is. An offer stands only while
 //! the work could be handed over: whatever stops it spends the offer, because
-//! an agent that read a stop goes idle and must be told again. A line is a
-//! nudge: a session may never see it, so the read stays the truth and an unread
-//! line shows on the queue's own report.
+//! an agent that read a stop goes idle and must be told again. The write that
+//! stops a row hands that row's assignee its next work, whoever made the write,
+//! because nothing later can say the agent was left waiting. A session running a
+//! row a write stopped is told so once by a line of its own, which hands over
+//! nothing. A line is a nudge: a session may never see it, so the read stays the
+//! truth and an unread line shows on the queue's own report.
+//!
+//! Lines are read by agents, so a write goes by what an agent sees, and a read of
+//! what caused one gives the source only to who may see it now. A row whose
+//! assignee has come to mean the queue's own name stays that assignee's: no line
+//! can reach it, so it gets none, stops no one else, and shows on the report.
 //!
 //! The server cannot see an idle session. The events that hand work over are
-//! explicit ones a board write makes, as `board.queue` declares them.
+//! explicit ones a board write makes, as `board.queue` declares them, and a look
+//! each session's own serve makes, so work owed after a lost line or a failed push
+//! reaches that session whatever it does or does not ask.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +33,7 @@ use uuid::Uuid;
 
 use crate::assignment::{Assignment, AssignmentRecord, assignment_of};
 use crate::head::WorkHead;
-use crate::sight::{Place, Sight, Subject};
+use crate::sight::{Place, Reader, Sight, Subject};
 use crate::{
     Author, Rider, WorkEdgeKind, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind,
     WriteRetry, now_rfc3339,
@@ -46,14 +56,39 @@ impl QueueRules<'_> {
         self.names.current(a) == self.names.current(b)
     }
 
+    /// Whether `who` means the name the queue writes as, which no line can reach.
+    pub(crate) fn is_queue_name(&self, who: &str) -> bool {
+        self.same(who, &self.queue.writes_as)
+    }
+
+    /// Refuses a write going by a person's sight. Its lines are read by agents, so
+    /// a sight that takes in the person's own cards could put one on such a card.
+    fn check_writes_for_agents(&self) -> Result<(), WorkError> {
+        if self.sight.reader() == Reader::Agent {
+            return Ok(());
+        }
+        Err(WorkError::BadAssignment {
+            reason: "a queue write goes by what an agent sees, since agents read its lines"
+                .to_owned(),
+        })
+    }
+
     fn state_of(&self, record: &AssignmentRecord) -> Option<&QueueState> {
         self.queue.state(&record.state)
     }
 }
 
+/// The refusal of a line to `to`, the name the queue writes as.
+fn no_line_reaches(to: &str) -> WorkError {
+    WorkError::BadAssignment {
+        reason: format!(
+            "{to} is the name the board's queue writes as, and no session is handed what it wrote"
+        ),
+    }
+}
+
 /// Why and when work was handed over: what activated it, recorded with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct QueueOffer {
     /// The event that handed it over.
     pub cause: QueueTrigger,
@@ -72,7 +107,6 @@ pub struct QueueOffer {
 
 /// One board write or word that handed work over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct QueueEvent {
     /// What kind of event it was.
     pub trigger: QueueTrigger,
@@ -81,7 +115,9 @@ pub struct QueueEvent {
     /// When, RFC 3339 in UTC.
     pub at: String,
     /// The node version that was the event. Absent for an agent's word that it
-    /// is free, which is about no node.
+    /// is free and for its serve's own look, which are about no node, and for a node
+    /// deleted, which has no version left to name. A read withholds it from a reader
+    /// who may not see that node now, because its id embeds its card's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<QueueEventSource>,
 }
@@ -102,7 +138,6 @@ impl QueueEvent {
 
 /// One node at one version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct QueueEventSource {
     /// The node.
     pub node: NodeId,
@@ -154,7 +189,7 @@ pub enum QueueWait {
 
 impl QueueWait {
     /// In words, naming nothing the reader may not see.
-    fn said(&self) -> String {
+    pub(crate) fn said(&self) -> String {
         match self {
             Self::Blocked {
                 by,
@@ -167,9 +202,10 @@ impl QueueWait {
             ),
             Self::Held { state, .. } => format!("its state {state:?} says stop"),
             Self::NoRank => "it has no place in the queue".to_owned(),
-            Self::NotEligible { column } => {
-                format!("its card's column {column:?} hands out no work")
-            }
+            Self::NotEligible { column: None } => "its card is in no column".to_owned(),
+            Self::NotEligible {
+                column: Some(column),
+            } => format!("its card's column {column} hands out no work"),
             Self::Archived => "its card is archived".to_owned(),
             Self::CardGone => "its card is no longer on the board".to_owned(),
             Self::Finished => "it is finished".to_owned(),
@@ -271,6 +307,12 @@ fn open_blockers(
         }
         if !view.head.ids_contains(blocker) && !view.rows.contains_key(blocker) {
             gone.push(blocker.clone());
+        } else if WorkNodeKind::of_id(blocker) == Some(WorkNodeKind::Assignment)
+            && !view.rows.contains_key(blocker)
+        {
+            // A push goes on past a row it cannot read, and names it when it ends.
+            // That row cannot say it finished, nor which card its id may reveal.
+            out_of_sight += 1;
         } else if sees_blocker(view.rules.sight, view.head, blocker)? {
             by.push(blocker.clone());
         } else {
@@ -391,6 +433,37 @@ fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
     })
 }
 
+/// Whether `rows` alone leave `who` anything [`QueueWrite::owed`] could pick. It may
+/// say yes to work its place stops, and never no to work that is owed, so a session
+/// it says no to pays for nothing more on a look.
+fn could_be_owed(rules: QueueRules<'_>, who: &str, rows: &[Assignment]) -> bool {
+    let own: Vec<&AssignmentRecord> = rows
+        .iter()
+        .map(|row| &row.record)
+        .filter(|record| {
+            record
+                .assignee
+                .as_deref()
+                .is_some_and(|name| rules.same(name, who))
+        })
+        .collect();
+    let told = own.iter().filter(|record| record.offer.is_some()).count();
+    own.iter().any(|record| {
+        record.rank.is_some()
+            && match rules.state_of(record).map(|state| state.means) {
+                Some(QueueStateMeans::Waiting) => record.offer.is_none() || told > 1,
+                Some(QueueStateMeans::Active) => {
+                    record.offer.is_none()
+                        && !record
+                            .started_by
+                            .as_deref()
+                            .is_some_and(|by| rules.same(by, who))
+                }
+                _ => false,
+            }
+    })
+}
+
 /// Every assignment open in `head`, by id.
 fn assignments_in(head: &WorkHead) -> Result<BTreeMap<NodeId, Assignment>, WorkError> {
     head.ids_of(WorkNodeKind::Assignment)
@@ -465,6 +538,14 @@ impl Cause {
     }
 }
 
+/// A row a write stopped while its holder ran it, on a card that holder may see.
+struct Halted {
+    session: String,
+    card: NodeId,
+    row: NodeId,
+    why: String,
+}
+
 /// One write of the queue: every assignment as it would leave them, and what
 /// goes with them.
 pub(crate) struct QueueWrite<'a> {
@@ -475,6 +556,12 @@ pub(crate) struct QueueWrite<'a> {
     touched: BTreeSet<NodeId>,
     riders: Vec<Rider>,
     offered: Vec<NodeId>,
+    /// Each session whose work this write stopped, with the newest it knew of that
+    /// work. Settling spends that offer, yet it is still the last that session heard,
+    /// so what it heard of before that was passed over all the same.
+    stopped: BTreeMap<String, Option<hylla_model::Snapshot>>,
+    /// Who [`Self::hand_over_stopped`] tells to stop.
+    halted: Vec<Halted>,
 }
 
 impl<'a> QueueWrite<'a> {
@@ -483,11 +570,31 @@ impl<'a> QueueWrite<'a> {
         head: &'a WorkHead,
         rules: QueueRules<'a>,
     ) -> Result<Self, WorkError> {
+        rules.check_writes_for_agents()?;
+        let (write, unreadable) = Self::of_readable_rows(graph, head, rules);
+        unreadable.into_iter().next().map_or(Ok(write), Err)
+    }
+
+    /// A write over every row that can be read, and why each other one cannot.
+    /// A push takes this: one bad row must not keep work from every other
+    /// agent, and the push says which row it went without.
+    fn of_readable_rows(
+        graph: &'a WorkGraph,
+        head: &'a WorkHead,
+        rules: QueueRules<'a>,
+    ) -> (Self, Vec<WorkError>) {
         let mut rows = BTreeMap::new();
+        let mut unreadable = Vec::new();
         for id in head.ids_of(WorkNodeKind::Assignment) {
-            rows.insert(id.clone(), head.node(&id)?);
+            let read = head.node(&id);
+            match read.and_then(|node| assignment_of(node.clone()).map(|_| node)) {
+                Ok(node) => {
+                    rows.insert(id, node);
+                }
+                Err(bad) => unreadable.push(bad),
+            }
         }
-        Ok(Self {
+        let write = Self {
             graph,
             head,
             rules,
@@ -495,7 +602,10 @@ impl<'a> QueueWrite<'a> {
             touched: BTreeSet::new(),
             riders: Vec::new(),
             offered: Vec::new(),
-        })
+            stopped: BTreeMap::new(),
+            halted: Vec::new(),
+        };
+        (write, unreadable)
     }
 
     /// `node` is this write's own new version of its assignment: a handover of
@@ -523,19 +633,27 @@ impl<'a> QueueWrite<'a> {
             .collect()
     }
 
-    /// The snapshot `row`'s offer's line landed at, when it is on the board.
-    fn told_at(&self, row: &Assignment) -> Option<hylla_model::Snapshot> {
-        let line = &row.record.offer.as_ref()?.line;
+    /// The snapshot `id` landed at, when it is on the board.
+    fn landed_at(&self, id: &NodeId) -> Option<hylla_model::Snapshot> {
         self.head
-            .ids_contains(line)
-            .then(|| self.head.version(line).ok())
+            .ids_contains(id)
+            .then(|| self.head.version(id).ok())
             .flatten()
             .map(|version| version.window.version_start)
     }
 
+    /// The snapshot `row`'s offer's line landed at, when it is on the board.
+    fn told_at(&self, row: &Assignment) -> Option<hylla_model::Snapshot> {
+        self.landed_at(&row.record.offer.as_ref()?.line)
+    }
+
     /// Spends the offer on every row that cannot be handed over now, and who
     /// started it: its assignee has read that it is stopped, so the event that
-    /// frees it must tell them again. Run before anything is handed over.
+    /// frees it must tell them again. Each such assignee is owed its next work by
+    /// [`Self::hand_over_stopped`], and is told to stop by it when the row was
+    /// running: a row only waiting has not begun, and a late start is refused to its
+    /// face. A card it may not see, or gone, cannot carry the line. Run before
+    /// anything is handed over.
     pub(crate) fn settle(&mut self) -> Result<(), WorkError> {
         let rows = self.assignments()?;
         let view = View {
@@ -554,9 +672,30 @@ impl<'a> QueueWrite<'a> {
             });
             if runs
                 && (record.offer.is_some() || record.started_by.is_some())
-                && place_wait(&view, record)?.is_some()
+                && let Some(wait) = place_wait(&view, record)?
             {
                 stopped.push(row.id.clone());
+                if let Some(assignee) = &record.assignee {
+                    // An agent that began work knows it from then on, and a line
+                    // deleted with its card can no longer say when it landed. The
+                    // row's own version is at or after both.
+                    let knew = self
+                        .told_at(row)
+                        .filter(|_| record.started_by.is_none())
+                        .or_else(|| self.landed_at(&row.id));
+                    let running = self
+                        .rules
+                        .state_of(record)
+                        .is_some_and(|state| state.means == QueueStateMeans::Active);
+                    if running
+                        && sees_card(self.rules.sight, self.head, &record.card)? == Some(true)
+                    {
+                        self.note_halted(&row.id, &record.card, assignee, wait.said());
+                    }
+                    let session = self.rules.names.current(assignee).to_owned();
+                    let newest = self.stopped.entry(session).or_default();
+                    *newest = knew.max(*newest);
+                }
             }
         }
         for id in stopped {
@@ -572,6 +711,20 @@ impl<'a> QueueWrite<'a> {
             self.rows.insert(id, node);
         }
         Ok(())
+    }
+
+    /// Notes that this write stopped `row`, running in `who`'s hands on `card`, for
+    /// [`Self::hand_over_stopped`] to tell them. The caller has checked `who` may
+    /// see `card`. `why` says nothing else: it carries only counts, a declared state
+    /// and the visible card's own column, and a row's note is left out since it is
+    /// the assignee's own words to its owner.
+    pub(crate) fn note_halted(&mut self, row: &NodeId, card: &NodeId, who: &str, why: String) {
+        self.halted.push(Halted {
+            session: self.rules.names.current(who).to_owned(),
+            card: card.clone(),
+            row: row.clone(),
+            why,
+        });
     }
 
     /// What `who` does next, as this write would leave the board.
@@ -601,15 +754,20 @@ impl<'a> QueueWrite<'a> {
             NextWork::Next(row) => {
                 let told = self.told_at(&row);
                 let passed_over = told.is_some_and(|told| {
-                    rows.values().any(|other| {
-                        other.id != row.id
-                            && other
-                                .record
-                                .assignee
-                                .as_deref()
-                                .is_some_and(|name| self.rules.same(name, who))
-                            && self.told_at(other).is_some_and(|at| at > told)
-                    })
+                    self.stopped
+                        .get(self.rules.names.current(who))
+                        .copied()
+                        .flatten()
+                        .is_some_and(|at| at > told)
+                        || rows.values().any(|other| {
+                            other.id != row.id
+                                && other
+                                    .record
+                                    .assignee
+                                    .as_deref()
+                                    .is_some_and(|name| self.rules.same(name, who))
+                                && self.told_at(other).is_some_and(|at| at > told)
+                        })
                 });
                 (row.record.offer.is_none() || passed_over).then_some(row)
             }
@@ -665,12 +823,7 @@ impl<'a> QueueWrite<'a> {
     ) -> Result<NodeId, WorkError> {
         let writes_as = self.rules.queue.writes_as.as_str();
         if self.rules.same(to, writes_as) {
-            return Err(WorkError::BadAssignment {
-                reason: format!(
-                    "{to} is the name the board's queue writes as, and no session is handed \
-                     what it wrote"
-                ),
-            });
+            return Err(no_line_reaches(to));
         }
         let key = Uuid::new_v4().to_string();
         let mut line = WorkNode::fresh(
@@ -695,13 +848,14 @@ impl<'a> QueueWrite<'a> {
     }
 
     /// Hands `who` what it is owed, when `cause`'s event is declared. Answers
-    /// the assignment handed over.
+    /// the assignment handed over. The queue's own name gets nothing, because no
+    /// line can reach it, and one row like that must not fail another agent's write.
     pub(crate) fn hand_over(
         &mut self,
         who: &str,
         cause: &mut Cause,
     ) -> Result<Option<NodeId>, WorkError> {
-        if !self.rules.queue.triggers.contains(&cause.trigger) {
+        if !self.rules.queue.triggers.contains(&cause.trigger) || self.rules.is_queue_name(who) {
             return Ok(None);
         }
         let Some(chosen) = self.owed(who)? else {
@@ -739,7 +893,9 @@ impl<'a> QueueWrite<'a> {
             ("Next work for", "you start")
         };
         // A session pinned to one card reaches no queue tool, and its line
-        // cannot know that, so it says what such a session does instead.
+        // cannot know that, so it says what such a session does instead. It tells
+        // the holder, because who caused the event may be a stranger to this work
+        // or the queue itself, which no session hears.
         let line = self.line(
             &current,
             &chosen.record.card,
@@ -747,7 +903,7 @@ impl<'a> QueueWrite<'a> {
                 "{lead} {current}: {title}. Assignment {}, version {generation}. Call \
                  hylla_board_next to read it, then hylla_assignment_report when {report_when}. \
                  A session without those tools tells {}.",
-                chosen.id, cause.by
+                chosen.id, self.rules.queue.holds_by
             ),
             event.clone(),
         )?;
@@ -767,7 +923,8 @@ impl<'a> QueueWrite<'a> {
     }
 
     /// Tells `old` the work on `card` left its hands, when `cause`'s event is
-    /// declared: it may be running it, and nothing else would stop it.
+    /// declared: it may be running it, and nothing else would stop it. The queue's
+    /// own name cannot read a line, so it gets none and no event is written for it.
     pub(crate) fn moved_on(
         &mut self,
         old: &str,
@@ -775,7 +932,7 @@ impl<'a> QueueWrite<'a> {
         card: &NodeId,
         cause: &mut Cause,
     ) -> Result<(), WorkError> {
-        if !self.rules.queue.triggers.contains(&cause.trigger) {
+        if !self.rules.queue.triggers.contains(&cause.trigger) || self.rules.is_queue_name(old) {
             return Ok(());
         }
         let title = self.head.node(card)?.title.unwrap_or_default();
@@ -795,11 +952,55 @@ impl<'a> QueueWrite<'a> {
         Ok(())
     }
 
+    /// Hands each session this write stopped work for what it does next, under
+    /// `cause`, the declared event for it. Called after the write's own hand-overs,
+    /// so a session they reached keeps their line and gets no second one. An offer
+    /// spent here cannot stop its row twice, so a replay sends nothing.
+    ///
+    /// A session running a row that stopped is told so in the same write, beside any
+    /// line about its next work, and nothing orders the two. That line is no handover:
+    /// it touches no offer, so what is owed stays as it was, and it tells the holder,
+    /// because who caused the event may be a stranger to this work or the queue itself.
+    pub(crate) fn hand_over_stopped(&mut self, cause: &mut Cause) -> Result<(), WorkError> {
+        if self.rules.queue.triggers.contains(&cause.trigger) {
+            for halted in std::mem::take(&mut self.halted) {
+                if self.rules.is_queue_name(&halted.session) {
+                    continue;
+                }
+                let title = self.head.node(&halted.card)?.title.unwrap_or_default();
+                let event = self.event_of(cause)?;
+                self.line(
+                    &halted.session,
+                    &halted.card,
+                    format!(
+                        "Stop work on {title}: {}. Assignment {}. Call hylla_board_next for what \
+                         you do next. A session without that tool tells {}.",
+                        halted.why, halted.row, self.rules.queue.holds_by
+                    ),
+                    event,
+                )?;
+            }
+        }
+        let sessions: Vec<String> = self.stopped.keys().cloned().collect();
+        for who in sessions {
+            self.hand_over(&who, cause)?;
+        }
+        Ok(())
+    }
+
     /// Hands over what each agent `node` held does next: an agent waiting on
-    /// `node` once it has finished, and an agent whose work is on `node` once
-    /// that card's place lets the work go on, which holds it just as a blocker
-    /// does and no other event would end.
+    /// `node` once it has finished, and any agent whose work is on `node`, wherever
+    /// that card went or if it is gone. Its place holds that work just as a blocker
+    /// does, and a card arriving or leaving may change what comes next. What each
+    /// is owed decides the line, so a release said twice sends one, and work stopped
+    /// where it stands is never what it is told of.
+    ///
+    /// A session whose own write released its own row's card made that stop itself, so
+    /// it gets no stop line for that row. It still hears of its next work.
     pub(crate) fn release(&mut self, node: &NodeId, cause: &mut Cause) -> Result<(), WorkError> {
+        let rules = self.rules;
+        self.halted
+            .retain(|halted| halted.card != *node || !rules.same(&halted.session, &cause.by));
         let rows = self.assignments()?;
         let view = View {
             head: self.head,
@@ -813,9 +1014,7 @@ impl<'a> QueueWrite<'a> {
             let Some(assignee) = &record.assignee else {
                 continue;
             };
-            let frees = (finished && record.blocked_by.contains(node))
-                || (record.card == *node && place_wait(&view, record)?.is_none());
-            if frees {
+            if (finished && record.blocked_by.contains(node)) || record.card == *node {
                 let current = self.rules.names.current(assignee).to_owned();
                 if !held.contains(&current) {
                     held.push(current);
@@ -879,19 +1078,27 @@ impl WorkGraph {
     }
 
     /// What event `id` recorded, as a line's `caused_by` edge or an offer names
-    /// it.
+    /// it. Its source goes by what `sight` may be told now, not at the event: a card
+    /// can turn private later, and one gone cannot prove it was not.
     ///
     /// # Errors
     /// [`WorkError::WrongKind`] when `id` is not an event; a missing node; a
     /// malformed row or storage failure.
-    pub async fn queue_event(&self, id: &NodeId) -> Result<QueueEvent, WorkError> {
+    pub async fn queue_event(&self, id: &NodeId, sight: &Sight) -> Result<QueueEvent, WorkError> {
         let node = self.read_node(id).await?;
         let found = node.kind;
-        node.queue_event.ok_or_else(|| WorkError::WrongKind {
+        let mut event = node.queue_event.ok_or_else(|| WorkError::WrongKind {
             id: id.clone(),
             expected: WorkNodeKind::QueueEvent,
             found,
-        })
+        })?;
+        let head = self.head().await?;
+        if let Some(source) = &event.source
+            && !sees_blocker(sight, &head, &source.node)?
+        {
+            event.source = None;
+        }
+        Ok(event)
     }
 
     /// `who` says it is free: it is told what it does next, and that work is
@@ -900,8 +1107,9 @@ impl WorkGraph {
     ///
     /// # Errors
     /// [`WorkError::Drift`] when a rival write changed the assignment, for the
-    /// caller to ask again; [`WorkError::BadAssignment`] when its line could
-    /// never arrive; a malformed row or storage failure.
+    /// caller to ask again; [`WorkError::BadAssignment`] when `who` means the queue's
+    /// own name and is owed work, as it can never read that line, or for a person's
+    /// sight; a malformed row or storage failure.
     pub async fn queue_available(
         &self,
         who: &str,
@@ -911,29 +1119,153 @@ impl WorkGraph {
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.settle()?;
         let next = write.next_of(who)?;
+        if rules.is_queue_name(who)
+            && rules.queue.triggers.contains(&QueueTrigger::Available)
+            && write.owed(who)?.is_some()
+        {
+            return Err(no_line_reaches(who));
+        }
         let mut cause = Cause::new(QueueTrigger::Available, rules.names.current(who), None);
-        write.hand_over(who, &mut cause)?;
+        let own = write.hand_over(who, &mut cause)?;
+        let mut stopped = Cause::new(QueueTrigger::Released, rules.names.current(who), None);
+        write.hand_over_stopped(&mut stopped)?;
         let offered = write.land().await?;
-        Ok(match (next, offered.into_iter().next()) {
+        let own = offered
+            .into_iter()
+            .find(|row| own.as_ref() == Some(&row.id));
+        Ok(match (next, own) {
             (NextWork::Next(_), Some(row)) => NextWork::Next(row),
             (NextWork::Current(_), Some(row)) => NextWork::Current(row),
             (read, _) => read,
         })
     }
 
-    /// Hands over what `blocker` released, once the write that released it has
-    /// landed: a card moved to a releasing column, a card with work on it moved
-    /// to a column work is handed out from, or a question answered. Each agent
-    /// it held is handed what it does next, in one write; a call made twice
-    /// writes nothing. Work the same write left stopped has its offer spent,
-    /// whatever the queue declares, so what frees it later tells its agent. A
-    /// failure leaves each of them to be handed its work by its next event.
-    /// Answers each assignment handed over.
+    /// A session's own serve looks for work the session is owed, and hands it over
+    /// under the declared event: a line that was lost or a push that failed leaves a
+    /// row nothing else would tell its assignee of. Answers the assignment handed over.
+    ///
+    /// Each serve does this on a timer, so a look with nothing owed reads the
+    /// assignment rows, at most what those rows point at, and no head, and writes
+    /// nothing. Only a row truly owed pays for a head, which decides again before
+    /// anything lands. It settles nothing: a stop this look did not cause stays for the
+    /// write that does touch that row. An undeclared event and the queue's own name,
+    /// which no line can reach, get nothing.
     ///
     /// # Errors
     /// [`WorkError::Drift`] when rival writes outlasted the declared wait;
-    /// [`WorkError::BadAssignment`] when a line could never arrive; a malformed
-    /// row or storage failure.
+    /// [`WorkError::BadAssignment`] for a person's sight; a malformed row of what the
+    /// rule reads; storage failure. [`WorkError::Corrupt`] naming a row that cannot be
+    /// read, after everything else this look owes has landed.
+    pub async fn queue_owed_check(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+    ) -> Result<Option<Assignment>, WorkError> {
+        rules.check_writes_for_agents()?;
+        if !rules.queue.triggers.contains(&QueueTrigger::OwedCheck) || rules.is_queue_name(who) {
+            return Ok(None);
+        }
+        let stored = self.assignment_nodes().await?;
+        let mut rows = Vec::new();
+        let mut unreadable = Vec::new();
+        for node in &stored {
+            match crate::decode(node).and_then(assignment_of) {
+                Ok(row) => rows.push(row),
+                Err(bad) => unreadable.push(bad),
+            }
+        }
+        let mut handed = None;
+        if could_be_owed(rules, who, &rows)
+            && self.owed_on_narrow_view(who, rules, stored, &rows).await?
+        {
+            let retry = WriteRetry::new(self.lock);
+            handed = loop {
+                match self.queue_owed_once(who, rules).await {
+                    Err(WorkError::Drift { .. }) if retry.again() => {}
+                    other => break other?,
+                }
+            };
+        }
+        unreadable.into_iter().next().map_or(Ok(handed), Err)
+    }
+
+    /// The owed rule itself, over only what it reads about `who`: the assignment rows
+    /// in `stored`, and the cards, blockers and last lines of `rows` it holds.
+    async fn owed_on_narrow_view(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+        stored: Vec<hylla_model::Node>,
+        rows: &[Assignment],
+    ) -> Result<bool, WorkError> {
+        let mut facts = BTreeSet::new();
+        for row in rows.iter().filter(|row| {
+            row.record
+                .assignee
+                .as_deref()
+                .is_some_and(|name| rules.same(name, who))
+        }) {
+            facts.insert(row.record.card.clone());
+            facts.extend(
+                row.record
+                    .blocked_by
+                    .iter()
+                    .filter(|blocker| {
+                        WorkNodeKind::of_id(blocker) != Some(WorkNodeKind::Assignment)
+                    })
+                    .cloned(),
+            );
+            facts.extend(row.record.offer.iter().map(|offer| offer.line.clone()));
+        }
+        let view = self
+            .narrow_head(stored, facts.into_iter().collect())
+            .await?;
+        let (write, _) = QueueWrite::of_readable_rows(self, &view, rules);
+        Ok(write.owed(who)?.is_some())
+    }
+
+    async fn queue_owed_once(
+        &self,
+        who: &str,
+        rules: QueueRules<'_>,
+    ) -> Result<Option<Assignment>, WorkError> {
+        let head = self.head().await?;
+        let (mut write, _) = QueueWrite::of_readable_rows(self, &head, rules);
+        let mut cause = Cause::new(QueueTrigger::OwedCheck, rules.names.current(who), None);
+        write.hand_over(who, &mut cause)?;
+        Ok(write.land().await?.pop())
+    }
+
+    /// Hands over what `blocker` released, once the write that released it has
+    /// landed: a card moved to a releasing column, a card with work on it moved,
+    /// archived, restored or deleted, or a question answered or deleted. Each
+    /// agent it held is handed what it does next, in one write; a call made twice
+    /// writes nothing. Work the same write left stopped has its offer spent,
+    /// whatever the queue declares, so what frees it later tells its agent, and
+    /// its agent is handed its next work when the queue declares that event. A
+    /// failure leaves each of them to be handed its work by the next write that
+    /// settles.
+    /// Answers each assignment handed over.
+    ///
+    /// A write can only change the rows on `blocker` or waiting on it, so when
+    /// there are none this reads the assignment rows alone and writes nothing:
+    /// most moves and answers touch no work, and each one pays for this. So every
+    /// board write that can stop work releases what it wrote: a move, an archive
+    /// and a restore, an answer, a delete. A stop no board write makes, such as a
+    /// column redeclared, keeps its offer until a write touching that row, and a
+    /// row free again by then keeps its offer unspent. A column turning public or
+    /// private is one of those: a row it brings into sight reads at once, and its line
+    /// comes with its assignee's next event or its serve's next look.
+    ///
+    /// A session running work this write stopped is told so too, when the queue
+    /// declares this event, unless `by` means that session and `blocker` is that
+    /// work's own card, and that line is not among the assignments answered.
+    ///
+    /// # Errors
+    /// [`WorkError::Drift`] when rival writes outlasted the declared wait;
+    /// [`WorkError::BadAssignment`] for a person's sight; storage
+    /// failure. [`WorkError::Corrupt`] naming a row that cannot be read, after
+    /// everything else this release owes has landed.
     pub async fn queue_released(
         &self,
         blocker: &NodeId,
@@ -955,23 +1287,37 @@ impl WorkGraph {
         by: &str,
         rules: QueueRules<'_>,
     ) -> Result<Vec<Assignment>, WorkError> {
-        let head = self.head().await?;
-        let mut write = QueueWrite::new(self, &head, rules)?;
-        write.settle()?;
-        if !head.ids_contains(blocker) {
-            return write.land().await;
+        rules.check_writes_for_agents()?;
+        let mut touches = false;
+        let mut unreadable = Vec::new();
+        for row in self.assignment_rows().await? {
+            match row {
+                Ok(row) => {
+                    touches |=
+                        row.record.card == *blocker || row.record.blocked_by.contains(blocker);
+                }
+                Err(bad) => unreadable.push(bad),
+            }
         }
-        let source = QueueEventSource {
-            node: blocker.clone(),
-            version: head.node(blocker)?.uuid,
+        if !touches {
+            return unreadable.into_iter().next().map_or(Ok(Vec::new()), Err);
+        }
+        let head = self.head().await?;
+        let (mut write, unreadable) = QueueWrite::of_readable_rows(self, &head, rules);
+        write.settle()?;
+        let source = if head.ids_contains(blocker) {
+            Some(QueueEventSource {
+                node: blocker.clone(),
+                version: head.node(blocker)?.uuid,
+            })
+        } else {
+            None
         };
-        let mut cause = Cause::new(
-            QueueTrigger::Released,
-            rules.names.current(by),
-            Some(source),
-        );
+        let mut cause = Cause::new(QueueTrigger::Released, rules.names.current(by), source);
         write.release(blocker, &mut cause)?;
-        write.land().await
+        write.hand_over_stopped(&mut cause)?;
+        let offered = write.land().await?;
+        unreadable.into_iter().next().map_or(Ok(offered), Err)
     }
 
     /// `who` says where its assignment stands: its declared `state` and, for a
@@ -1087,10 +1433,11 @@ impl WorkGraph {
             let mut stopped = Cause::new(QueueTrigger::Finished, &current, Some(source.clone()));
             write.hand_over(&current, &mut stopped)?;
         }
+        let mut freed = Cause::new(QueueTrigger::Released, &current, Some(source));
         if to.means == QueueStateMeans::Finished {
-            let mut freed = Cause::new(QueueTrigger::Released, &current, Some(source));
             write.release(id, &mut freed)?;
         }
+        write.hand_over_stopped(&mut freed)?;
         match write.land().await {
             Ok(_) => Ok(reported),
             Err(WorkError::Drift { id: drifted, .. }) if drifted == *id => {

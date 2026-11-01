@@ -54,6 +54,32 @@ pub fn observe_board_holder(dir: &Path, name: &str) -> HolderObservation {
     }
 }
 
+/// Observe a session that goes by several names. A serve claims the name it
+/// resolved when it started, so one started before an alias still holds the old
+/// name's lock while the new name's lock sits free: Held on any name is Held, and
+/// Free needs every name that can hold a lock to be free.
+///
+/// A name with no lock file, or one no serve could take, says nothing either way.
+/// Any other unreadable name leaves the answer Unknown, since that name may be
+/// the held one.
+pub fn observe_session_holder(dir: &Path, names: &[String]) -> HolderObservation {
+    let mut free = false;
+    let mut unreadable = None;
+    for name in names {
+        match observe_board_holder(dir, name) {
+            HolderObservation::Held => return HolderObservation::Held,
+            HolderObservation::Free => free = true,
+            HolderObservation::Unknown(HolderUnknown::Missing | HolderUnknown::InvalidName) => {}
+            HolderObservation::Unknown(why) => unreadable = Some(why),
+        }
+    }
+    match unreadable {
+        Some(why) => HolderObservation::Unknown(why),
+        None if free => HolderObservation::Free,
+        None => HolderObservation::Unknown(HolderUnknown::Missing),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn observe_macos(dir: &Path, name: &str) -> Result<HolderObservation, HolderUnknown> {
     use std::ffi::CString;
@@ -190,7 +216,24 @@ mod tests {
             observe_board_holder(root.path(), "orch"),
             HolderObservation::Unknown(HolderUnknown::UnsupportedPlatform)
         );
+        assert_eq!(
+            observe_session_holder(root.path(), &["orch".to_owned()]),
+            HolderObservation::Unknown(HolderUnknown::UnsupportedPlatform)
+        );
         assert_eq!(std::fs::read_dir(root.path()).expect("entries").count(), 0);
+    }
+
+    #[test]
+    fn a_session_with_no_name_to_read_is_unknown() {
+        let root = tempfile::tempdir().expect("owned root");
+        assert!(matches!(
+            observe_session_holder(root.path(), &[]),
+            HolderObservation::Unknown(_)
+        ));
+        assert!(matches!(
+            observe_session_holder(root.path(), &["UPPER".to_owned()]),
+            HolderObservation::Unknown(_)
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -246,6 +289,82 @@ mod tests {
                     .collect::<Vec<_>>(),
                 entries
             );
+        }
+
+        /// Held on any name is held, whichever name it is; free needs them all.
+        /// A name with no lock file gives way to one that has a lock.
+        #[test]
+        fn a_session_is_held_on_any_of_its_names() {
+            let dir = tempfile::tempdir().expect("owned root");
+            let names = ["b-new".to_owned(), "b-old".to_owned()];
+            assert_eq!(
+                observe_session_holder(dir.path(), &names),
+                HolderObservation::Unknown(HolderUnknown::Missing),
+                "neither was ever claimed"
+            );
+            std::fs::write(dir.path().join("b-new.lock"), b"").expect("fixture");
+            assert_eq!(
+                observe_session_holder(dir.path(), &names),
+                HolderObservation::Free,
+                "the old name never held a lock"
+            );
+            let old = hylla_settings::claim_board_name(dir.path(), "b-old").expect("old name");
+            assert_eq!(
+                observe_session_holder(dir.path(), &names),
+                HolderObservation::Held,
+                "the new name's free lock says nothing of the old name's session"
+            );
+            drop(old);
+            assert_eq!(
+                observe_session_holder(dir.path(), &names),
+                HolderObservation::Free
+            );
+            let new = hylla_settings::claim_board_name(dir.path(), "b-new").expect("new name");
+            assert_eq!(
+                observe_session_holder(dir.path(), &names),
+                HolderObservation::Held
+            );
+            drop(new);
+        }
+
+        /// A claim, however brief, refuses a serve starting at that moment and
+        /// leaves no trace in the file, so only a contender racing the reads can
+        /// see one. The contender here is refused only by a lock some reader took.
+        #[test]
+        fn a_contender_is_never_refused_while_a_name_is_observed() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+            const READS: u64 = 5_000;
+            let dir = tempfile::tempdir().expect("owned root");
+            std::fs::write(dir.path().join("orch.lock"), b"").expect("fixture");
+            let path = dir.path().to_owned();
+            let done = Arc::new(AtomicBool::new(false));
+            let reads = Arc::new(AtomicU64::new(0));
+            let observer = std::thread::spawn({
+                let done = Arc::clone(&done);
+                let reads = Arc::clone(&reads);
+                move || {
+                    while !done.load(Ordering::Relaxed) {
+                        assert!(!matches!(
+                            observe_board_holder(&path, "orch"),
+                            HolderObservation::Unknown(_)
+                        ));
+                        reads.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+            let mut refused = 0_u32;
+            while reads.load(Ordering::Relaxed) < READS && !observer.is_finished() {
+                match contender(dir.path()).try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => refused += 1,
+                    Err(other) => panic!("{other:?}"),
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+            observer.join().expect("observer");
+            assert!(reads.load(Ordering::Relaxed) >= READS, "the race ran");
+            assert_eq!(refused, 0, "an observation took the lock");
         }
 
         #[test]

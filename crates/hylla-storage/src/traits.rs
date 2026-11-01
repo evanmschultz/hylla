@@ -2927,6 +2927,32 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams every open row of `scope` whose id starts with `prefix`, in id
+    /// order, with the same cursor-drained no-cap contract as [`Storage::nodes`].
+    ///
+    /// An id can say what its row is, and no index leads with a row's kind, so
+    /// asking by id is how a small kind is read on a large graph without paying
+    /// for the graph.
+    ///
+    /// The DEFAULT filters a whole-scope drain, so every adapter answers
+    /// truthfully by construction. An adapter that can seek the id range
+    /// overrides this; the override owes the same rows, which the shared
+    /// contract suite holds it to.
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        let prefix = prefix.to_owned();
+        Box::pin(futures::TryStreamExt::try_filter(
+            self.nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..NodeQuery::default()
+            }),
+            move |node| std::future::ready(node.core.id.as_str().starts_with(prefix.as_str())),
+        ))
+    }
+
     /// Reads one bounded page of nodes matching `q`.
     ///
     /// `limit` is the ONLY way fewer-than-all rows are returned, and the

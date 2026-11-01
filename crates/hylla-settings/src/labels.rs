@@ -198,9 +198,15 @@ pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
                 value: ValueWords::Plain,
             },
             FieldLabel {
-                id: "boardQueueQuietMinutes",
-                field: "value.quiet_minutes",
-                name: "Minutes before an owner counts as quiet",
+                id: "boardQueueQuietSeconds",
+                field: "value.quiet_seconds",
+                name: "Seconds before an owner counts as quiet",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueOwedCheckSeconds",
+                field: "value.owed_check_seconds",
+                name: "Seconds between a session's checks for owed work",
                 value: ValueWords::Plain,
             },
             FieldLabel {
@@ -213,6 +219,12 @@ pub const UNSHOWN_SETTING_LABELS: &[(&str, &str, &[FieldLabel])] = &[
                 id: "boardQueueWritesAs",
                 field: "value.writes_as",
                 name: "Name used to hand over work",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardQueueHoldsBy",
+                field: "value.holds_by",
+                name: "Name that sets and lifts holds",
                 value: ValueWords::Plain,
             },
         ],
@@ -940,11 +952,16 @@ mod tests {
                 "Columns that release waiting work",
             ),
             (
-                "value.quiet_minutes",
-                "Minutes before an owner counts as quiet",
+                "value.quiet_seconds",
+                "Seconds before an owner counts as quiet",
+            ),
+            (
+                "value.owed_check_seconds",
+                "Seconds between a session's checks for owed work",
             ),
             ("value.triggers", "Events that hand out work"),
             ("value.writes_as", "Name used to hand over work"),
+            ("value.holds_by", "Name that sets and lifts holds"),
         ] {
             assert_eq!(
                 change("settings · board.queue", field, Some("old"), Some("new")),

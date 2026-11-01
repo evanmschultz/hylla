@@ -1,0 +1,494 @@
+//! What the queue's release adds after a move or an answer on a board of real
+//! size. Most of them touch no work, so that release must not pay for the board:
+//! real SQLite file, real moves, and the adapter's own read counters.
+//!
+//! This holds the release alone. A move and a settings catch-up each load a whole
+//! head of their own, which nothing here limits; elapsed time and bytes are printed
+//! for a person to read and fail nothing.
+//!
+//! The byte counter covers the whole process, so this file keeps to its own test
+//! binary and holds one test.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use camino::Utf8PathBuf;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
+use hylla_model::{
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeId, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow,
+};
+use hylla_settings::{BoardAliases, BoardNames, SettingsDb, shipped_board_queue};
+use hylla_work::{
+    AssignmentSet, Author, Board, NewCard, NewQuestion, NewWorkNode, QueueRules, Reader, Sight,
+    WorkEdgeKind, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, board_columns,
+};
+
+const CARDS: usize = 1_500;
+const COMMENTS: usize = 26_561;
+/// Each on its own card, and none on what this file moves or asks on.
+const ASSIGNMENTS: usize = 200;
+/// A move's own write leaves a line and a card version for the next read, so two
+/// moves on one board differ by a few rows that are nothing to do with the queue.
+const ROWS_ONE_MOVE_LEAVES: u64 = 8;
+
+#[cfg(target_os = "macos")]
+fn logical_bytes_written() -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: `info` is a live buffer of exactly the struct this flavor fills, the
+    // call takes it typed as `rusage_info_t *`, and it is read only after success.
+    let info = unsafe {
+        let status = libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        );
+        assert_eq!(status, 0, "proc_pid_rusage refused");
+        info.assume_init()
+    };
+    Some(info.ri_logical_writes)
+}
+
+#[cfg(target_os = "linux")]
+fn logical_bytes_written() -> Option<u64> {
+    let io = std::fs::read_to_string("/proc/self/io").expect("read /proc/self/io");
+    Some(
+        io.lines()
+            .find_map(|line| line.strip_prefix("wchar: "))
+            .expect("/proc/self/io has wchar")
+            .parse()
+            .expect("wchar is a number"),
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn logical_bytes_written() -> Option<u64> {
+    None
+}
+
+/// The counters before one measured step.
+struct Before {
+    started: Instant,
+    payload_rows: u64,
+    marks: u64,
+    bytes: Option<u64>,
+}
+
+/// What one measured step cost.
+#[derive(Debug)]
+struct Cost {
+    elapsed: Duration,
+    /// Rows the adapter read with their content.
+    payload_rows: u64,
+    /// `head` reads its mark first, so this is zero only when no head was loaded.
+    marks: u64,
+    /// `None` on a platform with no per-process counter.
+    bytes: Option<u64>,
+}
+
+fn before(work: &WorkGraph) -> Before {
+    Before {
+        started: Instant::now(),
+        payload_rows: work.reader_payload_row_count().expect("the file's counter"),
+        marks: work
+            .reader_high_water_query_count()
+            .expect("the file's counter"),
+        bytes: logical_bytes_written(),
+    }
+}
+
+fn since(start: Before, work: &WorkGraph) -> Cost {
+    Cost {
+        elapsed: start.started.elapsed(),
+        payload_rows: work.reader_payload_row_count().expect("the file's counter")
+            - start.payload_rows,
+        marks: work
+            .reader_high_water_query_count()
+            .expect("the file's counter")
+            - start.marks,
+        bytes: logical_bytes_written()
+            .zip(start.bytes)
+            .map(|(now, was)| now - was),
+    }
+}
+
+/// An assignment's key as the board writes it for a card's one duty.
+fn duty_key(card: &NodeId) -> String {
+    let part = card
+        .as_str()
+        .replace('%', "%25")
+        .replace('/', "%2F")
+        .replace('.', "%2E");
+    format!("{part}.")
+}
+
+/// A copy of `template` under its own id and uuid, open at the fixture's write.
+fn cloned(
+    template: &Node,
+    artifact: &ArtifactRef,
+    kind: &str,
+    key: &str,
+    uuid: String,
+    at: Snapshot,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> Node {
+    let mut row = template.clone();
+    row.core.id = NodeIdBuilder::new(artifact)
+        .segment(kind)
+        .segment(key.to_owned())
+        .build();
+    row.core.name = key.into();
+    row.version = SnapshotWindow::open(at);
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("template")).expect("json");
+    payload["uuid"] = serde_json::json!(uuid);
+    change(&mut payload);
+    row.core.content = Some(payload.to_string());
+    row
+}
+
+struct Fixture {
+    work: WorkGraph,
+    settings: SettingsDb,
+    limits: WorkLimits,
+    /// Carries the one assignment written through the real route.
+    with_work: WorkNode,
+    /// Touched by no assignment.
+    free: [WorkNode; 3],
+    _dir: tempfile::TempDir,
+}
+
+/// Bulk rows come through the adapter's real `apply`, cloned from rows real writes
+/// made, because tens of thousands of single writes would outlast the suite's
+/// per-test timeout.
+#[allow(clippy::too_many_lines)]
+async fn board_of_real_size() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
+    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
+    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
+    let work = WorkGraph::open_at(&path, &cascade)
+        .await
+        .expect("open work graph");
+    let limits = WorkLimits::resolve(&cascade).expect("limits");
+    let settings = SettingsDb::open(path.with_file_name("settings.db"))
+        .await
+        .expect("settings.db");
+    let declared = board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let writer = Author::new("writer").expect("author");
+    let card_in = |key: &str, column: &str| NewCard {
+        key: key.to_owned(),
+        author: writer.clone(),
+        title: key.to_owned(),
+        column: column.to_owned(),
+        body: "body".to_owned(),
+        to: Vec::new(),
+    };
+    let with_work = work
+        .create_card(card_in("with-work", "backlog"), &declared)
+        .await
+        .expect("card");
+    let mut free = Vec::new();
+    for key in ["free-one", "free-two", "free-three"] {
+        free.push(
+            work.create_card(card_in(key, "ready"), &declared)
+                .await
+                .expect("card"),
+        );
+    }
+    let free: [WorkNode; 3] = free.try_into().expect("three cards");
+    let comment = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "template".to_owned(),
+                author: writer.clone(),
+                body: "a comment of ordinary length".to_owned(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, with_work.id.clone())],
+        )
+        .await
+        .expect("template comment");
+    let mut quiet = shipped_board_queue().expect("the seed");
+    quiet.triggers.clear();
+    let queued = quiet.states[0].name.clone();
+    let names = BoardNames::new(
+        BoardAliases {
+            aliases: BTreeMap::new(),
+        },
+        Vec::new(),
+    );
+    let assignment = work
+        .assignment_set(
+            AssignmentSet {
+                card: with_work.id.clone(),
+                duty: None,
+                owner: Some("orch".to_owned()),
+                assignee: Some("b-one".to_owned()),
+                rank: Some(1),
+                state: queued,
+                blocked_by: Vec::new(),
+                scope: "the scope".to_owned(),
+                author: Author::new("orch").expect("author"),
+            },
+            None,
+            QueueRules {
+                queue: &quiet,
+                sight: &Sight::new(Reader::Agent, BTreeSet::new()),
+                names: &names,
+            },
+            &["b-one".to_owned()],
+            &limits,
+        )
+        .await
+        .expect("template assignment");
+
+    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let read = async |id: &NodeId| work.storage().get_node(&scope, id).await.expect("template");
+    let card_row = read(&with_work.id).await;
+    let comment_row = read(&comment.id).await;
+    let assignment_row = read(&assignment.id).await;
+    let at =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    let on = |from: NodeId, to: NodeId| Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("on".into()),
+        scope: scope.clone(),
+        algo_provenance: "fixture".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(at),
+        span: None,
+    };
+    let mut serial = 0_u64;
+    let mut uuid = move || {
+        serial += 1;
+        format!("00000000-0000-4000-8000-{serial:012x}")
+    };
+
+    let mut rows = Vec::with_capacity(CARDS + COMMENTS + ASSIGNMENTS);
+    let mut edges = Vec::with_capacity(COMMENTS);
+    let mut cards = Vec::with_capacity(CARDS);
+    for index in 0..CARDS {
+        let row = cloned(
+            &card_row,
+            &artifact,
+            "card",
+            &format!("bulk-{index:06}"),
+            uuid(),
+            at,
+            |payload| payload["column"] = serde_json::json!("backlog"),
+        );
+        cards.push(row.core.id.clone());
+        rows.push(row);
+    }
+    for index in 0..COMMENTS {
+        let row = cloned(
+            &comment_row,
+            &artifact,
+            "comment",
+            &format!("bulk-{index:06}"),
+            uuid(),
+            at,
+            |_| {},
+        );
+        edges.push(on(row.core.id.clone(), cards[index % cards.len()].clone()));
+        rows.push(row);
+    }
+    for card in cards.iter().take(ASSIGNMENTS) {
+        rows.push(cloned(
+            &assignment_row,
+            &artifact,
+            "assignment",
+            &duty_key(card),
+            uuid(),
+            at,
+            |payload| payload["assignment"]["card"] = serde_json::json!(card.as_str()),
+        ));
+    }
+    work.storage()
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            nodes: rows,
+            edges,
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .expect("board fixture");
+
+    // A first selection backfills the board's projections, a real write that is
+    // not what this file measures.
+    work.recipient_ids_at(&["orch".to_owned()], work.high_water().await.expect("pin"))
+        .await
+        .expect("settling selection");
+    Fixture {
+        work,
+        settings,
+        limits,
+        with_work,
+        free,
+        _dir: dir,
+    }
+}
+
+/// One move's bytes against the next can differ for reasons outside the queue, a
+/// log checkpoint for one, so a single pair says nothing. Three moves on each side,
+/// in a stated order, tell a cost that repeats from one that lands once. Prints
+/// only: the figures are read by a person until a limit is ruled.
+#[tokio::test]
+async fn moves_with_and_without_a_queue_print_their_bytes_in_order() {
+    let Fixture {
+        work,
+        settings,
+        free: [first, second, third],
+        _dir,
+        ..
+    } = board_of_real_size().await;
+    let by = Author::new("writer").expect("author");
+    let board = Board::new(&work, &settings);
+    let declared = board_columns(&settings)
+        .await
+        .expect("columns")
+        .declared()
+        .expect("declared");
+    let mut after = Vec::new();
+    for key in ["after-one", "after-two", "after-three"] {
+        let card = NewCard {
+            key: key.to_owned(),
+            author: by.clone(),
+            title: key.to_owned(),
+            column: "ready".to_owned(),
+            body: "body".to_owned(),
+            to: Vec::new(),
+        };
+        after.push(work.create_card(card, &declared).await.expect("card"));
+    }
+
+    for (n, card) in [first, second, third].iter().enumerate() {
+        let start = before(&work);
+        board
+            .place_outcome(card, &by, "done", None)
+            .await
+            .expect("moved");
+        let cost = since(start, &work);
+        eprintln!("series queue=absent move={n} {cost:?}");
+    }
+    settings.seed_default_board_queue().await.expect("seeded");
+    for (n, card) in after.iter().enumerate() {
+        let start = before(&work);
+        board
+            .place_outcome(card, &by, "done", None)
+            .await
+            .expect("moved");
+        let cost = since(start, &work);
+        eprintln!("series queue=declared move={n} {cost:?}");
+    }
+}
+
+/// The release after a move or an answer touching no work reads the assignment
+/// rows and nothing else, and writes nothing, on a board of real size. What a real
+/// hit costs is the control: a counter that stood still would pass every limit here.
+#[tokio::test]
+async fn a_release_touching_no_work_never_loads_the_board() {
+    let Fixture {
+        work,
+        settings,
+        limits,
+        with_work,
+        free: [first, second, third],
+        _dir,
+    } = board_of_real_size().await;
+    let by = Author::new("writer").expect("author");
+    let board = Board::new(&work, &settings);
+    let assignment_rows = ASSIGNMENTS as u64 + 1;
+
+    let start = before(&work);
+    let moved = board.place_outcome(&first, &by, "done", None).await;
+    let absent = since(start, &work);
+    assert!(moved.expect("moved").changed, "the move must land");
+
+    settings.seed_default_board_queue().await.expect("seeded");
+    let start = before(&work);
+    let moved = board.place_outcome(&second, &by, "done", None).await;
+    let declared = since(start, &work);
+    let moved = moved.expect("moved");
+    assert!(moved.changed, "the move must land");
+    assert_eq!(moved.queue_push_failed, None);
+    eprintln!(
+        "move queue=absent elapsed={:?} logical_bytes_written={:?} payload_rows={}",
+        absent.elapsed, absent.bytes, absent.payload_rows
+    );
+    eprintln!(
+        "move queue=declared elapsed={:?} logical_bytes_written={:?} payload_rows={}",
+        declared.elapsed, declared.bytes, declared.payload_rows
+    );
+    assert!(
+        declared.payload_rows <= absent.payload_rows + assignment_rows + ROWS_ONE_MOVE_LEAVES,
+        "the queue added a board's worth of reads to a move: {declared:?} against {absent:?}"
+    );
+
+    let mark = work.high_water().await.expect("mark");
+    let start = before(&work);
+    let pushed = board.release(&moved.card.id, &by).await;
+    let push = since(start, &work);
+    assert!(pushed.expect("released").is_empty());
+    eprintln!("push of a move elapsed={:?} {push:?}", push.elapsed);
+    assert_eq!(push.marks, 0, "no head was loaded: {push:?}");
+    assert_eq!(push.payload_rows, assignment_rows, "{push:?}");
+    assert_eq!(work.high_water().await.expect("mark"), mark, "no write");
+
+    let question = work
+        .ask(
+            &third.id,
+            NewQuestion {
+                key: "unrelated".to_owned(),
+                author: by.clone(),
+                title: "Which?".to_owned(),
+                body: "which?".to_owned(),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            &limits,
+            &[],
+        )
+        .await
+        .expect("asked");
+    work.answer(&question, by.clone(), "this")
+        .await
+        .expect("answered");
+    let mark = work.high_water().await.expect("mark");
+    let start = before(&work);
+    let pushed = board.release(&question.id, &by).await;
+    let push = since(start, &work);
+    assert!(pushed.expect("released").is_empty());
+    eprintln!("push of an answer elapsed={:?} {push:?}", push.elapsed);
+    assert_eq!(push.marks, 0, "no head was loaded: {push:?}");
+    assert_eq!(push.payload_rows, assignment_rows, "{push:?}");
+    assert_eq!(work.high_water().await.expect("mark"), mark, "no write");
+
+    let start = before(&work);
+    let pushed = board.release(&with_work.id, &by).await;
+    let hit = since(start, &work);
+    pushed.expect("released");
+    eprintln!(
+        "push with work on the card elapsed={:?} {hit:?}",
+        hit.elapsed
+    );
+    assert!(hit.marks >= 1, "a real hit loads a head: {hit:?}");
+    assert!(
+        hit.payload_rows >= (CARDS + COMMENTS) as u64,
+        "the counter must see a whole board read: {hit:?}"
+    );
+}

@@ -281,7 +281,19 @@
         "hylla_assignment_set": {
           "presence": "keep",
           "description": {
-            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only the queue's holds_by lifts it; a question blocker means only wait until answered. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+          }
+        },
+        "hylla_board_holes": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads every queue defect, without a cap, and writes nothing to the board. Each row is one named state with its source and who to escalate to. What could not be observed goes in unknown_evidence, never assumed. A private card gives no row and no count."
+          }
+        },
+        "hylla_board_queue": {
+          "presence": "keep",
+          "description": {
+            "override": "Reads the whole queue as you may see it, one row per duty, each pinned to the card's exact version, and writes nothing to the board. Hidden duties are neither named nor counted, so a full read is bounded by your sight. limit and cursor page it at one pin; a cut is reported as truncated."
           }
         },
         "hylla_assignment_report": { "presence": "keep" },

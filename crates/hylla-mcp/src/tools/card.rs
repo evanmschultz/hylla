@@ -4,7 +4,8 @@
 //! `hylla_card_move`, `hylla_card_pin`, `hylla_card_edit`, `hylla_card_style`,
 //! `hylla_card_reparent`, `hylla_card_history`, `hylla_card_{archive,unarchive}`,
 //! `hylla_card_delete`, `hylla_card_attach`, `hylla_question_{ask,answer}` and
-//! `hylla_assignment_set` and `hylla_board_batch` for the orchestrator;
+//! `hylla_assignment_set`, `hylla_board_holes`, `hylla_board_queue` and
+//! `hylla_board_batch` for the orchestrator;
 //! `hylla_card_{get,comment,outcome}`, `hylla_board_entry_get` and
 //! `hylla_card_children` for both;
 //! `hylla_board_pending`, `hylla_card_ack_batch` and `hylla_card_ack` for any serve started with `--board-channel`, which records
@@ -512,6 +513,11 @@ pub(crate) enum CardToolError {
         "`{tool}` refused: this serve was started without --board-channel, so it receives no board items to acknowledge"
     )]
     BoardChannelOff { tool: &'static str },
+    /// A write as the queue's holder from a serve that does not hold that name.
+    #[error(
+        "`{tool}` refused: only a serve started with --board-channel {holder}, holding that name's lock, writes as {holder}"
+    )]
+    HolderNotBound { tool: &'static str, holder: String },
     /// The item named is not on the card named.
     #[error(
         "`{tool}` refused: `{item_id}` is not a card, comment, question or answer on card `{card_id}`"
@@ -566,6 +572,14 @@ pub(crate) enum CardToolError {
         tool: &'static str,
         #[source]
         source: Box<BoardControlError>,
+    },
+    /// Stored facts could not support a read of the queue, so it answers nothing
+    /// rather than a partial list that reads as complete.
+    #[error("`{tool}` failed: {source}")]
+    QueueRead {
+        tool: &'static str,
+        #[source]
+        source: Box<hylla_work::QueueHolesError>,
     },
 }
 
@@ -818,6 +832,7 @@ impl CardToolError {
             S::UnknownBoardDeclaration { .. } => "declaration-undeclared",
             S::InvalidBoardDeclaration { .. } => "declaration-invalid",
             S::BoardDeclarationInUse { .. } => "declaration-in-use",
+            S::InvalidBoardQueue { .. } => "declaration-invalid",
             _ => {
                 return Self::Settings {
                     tool,
@@ -893,6 +908,9 @@ impl QueueDeclared {
 
 /// Refusal code for an agent reaching a board-state write.
 pub(crate) const BOARD_WRITE_FORBIDDEN: &str = "board-write-forbidden";
+
+/// Refusal code for a write as the queue's holder from a serve not holding it.
+pub(crate) const HOLDER_NOT_BOUND: &str = "holder-not-bound";
 
 /// Board-state writes: no agent reaches one, its own card included.
 const BOARD_STATE_WRITES: [&str; 11] = [
@@ -972,6 +990,7 @@ impl CardToolError {
             Self::BatchIncomplete { .. } => "batch-incomplete",
             Self::AuditWrite { .. } => "audit-write-failed",
             Self::BoardChannelOff { .. } => "board-channel-off",
+            Self::HolderNotBound { .. } => HOLDER_NOT_BOUND,
             Self::ItemNotOnCard { .. } => "item-not-on-card",
             Self::NotAddressed { .. } => "not-addressed",
             Self::PrivateColumn { .. } => "column-private",
@@ -986,13 +1005,40 @@ impl CardToolError {
                 BoardControlError::EditorsRefused { .. } => "editors-refused",
                 _ => "not-the-author",
             },
+            Self::QueueRead { source, .. } => match **source {
+                hylla_work::QueueHolesError::QueueAbsent => "queue-absent",
+                hylla_work::QueueHolesError::LastPlacementUnknown => "queue-placement-unknown",
+                hylla_work::QueueHolesError::LastPlacementMismatch => "queue-placement-mismatch",
+                hylla_work::QueueHolesError::EvidenceSnapshotMismatch => "queue-evidence-mismatch",
+                hylla_work::QueueHolesError::FutureEvidence => "queue-evidence-future",
+                hylla_work::QueueHolesError::MalformedRow => "queue-row-malformed",
+                hylla_work::QueueHolesError::CursorInvalid => "cursor-invalid",
+                hylla_work::QueueHolesError::Work(_) => "work-graph-failed",
+            },
+        }
+    }
+
+    /// A read of the queue refused or failed, as the card tools report it.
+    fn queue_read(tool: &'static str, source: hylla_work::QueueHolesError) -> Self {
+        match source {
+            hylla_work::QueueHolesError::Work(source) => Self::refused_or_work(tool, source),
+            other => Self::QueueRead {
+                tool,
+                source: Box::new(other),
+            },
         }
     }
 
     /// A server-side failure rather than input the caller can fix.
     fn is_internal(&self) -> bool {
         match self {
+            Self::QueueRead { source, .. }
+                if matches!(**source, hylla_work::QueueHolesError::CursorInvalid) =>
+            {
+                false
+            }
             Self::Work { .. }
+            | Self::QueueRead { .. }
             | Self::WorkNotConfigured { .. }
             | Self::SettingsNotConfigured { .. }
             | Self::LimitsNotConfigured { .. }
@@ -1699,6 +1745,7 @@ impl AssignmentOutput {
                     hylla_settings::QueueTrigger::Available => "available",
                     hylla_settings::QueueTrigger::Finished => "finished",
                     hylla_settings::QueueTrigger::Released => "released",
+                    hylla_settings::QueueTrigger::OwedCheck => "owed_check",
                 }
                 .to_owned(),
                 by: offer.by,
@@ -1876,6 +1923,280 @@ impl BoardNextOutput {
     }
 }
 
+/// `hylla_board_holes` input; it takes none, because it is never capped.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardHolesParams {}
+
+/// The stored fact or observation one finding depends on.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardHoleSourceDto {
+    /// `column`, `first_author`, `assignment`, `last_placement`,
+    /// `holder_observation`, `pending`, `signal`, `no_actual_signal` or `offer`.
+    pub kind: String,
+    /// The node it points at, where it points at one: the card, the unread item,
+    /// the signal, or the line that made the offer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// For `last_placement`: the card's last version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// For `last_placement`: the write that closed that version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
+}
+
+impl From<hylla_work::HoleSource> for BoardHoleSourceDto {
+    fn from(source: hylla_work::HoleSource) -> Self {
+        use hylla_work::HoleSource as S;
+        let (kind, node, version, closed_at) = match source {
+            S::Column => ("column", None, None, None),
+            S::FirstAuthor => ("first_author", None, None, None),
+            S::Assignment => ("assignment", None, None, None),
+            S::LastPlacement {
+                card,
+                version,
+                closed_at,
+            } => (
+                "last_placement",
+                Some(card),
+                Some(version.to_string()),
+                Some(write_number(closed_at)),
+            ),
+            S::HolderObservation => ("holder_observation", None, None, None),
+            S::Pending { item } => ("pending", Some(item), None, None),
+            S::Signal { node } => ("signal", Some(node), None, None),
+            S::NoActualSignal { offer } => ("no_actual_signal", Some(offer), None, None),
+            S::Offer { line } => ("offer", Some(line), None, None),
+        };
+        Self {
+            kind: kind.to_owned(),
+            node: node.map(|id: NodeId| id.to_string()),
+            version,
+            closed_at,
+        }
+    }
+}
+
+/// One reason to escalate. Overlapping reasons stay separate rows.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardHoleDto {
+    /// `unassigned`, `unowned`, `unstaffed`, `no_rank`, `rank_tied`, `card_gone`,
+    /// `undeclared_state`, `gone`, `quiet`, `no_signal`, `not_started` or
+    /// `queue_name`.
+    pub state: String,
+    /// The key of the card it is on.
+    pub card_id: String,
+    /// The assignment, for every state but `unassigned`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<String>,
+    /// Which duty, where one card holds several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duty: Option<String>,
+    /// Who answers for it, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Who does it, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// What the finding depends on.
+    pub source: BoardHoleSourceDto,
+    /// When that source happened; absent for a structural fact or a lock read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_at: Option<String>,
+    /// When this read observed it.
+    pub observed_at: String,
+    /// The assignment's owner, else the queue's `holds_by`.
+    pub escalate_to: String,
+}
+
+impl From<hylla_work::QueueHole> for BoardHoleDto {
+    fn from(hole: hylla_work::QueueHole) -> Self {
+        use hylla_work::HoleState as S;
+        let state = match hole.state {
+            S::Unassigned => "unassigned",
+            S::Unowned => "unowned",
+            S::Unstaffed => "unstaffed",
+            S::NoRank => "no_rank",
+            S::RankTied => "rank_tied",
+            S::CardGone => "card_gone",
+            S::UndeclaredState => "undeclared_state",
+            S::Gone => "gone",
+            S::Quiet => "quiet",
+            S::NoSignal => "no_signal",
+            S::NotStarted => "not_started",
+            S::QueueName => "queue_name",
+        };
+        Self {
+            state: state.to_owned(),
+            card_id: hole.card_key,
+            assignment_id: hole.assignment_id.map(|id| id.to_string()),
+            duty: hole.duty,
+            owner: hole.owner,
+            assignee: hole.assignee,
+            source: hole.source.into(),
+            source_at: hole.source_at,
+            observed_at: hole.observed_at,
+            escalate_to: hole.escalate_to,
+        }
+    }
+}
+
+/// An observation this read could not make. It asserts neither health nor
+/// absence.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardHoleUnknownDto {
+    /// The key of the card it is on.
+    pub card_id: String,
+    /// The assignment it is about.
+    pub assignment_id: String,
+    /// `holder`, `actual_write_or_ack` or `pending_received`.
+    pub observation: String,
+    /// When this read tried.
+    pub observed_at: String,
+    /// The assignment's owner, else the queue's `holds_by`.
+    pub escalate_to: String,
+}
+
+impl From<hylla_work::UnknownEvidence> for BoardHoleUnknownDto {
+    fn from(unknown: hylla_work::UnknownEvidence) -> Self {
+        use hylla_work::MissingObservation as M;
+        let observation = match unknown.observation {
+            M::Holder => "holder",
+            M::ActualWriteOrAck => "actual_write_or_ack",
+            M::PendingReceived => "pending_received",
+        };
+        Self {
+            card_id: unknown.card_key,
+            assignment_id: unknown.assignment_id.to_string(),
+            observation: observation.to_owned(),
+            observed_at: unknown.observed_at,
+            escalate_to: unknown.escalate_to,
+        }
+    }
+}
+
+/// `hylla_board_holes` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardHolesOutput {
+    /// The write this read was pinned at. It is the board's own write number, so
+    /// it moves with every write, seen or not.
+    pub snapshot: i64,
+    /// Every defect visible to you.
+    pub rows: Vec<BoardHoleDto>,
+    /// What could not be observed for the work you can see.
+    pub unknown_evidence: Vec<BoardHoleUnknownDto>,
+}
+
+/// `hylla_board_queue` input.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BoardQueueParams {
+    /// How many rows a page holds. Omitted: every row you can see. A cut is
+    /// reported as `truncated` with a `next_cursor`.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the page before.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// One duty as the queue holds it, joined to its card.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardQueueRowDto {
+    /// Its own id, which a blocker names.
+    pub assignment_id: String,
+    /// This version: name it to write over it.
+    pub version: String,
+    /// The key of the card it is on.
+    pub card_id: String,
+    /// The card's exact version this row was read against, or the last version
+    /// when `card_on_board` is false.
+    pub card_version: String,
+    /// False when the card is no longer on the board.
+    pub card_on_board: bool,
+    /// Which duty, where one card holds several.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duty: Option<String>,
+    /// Who answers for it, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Who does it, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// Its place in the queue, lowest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    /// Its declared state, as stored.
+    pub state: String,
+    /// What must finish first, by node id: those you can see, finished or not.
+    pub blocked_by: Vec<String>,
+    /// How many others are named that you cannot see.
+    pub blocked_out_of_sight: usize,
+    /// Why its assignee stopped it, as they said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Who stopped it, by current name, while its state says stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// Who started it by their own report, by current name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+}
+
+/// `hylla_board_queue` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BoardQueueOutput {
+    /// The write this page was read at, the same on every page of one drain. It
+    /// is the board's own write number, so it moves with every write, seen or not.
+    pub snapshot: i64,
+    /// Always `bounded_by_sight`: these are the rows you may see, and hidden
+    /// duties are neither named nor counted, so no count here conserves them.
+    pub coverage: String,
+    /// In assignment id order.
+    pub rows: Vec<BoardQueueRowDto>,
+    /// Whether rows you can see remain after this page.
+    pub truncated: bool,
+    /// Pass as `cursor` for the next page; present only when `truncated`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// What this read can observe of one session: a lock state, unread items and a
+/// fresh proof of life. A failed read becomes Unknown, so one session's bad row
+/// costs its own evidence and not the whole answer, and its cause goes to the log.
+fn hole_evidence(
+    head: &WorkHead,
+    current: &str,
+    dir: Option<&std::path::Path>,
+    declared: &QueueDeclared,
+    now: time::OffsetDateTime,
+) -> hylla_work::HoleEvidence {
+    use hylla_work::Observed;
+    let names = declared.names.all_names_of(current);
+    let quiet = time::Duration::seconds(i64::from(declared.queue.quiet_seconds));
+    let pending = Author::new(current)
+        .and_then(|who| crate::board_channel::unreceived_items(head, &who, &names, &declared.sight))
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, session = current, "pending items could not be read");
+            Observed::Unknown
+        });
+    let last_write_or_ack =
+        hylla_work::queue_holes::fresh_signal(head, &names, &declared.sight, now, quiet)
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, session = current, "activity could not be read");
+                Observed::Unknown
+            });
+    hylla_work::HoleEvidence {
+        read_at: Some(head.at()),
+        holder: dir.map_or(Observed::Unknown, |dir| {
+            hylla_work::queue_holder::observe_session_holder(dir, &names).evidence()
+        }),
+        last_write_or_ack,
+        pending,
+    }
+}
+
 /// `hylla_card_ack` input. The card is named `card_key`, never `card_id`:
 /// the gate pins every kept tool declaring `card_id` to a card, which the
 /// orchestrator's ceiling never carries.
@@ -1962,6 +2283,10 @@ pub struct CardDeleteOutput {
     /// duty outlives its card until a write closes it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub assignments_left: Vec<String>,
+    /// Why what the delete stopped could not be settled on the queue. The delete
+    /// stands, and an agent holding that work may not be told when it is freed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// A card's board state after a move, archive, unarchive, pin, edit or style.
@@ -1990,6 +2315,11 @@ pub struct CardStateOutput {
     /// Present when the card entered a column declared to need the developer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<NeedsYouOutput>,
+    /// Why what a move, an archive or a restore released was not pushed to the
+    /// agents it held. The write stands, and each of them is handed its work by
+    /// its next event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
 }
 
 /// A move's operation result, separate from the card version's authorship.
@@ -2002,10 +2332,6 @@ pub struct CardMoveOutput {
     pub actor: String,
     /// Whether the move wrote a column change or an order and thread line.
     pub changed: bool,
-    /// Why what the move released was not pushed to the agents it held. The
-    /// move stands, and each of them is handed its work by its next event.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub queue_push_failed: Option<String>,
 }
 
 /// One declared column as an agent reads it.
@@ -5330,8 +5656,10 @@ impl HyllaServer {
         Ok(CardMoveOutput {
             actor: moved.actor.as_str().to_owned(),
             changed: moved.changed,
-            queue_push_failed: moved.queue_push_failed,
-            state: card_state(step.card_key, moved.card, needs_you),
+            state: CardStateOutput {
+                queue_push_failed: moved.queue_push_failed,
+                ..card_state(step.card_key, moved.card, needs_you)
+            },
         })
     }
 
@@ -5343,10 +5671,13 @@ impl HyllaServer {
         let card = self.existing_card(work, step.tool, &step.card_key).await?;
         let written = self
             .board_for(step.tool)?
-            .archive(&card, &step.author, step.archived)
+            .archive_outcome(&card, &step.author, step.archived)
             .await
             .map_err(|source| CardToolError::board(step.tool, source))?;
-        Ok(card_state(step.card_key, written, None))
+        Ok(CardStateOutput {
+            queue_push_failed: written.queue_push_failed,
+            ..card_state(step.card_key, written.card, None)
+        })
     }
 
     async fn apply_ask(
@@ -5551,6 +5882,37 @@ impl HyllaServer {
         let work = self.work_for(TOOL)?;
         let limits = self.limits_for(TOOL)?;
         let declared = self.queue_declared(TOOL).await?;
+        // The holder lifts holds, and a name in the arguments proves nothing, so
+        // writing as it takes the live lock on it. A plain serve keeps its other
+        // writes, and the work rule refuses those over a hold.
+        let holder = declared.names.current(&declared.queue.holds_by);
+        if declared.names.current(author.as_str()) == holder
+            && !self
+                .board_channel
+                .as_ref()
+                .is_some_and(|channel| channel.holds_name(holder))
+        {
+            return Err(CardToolError::HolderNotBound {
+                tool: TOOL,
+                holder: holder.to_owned(),
+            });
+        }
+        // A serve bound to a channel speaks for that session and no other.
+        if let Some(channel) = &self.board_channel
+            && declared.names.current(channel.author().as_str())
+                != declared.names.current(author.as_str())
+        {
+            return Err(CardToolError::refused_or_work(
+                TOOL,
+                WorkError::BadAssignment {
+                    reason: format!(
+                        "this serve speaks for {}, so it cannot write as {}",
+                        channel.author().as_str(),
+                        author.as_str()
+                    ),
+                },
+            ));
+        }
         let known = match &params.assignee {
             Some(name) => {
                 channel_name(TOOL, name)?;
@@ -5674,6 +6036,11 @@ impl HyllaServer {
             .board_names()
             .await
             .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
+        // An alias or an approval can land after a queue was checked, and a holder
+        // no escalation can reach must never read as a working queue.
+        queue
+            .check_names(&names)
+            .map_err(|source| CardToolError::settings(tool, READING_QUEUE, source))?;
         Ok(QueueDeclared {
             queue,
             sight: self.sight(tool).await?,
@@ -5744,6 +6111,108 @@ impl HyllaServer {
         })
     }
 
+    /// Every queue defect the orchestrator can see, without a cap. Writes nothing
+    /// to the board or its settings: no receipt, no claim on any name, no
+    /// projection refresh. It reads no channel, so a plain serve can answer it.
+    pub(crate) async fn run_board_holes(&self) -> Result<BoardHolesOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_holes";
+        self.refuse_pinned(TOOL)?;
+        let work = self.work_for(TOOL)?;
+        let declared = self.queue_declared(TOOL).await?;
+        let developer = Author::new(hylla_work::DEVELOPER)
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        let dir = self.board_sessions_dir.as_deref();
+        // One read gives one answer per session, however many duties it holds.
+        let mut read: HashMap<String, hylla_work::HoleEvidence> = HashMap::new();
+        let holes = work
+            .board_holes(
+                Some(declared.rules()),
+                &developer,
+                time::OffsetDateTime::now_utc,
+                |assignment, head, now| {
+                    let Some(assignee) = assignment.record.assignee.as_deref() else {
+                        return Ok(hylla_work::HoleEvidence::default());
+                    };
+                    let current = declared.names.current(assignee);
+                    if let Some(known) = read.get(current) {
+                        return Ok(known.clone());
+                    }
+                    let evidence = hole_evidence(head, current, dir, &declared, now);
+                    read.insert(current.to_owned(), evidence.clone());
+                    Ok(evidence)
+                },
+            )
+            .await
+            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+        Ok(BoardHolesOutput {
+            snapshot: write_number(holes.snapshot),
+            rows: holes.rows.into_iter().map(Into::into).collect(),
+            unknown_evidence: holes.unknown_evidence.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// The whole queue as the orchestrator can see it, a row per duty. Writes
+    /// nothing to the board or its settings.
+    pub(crate) async fn run_board_queue(
+        &self,
+        params: BoardQueueParams,
+    ) -> Result<BoardQueueOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_queue";
+        self.refuse_pinned(TOOL)?;
+        if params.limit == Some(0) {
+            return Err(CardToolError::ZeroLimit { tool: TOOL });
+        }
+        let work = self.work_for(TOOL)?;
+        let declared = self.queue_declared(TOOL).await?;
+        let cursor = params
+            .cursor
+            .as_deref()
+            .map(hylla_work::QueueCursor::parse)
+            .transpose()
+            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+        let page = work
+            .queue_rows(
+                Some(declared.rules()),
+                cursor.as_ref(),
+                params.limit.map(|limit| limit as usize),
+            )
+            .await
+            .map_err(|source| CardToolError::queue_read(TOOL, source))?;
+        let current =
+            |name: Option<String>| name.map(|name| declared.names.current(&name).to_owned());
+        let rows: Vec<BoardQueueRowDto> = page
+            .rows
+            .into_iter()
+            .map(|row| {
+                let record = row.assignment.record;
+                BoardQueueRowDto {
+                    assignment_id: row.assignment.id.to_string(),
+                    version: row.assignment.version.to_string(),
+                    card_id: row.card_key,
+                    card_version: row.card_version.to_string(),
+                    card_on_board: row.card_on_board,
+                    duty: record.duty,
+                    owner: current(record.owner),
+                    assignee: current(record.assignee),
+                    rank: record.rank,
+                    state: record.state,
+                    blocked_by: row.blocked_by.iter().map(ToString::to_string).collect(),
+                    blocked_out_of_sight: row.blocked_out_of_sight,
+                    note: record.note,
+                    held_by: current(record.held_by),
+                    started_by: current(record.started_by),
+                }
+            })
+            .collect();
+        Ok(BoardQueueOutput {
+            snapshot: write_number(page.snapshot),
+            coverage: "bounded_by_sight".to_owned(),
+            rows,
+            truncated: page.truncated,
+            next_cursor: page.next.map(|cursor| cursor.to_string()),
+        })
+    }
+
     /// This serve's agent says it is free: what it does next, handed over.
     pub(crate) async fn run_board_available(&self) -> Result<BoardNextOutput, CardToolError> {
         const TOOL: &str = "hylla_board_available";
@@ -5773,6 +6242,21 @@ impl HyllaServer {
         let work = self.work_for(TOOL)?;
         let limits = self.limits_for(TOOL)?;
         let declared = self.queue_declared(TOOL).await?;
+        // A serve keeps the name it started under, and an alias landing since can
+        // make that name mean the holder. Reporting as the holder takes its lock
+        // here too, or the report would clear a hold the set route refuses.
+        let holder = declared.names.current(&declared.queue.holds_by);
+        if declared.names.current(&who) == holder
+            && !self
+                .board_channel
+                .as_ref()
+                .is_some_and(|channel| channel.holds_name(holder))
+        {
+            return Err(CardToolError::HolderNotBound {
+                tool: TOOL,
+                holder: holder.to_owned(),
+            });
+        }
         let invalid = |reason: String| {
             CardToolError::refused_or_work(TOOL, WorkError::BadAssignment { reason })
         };
@@ -6504,6 +6988,16 @@ impl HyllaServer {
             }
         }
         let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
+        // The delete has landed, so a failed settle says so rather than reporting
+        // a failure of the delete.
+        let queue_push_failed = match self.settings_db() {
+            Ok(settings) => Board::new(work, settings)
+                .release_deleted(&deleted)
+                .await
+                .err()
+                .map(|e| e.to_string()),
+            Err(_) => None,
+        };
         Ok(CardDeleteOutput {
             card_id: card_key,
             node_id: deleted.card.to_string(),
@@ -6515,6 +7009,7 @@ impl HyllaServer {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            queue_push_failed,
         })
     }
 
@@ -7093,6 +7588,7 @@ fn card_state(
         version: card.uuid.to_string(),
         author: card.author.as_str().to_owned(),
         needs_you,
+        queue_push_failed: None,
     }
 }
 
@@ -8374,7 +8870,7 @@ impl HyllaServer {
     /// Writes who owes and does one duty on a card, and its queue place.
     #[tool(
         name = "hylla_assignment_set",
-        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it. A duty on a card no longer on the board takes only a write that finishes it. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
     )]
     async fn hylla_assignment_set_tool(
         &self,
@@ -8389,7 +8885,7 @@ impl HyllaServer {
     /// What this serve's agent does next.
     #[tool(
         name = "hylla_board_next",
-        description = "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. A serve pinned to a card has no queue."
+        description = "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. The board pushes your work to you; call hylla_board_available when you doubt that, or when you have no line yet. A serve pinned to a card has no queue."
     )]
     async fn hylla_board_next_tool(
         &self,
@@ -8404,7 +8900,7 @@ impl HyllaServer {
     /// This serve's agent says it is free.
     #[tool(
         name = "hylla_board_available",
-        description = "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. Call it when you finish a turn with nothing to do; the board cannot see that you are idle."
+        description = "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. The board pushes your work to you; call this when you doubt that, or when you have no line yet."
     )]
     async fn hylla_board_available_tool(
         &self,
@@ -8426,6 +8922,36 @@ impl HyllaServer {
         Parameters(params): Parameters<AssignmentReportParams>,
     ) -> Result<Json<AssignmentOutput>, rmcp::ErrorData> {
         self.run_assignment_report(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Every queue defect the orchestrator can see.
+    #[tool(
+        name = "hylla_board_holes",
+        description = "Orch-only: reads every queue defect the board's declarations and stored facts show, without a cap, and writes nothing to the board. Each row is one named state: unassigned, unowned, unstaffed, no_rank, rank_tied, card_gone, undeclared_state, gone, quiet, no_signal, not_started or queue_name, with its source and who to escalate to. queue_name is a row whose assignee means the name the queue writes as: no line can reach that session, and it blocks no one else, so fix the assignee or the alias; hylla_board_queue shows that name as the row's assignee and does not flag it. What could not be observed goes in unknown_evidence and is never assumed either way: a lock that cannot be read, a platform with no lock read, and activity with no fresh signal all stay unknown. gone, quiet, no_signal, not_started and unknown_evidence speak only of duties on cards in an eligible column. A delivered item is not a received one. A holder is read, never claimed, and a session is gone only when every name it goes by is free. A card in a private column gives no row and no count, though snapshot, the board's write number, moves with every write. Quiet permits escalation only."
+    )]
+    async fn hylla_board_holes_tool(
+        &self,
+        Parameters(_params): Parameters<BoardHolesParams>,
+    ) -> Result<Json<BoardHolesOutput>, rmcp::ErrorData> {
+        self.run_board_holes()
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// The whole queue as the orchestrator can see it.
+    #[tool(
+        name = "hylla_board_queue",
+        description = "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused."
+    )]
+    async fn hylla_board_queue_tool(
+        &self,
+        Parameters(params): Parameters<BoardQueueParams>,
+    ) -> Result<Json<BoardQueueOutput>, rmcp::ErrorData> {
+        self.run_board_queue(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -8503,6 +9029,26 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    /// Each refusal of a queue read has its own code, a caller's bad cursor is
+    /// the caller's to fix, and what the board holds wrongly is not.
+    #[test]
+    fn each_queue_refusal_says_what_it_is() {
+        use hylla_work::QueueHolesError as E;
+        for (source, code, internal) in [
+            (E::QueueAbsent, "queue-absent", true),
+            (E::LastPlacementUnknown, "queue-placement-unknown", true),
+            (E::LastPlacementMismatch, "queue-placement-mismatch", true),
+            (E::EvidenceSnapshotMismatch, "queue-evidence-mismatch", true),
+            (E::FutureEvidence, "queue-evidence-future", true),
+            (E::MalformedRow, "queue-row-malformed", true),
+            (E::CursorInvalid, "cursor-invalid", false),
+        ] {
+            let refused = CardToolError::queue_read("hylla_board_queue", source);
+            assert_eq!(refused.code(), code);
+            assert_eq!(refused.is_internal(), internal, "{code}");
+        }
+    }
 
     const CARD: &str = "card-a";
     const AGENT: &str = "agent-a";

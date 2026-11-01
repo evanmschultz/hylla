@@ -20,6 +20,7 @@ mod notice;
 mod queue;
 pub mod queue_holder;
 pub mod queue_holes;
+mod queue_rows;
 mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
@@ -63,6 +64,7 @@ pub use queue_holes::{
     MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError, UnknownEvidence,
     UnreceivedItem,
 };
+pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{
     BoardQuery, BoardSearch, BoardSearchPage, BoardSearchReport, CardHit, CardKind, CardState,
     MatchField, MatchReason, MatchVia, MixedWeights, SearchMode,
@@ -4838,13 +4840,7 @@ impl WorkGraph {
             );
             rows.push(row);
         }
-        let mut assignments: Vec<NodeId> = self
-            .assignments()
-            .await?
-            .into_iter()
-            .filter(|a| a.record.card == expected.id)
-            .map(|a| a.id)
-            .collect();
+        let mut assignments = self.assignment_ids_on(&expected.id).await?;
         assignments.sort();
         Ok(RetirePlan {
             doomed,

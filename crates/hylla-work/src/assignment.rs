@@ -12,22 +12,28 @@
 //! from one version cannot both land. The row and whatever it hands over land
 //! in one write, so there is no failure between them to recover from or report.
 
-use hylla_model::{Node, NodeId};
+use futures::TryStreamExt;
+use hylla_model::{Node, NodeId, NodeIdBuilder};
 use hylla_settings::{QueueStateMeans, QueueTrigger};
 use hylla_storage::{CasDriftCause, StorageError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::address::address;
-use crate::queue::{Cause, QueueEventSource, QueueOffer, QueueRules, QueueWrite, sees_blocker};
+use crate::queue::{
+    Cause, QueueEventSource, QueueOffer, QueueRules, QueueWait, QueueWrite, sees_blocker,
+};
 use crate::{
     Author, Rider, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, WriteRetry,
     check_recipients, decode, now_rfc3339,
 };
 
 /// What an assignment node records beside its scope text.
+///
+/// Unknown fields are read past so an older build reads a row a newer one wrote.
+/// Required fields stay required, so a row that cannot say what it assigns is
+/// still refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct AssignmentRecord {
     /// The card the duty is on.
     pub card: NodeId,
@@ -239,11 +245,49 @@ impl WorkGraph {
     /// # Errors
     /// A malformed row or storage failure.
     pub async fn assignments(&self) -> Result<Vec<Assignment>, WorkError> {
-        self.nodes_of(WorkNodeKind::Assignment)
+        self.assignment_rows().await?.into_iter().collect()
+    }
+
+    /// Every assignment row on the board, each as it reads, so a caller that
+    /// must go on past a bad one can. Reads by id, since an assignment's id says
+    /// what it is and no index leads with a row's kind: a board's cost here is
+    /// its assignments, whatever else it holds.
+    pub(crate) async fn assignment_rows(
+        &self,
+    ) -> Result<Vec<Result<Assignment, WorkError>>, WorkError> {
+        Ok(self
+            .assignment_nodes()
             .await?
-            .into_iter()
-            .map(assignment_of)
-            .collect()
+            .iter()
+            .map(|row| decode(row).and_then(assignment_of))
+            .collect())
+    }
+
+    /// Every assignment row on the board as stored, by the same id range as
+    /// [`Self::assignment_rows`].
+    pub(crate) async fn assignment_nodes(&self) -> Result<Vec<Node>, WorkError> {
+        let ids = NodeIdBuilder::new(&self.artifact)
+            .segment(WorkNodeKind::Assignment.segment())
+            .build();
+        let rows: Vec<Node> = self
+            .storage
+            .open_nodes_with_id_prefix(&self.scope, &format!("{ids}/"))
+            .try_collect()
+            .await?;
+        Ok(rows)
+    }
+
+    /// The ids of the duties on `card`, read from the ids alone: a duty's id
+    /// starts with its card's, so a caller with no business in the rows does not
+    /// depend on being able to read them.
+    pub(crate) async fn assignment_ids_on(&self, card: &NodeId) -> Result<Vec<NodeId>, WorkError> {
+        let first = self.assignment_id(card, None)?;
+        let rows: Vec<Node> = self
+            .storage
+            .open_nodes_with_id_prefix(&self.scope, first.as_str())
+            .try_collect()
+            .await?;
+        Ok(rows.into_iter().map(|row| row.core.id).collect())
     }
 
     /// Writes an assignment over the version `base` the writer read, `None`
@@ -261,7 +305,11 @@ impl WorkGraph {
     /// # Errors
     /// [`AssignmentError::Stale`], with what is there now, when `base` is not
     /// the version there; [`WorkError::BadAssignment`] for a state the queue
-    /// does not declare, a name it cannot reach or a record that cannot stand;
+    /// does not declare, a name it cannot reach, a record that cannot stand, or
+    /// a writer other than the queue's `holds_by` stopping a duty or writing
+    /// over any stop but the own stop of an assignee who is not `holds_by`,
+    /// whatever name set it: the holder's stop on a duty assigned to itself, and
+    /// a stopped duty naming no one who stopped it, stay the holder's;
     /// [`WorkError::TooLong`] for scope over `limits`; a card that is not on
     /// the board; [`WorkError::Drift`] when rival writes to other work outlasted
     /// the declared wait; storage failure.
@@ -375,6 +423,46 @@ impl WorkGraph {
             _ => false,
         });
         let by = names.current(set.author.as_str()).to_owned();
+        let holder = names.current(&rules.queue.holds_by);
+        if by != holder {
+            // An approval is the declared holder's and only that name lifts it, so
+            // another writer neither ends one nor takes it over, and a stop written
+            // here would be one its named writer could clear. An assignee stops by
+            // its own report. The name a hold was set under may no longer mean the
+            // holder, and re-declaring the holder must not free what the old one
+            // set, so anything but an assignee's own stop stays the holder's. A
+            // stopped row naming no one cannot be shown to be an assignee's own
+            // stop, and its assignee cannot report it clear either.
+            let guarded = was.and_then(|w| match w.held_by.as_deref() {
+                Some(name) => {
+                    let held = names.current(name);
+                    let own_stop = held != holder
+                        && w.assignee
+                            .as_deref()
+                            .is_some_and(|assignee| names.current(assignee) == held);
+                    (!own_stop).then(|| format!("{held} set this hold"))
+                }
+                None => rules
+                    .queue
+                    .state(&w.state)
+                    .is_some_and(|state| state.means == QueueStateMeans::Held)
+                    .then(|| "this hold names no one who set it".to_owned()),
+            });
+            if let Some(said) = guarded {
+                return Err(WorkError::BadAssignment {
+                    reason: format!("{said}, and only {holder} can change it"),
+                }
+                .into());
+            }
+            if means == QueueStateMeans::Held {
+                return Err(WorkError::BadAssignment {
+                    reason: format!(
+                        "only {holder} writes a stop here; an assignee stops by its own report"
+                    ),
+                }
+                .into());
+            }
+        }
 
         // Same hands: an edit is not a new handover, and must not send another
         // line, unless it puts stopped or finished work back to run, which its
@@ -455,6 +543,33 @@ impl WorkGraph {
         let was_finished = was
             .and_then(|w| rules.queue.state(&w.state))
             .is_some_and(|state| state.means == QueueStateMeans::Finished);
+        // Any write taking running work out of its active state leaves a row settling
+        // cannot see, yet whoever runs it would go on working unless told here. A row
+        // no longer started or offered was told once already. Its own writer needs no
+        // telling, and a private card takes no line.
+        let halted = same_hands
+            .filter(|w| {
+                was_means == Some(QueueStateMeans::Active)
+                    && (w.offer.is_some() || w.started_by.is_some())
+                    && means != QueueStateMeans::Active
+                    && reachable
+            })
+            .and_then(|w| w.assignee.as_deref())
+            .filter(|holder| names.current(holder) != by)
+            .map(|holder| {
+                let why = match means {
+                    QueueStateMeans::Finished => QueueWait::Finished.said(),
+                    QueueStateMeans::Held => QueueWait::Held {
+                        state: record.state.clone(),
+                        by: record.held_by.clone(),
+                    }
+                    .said(),
+                    QueueStateMeans::Waiting | QueueStateMeans::Active => {
+                        format!("its state {:?} puts it back to wait", record.state)
+                    }
+                };
+                (holder.to_owned(), why)
+            });
 
         let next = match &read {
             Some(read) => {
@@ -479,6 +594,9 @@ impl WorkGraph {
 
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.place(next);
+        if let Some((holder, why)) = halted {
+            write.note_halted(&own, &set.card, &holder, why);
+        }
         write.settle()?;
         let mut assigned = Cause::new(QueueTrigger::Assigned, &by, Some(source.clone()));
         if let Some(old) = &told_old {
@@ -487,10 +605,11 @@ impl WorkGraph {
         if let Some(who) = &assignee {
             write.hand_over(who, &mut assigned)?;
         }
+        let mut freed = Cause::new(QueueTrigger::Released, &by, Some(source));
         if means == QueueStateMeans::Finished && !was_finished {
-            let mut freed = Cause::new(QueueTrigger::Released, &by, Some(source));
             write.release(&own, &mut freed)?;
         }
+        write.hand_over_stopped(&mut freed)?;
         let written = write.row(&own)?;
         let (revisions, mut riders) = write.into_parts()?;
 

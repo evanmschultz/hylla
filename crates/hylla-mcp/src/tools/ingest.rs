@@ -961,6 +961,14 @@ impl Storage for StorageAdapter {
         self.0.node_ids(q)
     }
 
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &hylla_model::Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0.open_nodes_with_id_prefix(scope, prefix)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.0.vector()
     }

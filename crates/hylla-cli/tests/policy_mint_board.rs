@@ -1318,7 +1318,7 @@ async fn a_board_agent_reaches_only_its_own_assignments() {
 
     let mut orch = Gated::spawn(&json!({
         "command": env!("CARGO_BIN_EXE_hylla"),
-        "args": ["serve"],
+        "args": ["serve", "--board-channel", "orch"],
         "env": {"HYLLA_DATA_DIR": fixture.data_dir().to_str().expect("utf8")},
     }));
     orch.initialize();

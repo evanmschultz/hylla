@@ -84,6 +84,15 @@ pub(crate) enum SettingsModelToolError {
         /// The zero field.
         field: &'static str,
     },
+    /// Redeclaring the queue can change who holds and how a stop reads, so only
+    /// the holder's own live serve may ask.
+    #[error(
+        "`hylla_settings_board_queue_set` refused: only a serve started with --board-channel {holder}, holding that name's lock, asks to change the board's queue"
+    )]
+    HolderNotBound {
+        /// The current name of the declared holder.
+        holder: String,
+    },
 }
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
@@ -106,6 +115,10 @@ impl From<SettingsModelToolError> for rmcp::ErrorData {
             SettingsModelToolError::ZeroBoardSync { field } => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-board-sync", "field": field })),
+            ),
+            SettingsModelToolError::HolderNotBound { .. } => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": crate::tools::card::HOLDER_NOT_BOUND })),
             ),
             // A value the CALLER declared, refused before anything was written:
             // theirs to fix, and an internal error would send them to file a bug
@@ -472,6 +485,8 @@ pub enum QueueTriggerDto {
     Finished,
     /// A blocker was released.
     Released,
+    /// A session's own serve found work the session is owed.
+    OwedCheck,
 }
 
 /// The whole editable board queue declaration.
@@ -484,12 +499,17 @@ pub struct BoardQueueDto {
     pub eligible_columns: Vec<String>,
     /// Columns that release dependent work.
     pub released_columns: Vec<String>,
-    /// Whole minutes without a signal before an owner counts as quiet.
-    pub quiet_minutes: u32,
+    /// Whole seconds without a signal before an owner counts as quiet.
+    pub quiet_seconds: u32,
+    /// Whole seconds between a channel serve's looks for work its session is owed.
+    pub owed_check_seconds: u32,
     /// Events that hand out next work.
     pub triggers: Vec<QueueTriggerDto>,
     /// The name used to write handed-over work.
     pub writes_as: String,
+    /// The board name who alone sets or lifts a hold and hears an escalation
+    /// on a row with no owner.
+    pub holds_by: String,
 }
 
 impl From<BoardQueueDto> for hylla_settings::BoardQueue {
@@ -498,9 +518,11 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
             states,
             eligible_columns,
             released_columns,
-            quiet_minutes,
+            quiet_seconds,
+            owed_check_seconds,
             triggers,
             writes_as,
+            holds_by,
         } = dto;
         Self {
             states: states
@@ -517,7 +539,8 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
                 .collect(),
             eligible_columns,
             released_columns,
-            quiet_minutes,
+            quiet_seconds,
+            owed_check_seconds,
             triggers: triggers
                 .into_iter()
                 .map(|trigger| match trigger {
@@ -525,9 +548,11 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
                     QueueTriggerDto::Available => hylla_settings::QueueTrigger::Available,
                     QueueTriggerDto::Finished => hylla_settings::QueueTrigger::Finished,
                     QueueTriggerDto::Released => hylla_settings::QueueTrigger::Released,
+                    QueueTriggerDto::OwedCheck => hylla_settings::QueueTrigger::OwedCheck,
                 })
                 .collect(),
             writes_as,
+            holds_by,
         }
     }
 }
@@ -538,9 +563,11 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
             states,
             eligible_columns,
             released_columns,
-            quiet_minutes,
+            quiet_seconds,
+            owed_check_seconds,
             triggers,
             writes_as,
+            holds_by,
         } = queue;
         Self {
             states: states
@@ -557,7 +584,8 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
                 .collect(),
             eligible_columns,
             released_columns,
-            quiet_minutes,
+            quiet_seconds,
+            owed_check_seconds,
             triggers: triggers
                 .into_iter()
                 .map(|trigger| match trigger {
@@ -565,9 +593,11 @@ impl From<hylla_settings::BoardQueue> for BoardQueueDto {
                     hylla_settings::QueueTrigger::Available => QueueTriggerDto::Available,
                     hylla_settings::QueueTrigger::Finished => QueueTriggerDto::Finished,
                     hylla_settings::QueueTrigger::Released => QueueTriggerDto::Released,
+                    hylla_settings::QueueTrigger::OwedCheck => QueueTriggerDto::OwedCheck,
                 })
                 .collect(),
             writes_as,
+            holds_by,
         }
     }
 }
@@ -786,7 +816,7 @@ impl HyllaServer {
     /// Replaces the whole board queue declaration (orch-only).
     #[tool(
         name = "hylla_settings_board_queue_set",
-        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_minutes, triggers and writes_as."
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides."
     )]
     async fn hylla_settings_board_queue_set_tool(
         &self,
@@ -1038,6 +1068,24 @@ impl HyllaServer {
         let db = self.settings_db()?;
         let queue: hylla_settings::BoardQueue = params.into();
         queue.check()?;
+        let names = db.board_names().await?;
+        queue.check_names(&names)?;
+        // The first declaration has no stored holder, so it names its own. A
+        // corrupt row refuses here: `hylla settings set` is the way back.
+        let declared = db
+            .board_queue()
+            .await?
+            .map_or_else(|| queue.holds_by.clone(), |stored| stored.holds_by);
+        let holder = names.current(&declared);
+        if !self
+            .board_channel
+            .as_ref()
+            .is_some_and(|channel| channel.holds_name(holder))
+        {
+            return Err(SettingsModelToolError::HolderNotBound {
+                holder: holder.to_owned(),
+            });
+        }
         let value =
             serde_json::to_value(&queue).map_err(|source| SettingsModelToolError::Corrupt {
                 key: hylla_settings::BOARD_QUEUE_KEY.to_owned(),
@@ -1184,9 +1232,188 @@ mod tests {
     use super::*;
     use crate::ScopeBinding;
 
+    /// A serve speaking as `name`, holding the live lock on `lock` when one is named.
+    fn bound_as(
+        server: HyllaServer,
+        dir: &tempfile::TempDir,
+        name: &str,
+        lock: Option<&str>,
+    ) -> HyllaServer {
+        let channel = crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            hylla_work::Author::new(name).expect("author"),
+            None,
+        );
+        server.with_board_channel(match lock {
+            Some(lock) => channel
+                .holding(hylla_settings::claim_board_name(dir.path(), lock).expect("the lock")),
+            None => channel,
+        })
+    }
+
+    fn queue_code(error: SettingsModelToolError) -> serde_json::Value {
+        let error: rmcp::ErrorData = error.into();
+        assert_eq!(
+            error.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "{error:?}"
+        );
+        error.data.expect("a typed refusal")["hylla_error"].clone()
+    }
+
+    /// Only the holder's own live serve may ask, whichever stored name it means.
+    /// Each other serve is refused by its code with the row as it was, including
+    /// when the row is absent and the declaration names the holder itself.
+    #[tokio::test]
+    async fn only_the_holders_bound_serve_declares_the_queue() {
+        let dir = tempfile::tempdir().expect("locks");
+        let shipped = hylla_settings::shipped_board_queue().expect("seed");
+        let mut changed = shipped.clone();
+        changed.quiet_seconds += 1;
+        let dto = BoardQueueDto::from(changed.clone());
+
+        for (what, server) in [
+            ("no channel", orch_server().await),
+            ("no lock", bound_as(orch_server().await, &dir, "orch", None)),
+            (
+                "another's serve",
+                bound_as(orch_server().await, &dir, "b-x", Some("b-x")),
+            ),
+            (
+                "another's lock",
+                bound_as(orch_server().await, &dir, "orch", Some("b-y")),
+            ),
+        ] {
+            let code = queue_code(
+                server
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err(what),
+            );
+            assert_eq!(code, serde_json::json!("holder-not-bound"), "{what}");
+            let row = server.run_board_queue_get().await.expect("read");
+            assert!(!row.found, "{what}: {row:?}");
+        }
+
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        assert_eq!(
+            holder
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("the control")
+                .queue,
+            dto
+        );
+
+        // The stored holder decides once there is one, so a declaration cannot
+        // name its own holder to get past it.
+        let db = holder.settings.as_ref().expect("settings");
+        let bystander = bound_as(
+            orch_server().await.with_settings(db.clone()),
+            &dir,
+            "b-z",
+            Some("b-z"),
+        );
+        let mut seize = changed.clone();
+        seize.holds_by = "b-z".to_owned();
+        let code = queue_code(
+            bystander
+                .run_board_queue_set(BoardQueueDto::from(seize))
+                .await
+                .expect_err("not the stored holder"),
+        );
+        assert_eq!(code, serde_json::json!("holder-not-bound"));
+        assert_eq!(db.board_queue().await.expect("read"), Some(changed));
+    }
+
+    /// A stored holder under an older name still means the session it reaches: that
+    /// session's serve declares, and a serve under the old name's text holds no lock
+    /// on it.
+    #[tokio::test]
+    async fn a_stored_holder_under_an_older_name_means_its_session() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let db = holder.settings.as_ref().expect("settings");
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"orchestrator": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        let mut stored = hylla_settings::shipped_board_queue().expect("seed");
+        stored.holds_by = "orchestrator".to_owned();
+        db.setting_set(
+            hylla_settings::BOARD_QUEUE_KEY,
+            &serde_json::to_value(&stored).expect("JSON"),
+        )
+        .await
+        .expect("the row");
+        let mut changed = stored.clone();
+        changed.quiet_seconds += 1;
+        let dto = BoardQueueDto::from(changed);
+
+        let old_text = bound_as(
+            orch_server().await.with_settings(db.clone()),
+            &dir,
+            "orchestrator",
+            Some("orchestrator"),
+        );
+        assert_eq!(
+            queue_code(
+                old_text
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err("the lock is on the name it means")
+            ),
+            serde_json::json!("holder-not-bound")
+        );
+        assert_eq!(
+            holder
+                .run_board_queue_set(dto.clone())
+                .await
+                .expect("the session the stored name means")
+                .queue,
+            dto
+        );
+    }
+
+    /// A holder and a writer that aliases make one name are refused as a
+    /// declaration, whichever way the alias runs. An unrelated alias passes.
+    #[tokio::test]
+    async fn a_queue_collapsing_holder_and_writer_through_an_alias_is_refused() {
+        let dir = tempfile::tempdir().expect("locks");
+        let holder = bound_as(orch_server().await, &dir, "orch", Some("orch"));
+        let db = holder.settings.as_ref().expect("settings");
+        let dto = BoardQueueDto::from(hylla_settings::shipped_board_queue().expect("seed"));
+        for (alias, to) in [("queue", "orch"), ("orch", "queue")] {
+            db.setting_set(
+                hylla_settings::BOARD_ALIASES_KEY,
+                &serde_json::json!({"aliases": {alias: to}}),
+            )
+            .await
+            .expect("aliases");
+            let code = queue_code(
+                holder
+                    .run_board_queue_set(dto.clone())
+                    .await
+                    .expect_err(alias),
+            );
+            assert_eq!(code, serde_json::json!("invalid-declaration"), "{alias}");
+            assert!(!holder.run_board_queue_get().await.expect("read").found);
+        }
+        db.setting_set(
+            hylla_settings::BOARD_ALIASES_KEY,
+            &serde_json::json!({"aliases": {"b-old": "b-new"}}),
+        )
+        .await
+        .expect("aliases");
+        holder.run_board_queue_set(dto).await.expect("the control");
+    }
+
     #[tokio::test]
     async fn board_queue_round_trips_custom_states_and_released_trigger_without_fallback() {
-        let server = orch_server().await;
+        let dir = tempfile::tempdir().expect("locks");
+        let server = bound_as(orch_server().await, &dir, "orch", Some("orch"));
         assert_eq!(
             server.run_board_queue_get().await.expect("read"),
             BoardQueueGetOutput {
@@ -1208,7 +1435,7 @@ mod tests {
             dto
         );
         let mut bad = dto.clone();
-        bad.quiet_minutes = 0;
+        bad.quiet_seconds = 0;
         let error: rmcp::ErrorData = server
             .run_board_queue_set(bad)
             .await

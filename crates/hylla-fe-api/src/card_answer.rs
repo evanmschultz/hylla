@@ -174,6 +174,8 @@ pub struct CardAnswerRunner {
     catching_up: SingleFlight,
     /// Why the last try to make meaning search's index failed, if it did.
     meaning_index: MeaningIndex,
+    /// Why a catch-up's push failed, until a decision's outcome carries it.
+    decision_push_failed: DecisionPushFailed,
 }
 
 /// Where meaning search stands while its index is not made yet.
@@ -299,6 +301,28 @@ impl MeaningIndex {
     }
 }
 
+/// Why a catch-up's push for a decision failed, kept for the next decision's
+/// outcome: the call that made the decision has returned by then, so that is the
+/// first reply that can carry it.
+#[derive(Clone, Default)]
+struct DecisionPushFailed(Arc<Mutex<Option<String>>>);
+
+impl DecisionPushFailed {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn keep(&self, reason: String) {
+        *self.slot() = Some(reason);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.slot().take()
+    }
+}
+
 /// Why one catch-up pass stopped short.
 enum CatchUp {
     /// `work.db` was held by another writer: try again.
@@ -329,14 +353,26 @@ async fn catch_up_once(
     developer: &Author,
     cascade: &Cascade,
     index: &MeaningIndex,
+    push_failed: &DecisionPushFailed,
 ) -> Result<(), CatchUp> {
     let mut failed = false;
     match hylla_work::settings_request::finish_decided(work, settings, developer).await {
-        Ok(done) if !done.is_empty() => tracing::info!(
-            answered = done.len(),
-            "settings decisions caught up on the board"
-        ),
-        Ok(_) => {}
+        Ok(done) => {
+            if !done.answered.is_empty() {
+                tracing::info!(
+                    answered = done.answered.len(),
+                    "settings decisions caught up on the board"
+                );
+            }
+            if let Some(reason) = done.queue_push_failed {
+                tracing::error!(
+                    %reason,
+                    "a settings decision's answer landed but what it released was not pushed; \
+                     each agent it held is handed its work by its next event"
+                );
+                push_failed.keep(reason);
+            }
+        }
         Err(e) if e.is_lock_contention() => return Err(CatchUp::Held(Box::new(e))),
         Err(e) => {
             leg_failed("answers", &e);
@@ -419,6 +455,7 @@ impl CardAnswerRunner {
             undeclared,
             catching_up: SingleFlight::default(),
             meaning_index: MeaningIndex::default(),
+            decision_push_failed: DecisionPushFailed::default(),
         };
         runner.catch_up();
         Ok(runner)
@@ -444,17 +481,28 @@ impl CardAnswerRunner {
         let developer = self.developer.clone();
         let cascade = Arc::new(self.cascade.clone());
         let index = self.meaning_index.clone();
+        let push_failed = self.decision_push_failed.clone();
         self.catching_up.request(move || {
-            let (work, settings, developer, cascade, index) = (
+            let (work, settings, developer, cascade, index, push_failed) = (
                 Arc::clone(&work),
                 settings.clone(),
                 developer.clone(),
                 Arc::clone(&cascade),
                 index.clone(),
+                push_failed.clone(),
             );
             async move {
                 loop {
-                    match catch_up_once(&work, &settings, &developer, &cascade, &index).await {
+                    match catch_up_once(
+                        &work,
+                        &settings,
+                        &developer,
+                        &cascade,
+                        &index,
+                        &push_failed,
+                    )
+                    .await
+                    {
                         Ok(()) => return,
                         Err(CatchUp::Held(e)) => {
                             tracing::warn!(
@@ -710,13 +758,18 @@ impl CardAnswerRunner {
                 question_id: question_id.to_owned(),
             });
         }
-        // The catch-up writes this decision's answer and pushes what it released.
+        // The catch-up writes this decision's answer and pushes what it released
+        // after this call returns, so this reply can only say what an earlier
+        // decision's push did.
         Ok(CardAnswerOutcome {
             answer_id: recorded.answer_id.as_str().to_owned(),
             run_id: None,
             step_key: None,
             run_status: None,
-            queue_push_failed: None,
+            queue_push_failed: self
+                .decision_push_failed
+                .take()
+                .map(|reason| format!("an earlier decision's push failed: {reason}")),
         })
     }
 

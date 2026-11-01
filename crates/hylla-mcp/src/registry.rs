@@ -372,7 +372,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_queue_set",
-        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_minutes, triggers and writes_as.",
+        summary: "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -969,7 +969,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_assignment_set",
-        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it. A duty on a card no longer on the board takes only a write that finishes it. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -977,7 +977,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_next",
-        summary: "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. A serve pinned to a card has no queue.",
+        summary: "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. The board pushes your work to you; call hylla_board_available when you doubt that, or when you have no line yet. A serve pinned to a card has no queue.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::O,
@@ -985,7 +985,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_available",
-        summary: "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. Call it when you finish a turn with nothing to do; the board cannot see that you are idle.",
+        summary: "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. The board pushes your work to you; call this when you doubt that, or when you have no line yet.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
@@ -997,6 +997,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_holes",
+        summary: "Orch-only: reads every queue defect the board's declarations and stored facts show, without a cap, and writes nothing to the board. Each row is one named state: unassigned, unowned, unstaffed, no_rank, rank_tied, card_gone, undeclared_state, gone, quiet, no_signal, not_started or queue_name, with its source and who to escalate to. queue_name is a row whose assignee means the name the queue writes as: no line can reach that session, and it blocks no one else, so fix the assignee or the alias; hylla_board_queue shows that name as the row's assignee and does not flag it. What could not be observed goes in unknown_evidence and is never assumed either way: a lock that cannot be read, a platform with no lock read, and activity with no fresh signal all stay unknown. gone, quiet, no_signal, not_started and unknown_evidence speak only of duties on cards in an eligible column. A delivered item is not a received one. A holder is read, never claimed, and a session is gone only when every name it goes by is free. A card in a private column gives no row and no count, though snapshot, the board's write number, moves with every write. Quiet permits escalation only.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_queue",
+        summary: "Orch-only: reads the whole queue as you may see it, one row per duty, and writes nothing to the board. Two duties on one card are two rows. Each row carries the assignment's id and version, the card's key and exact version as its source pin, duty, owner, assignee, rank, state, the blockers you can see with a count of those you cannot, note, held_by and started_by. card_on_board false means card_version is the last version of a card now gone. Hidden work is neither named nor counted, so even a full read is bounded by your sight and says nothing of duties on private cards. limit pages the rows: a cut is reported as truncated with next_cursor, which cursor takes for the next page. Every page of one drain reads the board as the first page did, with the same snapshot, so what is written since shows on a new read; a cursor no page gave is refused.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::Sm,
         planned: false,
     },
     ToolSpec {
@@ -1632,6 +1648,8 @@ mod tests {
             "hylla_card_attach",
             "hylla_card_delete",
             "hylla_assignment_set",
+            "hylla_board_holes",
+            "hylla_board_queue",
             "hylla_question_ask",
             "hylla_board_batch",
             "hylla_question_answer",
@@ -1812,6 +1830,8 @@ mod tests {
             ("hylla_card_edit", Sm),
             ("hylla_card_style", Sm),
             ("hylla_assignment_set", Sm),
+            ("hylla_board_holes", Sm),
+            ("hylla_board_queue", Sm),
             ("hylla_card_reparent", Sm),
             ("hylla_card_history", Sm),
             ("hylla_board_columns", Sm),
@@ -2056,6 +2076,36 @@ mod tests {
             serde_json::Value::Array(items) => items.iter().any(names_a_body),
             _ => false,
         }
+    }
+
+    /// An agent knows only what a tool's words say, so the ruled limits of an
+    /// approval and of a question blocker stand in both places they are read.
+    #[test]
+    fn assignment_set_says_who_lifts_a_hold_in_both_places() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "hylla_assignment_set")
+            .expect("routed");
+        let description = tool.description.as_deref().unwrap_or_default().to_owned();
+        let summary = find("hylla_assignment_set").expect("listed").summary;
+        for ruled in [
+            "an approval is such a hold, and only the queue's holds_by lifts it",
+            "any other writer is refused",
+            "A write as holds_by needs a serve started with --board-channel",
+            "A question blocker means only wait until answered",
+            "approves nothing and lifts no hold",
+        ] {
+            assert!(description.contains(ruled), "description: {ruled}");
+            assert!(summary.contains(ruled), "summary: {ruled}");
+        }
+        // The orchestrator's ceiling replaces the description its session reads.
+        let ceiling = include_str!("../../hylla-settings/seed/lagom_policies.json");
+        assert!(
+            ceiling.contains("A write as holds_by needs a serve started with --board-channel"),
+            "the shipped ceiling says who may write as the holder"
+        );
     }
 
     /// Card text is Markdown (DL-464), and agents write it so. An agent knows

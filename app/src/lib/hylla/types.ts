@@ -1526,6 +1526,8 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+  /** Why what a move, an archive or a restore released was not pushed to the agents it held. */
+  queue_push_failed?: string;
 }
 
 /** A move preserves the card fields even when no new version is written. */
@@ -1534,8 +1536,6 @@ export interface CardMoveOutcome extends CardChangeOutcome {
   actor: string;
   /** Whether the move wrote a column change or an order. */
   changed: boolean;
-  /** Why what the move released was not pushed to the agents it held. */
-  queue_push_failed?: string;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
@@ -1555,6 +1555,8 @@ export interface CardDeleteOutcome {
   nodes_closed: number;
   /** Each duty left naming the card, which a delete does not close. */
   assignments_left?: string[];
+  /** Why what the delete stopped could not be settled on the queue. */
+  queue_push_failed?: string;
 }
 
 /**
