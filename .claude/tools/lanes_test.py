@@ -6,6 +6,7 @@ must recompile. Nothing here touches the real scratch root: every root is under 
 CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
+import ast
 import atexit
 import contextlib
 import fcntl
@@ -231,7 +232,7 @@ assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
 '''
     env = dict(os.environ)
     env[reap.MIN_FREE_VAR] = "35"
-    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+    result = subprocess.run([sys.executable, "-B", "-c", child, TOOLS], env=env,
                             capture_output=True, text=True)
     assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
     assert result.returncode == 0, (result.stdout, result.stderr)
@@ -4231,6 +4232,164 @@ def queue_process(root, job, code, gap=None, path=None):
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def _is_sys_executable(node):
+    return (isinstance(node, ast.Attribute) and node.attr == "executable"
+            and isinstance(node.value, ast.Name) and node.value.id == "sys")
+
+
+def _strings(node):
+    return "\n".join(n.value for n in ast.walk(node)
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str))
+
+
+def _literal_text(node):
+    """The text of a string written out in the source, or None when any part is computed, since a
+    computed part may hold the import. An f-string's `!r` value is quoted data in the child's code,
+    never a statement, so it adds no text and costs no read."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_text(node.left), _literal_text(node.right)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = ["" if isinstance(part, ast.FormattedValue) and part.conversion == ord("r")
+                 and part.format_spec is None else _literal_text(part) for part in node.values]
+        return None if None in parts else "".join(parts)
+    return None
+
+
+def bytecode_writers(source, modules):
+    """The lines of `source` that start a Python with no `-B` on code that may import one of
+    `modules`. `-B` is not inherited, and such a child leaves bytecode beside the guards, where a
+    later run reads it. Stdlib-only code writes nothing here. Code that cannot be read counts,
+    so a `-c` value with a computed part is flagged, and so is a list that holds only
+    `sys.executable`, since what it is added to cannot be read here.
+
+    It reads `sys.executable` only. It does not see a child started through an alias of it, a
+    literal `python3`, or a script whose own shebang starts Python (`#!/usr/bin/env python3`); nor
+    a script path passed through a call, or child code held inside another string."""
+    tree = ast.parse(source)
+    names = "|".join(map(re.escape, modules))
+    repo_code = re.compile(r"sys\.path|runpy|\bimport\s+[^;\n]*\b(?:%s)\b|\bfrom\s+(?:%s)\s+import"
+                           % (names, names))
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+    def known_code(name):
+        """The text a name holds where it is used, read from the innermost scope, or None."""
+        around = [f for f in functions if f.lineno <= name.lineno <= f.end_lineno]
+        scope = max(around, key=lambda f: f.lineno, default=tree)
+        writes = [n for n in ast.walk(scope) if isinstance(n, (ast.Assign, ast.AugAssign))
+                  and n.lineno <= name.lineno
+                  and any(isinstance(t, ast.Name) and t.id == name.id
+                          for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+        last = max(writes, key=lambda n: n.lineno, default=None)
+        return _literal_text(last.value) if isinstance(last, ast.Assign) else None
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for value, after in zip(node.values, node.values[1:] + [None]):
+                if not (isinstance(value, ast.FormattedValue) and _is_sys_executable(value.value)):
+                    continue
+                tail = after.value if isinstance(after, ast.Constant) else ""
+                if not re.match(r"""["']?\s*-B\b""", tail) and repo_code.search(_strings(node)):
+                    found.append(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if (node.value.startswith("#!{python}") and not node.value.startswith("#!{python} -B")
+                    and repo_code.search(node.value)):
+                found.append(node.lineno)
+        elif isinstance(node, (ast.List, ast.Call)):
+            items = node.elts if isinstance(node, ast.List) else node.args
+            for at, item in enumerate(items):
+                if not _is_sys_executable(item):
+                    continue
+                rest = items[at + 1:]
+                flags = []
+                while rest and isinstance(rest[0], ast.Constant) and rest[0].value in (
+                        "-B", "-I", "-E", "-s", "-u"):
+                    flags.append(rest[0].value)
+                    rest = rest[1:]
+                if "-B" in flags:
+                    continue
+                if not rest:
+                    if isinstance(node, ast.List):
+                        found.append(node.lineno)
+                    continue
+                if isinstance(rest[0], ast.Constant) and rest[0].value == "-c" and len(rest) > 1:
+                    code = (known_code(rest[1]) if isinstance(rest[1], ast.Name)
+                            else _literal_text(rest[1]))
+                    if code is None or repo_code.search(code):
+                        found.append(node.lineno)
+                elif isinstance(node, ast.List):
+                    # A script path: whatever it imports is cached.
+                    found.append(node.lineno)
+    return found
+
+
+def no_child_python_writes_bytecode_beside_the_guards():
+    """Every suite's child Python that can reach this repository's modules runs with `-B`."""
+    modules = ["lanes", "reap"]
+    for label, source, want in (
+            ("a repo import", 'run([sys.executable, "-c", "import os, lanes"])', [1]),
+            ("a from import", 'run([sys.executable, "-c", "from reap import x"])', [1]),
+            ("a path insert in a variable",
+             'code = "import sys; sys.path.insert(0, x)"\nrun([sys.executable, "-c", code])', [2]),
+            ("a parameter it cannot read", 'def f(code):\n    run([sys.executable, "-c", code])\n',
+             [2]),
+            ("an argument run through a call", 'verb("x", sys.executable, "-c", "import lanes")',
+             [1]),
+            ("a script path", 'run([sys.executable, LANES])', [1]),
+            ("a shebang", 'x = f"#!{sys.executable}\\nimport lanes\\n"', [1]),
+            ("a templated shebang", 'x = "#!{python}\\nimport lanes\\n"', [1]),
+            ("a computed value", 'code = make()\nrun([sys.executable, "-c", code])', [2]),
+            ("a value read from an object", 'run([sys.executable, "-c", CODE.x])', [1]),
+            ("a formatted value", 'run([sys.executable, "-c", CODE.format(x)])', [1]),
+            ("a computed part of a value", 'run([sys.executable, "-c", "import json;" + more])',
+             [1]),
+            ("a value grown after it is set",
+             'code = "import json"\ncode += more\nrun([sys.executable, "-c", code])', [3]),
+            ("a value set twice, the last computed",
+             'code = "import json"\ncode = make()\nrun([sys.executable, "-c", code])', [3]),
+            ("a command built by adding lists", 'run([sys.executable] + ["-c", "import lanes"])',
+             [1]),
+            ("a value interpolated as text", 'run([sys.executable, "-c", f"import json; {more}"])',
+             [1]),
+            ("a repo import beside quoted data",
+             'run([sys.executable, "-c", f"import lanes; x = {path!r}"])', [1]),
+            ("control: stdlib code holding quoted data",
+             'run([sys.executable, "-c", f"import json; x = {path!r}"])', []),
+            ("control: a stdlib value in a variable",
+             'code = "import json"\nrun([sys.executable, "-c", code])', []),
+            ("control: stdlib parts joined", 'run([sys.executable, "-c", "import json;" "x=1"])',
+             []),
+            ("control: stdlib parts added", 'run([sys.executable, "-c", "import json;" + "x=1"])',
+             []),
+            ("control: -B before a computed value", 'run([sys.executable, "-B", "-c", make()])',
+             []),
+            ("control: -B", 'run([sys.executable, "-B", "-c", "import lanes"])', []),
+            ("control: -B after -I", 'run([sys.executable, "-I", "-B", "-c", "import lanes"])', []),
+            ("control: stdlib only", 'run([sys.executable, "-c", "import json"])', []),
+            ("control: another scope's value",
+             'def g():\n    code = "import json"\ndef f(code):\n    run([sys.executable, "-B", code])\n',
+             []),
+            ("control: a shebang with -B", 'x = f"#!{sys.executable} -B\\nimport lanes\\n"', []),
+            ("control: a stdlib shebang", 'x = f"#!{sys.executable}\\nimport json\\n"', [])):
+        got = bytecode_writers(source, modules)
+        assert got == want, f"{label}: {got} != {want}"
+    dirs = [TOOLS, os.path.join(CHECKOUT, ".claude", "hooks"), os.path.join(CHECKOUT, ".githooks")]
+    modules = sorted(name[:-3] for d in dirs[:2] for name in os.listdir(d) if name.endswith(".py"))
+    writers = []
+    suites = 0
+    for directory in dirs:
+        for name in sorted(os.listdir(directory)):
+            if name.endswith("_test.py"):
+                suites += 1
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    writers += [f"{name}:{n}" for n in bytecode_writers(fh.read(), modules)]
+    assert suites > 40, f"the scan found only {suites} suites"
+    assert not writers, f"child Python with no -B reaching this repository's code: {writers}"
+
+
 def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     root = queue_root()
     # This test replaces only the external load reader, never queue admission or locking.
@@ -4246,7 +4405,8 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     processes = []
     child_pid = None
     try:
-        first = subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root, "first", first_code],
+        first = subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, "first",
+                                  first_code],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(first)
         queue_wait(lambda: os.path.exists(child), "first child")
@@ -4254,7 +4414,7 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
             child_pid = int(fh.read())
         for job in ("second", "third"):
             code = f"with open({output!r}, 'a') as f: f.write({job!r}+'\\n')"
-            processes.append(subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root,
+            processes.append(subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root,
                                                 job, code], stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE, text=True))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 1,
@@ -5665,7 +5825,7 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
                queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load,
-               a_named_case_runs_alone)
+               a_named_case_runs_alone, no_child_python_writes_bytecode_beside_the_guards)
 
 
 REAL_QUEUE_CWD = lanes.queue_cwd

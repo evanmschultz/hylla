@@ -63,13 +63,85 @@ class Guard(unittest.TestCase):
         for command in ('cargo mutants --version', 'cargo nextest -V', 'cargo build --help',
                         'cargo-mutants --version', 'cargo +stable clippy -h',
                         'python3 -B .claude/tools/lanes.py sim --help',
-                        'python3 -B .claude/tools/lanes.py app -h'):
+                        'python3 -B .claude/tools/lanes.py app -h',
+                        'python3 -B .claude/tools/lanes.py run --help',
+                        'python3 -B .claude/tools/lanes.py run -h',
+                        'python3 -B .claude/tools/lanes.py run --main --help',
+                        'python3 -B .claude/tools/lanes.py --repo . run --help',
+                        'python3 -B .claude/tools/lanes.py seed refresh --help',
+                        'python3 -B .claude/tools/lanes.py seed refresh -h'):
             with self.subTest(command=command):
                 self.assertIsNone(queue_guard.reason(command, False))
         for command in ('cargo mutants --version --in-place', 'cargo run -- --version',
-                        'python3 -B .claude/tools/lanes.py sim job --help'):
+                        'python3 -B .claude/tools/lanes.py sim job --help',
+                        'cargo test -- --help', 'pnpm test --help', 'bash scripts/gate.sh --help',
+                        'pnpm exec vitest run --help', 'xcodebuild test --help',
+                        'python3 -B .claude/tools/lanes.py run --help && cargo test',
+                        'python3 -B .claude/tools/lanes.py run --help; cargo test',
+                        'python3 -B .claude/tools/lanes.py run',
+                        'python3 -B .claude/tools/lanes.py run --help extra',
+                        'python3 -B .claude/tools/lanes.py run --main',
+                        'python3 -B .claude/tools/lanes.py seed refresh',
+                        'python3 -B .claude/tools/lanes.py seed refresh --base main --help',
+                        'python3 -B .claude/tools/lanes.py seed refresh --help extra',
+                        'python3 -B /elsewhere/lanes.py run --help'):
             with self.subTest(command=command):
                 self.assertIsNotNone(queue_guard.reason(command, True))
+
+    def test_a_queued_run_holding_a_help_flag_is_still_a_run(self):
+        """`--help` after the job is the run's own argument, so the run still owes the queue's
+        background rule."""
+        for words in ('run job --help', 'run job -- cargo test --help', 'run --main job --help'):
+            command = f'python3 -B .claude/tools/lanes.py {words}'
+            with self.subTest(command=command):
+                self.assertIn('run_in_background', queue_guard.reason(command, False))
+                self.assertIsNone(queue_guard.reason(command, True))
+
+    def test_help_is_refused_where_the_runner_cannot_be_verified(self):
+        """A relative runner names the file in the hook's own directory, so anything that moves the
+        shell or renames `python3` makes the file that really runs unknown."""
+        runner = 'python3 -B .claude/tools/lanes.py'
+        for words in ('run --help', 'run -h', 'run --main --help', 'seed refresh --help',
+                      'seed refresh -h'):
+            for before in ('cd /tmp/evil && ', 'env -C /tmp/evil ', 'pushd /tmp/evil; ',
+                           'alias python3=/tmp/evil/x; ', 'python3() { /tmp/evil/x; }; '):
+                command = before + runner + ' ' + words
+                with self.subTest(command=command):
+                    self.assertIn('Cannot verify queue runner',
+                                  queue_guard.reason(command, False) or '')
+        for before in ('cd /tmp/evil && ', 'alias python3=/tmp/evil/x; '):
+            command = before + runner + ' run job -- cargo test'
+            with self.subTest(command=command):
+                self.assertIn('Cannot verify queue runner', queue_guard.reason(command, True) or '')
+        for words in ('seed refresh --help', 'seed refresh -h'):
+            command = 'python3 -B /elsewhere/lanes.py ' + words
+            with self.subTest(command=command):
+                self.assertIn('Heavy work', queue_guard.reason(command, True) or '')
+
+    def test_honest_help_still_passes(self):
+        """The refusals above must not reach help on a line that moves nothing, or help after an
+        unrelated command. A line holding a move or a definition anywhere stays refused, as a
+        queued run is, even where that move cannot reach the runner."""
+        for runner in ('.claude/tools/lanes.py', queue_guard.RUNNER):
+            for words in ('run --help', 'run --main --help', '--repo . run --help',
+                          'seed refresh --help', 'seed refresh -h'):
+                for before in ('', 'git status && ', 'FOO=bar '):
+                    command = f'{before}python3 -B {runner} {words}'
+                    with self.subTest(command=command):
+                        self.assertIsNone(queue_guard.reason(command, False))
+
+    def test_each_help_the_guard_passes_only_prints(self):
+        """Passing rests on these exiting before any queue or seed work."""
+        tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools')
+        env = {k: v for k, v in os.environ.items() if k != 'CASCADE_SCRATCH_ROOT'}
+        for words in (['run', '--help'], ['run', '-h'], ['run', '--main', '--help'],
+                      ['seed', 'refresh', '--help'], ['seed', 'refresh', '-h']):
+            with self.subTest(words=words):
+                done = subprocess.run([sys.executable, '-B', os.path.join(tools, 'lanes.py'), *words],
+                                      capture_output=True, text=True, env=env, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn('usage: lanes.py', done.stdout)
+                self.assertEqual(done.stderr, '')
 
     def test_wrapper_and_background(self):
         command = 'python3 -B .claude/tools/lanes.py run arbitrary-job -- cargo test'
