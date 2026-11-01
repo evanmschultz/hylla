@@ -1,7 +1,8 @@
 """Probe 2: what a test app does while one WebKit helper is stopped. Measures; judges nothing.
 
     python3 -B .claude/tools/window_probe_drive.py <job> <folder for screenshots>
-        [--seconds S] [--phases gpu,network] [--quiet-control]
+        [--seconds S] [--phases gpu,network,idle] [--quiet-control] [--page-beat]
+        [--no-stopped-screenshot]
 
 `--quiet-control` leaves the remote request and the click out of the control phase, so a stop can be
 measured on a page that has made no request through the Network helper.
@@ -70,6 +71,9 @@ b.addEventListener('click', (e) => {
 document.documentElement.appendChild(b);
 return 'added';
 """
+# WebDriver and native calls can both stall while the page runs on, so the page also calls out by
+# itself: a beat counted at the server needs neither of them.
+START_BEAT = "setInterval(() => { fetch(url, {cache: 'no-store'}).catch(() => {}); }, 1000);"
 READ_CLICKS = "return window.__probeClicks;"
 READ_BEATS = ("const b = window.__probeBeats;"
               "return { pageNow: Math.round(performance.now()), count: b.count, gaps: b.gaps };")
@@ -129,6 +133,7 @@ class Probe:
         self.server, self.hits, self.start = hits_server()
         self.click_worker = None
         self.clicks_known = 0
+        self.stopped_screenshot = True
         self.href = self.sync("return location.href")
 
     def sync(self, script, args=()):
@@ -184,9 +189,21 @@ class Probe:
         if remote_and_click:
             self.remote_and_click(name)
         bounded("page-clock", lambda: self.sync(READ_BEATS))
-        bounded("screenshot", lambda: self.shot(name))
+        if name.endswith("-stopped") and not self.stopped_screenshot:
+            print(json.dumps({"action": "screenshot", "result": "left out"}), flush=True)
+        else:
+            bounded("screenshot", lambda: self.shot(name))
+
+    def start_beat(self):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/beat"
+        print(f"--- beat: {self.sync('const url = arguments[0];' + START_BEAT + 'return 1;', [url])}",
+              flush=True)
 
     def close(self):
+        beats = self.hits.pop("/beat", [])
+        gaps = [[a, round(b - a, 3)] for a, b in zip(beats, beats[1:]) if b - a > 3]
+        print(json.dumps({"beats": len(beats), "last": beats[-1:], "gaps-over-3s": gaps,
+                          "seconds-now": round(time.monotonic() - self.start, 3)}), flush=True)
         print(json.dumps({"server-hits-all-phases": self.hits}), flush=True)
         self.server.shutdown()
         bounded("page-clock-at-end", lambda: self.sync(READ_BEATS))
@@ -206,6 +223,12 @@ def helper_state(line):
 
 
 def stopped_phase(probe, job, kind, seconds):
+    if kind == "idle":
+        # Nothing stopped: the same wait with no signal, for what the page's clocks read when idle.
+        print(f"--- idle for {seconds:g}s", flush=True)
+        time.sleep(seconds)
+        probe.phase("idle-after")
+        return
     stop = subprocess.Popen([sys.executable, "-B", os.path.join(TOOLS, "lanes.py"), "helper-stop",
                              job, kind, "--for", f"{seconds:g}"],
                             stdout=subprocess.PIPE, text=True)
@@ -238,10 +261,15 @@ def main(argv):
     parser.add_argument("--seconds", type=float, default=120.0)
     parser.add_argument("--phases", default="gpu,network")
     parser.add_argument("--quiet-control", action="store_true")
+    parser.add_argument("--page-beat", action="store_true")
+    parser.add_argument("--no-stopped-screenshot", action="store_true")
     args = parser.parse_args(argv)
     probe = Probe(args.job, args.folder)
+    probe.stopped_screenshot = not args.no_stopped_screenshot
     print(f"--- page: {probe.href}", flush=True)
     print(f"--- target: {probe.sync(ADD_TARGET, [TARGET_ID])}", flush=True)
+    if args.page_beat:
+        probe.start_beat()
     try:
         probe.phase("control", remote_and_click=not args.quiet_control)
         for kind in args.phases.split(","):
