@@ -126,6 +126,29 @@ check("REPO is the working tree holding reap.py, which holds the workspace manif
       reap.REPO)
 
 
+def mutation_build_dirs():
+    name = "hylla-gate-lane-mutfence-mutants"
+    dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+    check("mutation dirs: unowned -mutants target is enumerated and eligible",
+          why is None and name in dict(dirs) and dict(dirs)[name] is None, repr((dirs, why)))
+    sibling = os.path.join(_LANE_REPO_TMP, WT + "mutfence-mutants")
+    git(LANE_REPO, "worktree", "add", "--detach", sibling, "HEAD")
+    try:
+        dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+        reason = dict(dirs).get(name)
+        check("mutation dirs: registered sibling job owns the colliding -mutants target",
+              why is None and reason is not None and "registered lane" in reason,
+              repr((dirs, why)))
+        check("mutation dirs: sibling collision does not keep the parent's baseline",
+              "hylla-gate-lane-mutfence" in dict(dirs)
+              and dict(dirs)["hylla-gate-lane-mutfence"] is None, repr(dirs))
+    finally:
+        git(LANE_REPO, "worktree", "remove", sibling)
+
+
+mutation_build_dirs()
+
+
 def unit_world(root):
     """Scratch for U1 plus look-alikes that must survive a reap of U1."""
     c = root

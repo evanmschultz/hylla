@@ -86,13 +86,14 @@ def main() -> int:
                  "hylla_card_archive", "hylla_card_outcome", "hylla_gdd_commit", "hylla_ingest",
                  "hylla_admin_workflow_upsert", "hylla_some_future_tool", "hylla_card_future_read",
                  "hylla_board_batch",
-                 "hylla_card_batch", "hylla_card_ack", "hylla_board_search_set",
+                 "hylla_card_batch", "hylla_card_ack", "hylla_card_ack_batch",
+                 "hylla_board_search_set",
                  "hylla_settings_board_search_set", "hylla_card_attach"]:
         if decide("mcp__hylla_board__" + tool) != "deny":
             failures.append(f"agent should be DENIED: {tool}")
     for tool in ["hylla_card_get", "hylla_board_get", "hylla_board_search",
                  "hylla_board_entry_get", "hylla_card_children", "hylla_board_columns",
-                 "hylla_card_history"]:
+                 "hylla_card_history", "hylla_board_pending"]:
         if decide("mcp__hylla_board__" + tool) != "allow":
             failures.append(f"agent should be ALLOWED: {tool}")
     search = "mcp__hylla_board__hylla_board_search"

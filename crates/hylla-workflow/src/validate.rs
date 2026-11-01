@@ -114,6 +114,14 @@ pub enum ValidationCode {
     /// handler: not a root-graph agent step, or one that gates, declares inputs,
     /// or is touched by an edge.
     SubscriptionTargetInvalid,
+    /// A declared board axis is absent or has no identities.
+    BoardAxisInvalid,
+    /// A board identity is blank, padded or repeated in its collection.
+    BoardIdentityInvalid,
+    /// A transition coordinate is absent or outside its declared axis.
+    BoardEndpointInvalid,
+    /// A board predicate lacks an expression or a boolean-only declared kind.
+    BoardPredicateInvalid,
 }
 
 /// Why `id` is unusable as a node id, or `None`. Kept in one place so the reject
@@ -193,6 +201,7 @@ pub fn validate(def: &WorkflowDefinition) -> Result<(), Vec<ValidationError>> {
         &mut errs,
     );
     check_subscriptions(def, &mut errs);
+    crate::board_decl::validate_board(def, &mut errs);
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
@@ -1058,6 +1067,7 @@ mod tests {
             graph,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
         }
     }
 

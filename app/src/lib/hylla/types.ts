@@ -950,6 +950,8 @@ export interface KanbanCard {
   touched_seq?: number;
   /** As {@link KanbanFreeCard.thread_held}. */
   thread_held?: boolean;
+  /** As {@link KanbanFreeCard.thread_stale}. */
+  thread_stale?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -1805,6 +1807,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** The reader retained an earlier thread until a compatible whole read lands. */
+  thread_stale?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**

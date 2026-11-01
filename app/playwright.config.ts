@@ -182,19 +182,8 @@ http.createServer((req, res) => {
 }).listen(${EMBEDDINGS_PORT}, ${JSON.stringify(EMBEDDINGS_HOST)});
 `;
 
-/**
- * How many prior run directories survive. A trace is only useful while the
- * failure it captured is being chased, and keeping every one is a disk leak.
- */
+/** Failed and unfinished runs remain available; only proven-green runs are bounded. */
 const RETAINED_RUNS = 5;
-
-/**
- * How many older runs that hold a failed test's trace or protocol capture
- * survive beyond those. One `pnpm test:e2e` mints several runs, one per
- * config, and a re-run mints more, so a count of runs alone deletes a failure
- * within a few runs of it, before anyone has read it.
- */
-const RETAINED_FAILED_RUNS = 5;
 
 /**
  * Where `E2E_PROTOCOL_CAPTURE=1` is declared, every worker this config
@@ -243,8 +232,7 @@ process.env.HYLLA_E2E_OPEN_DIR = openRoot;
 /**
  * Where this run's pinned binaries live. NOT in the run dir: Playwright empties
  * `outputDir` after this file loads and before any server starts, which would
- * delete them. Keyed by run id and swept like the run dirs, so a run killed
- * before its teardown leaves at most a bounded few behind.
+ * delete them. Keyed by run id; unfinished runs stay available to their lane.
  */
 const pinnedBinsRoot = path.join(runsRoot, "pinned-bins");
 const pinnedBinDir = path.join(pinnedBinsRoot, runId);
@@ -254,7 +242,7 @@ if (mintedRunId) {
   // Ahead of `webServer`, which writes the settings db below into it.
   mkdirSync(runDir, { recursive: true });
   mkdirSync(pinnedBinsRoot, { recursive: true });
-  sweepRuns(runsRoot, RETAINED_RUNS, RETAINED_FAILED_RUNS);
+  sweepRuns(runsRoot, RETAINED_RUNS);
   sweepRuns(pinnedBinsRoot, RETAINED_RUNS);
   const prepared = prepareOpenRoot({
     toplevel: checkout.toplevel,
@@ -518,7 +506,7 @@ export default defineConfig({
     ].map(([width, height]) => ({
       name: `webkit-${width}x${height}`,
       testMatch:
-        /(board-answer-header|board-picker-many|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|protocol-capture|settings-search|status-bar-path|terminal-cover-focus|zoom)\.spec\.ts$/,
+        /(board-respond-stale|board-answer-reconcile|board-answer-header|board-picker-many|board-nesting|board-link-view|board-finder-narrow|board-search-dock|board-settings-request|board-columns-focus|board-way-back|resize-loop|board-card-actions|board-card-load-error|board-fold-keys|board-card-in-place|board-send-once|board-card-markdown|board-new-attachment|board-sort-filter|board-typed-line|console-errors|listen-refused|board-long-question|phone-compose|phone-files|phone-keyboard-bar|phone-keyboard-typing|phone-link-picker|phone-nav|phone-select-copy|phone-board-hold|phone-status-strip|phone-terminal-cover|phone-terminal-drag|phone-terminal-edit|phone-terminal-keys|phone-terminal-select|phone-terminal-typing|protocol-capture|settings-search|status-bar-path|terminal-cover-focus|zoom)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width, height },

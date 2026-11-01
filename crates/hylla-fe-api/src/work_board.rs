@@ -3947,6 +3947,38 @@ mod tests {
         );
     }
 
+    /// The person's screens call the work graph directly, so a malformed row
+    /// still names itself in the error they get.
+    #[tokio::test]
+    async fn a_malformed_card_row_keeps_its_id_for_the_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("held"), &cols).await.unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
+        let mut row = work.storage().get_node(&scope, &card.id).await.unwrap();
+        row.core.content = Some("{".into());
+        let mark = work.storage().high_water(&scope).await.unwrap();
+        row.version = hylla_model::SnapshotWindow::open(
+            hylla_model::Snapshot::committed(mark.value() / hylla_model::Snapshot::SCALE + 1)
+                .unwrap(),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![row],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let err = kanban_board(&work, &settings, None)
+            .await
+            .expect_err("a malformed card row must fail the read");
+        assert!(err.to_string().contains(card.id.as_str()), "{err}");
+    }
+
     /// Each refusal is typed, names what it refused, and closes nothing.
     #[tokio::test]
     async fn a_delete_is_refused_by_name_and_closes_nothing() {

@@ -123,6 +123,46 @@ describe("KanbanPage run selector", () => {
 });
 
 describe("KanbanPage answer whose link dropped", () => {
+  it("does not finish checking on a light read before its answer thread arrives", async () => {
+    let answered = false;
+    let land: (() => void) | undefined;
+    const { RemoteError } = await import("@/lib/remote/rpcClient");
+    const d = desktop({
+      hylla_kanban_board: () => {
+        const light = board(false);
+        if (answered) {
+          light.cards[0].updated_seq = 3;
+          light.cards[0].touched_seq = 3;
+        }
+        return light;
+      },
+      hylla_kanban_card: () => {
+        if (!answered) return { card: board(false).cards[0], free_card: null };
+        return new Promise((resolve) => {
+          land = () => resolve({ card: board(true).cards[0], free_card: null });
+        });
+      },
+      hylla_card_answer: () => {
+        answered = true;
+        throw new RemoteError("disconnected", "reply lost after commit");
+      },
+    });
+    render(<KanbanPage client={d.client} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open card draft, new" }),
+    );
+    const box = await boxOf("Your reply to: may I publish?");
+    fireEvent.change(box, { target: { value: "yes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
+    await waitFor(() => expect(land).toBeDefined());
+    expect(screen.getByTestId("kanban-answer-checking")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).queryByRole("alert"),
+    ).toBeNull();
+    await act(async () => {
+      land?.();
+    });
+  });
   // The answer left, then the link dropped: while it is down the board cannot
   // be read, and a read that failed shows nothing about the answer. Only a
   // read that lands decides, and here it shows the answer recorded.
