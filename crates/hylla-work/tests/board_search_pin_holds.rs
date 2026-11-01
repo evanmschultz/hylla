@@ -99,7 +99,7 @@ async fn ask(work: &WorkGraph, key: &str, on: &WorkNode) -> WorkNode {
 async fn try_search(work: &WorkGraph, asked: Value) -> Result<Value, BoardSearchRefusal> {
     let request: BoardSearchRequest = serde_json::from_value(asked).expect("well-shaped request");
     let answer =
-        hylla_work::search_board_withholding(work, None, None, request, Vec::new()).await?;
+        hylla_work::search_board_withholding(work, None, None, request, Default::default()).await?;
     Ok(serde_json::to_value(answer).expect("wire"))
 }
 
