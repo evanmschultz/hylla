@@ -539,9 +539,14 @@ describe("retry outcomes retain only live uncertainty", () => {
     await send(form, d);
     expect(alerts(form).join()).not.toContain("Comment not saved");
     expect(within(form).getByText(NO_REPLY)).toBeTruthy();
-    expect(
-      within(form).getByText("The linked file is no longer available."),
-    ).toBeTruthy();
+    const openAlert = within(form)
+      .getByRole("alert")
+      .cloneNode(true) as HTMLElement;
+    for (const folded of openAlert.querySelectorAll("[data-fold-body]"))
+      folded.remove();
+    expect(openAlert.textContent).toContain(
+      "This retry was refused: The linked file is no longer available.",
+    );
     expect(form.textContent).not.toContain("Send it again as it is");
     redraw(1);
     await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
