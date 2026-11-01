@@ -1199,9 +1199,15 @@ def witnessed_leftovers(job, lock, root, report, bound, skip=()):
     if not own:
         report['kept'].append((lock, 'session adoption is own-session only; no historical signals'))
         return []
-    if not lanes._gone(command['pid'], command['identity']):
-        return []
     witness = command.get('witness', {})
+    if not lanes._gone(command['pid'], command['identity']):
+        # The sidecar still names the witness, which outlives its command, so the command's end can
+        # never be read here, and a quick command reaches this as well as a failed write. Without
+        # this line, a leftover in that session would pass with no scan and no word.
+        if command['pid'] == witness.get('pid'):
+            report['kept'].append((lock, 'session scan not done: the command pid was never '
+                                         'recorded, so its end cannot be proven'))
+        return []
     session = command.get('session')
     failure = None
     try:
