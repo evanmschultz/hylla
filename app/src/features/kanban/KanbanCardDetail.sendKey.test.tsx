@@ -429,9 +429,11 @@ describe("the send key follows what the comment holds", () => {
     await savedClean(form);
   });
 
-  // The words the person reads stay the same; the card behind them changes.
-  // Wrong fix: the box's shown words compared rather than the text sent.
-  it("takes a new key when the same words are re-picked to another card", async () => {
+  // A pick takes a key no link in the box holds, so a second pick always moves
+  // the text; this cannot show links alone changing the key. The same-text test
+  // below does. Wrong fix: the box's shown words compared rather than the text
+  // sent.
+  it("takes a new key when a second pick moves the text to a new link", async () => {
     let offered = TARGET;
     const candidates = (): LinkCandidates => ({
       mode: "card",
@@ -525,6 +527,29 @@ describe("what a saved comment leaves behind", () => {
     await savedClean(form);
   });
 
+  // Wrong fix: already_saved alone believed, so a refusal naming no node reads
+  // as saved under the name "undefined" and the box clears.
+  it("keeps the words when a refusal says saved and names no node", async () => {
+    let tries = 0;
+    const d = commentDesk({
+      more: {
+        hylla_card_comment: () => {
+          tries += 1;
+          if (tries === 1) {
+            throw new RemoteError("disconnected", "reply lost after commit");
+          }
+          throw { error: SAVED_WORDS, already_saved: true };
+        },
+      },
+    });
+    const { form, onAnswered } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await send(form, d);
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(alerts(form).join()).toContain("Comment not saved");
+    expect(onAnswered).not.toHaveBeenCalled();
+  });
+
   // Wrong fix: a landing forgets every key, so the first words, which may be
   // saved, take a new key and are saved twice.
   it("keeps other words' key when a different send lands", async () => {
@@ -584,6 +609,35 @@ describe("a refusal for words this box never sent under that key", () => {
     ).toBe(true);
   });
 
+  // Wrong fix: a later no reply wipes what the first refusal showed, so the next
+  // refusal reads as saved and clears words that were never saved.
+  it("keeps the words through a refusal, a send with no reply and a refusal again", async () => {
+    let tries = 0;
+    const d = commentDesk({
+      more: {
+        hylla_card_comment: () => {
+          tries += 1;
+          if (tries === 2) {
+            throw new RemoteError("disconnected", "reply lost after commit");
+          }
+          throw { error: SAVED_WORDS, already_saved: true, node_id: ELSEWHERE };
+        },
+      },
+    });
+    const { form, onAnswered } = panel(d);
+    write(form, FIRST);
+    await send(form, d);
+    await send(form, d);
+    await within(form).findByText(NO_REPLY);
+    await send(form, d);
+    const [first, second, third] = d.keys();
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(alerts(form).join()).toContain("Comment not saved");
+    expect(onAnswered).not.toHaveBeenCalled();
+  });
+
   it("sends changed words under a new key", async () => {
     const d = commentDesk({ heldFirst: true, lostReplies: 0 });
     const { form } = panel(d);
@@ -613,6 +667,23 @@ describe("the key files are saved under", () => {
     expect(sends[1]).toBe(sends[0]);
     await send(form, d);
     expect(d.keys()).toEqual([sends[0]]);
+  });
+
+  // Wrong fix: the key files save under moves on a landing and the next send
+  // takes another, so a file taken out before that send is never settled.
+  it("is the next send's key after a send landed", async () => {
+    const d = commentDesk({ lostReplies: 0 });
+    const { form } = panel(d);
+    write(form, FIRST);
+    await send(form, d);
+    await savedClean(form);
+    write(form, SECOND);
+    await addFile(form, "one.png");
+    await send(form, d);
+    const sends = d.files.parts.map((p) => p.send);
+    expect(sends).toHaveLength(1);
+    expect(d.keys()[1]).toBe(sends[0]);
+    expect(d.keys()[1]).not.toBe(d.keys()[0]);
   });
 
   it("stays the same while the person types after a send with no reply", async () => {
