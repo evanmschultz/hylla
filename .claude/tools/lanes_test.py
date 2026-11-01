@@ -31,6 +31,8 @@ import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+PERMISSIVE_GUARDS = {"load1_limit": 1000000.0, "pressure_max": 4, "free_memory_min_pct": 1,
+                     "app_memory_limit_bytes": 2 ** 60}
 # Every `new` builds a real graph; its log stays in the box, never the host's shared log. The env
 # carries it to the rebuilds the git hooks start.
 lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
@@ -485,6 +487,7 @@ def preparation_guards_without_reseed_debt():
             with patch.object(lanes.reap, "_root", return_value="/control"), \
                     patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
                     patch.object(lanes, "owed_sets") as owed, \
+                    patch.object(lanes.lanetest, "run_guards"), \
                     patch.object(lanes.worktrees, "lease_from_checkout") as lease:
                 _, err = attempt(lambda: lanes.main([command, "control"]))
                 assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
@@ -1487,6 +1490,12 @@ class FakeXcode:
             p.wait()
 
 
+def permissive_guards(root):
+    """Guards no host reading fails, so a case's admission and launches stay its own subject. A
+    child process reads the real sysctl and this file."""
+    lanes.write_run_guards(root, PERMISSIVE_GUARDS)
+
+
 def fake_xcode_root(name):
     """(Developer dir whose sibling Applications/ holds a Device Hub bundle, scratch root)."""
     import plistlib
@@ -1501,6 +1510,7 @@ def fake_xcode_root(name):
     os.makedirs(root)
     reap.init_root(root, repo="/nonexistent-repo")
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     return dev, root
 
 
@@ -4188,6 +4198,7 @@ def queue_root():
     root = tempfile.mkdtemp(dir=BOX, prefix="queue-")
     reap.init_root(root)
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     lanes.show_queue(root, {"slots": 1, "load_limit": 36.0, "poll_s": 0.02, "wait_s": 15.0},
                      out=lambda _: None)
     return root
@@ -4275,7 +4286,8 @@ def queue_waits_for_load_and_reports_timeout():
     ticks, notes = [0], []
     def sleep(_):
         ticks[0] += 1
-    # Admission reads load5: a load1 burst far over the limit admits, load5 at it waits.
+    # load5 at its limit waits. load1 900 stays under this fixture's declared load1_limit, so it
+    # plays no part here; memguard_test owns the load1 guard itself.
     result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
                               load=lambda: (900, 36 if ticks[0] < 2 else 35, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
@@ -5889,6 +5901,7 @@ def queued_mutation_identity_fixture():
     repo, root = make_case("queued-mutation-identity")
     for job in ("muta", "mutb"):
         git("worktree", "add", "-q", "--detach", lanes._lane_path(repo, job), "HEAD", cwd=repo)
+    permissive_guards(root)
     return repo, root
 
 
@@ -6033,6 +6046,7 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
     repo, root = make_case("runtarget")
     lane = lanes._lane_path(repo, "runtarget")
     git("worktree", "add", "-q", "--detach", lane, "HEAD", cwd=repo)
+    permissive_guards(root)
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
     from unittest.mock import patch
     with patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), patch.object(reap, "REPO", repo):

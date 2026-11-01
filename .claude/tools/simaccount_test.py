@@ -30,6 +30,7 @@ class Accounting(unittest.TestCase):
         os.environ.pop(reap.REQUIRE_MOUNT_VAR, None)
         self.addCleanup(self.env.stop)
         reap.init_root(self.root, repo="/nonexistent")
+        existing.permissive_guards(self.root)
         self.path, _ = lanetest.ensure("proof", self.root)
         self.keeper = {"pid": 4242, "start": "minted", "comm": "/keeper", "role": "keeper"}
         with open(os.path.join(self.path, lanetest.PIDS), "w") as target:
