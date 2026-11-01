@@ -7899,6 +7899,73 @@ mod tests {
         );
     }
 
+    /// A page that holds the last item has nothing after it: reporting it as cut would
+    /// send the caller to a cursor with nothing behind it, and a shorter last page
+    /// could never show that. Both a first page and a resumed page reach this edge.
+    #[tokio::test]
+    async fn pending_page_of_exactly_limit_items_is_not_truncated() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            let node = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("exact-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "pending".into(),
+                        to: vec!["orchestrator".into()],
+                    },
+                    &[(WorkEdgeKind::On, card.clone())],
+                )
+                .await
+                .expect("comment");
+            ids.push(node.id.to_string());
+        }
+        ids.sort();
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+
+        let whole = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(3),
+                cursor: None,
+            })
+            .await
+            .expect("first page");
+        let seen: Vec<_> = whole
+            .items
+            .iter()
+            .map(|item| item.item_id.clone())
+            .collect();
+        assert_eq!(seen, ids);
+        assert!(!whole.truncated, "every pending item is on this page");
+        assert_eq!(whole.next_cursor, None);
+        assert_eq!(whole.total, Some(3));
+
+        let rest = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: Some(ids[0].clone()),
+            })
+            .await
+            .expect("resumed page");
+        let seen: Vec<_> = rest.items.iter().map(|item| item.item_id.clone()).collect();
+        assert_eq!(seen, ids[1..]);
+        assert!(
+            !rest.truncated,
+            "every item after the cursor is on this page"
+        );
+        assert_eq!(rest.next_cursor, None);
+    }
+
     #[tokio::test]
     async fn unpinned_alias_ack_refuses_private_and_unaddressed_items_without_receipts() {
         let dir = tempfile::tempdir().expect("fixture");
@@ -8141,6 +8208,88 @@ mod tests {
                 .items
                 .is_empty()
         );
+    }
+
+    /// A cursor resumes after an id compared as text, so pages only join up if each
+    /// holds the next ids in ascending order, whichever alias an item was sent to.
+    /// Keys run `alias-0 .. alias-11`, so creation order is not id order.
+    #[tokio::test]
+    async fn pending_keeps_ascending_id_order_across_a_cursor_under_two_aliases() {
+        const ITEMS: usize = 12;
+        const LIMIT: u32 = 5;
+
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let settings = hylla_settings::SettingsDb::open_in_memory()
+            .await
+            .expect("settings");
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("old-reader".into(), "reader".into())]
+                    .into_iter()
+                    .collect(),
+            })
+            .await
+            .expect("alias");
+        hylla_work::board_columns(&settings).await.expect("columns");
+        let on = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut expected = Vec::new();
+        for index in 0..ITEMS {
+            let to = if index % 2 == 0 {
+                "old-reader"
+            } else {
+                "reader"
+            };
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("alias-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "payload".into(),
+                        to: vec![to.into()],
+                    },
+                    &[(WorkEdgeKind::On, on.clone())],
+                )
+                .await
+                .expect("item");
+            expected.push(item.id.to_string());
+        }
+        let creation_order = expected.clone();
+        expected.sort();
+        assert_ne!(
+            creation_order, expected,
+            "the fixture must not create items in id order"
+        );
+        let bound = server(Some(work), None)
+            .await
+            .with_settings(settings)
+            .with_board_channel(crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("reader").expect("author"),
+                None,
+            ));
+        let mut cursor = None;
+        let mut pages = 0;
+        let mut seen = Vec::new();
+        loop {
+            let page = bound
+                .run_board_pending(BoardPendingParams {
+                    limit: Some(LIMIT),
+                    cursor,
+                })
+                .await
+                .expect("page");
+            pages += 1;
+            seen.extend(page.items.into_iter().map(|item| item.item_id));
+            if !page.truncated {
+                break;
+            }
+            cursor = page.next_cursor;
+            assert!(cursor.is_some(), "a truncated page must give a cursor");
+        }
+        assert!(pages >= 3, "{ITEMS} items at {LIMIT} a page took {pages}");
+        assert_eq!(seen, expected, "ascending ids, each once, across the pages");
     }
 
     #[tokio::test]
