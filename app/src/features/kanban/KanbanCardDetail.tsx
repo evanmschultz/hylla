@@ -3264,26 +3264,6 @@ export function KanbanCardDetail({
   const dockBox = useRef<HTMLTextAreaElement | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const recipientsTrigger = useRef<HTMLButtonElement>(null);
-  const recipientsFocus = useRef<{ cardId: string; version: string } | null>(
-    null,
-  );
-  const recipientsVersion =
-    card !== null && isBoardCard(card) ? card.version : null;
-  useLayoutEffect(() => {
-    const pending = recipientsFocus.current;
-    if (pending === null) return;
-    if (pending.cardId !== card?.id) {
-      recipientsFocus.current = null;
-      return;
-    }
-    if (pending.version !== recipientsVersion) return;
-    recipientsFocus.current = null;
-    // The saved version replaces the dialog's old return target. A poll
-    // must not take focus from another control the reader has since chosen.
-    if (document.activeElement === document.body) {
-      recipientsTrigger.current?.focus({ preventScroll: true });
-    }
-  }, [card?.id, recipientsVersion]);
   const titleId = useId();
   const detailsId = useId();
   const writesOffId = useId();
@@ -3604,6 +3584,7 @@ export function KanbanCardDetail({
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
     pinned?: boolean;
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>;
   } | null>(null);
   const keeps =
     card !== null &&
@@ -3618,6 +3599,7 @@ export function KanbanCardDetail({
     keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
+          ...moved.edit,
           version: moved.outcome.version,
           column: moved.outcome.column,
           pinned: moved.pinned ?? card.pinned,
@@ -3631,6 +3613,7 @@ export function KanbanCardDetail({
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
+    edit?: Partial<Pick<KanbanFreeCard, "title" | "body" | "to">>,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
     setActionFailure(null);
@@ -3645,6 +3628,7 @@ export function KanbanCardDetail({
       outcome,
       parent: parent !== undefined ? parent : before?.parent,
       pinned: outcome.pinned ?? before?.pinned,
+      edit: { ...before?.edit, ...edit },
     });
     setSaved({
       cardId: card.id,
@@ -3831,7 +3815,12 @@ export function KanbanCardDetail({
   }, [panel, cardId, threadHeld]);
 
   if (card === null) return null;
-  const title = isBoardCard(card) ? card.title : card.step_key;
+  const title =
+    shownCard !== null && isBoardCard(shownCard)
+      ? shownCard.title
+      : isBoardCard(card)
+        ? card.title
+        : card.step_key;
   // The bar's title: one line cut short until it is pressed, then whole
   // (DL-607 item 1). The press is the title itself; the bar draws no arrow.
   // Its room: on a narrow bar whatever the controls leave, so the one ⋯
@@ -3870,7 +3859,10 @@ export function KanbanCardDetail({
       </button>
     </h2>
   );
-  const cardWords = { title, body: isBoardCard(card) ? card.body : null };
+  const cardWords = {
+    title,
+    body: shownCard !== null && isBoardCard(shownCard) ? shownCard.body : null,
+  };
   const replyName =
     replyTo === null
       ? null
@@ -4132,35 +4124,34 @@ export function KanbanCardDetail({
             >
               {/* Only who made a card changes its words (the desktop checks
                   it too); a reader no board names cannot be told apart. */}
-              {isBoardCard(card) &&
+              {shownCard !== null &&
+                isBoardCard(shownCard) &&
                 !removed &&
                 person !== null &&
-                currentName(card.author, { aliases }) ===
+                currentName(shownCard.author, { aliases }) ===
                   currentName(person, { aliases }) && (
                   <CardEditText
-                    key={card.id}
-                    card={card}
+                    key={`${shownCard.id}\ntext`}
+                    card={shownCard}
                     client={client}
                     phone={isPhoneBuild()}
-                    onChanged={afterMove}
+                    onChanged={(outcome, words, edit) =>
+                      afterMove(outcome, words, undefined, edit)
+                    }
                   />
                 )}
-              {isBoardCard(card) && !removed && (
+              {shownCard !== null && isBoardCard(shownCard) && !removed && (
                 <CardRecipients
-                  key={`${card.id}\n${card.version}`}
-                  card={card}
+                  key={`${shownCard.id}\nrecipients`}
+                  card={shownCard}
                   choices={choices}
                   aliases={aliases}
                   client={client}
                   phone={isPhoneBuild()}
                   triggerRef={recipientsTrigger}
-                  onChanged={(outcome, words) => {
-                    recipientsFocus.current = {
-                      cardId: card.id,
-                      version: outcome.version,
-                    };
-                    afterMove(outcome, words);
-                  }}
+                  onChanged={(outcome, words, edit) =>
+                    afterMove(outcome, words, undefined, edit)
+                  }
                 />
               )}
             </div>
@@ -4220,16 +4211,18 @@ export function KanbanCardDetail({
             // and Send then all need the room.
             className="relative flex min-h-[min(6rem,25%)] flex-[1_1_6rem] flex-col gap-4 overflow-y-auto px-4 [&>:first-child:not([data-testid=kanban-card-details])]:mt-3 [[data-card-panel]:has([data-composer-squeezed])_&]:min-h-0 [[data-card-panel]:has([data-composer-squeezed])_&]:basis-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:min-h-0 [[data-card-panel]:has([data-composer-line][data-composer-writing])_&]:basis-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:min-h-0 [[data-card-panel]:has([data-composer-line]_[aria-haspopup=menu][aria-expanded=true])_&]:basis-0"
           >
-            {isBoardCard(card) && card.body.trim() !== "" && (
-              <More
-                key={`${card.id}\ndetails`}
-                title="Details"
-                testId="kanban-card-details"
-                startsOpen={!startsFolded(openOn, "details")}
-              >
-                <CardBody text={card.body} links={card.links} />
-              </More>
-            )}
+            {shownCard !== null &&
+              isBoardCard(shownCard) &&
+              shownCard.body.trim() !== "" && (
+                <More
+                  key={`${card.id}\ndetails`}
+                  title="Details"
+                  testId="kanban-card-details"
+                  startsOpen={!startsFolded(openOn, "details")}
+                >
+                  <CardBody text={shownCard.body} links={shownCard.links} />
+                </More>
+              )}
             {shownCard !== null && isBoardCard(shownCard) && (
               <SubCardTree
                 card={shownCard}

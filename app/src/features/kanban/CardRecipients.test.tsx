@@ -9,6 +9,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import axe from "axe-core";
@@ -120,7 +121,236 @@ describe("who a card goes to", () => {
     ).toBeNull();
   });
 
-  it("returns focus to the new trigger only after a saved recipient version", async () => {
+  it("sends only once when Save is clicked again while the request is pending", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    const { d, onMoved } = panel(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "planner" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    const busy = within(dialog).getByRole("button", { name: "Saving…" });
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      fireEvent.click(busy);
+    });
+    const expected = [
+      {
+        request: { card_id: CARD, card_version: "v7", to: ["lead", "planner"] },
+      },
+    ];
+    expect(d.calls("hylla_card_edit")).toEqual(expected);
+    expect(onMoved).not.toHaveBeenCalled();
+    await act(async () => {
+      answer({ card_id: CARD, column: "todo", version: "v8", archived: false });
+    });
+    expect(d.calls("hylla_card_edit")).toEqual(expected);
+    expect(onMoved).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("dialog", { name: "Who gets this card" }),
+    ).toBeNull();
+  });
+
+  it("saves an equal-size replacement even when one recipient stays", async () => {
+    const { d } = panel(undefined, { ...boardCard(), to: ["lead", "planner"] });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "planner" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "valv" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit")).toEqual([
+      { request: { card_id: CARD, card_version: "v7", to: ["lead", "valv"] } },
+    ]);
+    expect(
+      screen.queryByRole("dialog", { name: "Who gets this card" }),
+    ).toBeNull();
+  });
+
+  it.each([
+    "Close",
+    "Escape",
+  ])("discards a recipient draft on %s and reopens from the card", (dismiss) => {
+    const { d } = panel();
+    const begin = () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Change who gets this card" }),
+      );
+      return screen.getByRole("dialog", { name: "Who gets this card" });
+    };
+    let dialog = begin();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "lead" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "valv" }));
+    if (dismiss === "Close") {
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Close", exact: true }),
+      );
+    } else {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    }
+    expect(
+      screen.queryByRole("dialog", { name: "Who gets this card" }),
+    ).toBeNull();
+    expect(d.calls("hylla_card_edit")).toEqual([]);
+    dialog = begin();
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "lead",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "valv",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+    expect(d.calls("hylla_card_edit")).toEqual([]);
+  });
+
+  it("drops the open recipient draft when the panel changes to another card ID", async () => {
+    const next = {
+      ...boardCard(),
+      id: `${CARD}-other`,
+      version: "other-v3",
+      to: ["planner"],
+    };
+    const { d, rerender } = panel(() => ({
+      card_id: next.id,
+      column: "todo",
+      version: "other-v4",
+      archived: false,
+    }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const old = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(old).getByRole("checkbox", { name: "valv" }));
+    rerender(next);
+    expect(
+      screen.queryByRole("dialog", { name: "Who gets this card" }),
+    ).toBeNull();
+    expect(d.calls("hylla_card_edit")).toEqual([]);
+    fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "lead",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "planner",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "valv",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "lead" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit")).toEqual([
+      {
+        request: {
+          card_id: next.id,
+          card_version: "other-v3",
+          to: ["planner", "lead"],
+        },
+      },
+    ]);
+  });
+
+  it("keeps an open recipient draft and its base when a remote version arrives", async () => {
+    const { d, rerender } = panel(() => {
+      throw "the card changed; reload and try again";
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change who gets this card" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Who gets this card" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "valv" }));
+    // Remote recipients equal the local draft: this is still an edit against
+    // the captured base, not a no-op against the new read.
+    rerender({ ...boardCard(), version: "v9", to: ["lead", "valv"] });
+    expect(screen.getByRole("dialog", { name: "Who gets this card" })).toBe(
+      dialog,
+    );
+    expect(
+      (
+        within(dialog).getByRole("checkbox", {
+          name: "valv",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit")).toEqual([
+      { request: { card_id: CARD, card_version: "v7", to: ["lead", "valv"] } },
+    ]);
+    expect(within(dialog).getByRole("alert").textContent).toContain(
+      "reload and try again",
+    );
+  });
+
+  it("reopens with accepted recipients and version before a board read", async () => {
+    let version = 7;
+    const { d } = panel(() => ({
+      card_id: CARD,
+      column: "todo",
+      version: `v${++version}`,
+      archived: false,
+    }));
+    const begin = () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Change who gets this card" }),
+      );
+      return screen.getByRole("dialog", { name: "Who gets this card" });
+    };
+    let dialog = begin();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "lead" }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    dialog = begin();
+    const lead = within(dialog).getByRole("checkbox", { name: "lead" });
+    expect((lead as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(lead);
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    });
+    expect(d.calls("hylla_card_edit")).toEqual([
+      { request: { card_id: CARD, card_version: "v7", to: [] } },
+      { request: { card_id: CARD, card_version: "v8", to: ["lead"] } },
+    ]);
+  });
+
+  it("returns focus to the stable trigger after saving without stealing it on a poll", async () => {
     const { rerender } = panel();
     const oldTrigger = screen.getByRole("button", {
       name: "Change who gets this card",
@@ -135,8 +365,8 @@ describe("who a card goes to", () => {
     const newTrigger = screen.getByRole("button", {
       name: "Change who gets this card",
     });
-    expect(newTrigger).not.toBe(oldTrigger);
-    expect(document.activeElement).toBe(newTrigger);
+    expect(newTrigger).toBe(oldTrigger);
+    await waitFor(() => expect(document.activeElement).toBe(newTrigger));
     const toggle = screen.getByTestId("kanban-card-head-toggle");
     toggle.focus();
     rerender({ ...boardCard(), version: "v9", to: ["lead", "planner"] });
@@ -203,6 +433,9 @@ describe("who a card goes to", () => {
       fireEvent.click(within(group).getByRole("button", { name: "Save" }));
     });
     expect(d.calls("hylla_card_edit")).toEqual([]);
+    expect(
+      screen.queryByRole("dialog", { name: "Who gets this card" }),
+    ).toBeNull();
   });
 
   it("says the desktop's refusal in its words, and keeps the names ticked", async () => {
