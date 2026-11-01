@@ -16,6 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordsOf } from "./CardEditText";
 import { pickCardAction } from "./cardActions.test-support";
 import { type Answer, desktop } from "./desktop.test-support";
+import {
+  keepClosingDialogsDrawn,
+  unhandledDuring,
+} from "./dialogClosing.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 
 await vi.hoisted(async () => {
@@ -494,6 +498,233 @@ describe("the person's own card", () => {
       answer(SAVED({}));
     });
     expect(screen.queryByRole("dialog", { name: "Title and text" })).toBeNull();
+  });
+
+  describe("while a save is on its way", () => {
+    const pressSave = (dialog: HTMLElement) =>
+      act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      });
+    const pressCancel = (dialog: HTMLElement) =>
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const type = (dialog: HTMLElement, label: string, value: string) =>
+      fireEvent.change(within(dialog).getByLabelText(label), {
+        target: { value },
+      });
+    const valueIn = (dialog: HTMLElement, label: string) =>
+      (within(dialog).getByLabelText(label) as HTMLInputElement).value;
+    const status = () => screen.getByTestId("kanban-answer-status").textContent;
+    const sentVersions = (d: { calls: (cmd: string) => unknown[] }) =>
+      d
+        .calls("hylla_card_edit")
+        .map(
+          (c) =>
+            (c as { request: { card_version: string } }).request.card_version,
+        );
+
+    /** The first save waits to be told how it ended; any later one is v9. */
+    function pendingFirst() {
+      let first = true;
+      const ended = {
+        accept: (_: unknown) => {},
+        refuse: (_: unknown) => {},
+      };
+      const edit: Answer = () => {
+        if (!first) return { ...(SAVED({}) as object), version: "v9" };
+        first = false;
+        return new Promise((resolve, reject) => {
+          ended.accept = resolve;
+          ended.refuse = reject;
+        });
+      };
+      return { ended, edit };
+    }
+
+    it("cancels and reopens: one request, and the next edit starts from what it saved", async () => {
+      const { ended, edit } = pendingFirst();
+      const { d, onMoved } = panel(edit);
+      let dialog = openEdit();
+      type(dialog, "Title", "Saved title");
+      await pressSave(dialog);
+      pressCancel(dialog);
+      expect(
+        screen.queryByRole("dialog", { name: "Title and text" }),
+      ).toBeNull();
+
+      dialog = openEdit();
+      expect(valueIn(dialog, "Title")).toBe("An idea");
+      expect(
+        (within(dialog).getByLabelText("Title") as HTMLInputElement).disabled,
+      ).toBe(true);
+      const busy = within(dialog).getByRole("button", { name: "Saving…" });
+      expect(busy.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => {
+        fireEvent.click(busy);
+      });
+      expect(d.calls("hylla_card_edit")).toHaveLength(1);
+      expect(onMoved).not.toHaveBeenCalled();
+
+      await act(async () => {
+        ended.accept(SAVED({}));
+      });
+      expect(
+        screen.queryByRole("dialog", { name: "Title and text" }),
+      ).toBeNull();
+      expect(status()).toBe("Saved the title and text.");
+
+      dialog = openEdit();
+      expect(valueIn(dialog, "Title")).toBe("Saved title");
+      type(dialog, "Text", "written after");
+      await pressSave(dialog);
+      expect(sentVersions(d)).toEqual(["v7", "v8"]);
+    });
+
+    it("says a refusal in the reopened dialog, and the same base goes again", async () => {
+      const { ended, edit } = pendingFirst();
+      const { d } = panel(edit);
+      let dialog = openEdit();
+      type(dialog, "Title", "Saved title");
+      await pressSave(dialog);
+      pressCancel(dialog);
+      dialog = openEdit();
+      await act(async () => {
+        ended.refuse("the card changed; reload and try again");
+      });
+      expect(within(dialog).getByRole("alert").textContent).toContain(
+        "changed on the other device",
+      );
+      expect(status()).toBe("");
+      type(dialog, "Text", "tried again");
+      await pressSave(dialog);
+      expect(sentVersions(d)).toEqual(["v7", "v7"]);
+    });
+
+    it("claims nothing when a canceled save is refused, and reopens clean", async () => {
+      const { ended, edit } = pendingFirst();
+      const { onMoved } = panel(edit);
+      let dialog = openEdit();
+      type(dialog, "Title", "Saved title");
+      await pressSave(dialog);
+      pressCancel(dialog);
+      await act(async () => {
+        ended.refuse("the desktop is busy; try again");
+      });
+      expect(status()).toBe("");
+      expect(onMoved).not.toHaveBeenCalled();
+      dialog = openEdit();
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+      expect(valueIn(dialog, "Title")).toBe("An idea");
+    });
+
+    it("goes on from the card's own read when it lands before the answer", async () => {
+      const { ended, edit } = pendingFirst();
+      const { d, rerender } = panel(edit);
+      let dialog = openEdit();
+      type(dialog, "Title", "Saved title");
+      await pressSave(dialog);
+      rerender({ ...draft(), version: "v8", title: "Saved title" });
+      expect(screen.getByRole("dialog", { name: "Title and text" })).toBe(
+        dialog,
+      );
+      await act(async () => {
+        ended.accept(SAVED({}));
+      });
+      expect(
+        screen.queryByRole("dialog", { name: "Title and text" }),
+      ).toBeNull();
+      dialog = openEdit();
+      expect(valueIn(dialog, "Title")).toBe("Saved title");
+      type(dialog, "Text", "written after");
+      await pressSave(dialog);
+      expect(sentVersions(d)).toEqual(["v7", "v8"]);
+    });
+
+    it("keeps what was typed when another device's read lands first, then opens from it", async () => {
+      const { ended, edit } = pendingFirst();
+      const { d, rerender } = panel(edit);
+      let dialog = openEdit();
+      type(dialog, "Text", "typed here");
+      await pressSave(dialog);
+      rerender({ ...draft(), version: "v8b", body: "typed on the phone" });
+      await act(async () => {
+        ended.refuse("the card changed; reload and try again");
+      });
+      expect(within(dialog).getByRole("alert").textContent).toContain(
+        "changed on the other device",
+      );
+      expect(valueIn(dialog, "Text")).toBe("typed here");
+      pressCancel(dialog);
+      dialog = openEdit();
+      expect(valueIn(dialog, "Text")).toBe("typed on the phone");
+      type(dialog, "Text", "on top of the phone");
+      await pressSave(dialog);
+      expect(sentVersions(d)).toEqual(["v7", "v8b"]);
+    });
+
+    it("keeps its answer off the next card when the panel changes card", async () => {
+      const next = {
+        ...draft(),
+        id: `${CARD}-other`,
+        title: "Another card",
+        body: "Other words",
+        version: "other-v3",
+      };
+      const { ended, edit } = pendingFirst();
+      const { d, rerender } = panel(edit);
+      const dialog = openEdit();
+      type(dialog, "Title", "Saved title");
+      await pressSave(dialog);
+      rerender(next);
+      expect(
+        screen.queryByRole("dialog", { name: "Title and text" }),
+      ).toBeNull();
+      await act(async () => {
+        ended.accept(SAVED({}));
+      });
+      expect(status()).toBe("");
+      fireEvent.click(screen.getByTestId("kanban-card-head-toggle"));
+      const other = openEdit();
+      expect(valueIn(other, "Title")).toBe("Another card");
+      type(other, "Text", "for the other card");
+      await pressSave(other);
+      expect(d.calls("hylla_card_edit").slice(-1)[0]).toEqual({
+        request: {
+          card_id: next.id,
+          card_version: "other-v3",
+          body: "for the other card",
+        },
+      });
+    });
+  });
+
+  it("sends once when Save is pressed again as the dialog closes after saving", async () => {
+    const stop = keepClosingDialogsDrawn();
+    try {
+      const { d } = panel();
+      const dialog = openEdit();
+      fireEvent.change(within(dialog).getByLabelText("Title"), {
+        target: { value: "Saved once" },
+      });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      });
+      expect(dialog.isConnected).toBe(true);
+      expect(dialog.getAttribute("data-state")).toBe("closed");
+      const unhandled = await unhandledDuring(() =>
+        act(async () => {
+          fireEvent.click(
+            within(dialog).getByRole("button", {
+              name: "Save",
+              hidden: true,
+            }),
+          );
+        }),
+      );
+      expect(unhandled).toEqual([]);
+      expect(d.calls("hylla_card_edit")).toHaveLength(1);
+    } finally {
+      stop();
+    }
   });
 
   it("offers no edit on a card someone else made", () => {

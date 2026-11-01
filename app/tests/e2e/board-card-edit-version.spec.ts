@@ -80,8 +80,18 @@ async function openCard(page: Page, card: KanbanFreeCard): Promise<Locator> {
   return detail;
 }
 
-/** Both read paths must stay behind the acknowledged write, not just one. */
-async function holdReads(page: Page, id: string) {
+const BOARD_READ = "/kanban_board_since";
+const WHOLE_READ = "/kanban_card";
+
+/**
+ * Holds the named read paths behind the acknowledged write. By default both,
+ * so the card can only be right from what the write answered.
+ */
+async function holdReads(
+  page: Page,
+  id: string,
+  paths: readonly string[] = [BOARD_READ, WHOLE_READ],
+) {
   let release!: () => void;
   const released = new Promise<void>((resolve) => {
     release = resolve;
@@ -89,8 +99,8 @@ async function holdReads(page: Page, id: string) {
   const received = new Set<string>();
   const matches = (url: URL) =>
     url.origin === BACKEND_URL &&
-    (url.pathname === "/kanban_board_since" ||
-      (url.pathname === "/kanban_card" && url.searchParams.get("id") === id));
+    paths.includes(url.pathname) &&
+    (url.pathname !== WHOLE_READ || url.searchParams.get("id") === id);
   await page.route(matches, async (route) => {
     const response = await route.fetch();
     expect(response.ok(), await response.text()).toBe(true);
@@ -317,5 +327,126 @@ test.describe("card editor versions against the real backend", () => {
     const after = await readCard(page, before.id);
     expect(after.version).toBe(remoteCard.version);
     expect(content(after)).toEqual(content(remoteCard));
+  });
+
+  test("editors opened while only the whole read is held use the board's version", async ({
+    page,
+  }, info) => {
+    const before = await mint(page, info);
+    const detail = await openCard(page, before);
+    const held = await holdReads(page, before.id, [WHOLE_READ]);
+    const notice = detail.getByTestId("kanban-thread-stale");
+    try {
+      let latest = await move(page, detail, before);
+      await expect(notice).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => held.received.has(WHOLE_READ)).toBe(true);
+
+      await detail.getByRole("button", { name: "Edit title and text" }).click();
+      const text = page.getByRole("dialog", { name: "Title and text" });
+      const edit = {
+        title: `${before.title} revised`,
+        body: "Accepted words while the thread is on its way.",
+      };
+      await text.getByLabel("Title", { exact: true }).fill(edit.title);
+      await text.getByLabel("Text", { exact: true }).fill(edit.body);
+      latest = await save(page, text, latest, edit);
+
+      await detail
+        .getByRole("button", { name: "Change who gets this card" })
+        .click();
+      const names = page.getByRole("dialog", { name: "Who gets this card" });
+      const checked = names.getByRole("checkbox", { checked: true });
+      await expect(checked).toHaveCount(1);
+      const name = (await checked.locator("..").innerText()).trim();
+      await names.getByRole("checkbox", { name, exact: true }).uncheck();
+      await save(page, names, latest, { to: [] });
+    } finally {
+      await held.release();
+    }
+    await expect(notice).toHaveCount(0, { timeout: 30_000 });
+  });
+
+  test("a whole read newer than the board's copy is refused, keeping the words, then opens from the next read", async ({
+    page,
+  }, info) => {
+    const before = await mint(page, info);
+    await page.goto("/kanban.html");
+    const tile = page.locator(`[data-board-card-id="${before.id}"]`);
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    const held = await holdReads(page, before.id, [BOARD_READ]);
+    const remote = {
+      title: `${before.title} remote`,
+      body: "Saved on the other device.",
+    };
+    const detail = page.getByTestId("kanban-card-detail");
+    const dialog = page.getByRole("dialog", { name: "Title and text" });
+    let remoteCard!: KanbanFreeCard;
+    try {
+      const changed = await page.request.post(`${BACKEND_URL}/card_edit`, {
+        data: { card_id: before.id, card_version: before.version, ...remote },
+      });
+      expect(changed.ok(), await changed.text()).toBe(true);
+      remoteCard = await readCard(page, before.id);
+
+      const whole = page.waitForResponse(
+        (r) =>
+          endpoint(r.request(), WHOLE_READ) &&
+          new URL(r.url()).searchParams.get("id") === before.id,
+      );
+      await tile.click({ timeout: 30_000 });
+      const read = (await (await whole).json()) as {
+        free_card: KanbanFreeCard;
+      };
+      expect(read.free_card.version).toBe(remoteCard.version);
+      await expect(detail).toHaveAttribute("data-card-id", before.id);
+      await expect(detail.getByTestId("kanban-thread-stale")).toBeVisible();
+      await openCardHeader(detail);
+      await detail.getByRole("button", { name: "Edit title and text" }).click();
+      await expect(dialog.getByLabel("Title", { exact: true })).toHaveValue(
+        before.title,
+      );
+      const words = "Words kept through the refusal.";
+      await dialog.getByLabel("Text", { exact: true }).fill(words);
+      const sent = page.waitForRequest((r) => endpoint(r, "/card_edit"));
+      const answered = page.waitForResponse((r) =>
+        endpoint(r.request(), "/card_edit"),
+      );
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      expect((await sent).postDataJSON()).toEqual({
+        card_id: before.id,
+        card_version: before.version,
+        body: words,
+      });
+      const refused = await answered;
+      expect(refused.ok()).toBe(false);
+      expect(await refused.text()).toContain("reload and try again");
+      await expect(dialog.getByRole("alert")).toContainText(
+        "changed on the other device",
+      );
+      await expect(dialog.getByLabel("Text", { exact: true })).toHaveValue(
+        words,
+      );
+      expect(content(await readCard(page, before.id))).toEqual(
+        content(remoteCard),
+      );
+    } finally {
+      await held.release();
+    }
+    await expect(detail.getByTestId("kanban-card-head-toggle")).toContainText(
+      remote.title,
+      { timeout: 30_000 },
+    );
+    await expect(detail.getByTestId("kanban-thread-stale")).toHaveCount(0, {
+      timeout: 30_000,
+    });
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await detail.getByRole("button", { name: "Edit title and text" }).click();
+    await expect(dialog.getByLabel("Title", { exact: true })).toHaveValue(
+      remote.title,
+    );
+    const next = { body: "Words on the version the board now holds." };
+    await dialog.getByLabel("Text", { exact: true }).fill(next.body);
+    await save(page, dialog, remoteCard, next);
   });
 });

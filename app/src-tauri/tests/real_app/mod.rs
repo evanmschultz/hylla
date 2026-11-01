@@ -502,7 +502,7 @@ impl RealApp {
 pub const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
 
 /// Longer than every spec's own timeouts together; a run past it is stuck.
-const SPEC_RUN_LIMIT: Duration = Duration::from_secs(900);
+const SPEC_RUN_LIMIT: Duration = Duration::from_secs(1500);
 
 /// Runs the vitest `specs` (relative to `app/`) against one app of their own,
 /// started in the background on a throwaway home and data dir and stopped
