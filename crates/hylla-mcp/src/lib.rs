@@ -17,6 +17,7 @@ pub mod board_channel;
 pub mod board_columns;
 pub mod error;
 pub mod filter;
+mod input_schema;
 pub mod notify;
 /// The ingest profile resolution, which lives BELOW this crate: three ingest
 /// hosts run it and only one of them is here.
@@ -1265,7 +1266,7 @@ impl HyllaServer {
     /// drift out of sync with each other as sibling `tools::*` modules are
     /// added.
     fn combined_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
-        Self::search_tool_router()
+        let mut router = Self::search_tool_router()
             + Self::read_tool_router()
             + Self::analytics_tool_router()
             + Self::link_tool_router()
@@ -1291,7 +1292,14 @@ impl HyllaServer {
             + Self::terminal_tool_router()
             + Self::card_tool_router()
             + Self::board_search_tool_router()
-            + Self::workflow_run_tool_router()
+            + Self::workflow_run_tool_router();
+        for route in router.map.values_mut() {
+            let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
+                panic!("invalid input schema for tool {}: {error}", route.attr.name)
+            });
+            route.attr.input_schema = std::sync::Arc::new(schema);
+        }
+        router
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -1693,22 +1701,32 @@ pub enum ServeStdioError {
         /// rmcp's quit reason, as it prints.
         reason: String,
     },
-    /// The session ended but its `audit.db` run could not be closed, so it would read as still
-    /// running.
-    #[error("close audit run {run_id} as `{outcome}`")]
+    /// The session ended but its `audit.db` run could not be closed. The line says what the run
+    /// is left as, by its cause: still open, closed elsewhere or missing when `hylla-audit` judged
+    /// the run's state, and otherwise only that nothing was written. The session is gone either
+    /// way, so the way back is the session's own. The cause is held, not chained: this line is
+    /// also the serve's log record when the session failed too, and a log record prints no chain.
+    #[error(
+        "could not close audit run {run_id} as `{outcome}`: {}, and the serve ends so the \
+         session can reconnect (/mcp)",
+        close_failure(.cause)
+    )]
     AuditClose {
-        /// The live run left open.
+        /// The live run the session opened.
         run_id: String,
         /// The outcome it should have been closed with.
         outcome: String,
         /// Why the close failed.
-        #[source]
-        source: hylla_audit::AuditError,
+        cause: hylla_audit::AuditError,
     },
-    /// The clock gave no end time to close the session's audit run with.
-    #[error("close audit run {run_id}: no end time ({detail})")]
+    /// The clock gave no end time to close the session's audit run with. `audit.db` was not
+    /// asked to close it, so the line claims nothing about the run.
+    #[error(
+        "could not close audit run {run_id}: the clock gave no end time ({detail}); nothing was \
+         written to audit.db, and the serve ends so the session can reconnect (/mcp)"
+    )]
     AuditCloseClock {
-        /// The live run left open.
+        /// The live run the session opened.
         run_id: String,
         /// The clock's failure.
         detail: String,
@@ -1748,6 +1766,68 @@ fn plain_start(error: &rmcp::service::ServerInitializeError) -> String {
         Start::Cancelled => "the start was cancelled".to_owned(),
         // Only variants rmcp marks deprecated and never constructs reach this arm.
         other => board_channel::one_line(other),
+    }
+}
+
+/// What the line says when the close failed before `hylla-audit` read what the run is. The close
+/// is one transaction, so nothing of it was stored, and nothing more about the run is known.
+const NOTHING_WRITTEN: &str = "nothing was written to audit.db";
+
+/// Why a run did not close and what it is left as, in words that do not name the run again: the
+/// line names it once already. A cause found after `hylla-audit` judged the run's state says what
+/// the row is; any other says only that nothing was written.
+fn close_failure(cause: &hylla_audit::AuditError) -> String {
+    use hylla_audit::AuditError as A;
+    let nothing_written = |why: String| format!("{why}; {NOTHING_WRITTEN}");
+    match cause {
+        A::RunNotFound { .. } => "it is missing from audit.db".to_owned(),
+        A::RunNotRunning { .. } => {
+            "it is not running: it was closed elsewhere in audit.db".to_owned()
+        }
+        A::PendingToolCalls { count, .. } => {
+            format!("it has {count} pending tool call(s); it stays open in audit.db")
+        }
+        // The end time is checked against the start before the run's state is read.
+        A::InvalidRunCompletion { reason, .. } => nothing_written(format!(
+            "its close was refused: {}",
+            board_channel::one_line(reason)
+        )),
+        // A malformed row is neither open nor closed; its own words follow the run's id, which
+        // the line has named already.
+        A::CorruptRow {
+            run_id: Some(_),
+            detail,
+        } => nothing_written(format!(
+            "its row in audit.db is malformed: it {}",
+            board_channel::one_line(detail)
+        )),
+        A::CorruptRow {
+            run_id: None,
+            detail,
+        } => nothing_written(format!(
+            "a row in audit.db is malformed: {}",
+            board_channel::one_line(detail)
+        )),
+        // A time with no stored form, a driver failure or a lock that outlasts the declared
+        // wait can each come before the run is read, and the rest never come from a close.
+        // Each is listed, so a new cause is judged here before it can claim anything.
+        A::UnsupportedSchemaVersion { .. }
+        | A::EmptyRunId
+        | A::PaddedRunId { .. }
+        | A::WorkflowAuditExists { .. }
+        | A::RunAlreadyExists { .. }
+        | A::ToolCallNotFound { .. }
+        | A::ToolCallNotPending { .. }
+        | A::SequenceExhausted { .. }
+        | A::InvalidToolCallCompletion { .. }
+        | A::PromoteContainsPendingState { .. }
+        | A::Time(_)
+        | A::PromoteDivergence { .. }
+        | A::PctOutOfRange { .. }
+        | A::EmptyAdmissionScope { .. }
+        | A::EmptyWorkflowId
+        | A::Backend(_)
+        | A::LockContended { .. } => nothing_written(board_channel::one_line(cause)),
     }
 }
 
@@ -1794,8 +1874,9 @@ pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
         _ => Ok(()),
     };
     match (served, closed) {
+        // Two failures, so two lines: the run's here, the session's where the caller prints it.
         (Err(served), Err(closed)) => {
-            tracing::error!(error = %closed, "the failed session's audit run stays open");
+            tracing::error!("{closed}");
             Err(served)
         }
         (Err(served), Ok(())) => Err(served),
@@ -1813,10 +1894,10 @@ async fn close_live_run(
     } else {
         SESSION_FAILED
     };
-    let failed = |source| ServeStdioError::AuditClose {
+    let failed = |cause| ServeStdioError::AuditClose {
         run_id: run_id.to_owned(),
         outcome: outcome.to_owned(),
-        source,
+        cause,
     };
     let ended_ms = epoch_ms().map_err(|err| ServeStdioError::AuditCloseClock {
         run_id: run_id.to_owned(),
@@ -1902,6 +1983,9 @@ fn session_ended(reason: rmcp::service::QuitReason) -> Result<(), ServeStdioErro
         }),
     }
 }
+
+#[cfg(test)]
+mod tests_input_schema;
 
 #[cfg(test)]
 mod tests {
@@ -5258,5 +5342,135 @@ mod tests_session_end {
             ),
             "{ended:?}"
         );
+    }
+
+    /// What a run that did not close is left as, in the words its line uses for each.
+    const STILL_OPEN: &str = "it stays open in audit.db";
+    const CLOSED_ELSEWHERE: &str = "it was closed elsewhere in audit.db";
+    const MISSING: &str = "it is missing from audit.db";
+    const NOTHING_WRITTEN: &str = "nothing was written to audit.db";
+
+    /// A live run `run_id` in `audit`, as a serve opens one, started at `started_ms`.
+    async fn live_run(audit: &hylla_audit::AuditDb, run_id: &str, started_ms: i64) {
+        audit
+            .start_live_run(&hylla_audit::LiveRunStart {
+                run_id: run_id.to_owned(),
+                workflow_id: None,
+                agent_id: "client".to_owned(),
+                run_kind: "mcp-serve".to_owned(),
+                step_key: None,
+                harness: "client/0".to_owned(),
+                model: String::new(),
+                started_ms,
+            })
+            .await
+            .expect("start");
+    }
+
+    /// A run the serve cannot close leaves one plain line: its cause once, the run's id once,
+    /// nothing chained after it, what the run is left as in true words, and the way back. A
+    /// pending call leaves it open; another writer's close leaves it closed elsewhere; a run no
+    /// one started is missing. A refused end time, a malformed row that is not the run's own and
+    /// a clock that gives no time come before the run's state is read, so they claim nothing
+    /// about it.
+    #[tokio::test]
+    async fn a_run_that_cannot_close_says_its_cause_once_and_the_way_back() {
+        // Year 2200: the clock reads earlier, as one set back does.
+        const LATER_THAN_NOW_MS: i64 = 7_258_118_400_000;
+        let audit = hylla_audit::AuditDb::open_in_memory().await.expect("audit");
+        live_run(&audit, "run-pending", 1).await;
+        audit
+            .start_live_tool_call(
+                "run-pending",
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: 2,
+                    tool_name: "t".to_owned(),
+                    args_json: "{}".to_owned(),
+                },
+            )
+            .await
+            .expect("pending call");
+        let pending = close_live_run(&audit, "run-pending", false)
+            .await
+            .expect_err("a pending call keeps the run open");
+        live_run(&audit, "run-closed", 1).await;
+        close_live_run(&audit, "run-closed", true)
+            .await
+            .expect("another writer closes it first");
+        let closed = close_live_run(&audit, "run-closed", false)
+            .await
+            .expect_err("a closed run does not close again");
+        let missing = close_live_run(&audit, "run-missing", false)
+            .await
+            .expect_err("no one started it");
+        live_run(&audit, "run-later", LATER_THAN_NOW_MS).await;
+        let refused = close_live_run(&audit, "run-later", false)
+            .await
+            .expect_err("an end before its start is refused");
+        let clock = ServeStdioError::AuditCloseClock {
+            run_id: "run-clock".to_owned(),
+            detail: "the clock is before 1970".to_owned(),
+        };
+        let call_row = ServeStdioError::AuditClose {
+            run_id: "run-call-row".to_owned(),
+            outcome: "failed".to_owned(),
+            cause: hylla_audit::AuditError::CorruptRow {
+                run_id: None,
+                detail: "tool call seq 0 has mixed pending/terminal columns".to_owned(),
+            },
+        };
+        for (err, says, cause, left) in [
+            (
+                &pending,
+                "could not close audit run run-pending as `failed`: ",
+                "pending tool call",
+                STILL_OPEN,
+            ),
+            (
+                &closed,
+                "could not close audit run run-closed as `failed`: ",
+                "is not running",
+                CLOSED_ELSEWHERE,
+            ),
+            (
+                &missing,
+                "could not close audit run run-missing as `failed`: ",
+                MISSING,
+                MISSING,
+            ),
+            (
+                &refused,
+                "could not close audit run run-later as `failed`: ",
+                "ended_ms precedes started_ms",
+                NOTHING_WRITTEN,
+            ),
+            (
+                &clock,
+                "could not close audit run run-clock: ",
+                "before 1970",
+                NOTHING_WRITTEN,
+            ),
+            (
+                &call_row,
+                "could not close audit run run-call-row as `failed`: a row in audit.db is \
+                 malformed: ",
+                "tool call seq 0 has mixed pending/terminal columns",
+                NOTHING_WRITTEN,
+            ),
+        ] {
+            let line = as_the_cli_prints(err);
+            assert!(std::error::Error::source(err).is_none(), "{line}");
+            assert!(line.starts_with(says), "{line}");
+            assert_eq!(line.matches(cause).count(), 1, "the cause once: {line}");
+            assert_eq!(line.matches("run-").count(), 1, "the run's id once: {line}");
+            for words in [STILL_OPEN, CLOSED_ELSEWHERE, MISSING, NOTHING_WRITTEN] {
+                assert_eq!(
+                    line.matches(words).count(),
+                    usize::from(words == left),
+                    "only {left:?}, once: {line}"
+                );
+            }
+            assert!(line.ends_with("reconnect (/mcp)"), "the way back: {line}");
+        }
     }
 }

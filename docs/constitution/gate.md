@@ -81,15 +81,27 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ### Rust: cargo-mutants 27.1.0
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
-- Run on the lane's changed Rust, with the lane's own build env (`lanes.py env <job>` prints it):
+- Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
-CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
   cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- Mutation builds can replace cached test binaries. Every artifact destination, including env,
+  Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
+  `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
+  When inherited `CARGO_TARGET_DIR` names an absolute baseline lane directly under the scratch
+  root, mutation destinations must be that baseline plus `-mutants`. Without that identity, the
+  guard checks the path shape only; it does not prove lane ownership. A baseline name ending in
+  `-mutants` is ambiguous and supplies no job identity. Plain `-mutants` targets need no creation
+  stamp. Lane cleanup enumerates this suffix and keeps a colliding target owned by a registered
+  sibling job.
+- Forwarded `--config` values use the direct Cargo file check. An existing file is refused even
+  when its name looks like `net.retry=3`; that inline setting is allowed when no such file exists.
+- Run from the source root. Source relocation and unreadable config fail loudly.
 - `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
 - **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
   leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
@@ -155,7 +167,7 @@ its own target dir under the root.
 
 **Each run gets a parallelism budget**: the cores divided by the holders at its admission, at
 least 1. A run alone gets the whole machine. An earlier holder keeps its larger share, so six
-holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, under the 36 load limit. The run sets
+holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, and twelve ask at most 35, under the 76 load limit. The run sets
 `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`, libtest's `RUST_TEST_THREADS`, `PLAYWRIGHT_WORKERS`
 (read by `app/playwright.config.ts`) and `STRYKER_CONCURRENCY` (read by `app/stryker.config.mjs`)
 to the budget. A caller's lower value stands; a higher one is capped with a printed line.
@@ -188,8 +200,9 @@ bootstatus -b`, also inside `bash -c`; and `devices.py sim create --boot`). A se
 and says so. A command that cannot be read and names `simctl` takes the slot too, since it may
 boot. The queue guard treats a raw boot as heavy.
 
-**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1 and
-load5 at admission, peak load1, load5 and process count sampled every 5 s while held, end and exit.
+**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1, load5,
+memory pressure and free memory at admission, seconds blocked, peak load1, load5 and process count
+sampled every 5 s while held, end and exit. Memory stops of test apps follow the rows.
 The history keeps the newest 500 rows; it drops the oldest first and counts every drop.
 
 Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
@@ -198,16 +211,32 @@ current subfolder when already inside it. `<job>` is then only the queue label, 
 can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
 main checkout, the queue guard's suggestion names `run --main <job>`.
 
-`python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
-scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+`python3 -B .claude/tools/lanes.py queue` shows holders, waiters, settings, guards and memory
+stops. The declared scratch root holds the machine-wide state. `queue --load-limit 76 --slots 12` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
 count keeps current holders and blocks new admissions until the holder count falls below it.
 Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
 New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
 `priority <job> <integer>` changes waiting order without preemption; higher values go first,
 and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
-A run waits for load5 below the threshold and a free slot: a simulator boot pushes load1 into the
-hundreds with little CPU work, so load1 refused admission on noise. The waiting line shows both. A child inherits its slot lock, so killing its wrapper does not
+A run waits for a free slot, load5 below the threshold, load1 below `load1_limit`, memory pressure
+at most `pressure_max` and free memory at least `free_memory_min_pct`. "Free memory" here is
+`kern.memorystatus_level`, not free RAM: over 56 samples it tracked 100 − (wired + compressor)
+percent within about a point, so anonymous pages count as free until they compress. It was tuned on
+normal load only (73 to 85) and retunes from `queue --history`. Load 520 froze the Mac, so load1
+counts again; the load1 spike of a simulator boot only delays an admission. The waiting line
+shows every reading and limit, and each look reads them again. A failed read or a bad guards file
+means no admission on that look, said on it.
+
+The guards live in `<root>/.hylla-run-guards.json`, with no compiled default.
+`lanes.py queue --load1-limit N --pressure-max N --free-memory-min-pct N --app-memory-limit-bytes N`
+declares them, any time; a first declaration needs all four. A missing or bad file refuses
+`lanes.py run`, `lanes.py app` and `focus.py open-binary` before anything starts. `release` and
+`queue` never refuse. A test app whose footprint goes over `app_memory_limit_bytes` is stopped, that
+one pid, and the stop is recorded under `<root>/.hylla-app-stops/`. `queue` prints each record, and
+the job's next `release` repeats it once. The footprint covers one pid, not its WebKit children.
+
+A child inherits its slot lock, so killing its wrapper does not
 release a slot while that child still runs. A leftover background process that inherits the lock
 keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 
@@ -223,10 +252,11 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
   sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
-  other night (DL-741), on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
-  once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
-  Hosted CI then confirms rather than discovers.
-  There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
+  other night (DL-741), on dispatch, and before a release publishes. **Until release, a batch runs only the browser specs the
+  gate map links to its changed paths; a change to shared code links to every spec (DL-732 item 3).**
+  A red night is a card at once (DL-732 item 4). **At release and after it, every pull request runs
+  the full set (DL-732 item 6).**
+  In hosted CI, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
@@ -387,7 +417,9 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
 commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
-`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. **That is what the tool does today, and it is stricter than DL-732 item 3. Until the tool requires the
+mapped tier, a batch that ran only its mapped specs passes `--e2e-waiver q-e2e-engine-2026-10-21`, the
+card holding his DL-732 words.** It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and

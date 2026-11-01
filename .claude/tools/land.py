@@ -1,10 +1,8 @@
-"""Land a finished lane: commit it, merge it, reap it.
+"""Land a clean, committed lane: merge it, reap it.
 
-His standing rule is one sequence per finished unit — checks, merge, delete the
-branch AND its worktree, push — run the moment the unit is done rather than
-batched. Doing that by hand eight times in a day produced a real failure: main
-still held uncommitted copies of the files being landed, so the merge aborted
-with "would be overwritten". This refuses that case up front instead.
+Landing carries reviewed commits, never loose work. Commit intended changes before
+landing so staged, unstaged and untracked bytes cannot enter main by accident.
+Main must also have no loose changes to paths the merge writes.
 
     python3 -B land.py <lane> -m "type(scope): subject"
     python3 -B land.py <lane> --check      # report readiness, change nothing
@@ -33,10 +31,9 @@ tip that was checked, since `branch -d` asks the lagging `main`. Its one build d
 `<name>-gate-lane-<lane>` (`reap.lane_prefix`), cleaned from that repository's own checkout; a
 same-named Hylla lane's build dirs and test runtime are not its to touch.
 
-A LANE WHOSE WORK IS ALREADY COMMITTED LANDS THE SAME WAY: `-m` on a clean lane whose branch holds
-commits main lacks skips the stage and commit and merges, reaps and rebuilds as for any landing.
-So does a `work/<lane>` branch whose worktree is already gone. Committing is how work leaves the
-"parked" count, so refusing a committed lane is what stranded it.
+ONLY COMMITTED WORK LANDS: `-m` supplies the merge subject, not permission to stage or commit.
+A clean lane whose branch holds commits main lacks merges, reaps and rebuilds main's graph.
+So does a `work/<lane>` branch whose worktree is already gone.
 
 EVERY PATH THAT REMOVES A LANE DROPS ITS DISPOSITION (`lane.<lane>.*` in the common git config,
 `worktrees.record_mint`), so a later lane of the same name starts with none: this one, and
@@ -46,8 +43,8 @@ branch holds unmerged work. The sweep is the backstop for a lane removed by hand
 
 REFUSES rather than guesses:
   · a lane with nothing to commit and no commit main lacks
-  · a lane whose formatting is dirty — the commit hook denies it anyway, and
-    failing here names the cause instead of leaving it to the hook
+  · a lane holding staged, unstaged or untracked work, naming every path
+  · a lane whose committed Rust does not pass rustfmt
   · main holding uncommitted changes to any path the lane also touches, which
     is the merge-abort case
   · a commit subject that is not a conventional one-liner under 72 chars
@@ -56,11 +53,9 @@ REFUSES rather than guesses:
     A lock naming a dead pid is stale and is lifted; the owner landing its own
     lane is the owner acting
 
-A landing never passes --no-verify: its commit hooks are the point. Only `pr`'s pushes do, since
-DL-436 item 2 retired the pre-push hook's run. The landing commit and the merge set
-GRAPHIFY_SKIP_HOOK=1 and nothing else does: the post-commit graph block would rebuild a lane
-about to be deleted, detached and by absolute path, recreating the deleted lane's folder, and the
-post-merge one would rebuild main in the background while this rebuilds it in the foreground.
+A landing never stages or commits lane files. Its merge sets GRAPHIFY_SKIP_HOOK=1 because
+main's graph is rebuilt in the foreground, not by a competing post-merge hook.
+Only `pr`'s pushes pass --no-verify; the local gate and pull request checks guard publication.
 
 A LANDING ENDS BY REBUILDING MAIN'S GRAPH (`lanegraph.rebuild`), waited for and bounded; a failed
 rebuild exits 1 after the merge and reap, naming the step.
@@ -115,8 +110,7 @@ def run(args: list[str], cwd: Path, env: dict | None = None) -> subprocess.Compl
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=env)
 
 
-# The lane is deleted seconds after its last commit, so graphify's post-commit rebuild of it is
-# pure waste — and, run detached with absolute paths, it recreates the deleted lane's folder.
+# The foreground rebuild owns main's graph; hooks must not start a competing rebuild.
 NO_GRAPH_REBUILD = {**os.environ, "GRAPHIFY_SKIP_HOOK": "1"}
 
 
@@ -137,6 +131,106 @@ def changed_paths(cwd: Path) -> set[str]:
         if len(line) > 3:
             paths.add(line[3:].strip().split(" -> ")[-1])
     return paths
+
+
+def landing_dirty_paths(cwd: Path) -> set[str]:
+    """Keep exact names and both rename endpoints; status must not refresh the index."""
+    try:
+        done = subprocess.run(
+            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+             "--ignore-submodules=none"], cwd=cwd, capture_output=True,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    except OSError as error:
+        raise Refusal(f"git status in {cwd} could not run: {error}") from error
+    if done.returncode:
+        raise Refusal(f"git status in {cwd} failed (exit {done.returncode}): "
+                      f"{os.fsdecode(done.stderr or done.stdout)}; cannot verify clean landing")
+    if not done.stdout:
+        return set()
+    fields = done.stdout.split(b"\0")
+    if fields.pop() != b"":
+        raise Refusal(f"git status in {cwd} returned unterminated status")
+    paths, index = set(), 0
+    while index < len(fields):
+        record = fields[index]
+        index += 1
+        if (len(record) < 4 or record[2:3] != b" " or
+                any(code not in b" MADRCUT?!" for code in record[:2])):
+            raise Refusal(f"git status in {cwd} returned malformed status: {record!r}")
+        paths.add(os.fsdecode(record[3:]))
+        if b"R" in record[:2] or b"C" in record[:2]:
+            if index == len(fields) or not fields[index]:
+                raise Refusal(f"git status in {cwd} omitted a rename/copy source")
+            paths.add(os.fsdecode(fields[index]))
+            index += 1
+    return paths
+
+
+def require_clean_landing(lane: Path) -> None:
+    if dirty := landing_dirty_paths(lane):
+        raise Refusal("lane holds uncommitted changes; commit intended work before landing: "
+                      + ", ".join(sorted(dirty)))
+
+
+# Index writers normally finish quickly; a stale lock must not hold landing indefinitely.
+INDEX_LOCK_WAIT_S = 30.0
+# Polling avoids process-owner guesses and leaves short index writes room to finish.
+INDEX_LOCK_POLL_S = 0.1
+
+
+def wait_before_local_merge(cwd: Path, source: str) -> None:
+    """Wait only for an existing lock, without running or repairing a failed merge."""
+    def read_git(*args: str) -> str:
+        try:
+            done = run(["git", "rev-parse", *args], cwd, NO_GRAPH_REBUILD)
+        except OSError as error:
+            raise Refusal(f"cannot check merge state in {cwd}: {error}") from error
+        if done.returncode or not done.stdout.strip():
+            raise Refusal(f"cannot check merge state in {cwd}: "
+                          f"{(done.stderr or done.stdout).strip()}")
+        return done.stdout.strip()
+
+    def git_path(name: str) -> Path:
+        path = Path(read_git("--path-format=absolute", "--git-path", name))
+        return path if path.is_absolute() else cwd / path
+
+    # Resolve the index itself: GIT_INDEX_FILE relocates it, not the literal index.lock path.
+    lock = Path(str(git_path("index")) + ".lock")
+    if not os.path.lexists(lock):
+        return
+    started = time.monotonic()
+    attempts = 0
+
+    def diagnostic() -> str:
+        return (f"index lock {lock}; elapsed {time.monotonic() - started:.3f}s; "
+                f"attempts {attempts}")
+
+    state_paths = tuple(git_path(name) for name in (
+        "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply",
+        "sequencer"))
+
+    def snapshot() -> tuple:
+        return (read_git("--verify", "HEAD^{commit}"),
+                read_git("--verify", f"{source}^{{commit}}"),
+                landing_dirty_paths(cwd),
+                tuple(os.path.lexists(path) for path in state_paths))
+
+    before = snapshot()
+    if any(before[3]):
+        raise Refusal(f"operation in progress before merge; {diagnostic()}")
+    print(f"waiting before merge: {diagnostic()}", flush=True)
+    while os.path.lexists(lock):
+        left = INDEX_LOCK_WAIT_S - (time.monotonic() - started)
+        if left <= 0:
+            raise Refusal(f"timed out before merge; {diagnostic()}")
+        attempts += 1
+        time.sleep(min(INDEX_LOCK_POLL_S, left))
+    after = snapshot()
+    changed = [name for name, old, new in zip(
+        ("HEAD", "source OID", "cleanliness", "in-progress state"), before, after) if old != new]
+    if changed:
+        raise Refusal(f"merge state drift during wait ({', '.join(changed)}); {diagnostic()}")
+    print(f"ok wait before merge: {diagnostic()}", flush=True)
 
 
 def subject_problem(subject: str) -> str | None:
@@ -288,19 +382,16 @@ def _claim_ancestry(pid):
 
 
 def _claim_snapshot(lane, claim, selected, root, state):
+    import lanes
+
     job = claim["job"]
     worktrees._check_job(job)
     if lane != lane.resolve() or lane != LANES.resolve() / (PREFIX + job):
         raise Refusal("handover path is not the canonical job path")
-    if not isinstance(state, dict) or set(state) != {"settings", "holders", "waiters"}:
-        raise Refusal("unknown run queue state")
+    lanes.validate_queue_state(state, os.path.join(root, lanes.QUEUE_STATE))
     runs = []
-    for kind in ("holders", "waiters"):
-        if not isinstance(state[kind], list):
-            raise Refusal("unknown run queue bindings")
-        for row in state[kind]:
-            if not isinstance(row, dict) or not isinstance(row.get("job"), str):
-                raise Refusal("unknown run queue binding")
+    for kind in ("holders", "waiters", "simulators"):
+        for row in state.get(kind, []):
             if row["job"] == job:
                 runs.append(row)
     # Retained records are deliberately not pruned: unknown and stale bindings need review.
@@ -344,14 +435,14 @@ def emit_claim(lane: Path, job: str, selected_pid: int, *, until: float) -> str:
             with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
                 state = json.load(source)
         except FileNotFoundError:
-            state = {"settings": {}, "holders": [], "waiters": []}
+            state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
         snapshot = _claim_snapshot(
             lane, {"job": job, "owner": {"pid": int(owner.group(1))}},
             selected, root, state)
         snapshot["owner_ancestry"] = ancestry
         return laneclaim.emit(snapshot, now=time.time(), until=until)
     except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
-            reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+            lanes.LaneError, reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
         raise Refusal(f"claim emission refused: {exc}") from exc
 
 
@@ -374,7 +465,7 @@ def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
                     with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
                         state = json.load(source)
                 except FileNotFoundError:
-                    state = {"settings": {}, "holders": [], "waiters": []}
+                    state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
                 fresh = _claim_snapshot(lane, claim, selected, root, state)
                 laneclaim.validate(payload, fresh, now=time.time() if now is None else now)
                 # Re-read immediately before publication; a changed premise leaves the old lock intact.
@@ -411,7 +502,7 @@ def transfer_claim(lane: Path, payload: str, observed: dict, *, now=None):
                                 raise
                             raise Refusal(f"{primary}; temporary cleanup failed: {cleanup}") from primary
     except (laneclaim.ClaimError, worktrees.WorktreeError, lanetest.LaneTestError,
-            reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
+            lanes.LaneError, reaptool.ReapError, OSError, ValueError, KeyError, TypeError) as exc:
         raise Refusal(f"handover refused: {exc}") from exc
 
 
@@ -437,8 +528,7 @@ def ahead_of_main(branch: str) -> int:
 
 
 def readiness(lane_name: str) -> tuple[list[str], set[str]]:
-    """(problems, paths): paths are the lane's uncommitted ones, or, for a lane whose work is
-    already committed (or a branch whose worktree is gone), the ones its branch changes."""
+    """(problems, paths) for committed work; loose lane files always refuse landing."""
     lane = LANES / f"{PREFIX}{lane_name}"
     branch = f"{BRANCH_PREFIX}{lane_name}"
     problems: list[str] = []
@@ -457,12 +547,10 @@ def readiness(lane_name: str) -> tuple[list[str], set[str]]:
     if owned := owner_refusal(lane):
         problems.append(owned)
 
-    lane_paths = changed_paths(lane)
-    if not lane_paths:
-        if ahead_of_main(branch):
-            lane_paths = branch_paths(branch)
-        else:
-            problems.append("lane has nothing to commit and no commit main lacks")
+    require_clean_landing(lane)
+    lane_paths = branch_paths(branch)
+    if not ahead_of_main(branch):
+        problems.append("lane has nothing to commit and no commit main lacks")
 
     fmt = run(["cargo", "fmt", "--all", "--", "--check"], lane)
     if fmt.returncode != 0:
@@ -1521,6 +1609,7 @@ def _pr_land(remote: str, base: str, timeout: float, interval: int,
                          f"exited {merged.returncode})")
     before = step(f"read local {base}'s tree", ["git", "rev-parse", f"{sha}^{{tree}}"],
                   REPO).stdout.strip()
+    wait_before_local_merge(REPO, upstream)
     step(f"fast-forward local {base}", ["git", "merge", "--ff-only", "--quiet", upstream], REPO,
          NO_GRAPH_REBUILD)
     print(f"ok fast-forward {base} to {remote}/{base}")
@@ -1694,21 +1783,23 @@ def _main(args, lane_dir: Path, branch_name: str, base: str = "main",
 
     lane = LANES / f"{PREFIX}{args.lane}"
     branch = f"{BRANCH_PREFIX}{args.lane}"
-    steps = []
-    if (lane / ".git").exists() and changed_paths(lane):
-        steps += [("stage", ["git", "add", "-A"], lane),
-                  ("commit", ["git", "commit", "-q", "-m", args.message], lane)]
-    else:
-        print(f"ok nothing to commit: {branch} already holds the work")
-    steps.append(("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
-                  REPO))
+    # Readiness can run format/content checks; refuse edits made during those checks too.
+    if (lane / ".git").exists():
+        require_clean_landing(lane)
+    print(f"ok nothing to commit: {branch} already holds the work")
+    steps = [("merge", ["git", "merge", "--no-ff", branch, "-m", f"merge: {args.message}"],
+              REPO)]
     for step, cmd, cwd in steps:
+        wait_before_local_merge(cwd, branch)
         done = run(cmd, cwd, NO_GRAPH_REBUILD)
         if done.returncode != 0:
             print(f"FAILED at {step}: {done.stderr.strip() or done.stdout.strip()}", file=sys.stderr)
             return 1
         print(f"ok {step}")
 
+    # A merge hook can write lane files; never reap those uncommitted bytes.
+    if (lane / ".git").exists():
+        require_clean_landing(lane)
     if rc := reap(lane, branch):
         return rc
     print(run(["git", "log", "--oneline", "-1"], REPO).stdout.strip())

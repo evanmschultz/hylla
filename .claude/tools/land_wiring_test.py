@@ -32,7 +32,7 @@ class HandoverWiringTest(unittest.TestCase):
             self.assertEqual(namespace["main"](), 0)
         for name in ("handover_fixture_failures", "handover_cli_transfer_failures",
                      "handover_cli_tempfailure_failures", "handover_cli_emission_failures",
-                     "handover_cli_race_failures"):
+                     "handover_cli_race_failures", "handover_queue_schema_failures"):
             self.assertEqual(calls.count(name), 1, name)
 
 
