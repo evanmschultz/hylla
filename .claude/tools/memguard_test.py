@@ -2304,6 +2304,66 @@ class RealChildOverItsLimit(Confined):
     def watch_python(self, code):
         return self.verb("--role", "eater", "--", sys.executable, "-B", "-c", code)
 
+    def reexec(self, code, after=1.0):
+        """A child whose program changes under the same pid and start time, as Homebrew's python
+        launcher does: `ps` reads `/bin/sh`, then python."""
+        return ["/bin/sh", "-c",
+                f"sleep {after:g}; exec {shlex.quote(sys.executable)} -B -c {shlex.quote(code)}"]
+
+    def test_a_child_that_reexecs_under_the_watch_is_still_stopped_over_its_limit(self):
+        """This watch holds the child unreaped, so its pid cannot be another process's. Catches: the
+        limit lapsing once the path changes, with the stop refused as "another process"."""
+        done = self.verb("--role", "eater", "--",
+                         *self.reexec("import time; held = b'x' * 200_000_000; time.sleep(15)"))
+        self.assertEqual(done.returncode, MEMORY_STOPPED, done.stdout + done.stderr)
+
+    def test_a_child_that_reexecs_under_the_watch_passes_its_exit_on(self):
+        """Catches: a fix that reads the path change as the child's end."""
+        done = self.verb("--role", "quick", "--", *self.reexec("import time, sys; time.sleep(2); "
+                                                               "sys.exit(7)"))
+        self.assertEqual(done.returncode, 7, done.stdout + done.stderr)
+
+    def test_a_child_that_reexecs_between_its_record_and_the_check_is_not_refused(self):
+        """Seen once as `memory-watch refused: pid … is not the process recorded`. The delay makes
+        that order certain. Catches: a good run refused, and a record left naming the old program,
+        which `release` would then not end."""
+        real_record = lanetest.record
+
+        def slow_record(*args, **kwargs):
+            got = real_record(*args, **kwargs)
+            time.sleep(1.5)
+            return got
+        with mock.patch.object(lanetest, "record", side_effect=slow_record):
+            code = lanes.memory_watch(
+                self.JOB, role="quick", root=self.root,
+                command=self.reexec("import time, sys; time.sleep(2); sys.exit(7)", after=0.3))
+        self.assertEqual(code, 7)
+        last = lanetest.records(lanetest.testdir(self.JOB, self.root))[-1]
+        self.assertNotEqual(os.path.basename(last["comm"]), "sh", last)
+
+    def test_a_child_that_reexecs_under_the_watch_is_recorded_as_it_now_is(self):
+        """`release` ends a process only when its record still matches, so an old record leaves a
+        stray that outlives its lane. Catches: the record left at the program it started as."""
+        watch = subprocess.Popen([sys.executable, "-B", lanes.__file__, "memory-watch", self.JOB,
+                                  "--role", "sleeper", "--",
+                                  *self.reexec("import time; time.sleep(25)")],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ)
+        self.addCleanup(watch.wait)
+        self.addCleanup(watch.terminate)
+        path = lanetest.testdir(self.JOB, self.root)
+        deadline, pid, now = time.monotonic() + 20, None, None
+        while time.monotonic() < deadline:
+            recs = lanetest.records(path)
+            pid = recs[-1]["pid"] if recs else None
+            now = lanetest.identity(pid) if pid else None
+            if now and os.path.basename(now[1]) != "sh" and any(
+                    r["pid"] == pid and (r["start"], r["comm"]) == now for r in recs):
+                break
+            time.sleep(0.2)
+        else:
+            self.fail(f"no record names pid {pid} as it now is, {now}: {lanetest.records(path)}")
+        self.addCleanup(self.real_kill, pid, signal.SIGKILL)
+
     def test_the_child_is_stopped_and_a_sibling_lives(self):
         """Catches: a route that passes only on stand-ins, and a stop that reaches past its pid."""
         sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
