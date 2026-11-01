@@ -40,4 +40,22 @@ describe("what makes two sends the same content", () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
   });
+
+  // A field the desktop sent as null. Wrong fix: every typeof "object" sorted as
+  // a record, which throws on null, so the send fails before it leaves the box.
+  it("sends a link holding a null field", async () => {
+    const { result } = renderHook(() => useSendKeys());
+    const link = {
+      key: "r1",
+      target: { kind: "card", id: TARGET, branch: null },
+    } as unknown as LinkRequest;
+    let node = "";
+    await act(async () => {
+      node = await result.current.send(
+        { text: "See", to: ["lead"], files: [], links: [link] },
+        async () => "hylla.work@main/comment/one",
+      );
+    });
+    expect(node).toBe("hylla.work@main/comment/one");
+  });
 });
