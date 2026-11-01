@@ -722,6 +722,84 @@ impl Storage for StorageAdapter {
         self.0.edges_by_ids_at(scope, ids, incoming, kinds, at)
     }
 
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        self.0.admit_work_embedding_job(scope, declaration).await
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.0
+            .claim_work_embedding_job(job_uuid, owner_uuid, lease)
+            .await
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.0.renew_work_embedding_job(fence, lease).await
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.0
+            .validate_work_embedding_job_fence(fence, now_ms)
+            .await
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.0
+            .checkpoint_work_embedding_result(fence, batch, now_ms)
+            .await
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.0
+            .publish_work_embedding_accepted_attempt(
+                fence,
+                attempt_uuid,
+                scope,
+                declaration,
+                now_ms,
+            )
+            .await
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        self.0
+            .work_embedding_result(fence, attempt_uuid, now_ms)
+            .await
+    }
+
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         self.0.ensure_work_receipt_schema().await
     }
@@ -4055,6 +4133,19 @@ mod tests {
     /// real adapter's behaviour silently replaced by the trait's — the method
     /// set is ranged over from the trait's own bytes, never counted, so a NEW
     /// trait method reddens this until it is forwarded.
+    #[tokio::test]
+    async fn the_ingest_adapter_forwards_durable_embedding_jobs() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_vector_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        let adapter = StorageAdapter(Arc::new(storage));
+        crate::testing::assert_work_embedding_job_round_trip(&adapter).await;
+    }
+
     #[test]
     fn the_ingest_adapter_forwards_every_storage_method() {
         let trait_methods = crate::testing::storage_trait_methods();

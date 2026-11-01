@@ -227,10 +227,10 @@ impl BoardVectors {
             // Storage handed in whole has no file to try apart from.
             Err(WorkError::VectorsNeedAFile) => None,
             Err(e) if e.is_lock_contention() => {
-                if let Some(deadline) = deadline {
-                    if deadline.expired() {
-                        return Err(deadline.error());
-                    }
+                if let Some(deadline) = deadline
+                    && deadline.expired()
+                {
+                    return Err(deadline.error());
                 }
                 return Ok(Saved::held(changed));
             }
@@ -277,10 +277,10 @@ impl BoardVectors {
                 Err(e) => {
                     let e = WorkError::Storage(e);
                     if e.is_lock_contention() {
-                        if let Some(deadline) = deadline {
-                            if deadline.expired() {
-                                return Err(deadline.error());
-                            }
+                        if let Some(deadline) = deadline
+                            && deadline.expired()
+                        {
+                            return Err(deadline.error());
                         }
                         return Ok(Saved::held(changed));
                     }
@@ -288,12 +288,11 @@ impl BoardVectors {
                 }
             }
         }
-        if writes.is_empty() {
-            if let Some(deadline) = deadline {
-                if deadline.expired() {
-                    return Err(deadline.error());
-                }
-            }
+        if writes.is_empty()
+            && let Some(deadline) = deadline
+            && deadline.expired()
+        {
+            return Err(deadline.error());
         }
         Ok(Saved {
             saved: true,

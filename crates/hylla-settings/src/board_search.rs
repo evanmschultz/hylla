@@ -6,146 +6,22 @@
 //! to them, never Hylla's. With them off only keyword search is offered.
 //! Shipped as seeded, editable data (`seed/board_search.json`).
 
-use hylla_model::UnitWeight;
-use serde::{Deserialize, Serialize};
+pub use hylla_config::{BOARD_SEARCH_KEY, BoardSearchSettings};
+
+impl From<hylla_config::BoardSearchError> for SettingsError {
+    fn from(error: hylla_config::BoardSearchError) -> Self {
+        Self::InvalidBoardSearch {
+            field: error.field,
+            reason: error.reason,
+        }
+    }
+}
 
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
-/// The `settings` key holding [`BoardSearchSettings`].
-pub const BOARD_SEARCH_KEY: &str = "board.search";
-
 const SEED_BOARD_SEARCH: &str = include_str!("../seed/board_search.json");
-
-/// What board search may use.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BoardSearchSettings {
-    /// Whether board text is embedded, so vector and mixed search are offered.
-    pub embeddings: bool,
-    /// The `models.<id>` row whose model embeds the board. Required while
-    /// `embeddings` is on: Hylla names no model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedding_model: Option<String>,
-    /// The least cosine similarity, from -1 to 1, a card must reach for a
-    /// search by meaning to return it, declared for `embedding_model`: each
-    /// model scores on its own scale, so Hylla holds no number of its own.
-    /// Required while `embeddings` is on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub similarity_threshold: Option<f64>,
-    /// How much the keyword ranking counts in a mixed search, from 0 to 1. The
-    /// corpus query's fusion stage takes it as its keyword leg weight.
-    pub keyword_weight: f64,
-    /// How much the meaning ranking counts in a mixed search, from 0 to 1.
-    pub vector_weight: f64,
-    /// The declared search deadline in milliseconds. An absent value decodes
-    /// so a legacy row can be inspected, but is not a valid declaration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search_deadline_ms: Option<u64>,
-}
-
-impl BoardSearchSettings {
-    /// The algo id board text embeds through, when embeddings are on.
-    #[must_use]
-    pub fn embedding_algo(&self) -> Option<&str> {
-        if self.embeddings {
-            self.embedding_model.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// The model board text embeds through and the similarity threshold
-    /// declared for it, when embeddings are on.
-    ///
-    /// # Errors
-    /// [`SettingsError::InvalidBoardSearch`] as [`validate`](Self::validate).
-    pub fn embedding(&self) -> Result<Option<(&str, f64)>, SettingsError> {
-        self.validate()?;
-        Ok(self.embedding_algo().zip(self.similarity_threshold))
-    }
-
-    /// Mixed search's keyword and vector leg weights, as the fusion stage
-    /// takes them.
-    ///
-    /// # Errors
-    /// [`SettingsError::InvalidBoardSearch`] as [`validate`](Self::validate).
-    pub fn mixed_weights(&self) -> Result<(UnitWeight, UnitWeight), SettingsError> {
-        let unit = |field, value: f64| {
-            UnitWeight::new(value).map_err(|_| SettingsError::InvalidBoardSearch {
-                field,
-                reason: "a weight is a number from 0.0 to 1.0",
-            })
-        };
-        let keyword = unit("keyword_weight", self.keyword_weight)?;
-        let vector = unit("vector_weight", self.vector_weight)?;
-        if keyword.get() <= 0.0 && vector.get() <= 0.0 {
-            return Err(SettingsError::InvalidBoardSearch {
-                field: "keyword_weight",
-                reason: "keyword_weight and vector_weight are both 0, so mixed search could rank nothing",
-            });
-        }
-        Ok((keyword, vector))
-    }
-
-    /// Refuses a declaration no search could honour.
-    ///
-    /// # Errors
-    /// [`SettingsError::InvalidBoardSearch`] naming what is wrong.
-    pub fn validate(&self) -> Result<(), SettingsError> {
-        self.mixed_weights()?;
-        let bad = |field, reason| Err(SettingsError::InvalidBoardSearch { field, reason });
-        match self.search_deadline_ms {
-            None => {
-                return bad(
-                    "search_deadline_ms",
-                    "search_deadline_ms is required; declare a positive duration in milliseconds",
-                );
-            }
-            Some(0) => {
-                return bad(
-                    "search_deadline_ms",
-                    "search_deadline_ms must be greater than 0",
-                );
-            }
-            Some(_) => {}
-        }
-        match self.embedding_model.as_deref() {
-            None if self.embeddings => {
-                return bad(
-                    "embedding_model",
-                    "embeddings are on but no embedding_model names the model to use",
-                );
-            }
-            Some(model) if model.trim().is_empty() => {
-                return bad("embedding_model", "embedding_model is blank");
-            }
-            Some(model)
-                if !model
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
-            {
-                return bad(
-                    "embedding_model",
-                    "embedding_model must be a models.<id> id: lowercase letters, digits and _",
-                );
-            }
-            _ => {}
-        }
-        match self.similarity_threshold {
-            None if self.embeddings => bad(
-                "similarity_threshold",
-                "embeddings are on but no similarity_threshold says how near in meaning a card must be for this model",
-            ),
-            Some(t) if !(-1.0..=1.0).contains(&t) => bad(
-                "similarity_threshold",
-                "similarity_threshold is a number from -1.0 to 1.0",
-            ),
-            _ => Ok(()),
-        }
-    }
-}
 
 /// The shipped declaration, parsed; a malformed seed is a build defect
 /// surfaced as a typed error.
@@ -351,7 +227,7 @@ mod tests {
         assert!(
             matches!(
                 declared.validate(),
-                Err(SettingsError::InvalidBoardSearch {
+                Err(hylla_config::BoardSearchError {
                     field: "search_deadline_ms",
                     ..
                 })

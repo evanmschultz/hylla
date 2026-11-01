@@ -120,6 +120,15 @@ pub enum WorkEmbeddingResultState {
     CasRefused,
 }
 
+/// Exact node anchor for worker reconciliation, not public search readiness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkEmbeddingCoverageKey {
+    pub node_id: hylla_model::NodeId,
+    pub facet: crate::EmbeddingFacet,
+    pub version_start: hylla_model::Snapshot,
+    pub content_fingerprint: hylla_model::HashHex,
+}
+
 /// Internal recovery data; this payload must not be exposed by public status tools.
 #[derive(Clone, PartialEq)]
 pub struct WorkEmbeddingJobResult {

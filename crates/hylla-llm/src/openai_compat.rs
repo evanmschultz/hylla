@@ -457,14 +457,14 @@ impl Embedder for OpenAiCompat {
             Err(LlmError::WidthMismatch { .. }) => EmbeddingRequestOutcome::WidthMismatch,
             Err(_) => EmbeddingRequestOutcome::Transport,
         };
-        if let Some(observer) = &self.embedding_observer {
-            if let Err(error) = observer.observe(&report) {
-                return Err(LlmError::EmbeddingObserver {
-                    error,
-                    report: Box::new(report),
-                    source: result.err().map(Box::new),
-                });
-            }
+        if let Some(observer) = &self.embedding_observer
+            && let Err(error) = observer.observe(&report)
+        {
+            return Err(LlmError::EmbeddingObserver {
+                error,
+                report: Box::new(report),
+                source: result.err().map(Box::new),
+            });
         }
         result
     }
@@ -500,13 +500,13 @@ impl OpenAiCompat {
         report.status = Some(status.as_u16());
         let text = resp.text().await.map_err(map_transport)?;
         // Error envelopes can carry billable usage too, independently of data.
-        if let Ok(envelope) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(usage) = envelope.get("usage") {
-                report.usage = Some(
-                    serde_json::from_value(usage.clone())
-                        .map_err(|e| LlmError::Decode(e.to_string()))?,
-                );
-            }
+        if let Ok(envelope) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(usage) = envelope.get("usage")
+        {
+            report.usage = Some(
+                serde_json::from_value(usage.clone())
+                    .map_err(|e| LlmError::Decode(e.to_string()))?,
+            );
         }
         if !status.is_success() {
             return Err(LlmError::Status {

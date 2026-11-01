@@ -342,7 +342,7 @@ impl SearchDeadline {
     pub(crate) fn error(self) -> WorkError {
         WorkError::SearchDeadlineExceeded {
             budget_ms: self.budget_ms,
-            elapsed_ms: self.start.elapsed().as_millis(),
+            elapsed_ms: Box::new(self.start.elapsed().as_millis()),
         }
     }
 
@@ -817,10 +817,10 @@ impl WorkGraph {
             if saved.saved {
                 page.report.publication_overrun_ms = deadline.and_then(SearchDeadline::overrun_ms);
             }
-        } else if let Some(deadline) = deadline {
-            if deadline.expired() {
-                return Err(deadline.error());
-            }
+        } else if let Some(deadline) = deadline
+            && deadline.expired()
+        {
+            return Err(deadline.error());
         }
         Ok(page)
     }

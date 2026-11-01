@@ -385,6 +385,12 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
                 | hylla_llm::LlmError::RequestExtraCollision { .. },
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
+            ConceptToolError::Llm(hylla_llm::LlmError::EmbeddingAdmission(error)) => {
+                internal_tagged(error.to_string(), "embedding-admission-refused")
+            }
+            other @ ConceptToolError::Llm(hylla_llm::LlmError::EmbeddingObserver { .. }) => {
+                internal_tagged(other.to_string(), "embedding-observer-failed")
+            }
             // The same split one carrier deeper. `link_corpus` reads both
             // per-model thresholds and the over-cap fallback policy out of the
             // user's declared rows before it touches an embedder or a judge, so a
@@ -1936,6 +1942,49 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[test]
+    fn embedding_admission_refusal_has_its_own_internal_wire_tag() {
+        let wire: rmcp::ErrorData = ConceptToolError::Llm(hylla_llm::LlmError::EmbeddingAdmission(
+            hylla_llm::EmbeddingHookError::AdmissionRefused,
+        ))
+        .into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            wire.data.unwrap()["hylla_error"],
+            "embedding-admission-refused"
+        );
+        assert!(wire.message.contains("embedding request admission refused"));
+    }
+
+    #[test]
+    fn embedding_observer_failure_retains_report_and_has_its_own_wire_tag() {
+        let report = hylla_llm::EmbeddingRequestReport {
+            http_requests: 1,
+            input_count: 2,
+            elapsed: std::time::Duration::from_millis(3),
+            status: Some(429),
+            usage: None,
+            outcome: hylla_llm::EmbeddingRequestOutcome::Status,
+        };
+        let error = hylla_llm::LlmError::EmbeddingObserver {
+            error: hylla_llm::EmbeddingHookError::ObserverFailed,
+            report: Box::new(report),
+            source: Some(Box::new(hylla_llm::LlmError::Status {
+                status: 429,
+                body: "external provider detail".into(),
+            })),
+        };
+        let expected = error.to_string();
+        let wire: rmcp::ErrorData = ConceptToolError::Llm(error).into();
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            wire.data.unwrap()["hylla_error"],
+            "embedding-observer-failed"
+        );
+        assert_eq!(wire.message.as_ref(), expected);
+        assert!(wire.message.contains("429"));
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "main").unwrap()

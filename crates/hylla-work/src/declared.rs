@@ -147,6 +147,12 @@ impl From<WorkError> for BoardSearchRefusal {
     }
 }
 
+impl From<hylla_config::BoardSearchError> for BoardSearchRefusal {
+    fn from(error: hylla_config::BoardSearchError) -> Self {
+        Self::from(SettingsError::from(error))
+    }
+}
+
 impl From<SettingsError> for BoardSearchRefusal {
     fn from(e: SettingsError) -> Self {
         Self::Settings(Box::new(e))

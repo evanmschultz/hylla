@@ -179,6 +179,95 @@ async fn limit(settings: &SettingsDb) -> Option<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn board_catchup_waits_for_approval_and_denial_preserves_the_row() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let mut serve = Serve::spawn(fixture.path());
+    let settings = fixture.settings().await;
+    let before = settings
+        .require_board_catchup()
+        .await
+        .expect("seeded bounds");
+    let mut declared = before;
+    declared.rescan_ms += 1;
+    let requested = serde_json::to_value(declared).expect("arguments");
+    let request = waiting(&serve.call("hylla_settings_board_catchup_set", requested.clone()));
+    assert_eq!(
+        settings.require_board_catchup().await.expect("pending"),
+        before
+    );
+    assert_eq!(request.body["once_approved"][0]["settings"], requested);
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert_eq!(
+        settings.require_board_catchup().await.expect("approved"),
+        declared
+    );
+    let read = serve.call("hylla_settings_board_catchup_get", json!({}));
+    assert_eq!(
+        read["result"]["structuredContent"]["settings"], requested,
+        "{read}"
+    );
+
+    let mut denied = declared;
+    denied.shutdown_ms += 1;
+    let request = waiting(&serve.call(
+        "hylla_settings_board_catchup_set",
+        serde_json::to_value(denied).expect("arguments"),
+    ));
+    decide(
+        fixture.path(),
+        &request,
+        CardDecision::Deny,
+        "Keep the bounds",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(
+        settings.require_board_catchup().await.expect("denied"),
+        declared
+    );
+
+    let before_invalid = settings
+        .setting_get(hylla_settings::BOARD_CATCHUP_KEY)
+        .await
+        .expect("row");
+    for renew_ms in [0, declared.lease_ms, declared.lease_ms + 1] {
+        let bad = hylla_settings::BoardCatchupSettings {
+            renew_ms,
+            ..declared
+        };
+        let response = serve.call(
+            "hylla_settings_board_catchup_set",
+            serde_json::to_value(bad).expect("bad arguments"),
+        );
+        assert!(
+            response.get("error").is_some() || response["result"]["isError"] == json!(true),
+            "invalid bounds must refuse: {response}"
+        );
+        let refusal = response.to_string();
+        assert!(
+            !refusal.contains("waiting_for_approval"),
+            "invalid bounds must not create an approval request: {response}"
+        );
+        assert!(
+            refusal.contains("renew_ms"),
+            "refusal must name the invalid bound: {response}"
+        );
+        assert_eq!(
+            settings
+                .setting_get(hylla_settings::BOARD_CATCHUP_KEY)
+                .await
+                .expect("unchanged"),
+            before_invalid
+        );
+    }
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_settings_call_waits_and_only_the_persons_yes_applies_it() {
     let (sink, pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());

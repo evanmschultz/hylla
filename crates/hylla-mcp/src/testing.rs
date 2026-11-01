@@ -647,6 +647,86 @@ impl Storage for Faulty {
         self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
     }
 
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        self.inner
+            .admit_work_embedding_job(scope, declaration)
+            .await
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.inner
+            .claim_work_embedding_job(job_uuid, owner_uuid, lease)
+            .await
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.inner.renew_work_embedding_job(fence, lease).await
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.inner
+            .validate_work_embedding_job_fence(fence, now_ms)
+            .await
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.inner
+            .checkpoint_work_embedding_result(fence, batch, now_ms)
+            .await
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.inner
+            .publish_work_embedding_accepted_attempt(
+                fence,
+                attempt_uuid,
+                scope,
+                declaration,
+                now_ms,
+            )
+            .await
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        self.inner
+            .work_embedding_result(fence, attempt_uuid, now_ms)
+            .await
+    }
+
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
         self.inner.ensure_work_receipt_schema().await
     }
@@ -776,11 +856,138 @@ impl Storage for Faulty {
     }
 }
 
+/// Exercises durable job forwarding against a caller-owned real Work adapter.
+pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
+    let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+    let node = Node {
+        core: hylla_model::NodeCore {
+            id: hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("card")
+                .build(),
+            scope: Scope::Artifact(artifact.clone()),
+            kind: "work.Card".into(),
+            name: "card".into(),
+            content: Some("durable job forwarding control".into()),
+            ..Default::default()
+        },
+        version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        enrichment: None,
+    };
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            nodes: vec![node.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("real Work row");
+    let declaration = hylla_storage::WorkEmbeddingDeclarationId::parse("b".repeat(64)).unwrap();
+    let job = store
+        .admit_work_embedding_job(&artifact, &declaration)
+        .await
+        .expect("admit");
+    let fence = store
+        .claim_work_embedding_job(
+            &job.uuid,
+            "11111111-1111-4111-8111-111111111111",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: 10,
+                lease_until_ms: 100,
+            },
+        )
+        .await
+        .expect("claim");
+    let fence = store
+        .renew_work_embedding_job(
+            &fence,
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: 11,
+                lease_until_ms: 200,
+            },
+        )
+        .await
+        .expect("renew");
+    store
+        .validate_work_embedding_job_fence(&fence, 12)
+        .await
+        .expect("live fence");
+    let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
+        job_uuid: job.uuid,
+        attempt_uuid: "33333333-3333-4333-8333-333333333333".into(),
+        writes: vec![hylla_storage::EmbeddingWrite {
+            node_id: node.core.id.clone(),
+            facet: hylla_storage::EmbeddingFacet::Content,
+            expected_version_start: node.version.version_start,
+            expected_content_fingerprint: node.core.content_fingerprint(),
+            outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+        }],
+    };
+    let accepted = store
+        .checkpoint_work_embedding_result(&fence, batch.clone(), 12)
+        .await
+        .expect("checkpoint");
+    assert_eq!(
+        accepted.state,
+        hylla_storage::WorkEmbeddingResultState::Accepted
+    );
+    assert!(
+        store
+            .work_embedding_result(&fence, &batch.attempt_uuid, 12)
+            .await
+            .expect("recover")
+            .is_some_and(|result| result == accepted)
+    );
+    let published = store
+        .publish_work_embedding_accepted_attempt(
+            &fence,
+            &batch.attempt_uuid,
+            &artifact,
+            &declaration,
+            13,
+        )
+        .await
+        .expect("publish");
+    assert_eq!(
+        published.state,
+        hylla_storage::WorkEmbeddingResultState::Published
+    );
+    assert!(
+        store
+            .work_embedding_result(&fence, &batch.attempt_uuid, 13)
+            .await
+            .expect("recover published")
+            .is_some_and(|result| result == published)
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_ingest::embedding::ContentFallback;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_fault_wrapper_forwards_durable_embedding_jobs_with_a_row_fault_armed() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_vector_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        let mut faulty = Faulty::over(Arc::new(storage));
+        faulty.nodes = Some(RowFault::Refuse("nodes"));
+        assert_work_embedding_job_round_trip(&faulty).await;
+        let rows: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
+        assert!(matches!(
+            rows,
+            Err(StorageError::ReadOnlyView { method: "nodes" })
+        ));
+    }
 
     #[tokio::test]
     async fn content_embedding_runtime_embeds_over_the_wire_at_the_declared_width() {

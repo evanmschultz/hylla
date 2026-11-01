@@ -17,10 +17,10 @@ pub mod traits;
 mod work_embedding_job;
 
 pub use work_embedding_job::{
-    WorkEmbeddingAcceptedBatch, WorkEmbeddingDeclarationId, WorkEmbeddingDeclarationIdError,
-    WorkEmbeddingJob, WorkEmbeddingJobError, WorkEmbeddingJobFence, WorkEmbeddingJobLease,
-    WorkEmbeddingJobResult, WorkEmbeddingJobState, WorkEmbeddingResultState,
-    validate_work_embedding_now, validate_work_embedding_uuid,
+    WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey, WorkEmbeddingDeclarationId,
+    WorkEmbeddingDeclarationIdError, WorkEmbeddingJob, WorkEmbeddingJobError,
+    WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkEmbeddingJobResult, WorkEmbeddingJobState,
+    WorkEmbeddingResultState, validate_work_embedding_now, validate_work_embedding_uuid,
 };
 
 pub use blob::BlobStore;

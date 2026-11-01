@@ -7503,7 +7503,7 @@ mod tests {
             SCHEMA_VERSION
         );
         assert!(
-            SCHEMA_VERSION > TERMINAL_LIVENESS_STEP,
+            user_version(db.conn()).await.expect("migrated version") > TERMINAL_LIVENESS_STEP,
             "append a versioned step"
         );
     }

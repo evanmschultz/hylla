@@ -17,6 +17,10 @@
 //!   (§1.1.25 PER-MODEL THRESHOLDS is a hard product invariant: different
 //!   embedding/judge models have different score distributions).
 
+pub mod board_embedding;
+pub mod board_search;
+pub use board_embedding::resolve_board_embedding_identity;
+pub use board_search::{BOARD_SEARCH_KEY, BoardSearchError, BoardSearchSettings};
 pub mod batch_budget;
 pub mod board_channel;
 pub mod cascade;

@@ -17,6 +17,7 @@ pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
+mod board_embedding_settings;
 mod conn;
 pub mod contention;
 pub mod cursor;
@@ -34,6 +35,8 @@ pub mod snapshot_time;
 mod text;
 pub mod vector;
 mod work_embedding_jobs;
+pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
+pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_receipts;
 
 use std::collections::HashMap;

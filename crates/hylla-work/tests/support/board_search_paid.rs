@@ -389,8 +389,10 @@ fn stored_vectors(path: &Path, inputs: &Inputs) -> BTreeMap<String, String> {
         assert_eq!(end, None);
         assert_eq!(bytes.len(), 1536 * size_of::<f32>());
         let values: Vec<_> = bytes
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().expect("float bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
             .collect();
         assert!(values.iter().all(|x| x.is_finite()) && values.iter().any(|x| *x != 0.0));
         assert!(
@@ -614,16 +616,17 @@ async fn paid_openrouter_warm_keyword_vector_mixed_20_samples() -> Result<(), Co
         );
     }
     meter.report("warm");
-    let state = meter.state.lock().expect("warm accounting");
-    assert_eq!(state.actual_http, (SAMPLES_PER_MODE * 2) as u64);
-    assert!(state.actual_http <= WARM_HTTP_CAP as u64 && !state.failed && state.errors == 0);
-    assert_eq!(state.admitted_calls, state.accepted);
-    assert_eq!(state.input_count, SAMPLES_PER_MODE * 2);
-    assert_eq!(
-        state.admitted_inputs,
-        BTreeMap::from([(QUERY.to_owned(), SAMPLES_PER_MODE * 2)])
-    );
-    drop(state);
+    {
+        let state = meter.state.lock().expect("warm accounting");
+        assert_eq!(state.actual_http, (SAMPLES_PER_MODE * 2) as u64);
+        assert!(state.actual_http <= WARM_HTTP_CAP as u64 && !state.failed && state.errors == 0);
+        assert_eq!(state.admitted_calls, state.accepted);
+        assert_eq!(state.input_count, SAMPLES_PER_MODE * 2);
+        assert_eq!(
+            state.admitted_inputs,
+            BTreeMap::from([(QUERY.to_owned(), SAMPLES_PER_MODE * 2)])
+        );
+    }
     check_manifest(
         &manifest,
         &stored_inputs(&work).await,

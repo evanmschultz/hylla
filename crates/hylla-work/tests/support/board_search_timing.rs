@@ -310,8 +310,10 @@ fn verify_embedding_rows(dir: &tempfile::TempDir, manifest: &Manifest, populated
         assert_eq!(end, None, "embedding window remains open");
         assert_eq!(bytes.len(), DIM as usize * size_of::<f32>());
         let actual: Vec<_> = bytes
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes(chunk.try_into().expect("f32 bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
             .collect();
         assert_eq!(
             actual,

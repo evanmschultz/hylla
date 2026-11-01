@@ -1373,8 +1373,8 @@ pub enum WorkError {
     SearchDeadlineExceeded {
         /// Declared whole-search budget.
         budget_ms: u64,
-        /// Time since the operation entered, including setup.
-        elapsed_ms: u128,
+        /// Boxed so the wide elapsed-time integer does not enlarge every work error.
+        elapsed_ms: Box<u128>,
     },
     /// The declared duration cannot be represented by the host clock.
     #[error("search_deadline_ms budget {budget_ms}ms exceeds the host clock range")]
