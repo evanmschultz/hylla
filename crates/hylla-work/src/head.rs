@@ -5,12 +5,14 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
-use hylla_storage::StorageError;
+use hylla_model::{
+    Edge, EdgeQuery, Node, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+};
+use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
     Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
@@ -586,6 +588,17 @@ impl WorkHead {
     }
 }
 
+/// One card's own row at a pin, for a check made before reading anything else.
+#[derive(Debug, Clone)]
+pub struct CardAt {
+    /// The row.
+    pub node: WorkNode,
+    /// Its key.
+    pub key: String,
+    /// The column it sits in: its own, or for a run's card the one its body holds.
+    pub column: Option<String>,
+}
+
 /// "Your order" across the board.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoardOrder {
@@ -615,6 +628,14 @@ pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
         (a.version.version_start, a.from.as_str()).cmp(&(b.version.version_start, b.from.as_str()))
     });
     from.into_iter().map(|e| e.from.clone()).collect()
+}
+
+/// A bad row a facts read names is a row failure, whichever read met it.
+fn facts_error(error: StorageError) -> WorkError {
+    match error {
+        StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+        error => WorkError::Storage(error),
+    }
 }
 
 impl WorkGraph {
@@ -685,21 +706,70 @@ impl WorkGraph {
         self.head_at(self.high_water().await?).await
     }
 
-    /// Compact board identities and ordering facts at the caller's pin.
+    /// Facts of the cards with these ids at the caller's pin, in id order; an id
+    /// with no card there is left out.
     ///
     /// # Errors
-    /// Invalid stored facts or storage failure.
-    pub async fn card_facts_at(
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_of_at(
         &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Ids(ids.to_vec()), at)
+            .await
+    }
+
+    /// Facts of the cards whose key starts with `start`, at the caller's pin.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_starting_at(
+        &self,
+        start: &str,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(
+            WorkCardSelection::IdsStarting(self.card_id_named(start).to_string()),
+            at,
+        )
+        .await
+    }
+
+    /// Facts of the open cards these columns hold at the caller's pin: every card a
+    /// column's order is made of, and no archived one, which takes no place in it.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_in_columns_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Columns(columns.to_vec()), at)
+            .await
+    }
+
+    async fn selected_card_facts(
+        &self,
+        cards: WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
         self.storage
-            .work_card_facts(&self.scope, at)
+            .work_card_facts_of(&self.scope, &cards, at)
             .await
-            .map_err(|error| match error {
-                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
-                error => WorkError::Storage(error),
-            })
+            .map_err(facts_error)
+    }
+
+    /// The id a card with the key `named` has, or the start of the ids of every card
+    /// whose key starts with it. A name [`id_for`](Self::id_for) refuses, which no
+    /// card can hold, is still a name to look for: it finds nothing.
+    #[must_use]
+    pub fn card_id_named(&self, named: &str) -> NodeId {
+        NodeIdBuilder::new(&self.artifact)
+            .segment(WorkNodeKind::Card.segment())
+            .segment(named)
+            .build()
     }
 
     /// Recipient removal history at the caller's pin without discussion bodies.
@@ -720,15 +790,6 @@ impl WorkGraph {
             })
     }
 
-    /// Board order at a pin, using only card facts and manual order payloads.
-    ///
-    /// # Errors
-    /// Invalid order rows or storage failure.
-    pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
-        let facts = self.card_facts_at(at).await?;
-        self.board_order_from_facts_at(&facts, at).await
-    }
-
     /// Orders already-read card facts at their shared pin without reading them again.
     ///
     /// # Errors
@@ -738,6 +799,17 @@ impl WorkGraph {
         facts: &[hylla_storage::WorkCardFacts],
         at: Snapshot,
     ) -> Result<BoardOrder, WorkError> {
+        self.board_orders_head_at(at)
+            .await?
+            .board_order_from_facts(facts)
+    }
+
+    /// Only the manual order rows at a pin: what a move anchors each new list
+    /// on, and with compact card facts all it needs to order the board.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_orders_head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
         let nodes: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -748,11 +820,76 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// The manual order rows of these columns alone, at a pin. A column name that
+    /// makes no order key has no order row: the write that makes one refuses it.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn column_orders_head_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let ids: Vec<NodeId> = columns
+            .iter()
+            .filter_map(|column| {
+                self.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .ok()
+            })
+            .collect();
+        let nodes: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// "Your order" as far as `cards` need it, with `ahead` laid over it: the columns
+    /// they sit in, the column a decision ahead sends a card to, and the cards it
+    /// sends. No other column is read, so the answer names only these columns and
+    /// says nothing of the rest.
+    ///
+    /// # Errors
+    /// Invalid stored facts of a card read, a malformed order row, a card a decision
+    /// names with no row at the pin, or storage failure.
+    pub async fn board_order_around_at(
+        &self,
+        cards: &[hylla_storage::WorkCardFacts],
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
+        let mut columns: BTreeSet<String> = cards
+            .iter()
+            .filter(|fact| !fact.archived)
+            .filter_map(|fact| fact.column.as_ref().or(fact.step_column.as_ref()))
+            .cloned()
+            .collect();
+        columns.extend(ahead.column.iter().cloned());
+        let columns: Vec<String> = columns.into_iter().collect();
+        let mut facts = self.card_facts_in_columns_at(&columns, at).await?;
+        let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
+        facts.extend(self.card_facts_of_at(&moved, at).await?);
+        // A card a decision sends can sit in a column read above.
+        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        facts.dedup_by(|a, b| a.id == b.id);
+        let mut order = self
+            .column_orders_head_at(&columns, at)
+            .await?
+            .board_order_from_facts(&facts)?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        Ok(order)
+    }
+
+    fn orders_head(&self, nodes: Vec<Node>, at: Snapshot) -> WorkHead {
         let decoded = nodes
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        let orders = WorkHead {
+        WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -764,8 +901,105 @@ impl WorkGraph {
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    /// The cards under `card` at one pin, in the order they came under it. Only
+    /// the edges are read, so a caller can check each child before its content.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_children_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::ChildOf.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(added_order(edges.iter()))
+    }
+
+    /// The one card row `id` names at a pin, and nothing that hangs off it: what
+    /// an access check needs, read before any other row can fail the read.
+    /// `None` when no card holds that id at the pin: the row is missing, or it
+    /// is not a card.
+    ///
+    /// # Errors
+    /// A malformed card row or storage failure.
+    pub async fn card_at(&self, id: &NodeId, at: Snapshot) -> Result<Option<CardAt>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(id), at)
+            .try_collect()
+            .await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
         };
-        orders.board_order_from_facts(facts)
+        let node = decode(&row)?;
+        if node.kind != WorkNodeKind::Card {
+            return Ok(None);
+        }
+        let column = match &node.column {
+            Some(column) => Some(column.clone()),
+            None => self
+                .edge_target_at(id, WorkEdgeKind::StepOf, at)
+                .await?
+                .map(|_| node.body.clone()),
+        };
+        Ok(Some(CardAt {
+            key: row.core.name.to_string(),
+            node,
+            column,
+        }))
+    }
+
+    /// The card a thread entry hangs on at a pin, from edges alone: by its `on`
+    /// edge, or for an answer through its question's. `None` for an id with no
+    /// such edge.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn entry_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        if WorkNodeKind::of_id(id) != Some(WorkNodeKind::Answer) {
+            return self.edge_target_at(id, WorkEdgeKind::On, at).await;
+        }
+        match self.edge_target_at(id, WorkEdgeKind::Answers, at).await? {
+            Some(question) => self.edge_target_at(&question, WorkEdgeKind::On, at).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn edge_target_at(
+        &self,
+        from: &NodeId,
+        kind: WorkEdgeKind,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(from),
+                false,
+                &[kind.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(edges.into_iter().next().map(|edge| edge.to))
     }
 
     /// A card's own thread at one pin, without other cards' discussions.

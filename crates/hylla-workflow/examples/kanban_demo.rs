@@ -171,6 +171,7 @@ fn chain(id: &str, n: usize) -> WorkflowDefinition {
         graph: Graph { nodes, edges },
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
     }
 }
 
@@ -204,6 +205,7 @@ fn failing_chain(id: &str) -> WorkflowDefinition {
         graph,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
     }
 }
 

@@ -179,13 +179,14 @@ impl Storage for CallCount {
         self.call();
         self.inner.work_recipient_removals(scope, card, at).await
     }
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         self.call();
-        self.inner.work_card_facts(scope, at).await
+        self.inner.work_card_facts_of(scope, cards, at).await
     }
     fn work_pending_request_ids(
         &self,
