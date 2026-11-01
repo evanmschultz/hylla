@@ -6841,6 +6841,56 @@ def stryker_invalid_temp_directory_refuses_before_queue():
                                 rejected=True, diagnostic=(temp,))
 
 
+def stryker_left_backup_refuses_every_run_until_a_person_decides():
+    """A stopped in-place run leaves its backup and the checkout instrumented, so any command there
+    would read mutated code: a test run's result is wrong, not just Stryker's."""
+    plain = [sys.executable, "-c", "pass"]
+    with stryker_queue_case() as app:
+        config = stryker_json(app, ".stryker/tmp")
+        stryker_queue_probe(app, plain, rejected=False)
+        backup = os.path.join(app, ".stryker", "tmp", "backup-yCt6un")
+        os.makedirs(os.path.join(backup, "src"))
+        # A copied sandbox is no in-place run: the checkout is untouched, so it stops nothing.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd"))
+        for command in (plain, ["pnpm", "exec", "stryker", "run", config]):
+            stryker_queue_probe(app, command, rejected=True,
+                                diagnostic=(backup, "a person decides"))
+        # From the lane's root, the backup is under app/.
+        stryker_queue_probe(os.path.dirname(app), plain, rejected=True, diagnostic=(backup,))
+        # A file of that name is no backup dir, and a name only beginning alike is not one.
+        shutil.rmtree(backup)
+        write(os.path.join(app, ".stryker", "tmp", "backup-note"), "not a dir")
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "backups"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # Elsewhere in the temp tree a nested tempDirName still counts.
+        nested = os.path.join(app, ".stryker", "local", "nested", "backup-Zz9Yy8")
+        os.makedirs(nested)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(nested,))
+        shutil.rmtree(os.path.dirname(nested))
+        # A dir it cannot read might hold a backup, so it refuses rather than reads as none.
+        closed = os.path.join(app, ".stryker", "local")
+        os.chmod(closed, 0)
+        try:
+            stryker_queue_probe(app, plain, rejected=True, diagnostic=(closed, "cannot read"))
+        finally:
+            os.chmod(closed, 0o755)
+        stryker_queue_probe(app, plain, rejected=False)
+        # A copied sandbox holds the checkout's own tree, so a name inside it says nothing here.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd", ".stryker", "backup-Kk3Ll4"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # A link of that name is no backup, and the walk never follows it.
+        elsewhere = os.path.join(app, "elsewhere")
+        os.makedirs(elsewhere)
+        link = os.path.join(app, ".stryker", "tmp", "backup-link")
+        os.symlink(elsewhere, link)
+        stryker_queue_probe(app, plain, rejected=False)
+        os.remove(link)
+        # Stryker's own default temp dir.
+        default = os.path.join(app, ".stryker-tmp", "backup-Qq1Ww2")
+        os.makedirs(default)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(default,))
+
+
 def stryker_denied_temp_metadata_refuses_before_queue():
     with stryker_queue_case() as app:
         denied = os.path.join(app, "denied")
@@ -7120,6 +7170,7 @@ STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
                  stryker_incremental_flag_refused_and_named_route_runs_every_mutant,
                  stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
                  stryker_invalid_temp_directory_refuses_before_queue,
+                 stryker_left_backup_refuses_every_run_until_a_person_decides,
                  stryker_denied_temp_metadata_refuses_before_queue,
                  stryker_unknown_executable_config_is_never_evaluated,
                  stryker_reviewed_config_name_does_not_authorize_changed_bytes,

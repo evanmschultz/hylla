@@ -4328,6 +4328,8 @@ QUEUE_BUDGET = ".hylla-run-budget.json"
 SYSCTL = "/usr/sbin/sysctl"
 PRESSURE_SYSCTL = "kern.memorystatus_vm_pressure_level"
 FREE_SYSCTL = "kern.memorystatus_level"
+SWAP_SYSCTL = "vm.swapusage"
+SWAP_USAGE = re.compile(r"total = (?P<total>[0-9.]+)M\s+used = (?P<used>[0-9.]+)M")
 # A hung sysctl costs its look this long, then the look is said as failed.
 SYSCTL_TIMEOUT_S = 10.0
 # This domain is UNVERIFIED: no header in the macOS SDK declares this sysctl's values (no
@@ -4362,6 +4364,30 @@ def read_memory_levels():
     return pressure, free
 
 
+def read_swap_usage():
+    """(swap used, swap total) in MiB as `vm.swapusage` says them, or a raise. Never a zero for a
+    reading it could not make, which would read as a calm machine in a freeze's log."""
+    done = subprocess.run([SYSCTL, SWAP_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    found = SWAP_USAGE.search(done.stdout)
+    if found is None:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: no swap total and used")
+    return float(found.group("used")), float(found.group("total"))
+
+
+def swap_words():
+    """Swap for the queue's lines, decided on by nothing: normal load leaves it flat, so no limit
+    can be set from what has been measured, and this leaves the next freeze a reading to set one
+    from."""
+    try:
+        used, total = read_swap_usage()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"swap unread: {e!r}"
+    return f"swap used {used:g} of {total:g} M"
+
+
 def memory_look(root, load1, memory=None):
     """One look's reading of the guards and the machine: (levels or None, every guard clear, the
     words for it, whether something could not be read). Holds no queue lock, so a hung sysctl costs
@@ -4377,14 +4403,15 @@ def memory_look(root, load1, memory=None):
     except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
         said.append(f"memory read failed, so no admission: {e!r}")
         trouble = True
+    swap = swap_words()
     if trouble:
-        return levels, False, "; ".join(said), True
+        return levels, False, "; ".join([*said, swap]), True
     pressure, free = levels
     clear = (load1 < guards["load1_limit"] and pressure <= guards["pressure_max"]
              and free >= guards["free_memory_min_pct"])
     return levels, clear, (f"load1 limit {guards['load1_limit']:g}, pressure {pressure:g} (maximum "
                            f"{guards['pressure_max']:g}), free memory {free:g}% (minimum "
-                           f"{guards['free_memory_min_pct']:g}%)"), False
+                           f"{guards['free_memory_min_pct']:g}%), {swap}"), False
 
 
 def write_run_guards(root, guards):
@@ -4846,6 +4873,40 @@ def _stryker_device(cwd, temp):
             return
     except OSError as error:
         raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
+
+
+def stryker_left_backup_refusal(cwd):
+    """Refuse a run in a checkout holding an in-place Stryker backup.
+
+    WHY EVERY COMMAND: while a backup exists, the checkout may hold instrumented files, so any
+    command there reads mutated code and a test run's result is simply wrong. An in-place run
+    removes its backup when it ends, and a new one never removes an old one's, so the backup marks
+    a run that is live or was stopped. Putting the files back is a person's call: a later edit may
+    sit on top of them, and no marker tells an instrumented file from an edited one on every type.
+
+    Sees `.stryker` and `.stryker-tmp`, here and under `app/`; a `tempDirName` declared elsewhere is
+    not seen."""
+    left = []
+
+    def unreadable(error):
+        raise LaneError(f"Stryker: cannot read {error.filename} to look for a left backup: "
+                        f"{error}")
+    for base in (cwd, os.path.join(cwd, "app")):
+        for name in (".stryker", ".stryker-tmp"):
+            top = os.path.join(base, name)
+            if not os.path.lexists(top):
+                continue
+            for folder, dirs, _files in os.walk(top, onerror=unreadable):
+                found = [d for d in dirs if d.startswith("backup-")
+                         and not os.path.islink(os.path.join(folder, d))]
+                left += [os.path.join(folder, d) for d in found]
+                # Below these lie a copy of the checkout, which holds nothing to find.
+                dirs[:] = [d for d in dirs if d not in found and not d.startswith("sandbox-")]
+    if left:
+        raise LaneError(f"Stryker: a backup is left at {', '.join(sorted(left))}, so an in-place "
+                        "run is live or was stopped and this checkout may hold instrumented "
+                        "files. Nothing runs here until a person decides: no restore is automatic, "
+                        "and the dir goes only by their hand")
 
 
 def stryker_refusal(command, cwd):
@@ -5755,6 +5816,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     f"the most any run's budget can be, {capacity} (budget capacity)")
     if why:
         raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_left_backup_refusal(cwd)
     stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):

@@ -1144,7 +1144,7 @@ def lease_leftovers(job, lock, root, report, bound=None):
             continue
         if own_witness == (pid, now):
             continue
-        label =f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
+        label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
         exe = _readable_exe(pid, label, report)
         if exe is None:
             continue
