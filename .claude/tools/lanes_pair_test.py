@@ -124,6 +124,12 @@ if argv[:2] == ["ui", "text"]:
         print("idb: could not type " + argv[-1], file=sys.stderr)
         sys.exit(1)
     sys.exit(0)
+if argv[:2] == ["ui", "button"]:
+    log()
+    if conf.get("button_fails"):
+        print("idb: could not press " + argv[-1], file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 log(unexpected=True)
 print("stub idb: unexpected " + " ".join(argv), file=sys.stderr)
 sys.exit(2)
@@ -191,7 +197,7 @@ class PairDesktop(dt.FakeDesktop):
 
 @contextlib.contextmanager
 def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, hinge=None,
-          elements=None, views=None):
+          elements=None, views=None, button_fails=False):
     """The stand-in `idb` and `xcrun` and a recorded keeper for `job` in `root`. A device may carry
     a fourth field, its device type; `hinge` is the angle `idb hinge` reads (unset, it is refused
     as unexpected); `elements` are what describe-all lists after the screen; `views` are what
@@ -216,7 +222,8 @@ def phone(job, root, devices=None, keeper=True, text_fails=False, labels=None, h
     with open(conf, "w", encoding="utf-8") as fh:
         json.dump({"devices": {RUNTIME: entries},
                    "labels": LABELS if labels is None else labels, "screen": SCREEN,
-                   "text_fails": text_fails, "elements": elements or [], "views": views or [],
+                   "text_fails": text_fails, "button_fails": button_fails,
+                   "elements": elements or [], "views": views or [],
                    **({} if hinge is None else {"hinge": hinge})}, fh)
     env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"], LOG_VAR: log,
            CONF_VAR: conf}
@@ -1477,6 +1484,66 @@ def tap_role_narrows_the_match():
     with tap_rig(elements=els) as r:
         expect("tap Pair --role link", tap(r, "--label", "Pair", "--role", "link"), 3,
                "tap refused", "role link")
+
+
+def home(r, *argv, job="x"):
+    p = subprocess.run([sys.executable, "-B", LANES, "home", job, *argv], capture_output=True,
+                       text=True, timeout=120, env=r["env"])
+    # What it pressed is on stdout and a refusal on stderr; `expect` reads both as one.
+    return p.returncode, "", p.stdout + p.stderr
+
+
+def idb_calls(r):
+    return [e["argv"] for e in r["events"]() if e["who"] == "idb"]
+
+
+@case
+def home_refuses_every_simulator_the_job_did_not_mint():
+    for devices in ([("cas-sim-y-{keeper}", LANE_UDID, "Booted")],
+                    [(f"cas-sim-x-{os.getpid()}", LANE_UDID, "Booted")],
+                    [("cas-sim-x-{keeper}", LANE_UDID, "Shutdown")],
+                    [(OWN_PHONES[0], PRO_UDID, "Booted")]):
+        with tap_rig(devices=devices) as r:
+            expect(f"home on {devices}", home(r), 3, "home refused", "lanes.py sim x")
+            if idb_calls(r):
+                fail(f"home on {devices}: idb was run: {idb_calls(r)}")
+    with tap_rig(devices=[("cas-sim-x-{keeper}", LANE_UDID, "Booted"),
+                          (OWN_PHONES[0], PRO_UDID, "Booted")]) as r:
+        expect("home --udid on his phone", home(r, "--udid", PRO_UDID), 3, "home refused",
+               f"'{OWN_PHONES[0]}'")
+        if idb_calls(r):
+            fail(f"home --udid on his phone: idb was run: {idb_calls(r)}")
+
+
+@case
+def home_refuses_a_bad_job_name_and_two_own_simulators_without_a_udid():
+    with tap_rig() as r:
+        expect("home, bad job", home(r, job="Not A Job"), 3, "home refused")
+        if idb_calls(r):
+            fail(f"home, bad job: idb was run: {idb_calls(r)}")
+    two = [("cas-sim-x-{keeper}", LANE_UDID, "Booted"), ("cas-sim-x-{keeper}", PRO_UDID, "Booted")]
+    with tap_rig(devices=two) as r:
+        expect("home, two own", home(r), 3, "home refused", LANE_UDID, PRO_UDID, "--udid")
+        if idb_calls(r):
+            fail(f"home, two own: idb was run: {idb_calls(r)}")
+    with tap_rig(devices=two) as r:
+        expect("home --udid, two own", home(r, "--udid", PRO_UDID), 0, "pressed Home", PRO_UDID)
+        if idb_calls(r) != [["ui", "button", "--udid", PRO_UDID, "HOME"]]:
+            fail(f"home --udid, two own: {idb_calls(r)}")
+
+
+@case
+def home_presses_home_once_on_the_jobs_own_simulator_and_says_which():
+    with tap_rig() as r:
+        expect("home", home(r), 0, "pressed Home", LANE_UDID, "cas-sim-x-")
+        if idb_calls(r) != [["ui", "button", "--udid", LANE_UDID, "HOME"]]:
+            fail(f"home: idb ran {idb_calls(r)}")
+
+
+@case
+def home_fails_loud_when_idb_cannot_press():
+    with dt.lane("x") as root, phone("x", root, labels={}, button_fails=True) as r:
+        expect("home, idb fails", home(r), 1, "could not press HOME", LANE_UDID)
 
 
 def main():

@@ -58,6 +58,8 @@
                                   [--source native|web]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
+    python3 -B lanes.py home <job> [--udid U]          press Home on the job's own lane simulator;
+                                                       any other device is refused, named or not
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -233,6 +235,11 @@ into the phone's paste field by idb, the request allowed on the desktop, a new e
 seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
+
+`home` PRESSES HOME ONCE WITH `idb ui button`, NAMING THE UDID, ON THE SIMULATOR `pair` ACCEPTS:
+`cas-sim-<job>-<pid>`, booted, pid a live keeper `lanes.py sim <job>` recorded. Any other device,
+the developer's own above all, is refused, named or not. Exit 3 on a refusal (nothing pressed), 1
+when idb fails.
 
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
@@ -3533,6 +3540,9 @@ class Phone:
     def tap(self, at):
         self.idb("tap", str(at[0]), str(at[1]))
 
+    def press_home(self):
+        self.idb("button", "HOME")
+
     def wait_tap(self, label):
         # Each miss is said: a label that is late (a launch) reads differently from one that is
         # hidden for good (the lock screen), and only the lines show which.
@@ -3634,6 +3644,24 @@ def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']}); "
         f"walked {phone.last_walk}")
     return {"udid": sim["udid"], "at": at, "element": got[0]}
+
+
+class HomeRefused(LaneError):
+    """Nothing was pressed: the simulator is not provably the job's."""
+
+
+def home(job, udid=None, root=None, out=_say):
+    """Press Home once on `job`'s lane simulator and say which. It backgrounds the foreground app,
+    so it takes `tap`'s ownership check: no other device is ever pressed, named or not."""
+    try:
+        lanetest.check_job(job)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        raise HomeRefused(str(e)) from None
+    root = reap._root(root)
+    sim = lane_sim(job, root, udid, refused=HomeRefused)
+    Phone(sim["udid"]).press_home()
+    out(f"pressed Home on {sim['udid']} ({sim['name']})")
+    return {"udid": sim["udid"]}
 
 
 class ClickRefused(LaneError):
@@ -6255,6 +6283,10 @@ def main(argv):
     t.add_argument("--source", choices=("native", "web"),
                    help="web: what only the walk meets, inside a web view; native: every "
                         "other element (a keyboard key, a system prompt, a Home-screen icon)")
+    h = sub.add_parser("home", help="press Home on the job's own lane simulator; any other "
+                                    "device is refused")
+    h.add_argument("job")
+    h.add_argument("--udid", help="the lane simulator, when the job has more than one")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -6495,6 +6527,9 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
+    if args.cmd == "home":
+        home(args.job, udid=args.udid)
+        return 0
     if args.cmd == "click":
         click(args.job, args.selector, words=args.words, port=args.port)
         return 0
@@ -6526,6 +6561,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except TapRefused as e:
         print(f"lanes: tap refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except HomeRefused as e:
+        print(f"lanes: home refused: {e}", file=sys.stderr)
         sys.exit(3)
     except ClickRefused as e:
         print(f"lanes: click refused: {e}", file=sys.stderr)
