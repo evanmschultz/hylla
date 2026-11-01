@@ -716,47 +716,18 @@ impl SqliteStorage {
                 let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut facts = Vec::new();
                 while let Some(row) = rows.next()? {
-                    if !row.get::<_, bool>(12)? {
-                        let id: String = row.get(0)?;
-                        return Err(SqliteError::WorkNodeCorrupt {
-                            id: parse_node_id(&id)?,
-                            reason: "content is not valid JSON".into(),
-                        });
-                    }
-                    let flag = |index| -> Result<bool, SqliteError> {
-                        match row.get::<_, Option<String>>(index)?.as_deref() {
-                            None | Some("false") => Ok(false),
-                            Some("true") => Ok(true),
-                            other => Err(SqliteError::CorruptRow(format!(
-                                "invalid board flag type {other:?}"
-                            ))),
-                        }
-                    };
-                    if row.get::<_, i64>(9)? != 0 {
-                        return Err(SqliteError::CorruptRow(
-                            "board activity has a missing thread endpoint".into(),
-                        ));
-                    }
-                    let column_type: Option<String> = row.get(10)?;
-                    let step_type: Option<String> = row.get(11)?;
-                    if !matches!(column_type.as_deref(), None | Some("null" | "text"))
-                        || !matches!(step_type.as_deref(), None | Some("text"))
-                    {
-                        return Err(SqliteError::CorruptRow("board column is not text".into()));
-                    }
-                    let id: String = row.get(0)?;
-                    facts.push(hylla_storage::WorkCardFacts {
-                        id: parse_node_id(&id)?,
-                        key: crate::text::blob_text(row, 1, "name")?
-                            .ok_or_else(|| SqliteError::CorruptRow("card name is NULL".into()))?,
-                        column: crate::text::blob_text(row, 2, "column")?,
-                        step_column: crate::text::blob_text(row, 3, "step column")?,
-                        archived: flag(4)?,
-                        pinned: flag(5)?,
-                        current_start: Snapshot::new(row.get(6)?),
-                        first_start: Snapshot::new(row.get(7)?),
-                        thread_latest: Snapshot::new(row.get(8)?),
-                    });
+                    // This read covers every card, so one bad row stops many
+                    // callers: its failure must say which row, wherever in the
+                    // row the fault is. A driver failure says nothing of a row.
+                    let id = parse_node_id(&row.get::<_, String>(0)?)?;
+                    let fact = card_facts_from(row, &id).map_err(|error| match error {
+                        SqliteError::CorruptRow(reason) => SqliteError::WorkNodeCorrupt {
+                            id: id.clone(),
+                            reason,
+                        },
+                        other => other,
+                    })?;
+                    facts.push(fact);
                 }
                 Ok(facts)
             })
@@ -1861,6 +1832,49 @@ fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
+}
+
+/// One card's compact facts, its faults unnamed so the caller can name its row.
+fn card_facts_from(
+    row: &Row<'_>,
+    id: &NodeId,
+) -> Result<hylla_storage::WorkCardFacts, SqliteError> {
+    if !row.get::<_, bool>(12)? {
+        return Err(SqliteError::CorruptRow("content is not valid JSON".into()));
+    }
+    let flag = |index| -> Result<bool, SqliteError> {
+        match row.get::<_, Option<String>>(index)?.as_deref() {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            other => Err(SqliteError::CorruptRow(format!(
+                "invalid board flag type {other:?}"
+            ))),
+        }
+    };
+    if row.get::<_, i64>(9)? != 0 {
+        return Err(SqliteError::CorruptRow(
+            "board activity has a missing thread endpoint".into(),
+        ));
+    }
+    let column_type: Option<String> = row.get(10)?;
+    let step_type: Option<String> = row.get(11)?;
+    if !matches!(column_type.as_deref(), None | Some("null" | "text"))
+        || !matches!(step_type.as_deref(), None | Some("text"))
+    {
+        return Err(SqliteError::CorruptRow("board column is not text".into()));
+    }
+    Ok(hylla_storage::WorkCardFacts {
+        id: id.clone(),
+        key: crate::text::blob_text(row, 1, "name")?
+            .ok_or_else(|| SqliteError::CorruptRow("card name is NULL".into()))?,
+        column: crate::text::blob_text(row, 2, "column")?,
+        step_column: crate::text::blob_text(row, 3, "step column")?,
+        archived: flag(4)?,
+        pinned: flag(5)?,
+        current_start: Snapshot::new(row.get(6)?),
+        first_start: Snapshot::new(row.get(7)?),
+        thread_latest: Snapshot::new(row.get(8)?),
+    })
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
@@ -4702,11 +4716,30 @@ mod tests {
                 })
                 .await
                 .expect("owned malformed fixture");
-            assert!(matches!(
-                storage.work_card_facts(&scope, Snapshot::new(1)).await,
-                Err(SqliteError::CorruptRow(_))
-            ));
+            let refused = storage.work_card_facts(&scope, Snapshot::new(1)).await;
+            assert!(
+                matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == node.core.id),
+                "{refused:?}"
+            );
         }
+        // A name of bad bytes, in a row whose content is fine.
+        let id = node.core.id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET content = '{}', name = X'FF' WHERE node_id = ?1",
+                    [&id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("owned malformed fixture");
+        let refused = storage.work_card_facts(&scope, Snapshot::new(1)).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == node.core.id),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]

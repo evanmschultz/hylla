@@ -221,6 +221,29 @@ pub(crate) fn reach<'a>(
     Ok(card)
 }
 
+/// Whether `caller` reaches card `id`, by the key its row holds. No caller chose
+/// that key, so a key shaped like a work id is damage on the row: the refusal
+/// that teaches a caller to name a key would quote the row to the caller.
+fn reaches_stored(
+    tool: &'static str,
+    caller: BoardCaller<'_>,
+    id: &NodeId,
+    key: &str,
+) -> Result<bool, CardToolError> {
+    match reach(tool, caller, Some(key)) {
+        Ok(_) => Ok(true),
+        Err(CardToolError::CardOutsidePin { .. }) => Ok(false),
+        Err(CardToolError::CardKeyIsNodeId { .. }) => Err(CardToolError::work(
+            tool,
+            WorkError::Corrupt {
+                id: id.clone(),
+                reason: "the stored card key has the shape of a work id".to_owned(),
+            },
+        )),
+        Err(other) => Err(other),
+    }
+}
+
 /// Whether a test run asked `hylla_card_get` to print its board-size timings.
 #[cfg(test)]
 mod board_size_measure {
@@ -376,6 +399,13 @@ pub(crate) enum CardToolError {
         #[source]
         source: Box<WorkError>,
     },
+    /// Board data failed a check, so this call cannot complete: a stored row
+    /// that cannot be read, an id with no row where it was looked up, or a
+    /// record that cannot encode or breaks a write's contract. It holds no id
+    /// and no row text, because the row may be on a card the caller has no
+    /// access to. Every MCP caller gets this same reply. The log has the detail.
+    #[error("`{tool}` cannot complete: {}", BOARD_DATA_FAILED)]
+    ReadCannotComplete { tool: &'static str },
     /// The id names no comment, question, answer or outcome this caller may
     /// read. One answer for an id that names nothing and for an entry beyond
     /// the caller's reach, so a refusal never says what another card holds.
@@ -476,6 +506,18 @@ pub(crate) enum CardToolError {
         column: String,
         #[source]
         source: Box<WorkError>,
+    },
+    /// As [`Self::NeedsYouNotRaised`], stopped by board data that failed a
+    /// check. It holds no id or row text, for the reason
+    /// [`Self::ReadCannotComplete`] gives.
+    #[error(
+        "`{tool}`: card `{card_id}` is now in `{column}`, but the question asking the developer about it was not written: {}; ask it with hylla_question_ask",
+        BOARD_DATA_FAILED
+    )]
+    NeedsYouRowUnreadable {
+        tool: &'static str,
+        card_id: String,
+        column: String,
     },
     /// One batch item failed its checks, so no item was written.
     #[error("`{batch}` item {index} refused, so nothing was written: {source}")]
@@ -718,8 +760,29 @@ const READING_OPEN_PROJECT: &str = "reading the project the desktop has open";
 const FINDING_MENTION: &str = "finding the id a mention names";
 const USING_DECLARATIONS: &str = "using the board's declarations";
 
+/// What a reply, a log line and a warning say of a failure whose detail stays in
+/// the log. True of every such failure: not all of them come from reading a row.
+const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+
 impl CardToolError {
+    /// How a work-graph failure enters this type on a tool's normal path, so
+    /// every reply and every batch item's text gets the same answer. This seals
+    /// a row failure, and [`Self::refused_or_work`] and [`Self::board`] reach it.
+    /// Two other points seal one the same way: the closure in `raise_needs_you`,
+    /// whose reply still names the card, and `run_board_pending`, whose warning
+    /// sits in a successful reply.
+    ///
+    /// Known routes that are not sealed, on card
+    /// 327d6bc3-03db-4103-a8d9-ca1531ecc917: the `{e}` in `push_question`'s
+    /// reply, the `Err(e)` arm of `push_if_wanted`, whose text reaches the same
+    /// reply, and [`Self::settings`].
+    ///
+    /// The person's screens call the work graph directly and keep the id.
     fn work(tool: &'static str, source: WorkError) -> Self {
+        if source.is_row_failure() {
+            tracing::error!(tool, error = %source, "{BOARD_DATA_FAILED}");
+            return Self::ReadCannotComplete { tool };
+        }
         Self::Work {
             tool,
             source: Box::new(source),
@@ -868,6 +931,7 @@ impl CardToolError {
             Self::EscalateAsDeveloper { .. } => "escalate-as-developer",
             Self::AsThePerson { .. } => "author-is-the-person",
             Self::Work { .. } => "work-graph-failed",
+            Self::ReadCannotComplete { .. } => "read-cannot-complete",
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::EntryNotFound { .. } => "entry-not-found",
             Self::ChildCursorStale { .. } => "cursor-stale",
@@ -882,7 +946,9 @@ impl CardToolError {
             Self::AttachmentCopy { .. } => "attachment-copy-refused",
             Self::BadLink { .. } => "link-invalid",
             Self::Refused { code, .. } => code,
-            Self::NeedsYouNotRaised { .. } => "needs-you-not-raised",
+            Self::NeedsYouNotRaised { .. } | Self::NeedsYouRowUnreadable { .. } => {
+                "needs-you-not-raised"
+            }
             Self::BatchItem { source, .. } => source.code(),
             Self::BatchIncomplete { .. } => "batch-incomplete",
             Self::AuditWrite { .. } => "audit-write-failed",
@@ -908,6 +974,7 @@ impl CardToolError {
     fn is_internal(&self) -> bool {
         match self {
             Self::Work { .. }
+            | Self::ReadCannotComplete { .. }
             | Self::WorkNotConfigured { .. }
             | Self::SettingsNotConfigured { .. }
             | Self::LimitsNotConfigured { .. }
@@ -915,6 +982,7 @@ impl CardToolError {
             | Self::AttachmentLimitsUndeclared { .. }
             | Self::Settings { .. }
             | Self::NeedsYouNotRaised { .. }
+            | Self::NeedsYouRowUnreadable { .. }
             | Self::BatchIncomplete { .. }
             | Self::AuditWrite { .. } => true,
             Self::BatchItem { source, .. } => source.is_internal(),
@@ -963,6 +1031,7 @@ impl CardToolError {
         match self {
             Self::CardNotFound { card_id, .. }
             | Self::NeedsYouNotRaised { card_id, .. }
+            | Self::NeedsYouRowUnreadable { card_id, .. }
             | Self::CardKeyAmbiguous {
                 prefix: card_id, ..
             } => Some(("card_id", card_id.clone())),
@@ -2982,16 +3051,23 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
 }
 
 /// Every card key at HEAD, archived ones included.
+///
+/// Read from ids alone: resolving a name reads no card's payload, so no other
+/// card's bad row can fail it.
 async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
-    let rows: Vec<hylla_model::Node> = work
+    let ids: Vec<NodeId> = work
         .storage()
-        .nodes(NodeQuery {
+        .node_ids(NodeQuery {
             kinds: vec![WorkNodeKind::Card.as_str().into()],
             ..NodeQuery::default()
         })
         .try_collect()
         .await?;
-    Ok(rows.into_iter().map(|r| r.core.name.to_string()).collect())
+    // `id_for` refuses a key holding `/`, so the last step of an id is its key.
+    Ok(ids
+        .iter()
+        .filter_map(|id| id.as_str().rsplit('/').next().map(str::to_owned))
+        .collect())
 }
 
 /// The one key `named` means among `keys`: itself when a card has it, else
@@ -3225,30 +3301,6 @@ fn card_view(
     })
 }
 
-/// The card thread entry `node` hangs on, as `head` holds it: a comment,
-/// question or outcome by its `on` edge, an answer through its question's.
-/// `None` for a node on no card. [`entry_card`] asks storage instead; this
-/// one stays inside a read pinned at one write.
-fn head_entry_card(head: &WorkHead, node: &WorkNode) -> Result<Option<NodeId>, WorkError> {
-    let edge_to = |id: &NodeId, kind: WorkEdgeKind| -> Result<Option<NodeId>, WorkError> {
-        Ok(head
-            .edges_from(id)?
-            .into_iter()
-            .find(|e| e.kind == kind)
-            .map(|e| e.to))
-    };
-    match node.kind {
-        WorkNodeKind::Comment | WorkNodeKind::Question | WorkNodeKind::Outcome => {
-            edge_to(&node.id, WorkEdgeKind::On)
-        }
-        WorkNodeKind::Answer => match edge_to(&node.id, WorkEdgeKind::Answers)? {
-            Some(question) => edge_to(&question, WorkEdgeKind::On),
-            None => Ok(None),
-        },
-        _ => Ok(None),
-    }
-}
-
 impl HyllaServer {
     fn work_for(&self, tool: &'static str) -> Result<&WorkGraph, CardToolError> {
         self.work_graph()
@@ -3391,6 +3443,22 @@ impl HyllaServer {
         #[cfg(test)]
         let lookup_us = started.elapsed().as_micros();
         #[cfg(test)]
+        let origin_started = std::time::Instant::now();
+        // `existing_card` reads now and the facts read at the pin, so a card made
+        // in between has no row at the pin. To this read it is not there yet.
+        let Some(first) = facts
+            .iter()
+            .find(|fact| fact.id == card.id)
+            .map(|fact| fact.first_start)
+        else {
+            return Err(CardToolError::CardNotFound {
+                tool: TOOL,
+                card_id: key,
+            });
+        };
+        #[cfg(test)]
+        let origin_us = origin_started.elapsed().as_micros();
+        #[cfg(test)]
         let head_started = std::time::Instant::now();
         // The card and its thread are read at one write, so a change landing
         // meanwhile is all there or not there.
@@ -3401,34 +3469,9 @@ impl HyllaServer {
         #[cfg(test)]
         let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
-        let origin_started = std::time::Instant::now();
-        // Read after the view, so the card in it has its first version here.
-        let first = facts
-            .iter()
-            .find(|fact| fact.id == card.id)
-            .ok_or_else(|| {
-                work_err(WorkError::Corrupt {
-                    id: card.id.clone(),
-                    reason: "card at pin has no compact fact row".into(),
-                })
-            })?
-            .first_start;
-        #[cfg(test)]
-        let origin_us = origin_started.elapsed().as_micros();
-        #[cfg(test)]
         let projection_started = std::time::Instant::now();
         between().await;
-        let card = match head.node(&card.id) {
-            Ok(card) => card,
-            // Deleted between the lookup and the view.
-            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
-                return Err(CardToolError::CardNotFound {
-                    tool: TOOL,
-                    card_id: key,
-                });
-            }
-            Err(other) => return Err(work_err(other)),
-        };
+        let card = head.node(&card.id).map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
         let mut order = work
             .board_order_from_facts_at(&facts, at)
@@ -3521,17 +3564,17 @@ impl HyllaServer {
             return Err(not_found());
         }
         // The entry, its card and its relations are read at one write.
-        let head = work.head().await.map_err(work_err)?;
-        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let stored = match head.node(&id) {
-            Ok(node) if node.kind.is_entry() => Some(node),
-            Ok(_) => return Err(not_found()),
-            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => None,
-            Err(other) => return Err(work_err(other)),
-        };
+        let at = work.high_water().await.map_err(work_err)?;
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
         // An answer `settings.db` decided that the board does not hold yet
         // reads as every board read shows it.
-        let decided = match &stored {
+        let on_card = work.entry_card_at(&id, at).await.map_err(work_err)?;
+        let decided = match on_card {
             Some(_) => None,
             None => Some(
                 ahead
@@ -3541,33 +3584,47 @@ impl HyllaServer {
                     .ok_or_else(not_found)?,
             ),
         };
-        let card_id = match (&stored, decided) {
-            (Some(node), _) => head_entry_card(&head, node)
-                .map_err(work_err)?
-                .ok_or_else(not_found)?,
+        let card_id = match (on_card, decided) {
+            (Some(card), _) => card,
             (None, Some(d)) => d.card.clone(),
             (None, None) => return Err(not_found()),
         };
-        match head.node(&card_id) {
-            Ok(card) if card.kind == WorkNodeKind::Card => {}
-            Ok(_) | Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
+        let Some(card) = work.card_at(&card_id, at).await.map_err(work_err)? else {
+            if WorkNodeKind::of_id(&card_id) != Some(WorkNodeKind::Card) {
                 return Err(not_found());
             }
-            Err(other) => return Err(work_err(other)),
-        }
-        let key = head.key(&card_id).map_err(work_err)?.to_owned();
-        // The boundary, before any content: the card the caller reaches, and
-        // not one in the person's columns as every board read places it.
-        match reach(TOOL, caller, Some(&key)) {
-            Ok(_) => {}
-            Err(CardToolError::CardOutsidePin { .. }) => return Err(not_found()),
-            Err(other) => return Err(other),
+            // A delete closes a card's edges with its row, so an edge still open
+            // at this pin over no row is damage, and no entry that is absent.
+            return Err(work_err(WorkError::Corrupt {
+                id: card_id,
+                reason: "an open edge names this card and no row holds it".to_owned(),
+            }));
+        };
+        let key = card.key;
+        // The boundary, before any row of the thread is read: a row that fails
+        // to decode fails the read, which would tell a caller refused here that
+        // the card has one. The card the caller reaches, and not one in the
+        // person's columns as every board read places it.
+        if !reaches_stored(TOOL, caller, &card_id, &key)? {
+            return Err(not_found());
         }
         let sight = self.sight(TOOL).await?;
-        if !sight
-            .sees(&head, Some(&ahead), Subject::Card(&card_id))
-            .map_err(work_err)?
-        {
+        if !sight.sees_place(Place::Card {
+            column: ahead.column_of(&card_id, card.column.as_deref()),
+        }) {
+            return Err(not_found());
+        }
+        let head = work
+            .card_thread_head_at(&card_id, at)
+            .await
+            .map_err(work_err)?;
+        let stored = match head.node(&id) {
+            Ok(node) if node.kind.is_entry() => Some(node),
+            Ok(_) => return Err(not_found()),
+            Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => None,
+            Err(other) => return Err(work_err(other)),
+        };
+        if stored.is_none() && decided.is_none() {
             return Err(not_found());
         }
         let names = self.names_for_links(TOOL).await?;
@@ -3682,28 +3739,56 @@ impl HyllaServer {
         }
         let key = self.reached_card_key(work, TOOL, &params.card_key).await?;
         let parent = self.existing_card(work, TOOL, &key).await?;
-        let head = work.head().await.map_err(work_err)?;
-        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let at = work.high_water().await.map_err(work_err)?;
+        // A card deleted after the read above has no open child edges, so
+        // without this it would read as a card with no children.
+        if work
+            .card_at(&parent.id, at)
+            .await
+            .map_err(work_err)?
+            .is_none()
+        {
+            return Err(CardToolError::CardNotFound {
+                tool: TOOL,
+                card_id: key,
+            });
+        }
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
         let sight = self.sight(TOOL).await?;
         // A `child_of` edge opens when the child is made or put under this
         // card, so their order is the order the children came under it.
         let mut readable = Vec::new();
-        for id in head.sources_into(&parent.id, WorkEdgeKind::ChildOf) {
-            if !sight
-                .sees(&head, Some(&ahead), Subject::Card(&id))
-                .map_err(work_err)?
-            {
+        for id in work
+            .card_children_at(&parent.id, at)
+            .await
+            .map_err(work_err)?
+        {
+            if WorkNodeKind::of_id(&id) != Some(WorkNodeKind::Card) {
                 continue;
             }
-            let child = head.node(&id).map_err(work_err)?;
-            if child.kind != WorkNodeKind::Card {
+            // One write closes a child's row and its edge together, so an open
+            // edge with no row is damage, never a delete: leaving the child out
+            // would shrink the list and its total with no one told.
+            let Some(found) = work.card_at(&id, at).await.map_err(work_err)? else {
+                return Err(work_err(WorkError::Corrupt {
+                    id,
+                    reason: "an open child_of edge has no card row".to_owned(),
+                }));
+            };
+            if !sight.sees_place(Place::Card {
+                column: ahead.column_of(&id, found.column.as_deref()),
+            }) {
                 continue;
             }
-            let child_key = head.key(&id).map_err(work_err)?.to_owned();
-            match reach(TOOL, caller, Some(&child_key)) {
-                Ok(_) => {}
-                Err(CardToolError::CardOutsidePin { .. }) => continue,
-                Err(other) => return Err(other),
+            let child = found.node;
+            let child_key = found.key;
+            if !reaches_stored(TOOL, caller, &id, &child_key)? {
+                continue;
             }
             let column = ahead
                 .column_of(&id, child.column.as_deref())
@@ -3970,6 +4055,9 @@ impl HyllaServer {
             });
         }
         let work_err = |source| CardToolError::work(TOOL, source);
+        if let Some(card_ids) = &params.card_ids {
+            return self.board_get_named(work, card_ids, &params).await;
+        }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
         let head = work.head().await.map_err(work_err)?;
@@ -3996,14 +4084,6 @@ impl HyllaServer {
             let key = head.key(&id).map_err(work_err)?.to_owned();
             visible.push((key, card));
         }
-        let named: Option<BTreeSet<String>> = match &params.card_ids {
-            Some(ids) => Some(
-                ids.iter()
-                    .map(|id| resolve_key(TOOL, visible.iter().map(|(k, _)| k.as_str()), id))
-                    .collect::<Result<_, _>>()?,
-            ),
-            None => None,
-        };
         let mut filtered = BoardFilterReport {
             on_board: visible.len(),
             threads_omitted: params.include_threads == Some(false),
@@ -4013,8 +4093,6 @@ impl HyllaServer {
         for (key, card) in visible {
             if card.archived && !params.include_archived {
                 filtered.archived += 1;
-            } else if named.as_ref().is_some_and(|named| !named.contains(&key)) {
-                filtered.not_named += 1;
             } else if let Some(columns) = &params.columns
                 && !ahead
                     .column_of(
@@ -4063,6 +4141,124 @@ impl HyllaServer {
             // A decision ahead of the card's row changed what it reads, though
             // its seq has not moved yet.
             let decided = lay_decisions(&mut view, &card.id, &ahead, &order);
+            if params
+                .changed_since
+                .is_some_and(|since| view.updated_seq <= since)
+                && !decided
+            {
+                filtered.unchanged += 1;
+            } else if full {
+                filtered.cut_by_limit += 1;
+            } else {
+                if filtered.threads_omitted {
+                    view.omit_threads();
+                }
+                cards.push(view);
+            }
+        }
+        Ok(BoardOutput {
+            cards,
+            truncated: filtered.cut_by_limit > 0,
+            filtered,
+        })
+    }
+
+    /// [`run_board_get`](Self::run_board_get) for cards named by key: the same
+    /// answer at one write, costing the threads of those cards alone. The
+    /// counts come from compact facts, so every card on the board is counted
+    /// and only the named ones are read.
+    async fn board_get_named(
+        &self,
+        work: &WorkGraph,
+        card_ids: &[String],
+        params: &BoardGetParams,
+    ) -> Result<BoardOutput, CardToolError> {
+        const TOOL: &str = "hylla_board_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
+        let at = work.high_water().await.map_err(work_err)?;
+        let mut facts = work.card_facts_at(at).await.map_err(work_err)?;
+        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
+        let mut order = work
+            .board_order_from_facts_at(&facts, at)
+            .await
+            .map_err(work_err)?;
+        ahead
+            .reorder_from_facts(&facts, &mut order)
+            .map_err(work_err)?;
+        let sight = self.sight(TOOL).await?;
+        let column_of = |fact: &hylla_storage::WorkCardFacts| {
+            ahead
+                .column_of(
+                    &fact.id,
+                    fact.column.as_deref().or(fact.step_column.as_deref()),
+                )
+                .map(str::to_owned)
+        };
+        let visible: Vec<&hylla_storage::WorkCardFacts> = facts
+            .iter()
+            .filter(|fact| {
+                sight.sees_place(Place::Card {
+                    column: column_of(fact).as_deref(),
+                })
+            })
+            .collect();
+        let named: BTreeSet<String> = card_ids
+            .iter()
+            .map(|id| resolve_key(TOOL, visible.iter().map(|fact| fact.key.as_str()), id))
+            .collect::<Result<_, _>>()?;
+        let mut filtered = BoardFilterReport {
+            on_board: visible.len(),
+            threads_omitted: params.include_threads == Some(false),
+            ..BoardFilterReport::default()
+        };
+        let mut shown = Vec::new();
+        for fact in visible {
+            if fact.archived && !params.include_archived {
+                filtered.archived += 1;
+            } else if !named.contains(&fact.key) {
+                filtered.not_named += 1;
+            } else if let Some(columns) = &params.columns
+                && !column_of(fact).is_some_and(|column| columns.contains(&column))
+            {
+                filtered.not_in_columns += 1;
+            } else {
+                shown.push(fact);
+            }
+        }
+        let names = self.names_for_links(TOOL).await?;
+        let limit = params.limit.map(|l| l as usize);
+        let mut cards = Vec::with_capacity(shown.len());
+        for fact in shown {
+            let full = limit.is_some_and(|limit| cards.len() >= limit);
+            if full && params.changed_since.is_none() {
+                filtered.cut_by_limit += 1;
+                continue;
+            }
+            let head = work
+                .card_thread_head_at(&fact.id, at)
+                .await
+                .map_err(work_err)?;
+            let position = fact
+                .column
+                .as_deref()
+                .and_then(|column| order.position(column, &fact.id));
+            let mut view = card_view(
+                &head,
+                names.as_ref(),
+                &fact.key,
+                &fact.id,
+                fact.first_start,
+                position,
+                &shows_in(&head, &ahead, &sight),
+            )
+            .map_err(work_err)?;
+            let decided = lay_decisions(&mut view, &fact.id, &ahead, &order);
             if params
                 .changed_since
                 .is_some_and(|since| view.updated_seq <= since)
@@ -5018,11 +5214,21 @@ impl HyllaServer {
         card: &WorkNode,
         author: Author,
     ) -> Result<NeedsYouOutput, CardToolError> {
-        let not_raised = |source| CardToolError::NeedsYouNotRaised {
-            tool,
-            card_id: card_key.to_owned(),
-            column: column.to_owned(),
-            source: Box::new(source),
+        let not_raised = |source: WorkError| {
+            if source.is_row_failure() {
+                tracing::error!(tool, error = %source, "{BOARD_DATA_FAILED}");
+                return CardToolError::NeedsYouRowUnreadable {
+                    tool,
+                    card_id: card_key.to_owned(),
+                    column: column.to_owned(),
+                };
+            }
+            CardToolError::NeedsYouNotRaised {
+                tool,
+                card_id: card_key.to_owned(),
+                column: column.to_owned(),
+                source: Box::new(source),
+            }
         };
         if let Some(open) = work
             .open_card_question(&card.id)
@@ -5575,7 +5781,11 @@ impl HyllaServer {
                 },
                 Err(err) => {
                     // The card landed before its question failed.
-                    let status = if matches!(err, CardToolError::NeedsYouNotRaised { .. }) {
+                    let status = if matches!(
+                        err,
+                        CardToolError::NeedsYouNotRaised { .. }
+                            | CardToolError::NeedsYouRowUnreadable { .. }
+                    ) {
                         BatchItemStatus::Partial
                     } else {
                         BatchItemStatus::Failed
@@ -5938,7 +6148,8 @@ impl HyllaServer {
                     .into(),
             ),
             Err(error @ WorkError::Corrupt { .. }) => {
-                Some(format!("receipt projection not ready: {error}"))
+                tracing::error!(tool = TOOL, error = %error, "{BOARD_DATA_FAILED}");
+                Some(format!("receipt projection not ready: {BOARD_DATA_FAILED}"))
             }
             Err(source) => return Err(CardToolError::work(TOOL, source)),
         };
@@ -6194,13 +6405,13 @@ impl HyllaServer {
         self.apply_ask(work, step).await
     }
 
-    /// The key of the card `question` hangs on. Every question is written with
-    /// an `on` edge, so one without is corrupt rather than cardless.
-    async fn question_card_key(
+    /// The id and key of the card `question` hangs on. Every question is written
+    /// with an `on` edge, so one without is corrupt rather than cardless.
+    async fn question_card(
         work: &WorkGraph,
         tool: &'static str,
         question: &WorkNode,
-    ) -> Result<String, CardToolError> {
+    ) -> Result<(NodeId, String), CardToolError> {
         let work_err = |source| CardToolError::work(tool, source);
         let card = work
             .edges_from(&question.id)
@@ -6215,7 +6426,8 @@ impl HyllaServer {
                 })
             })?
             .to;
-        work.key_of(&card).await.map_err(work_err)
+        let key = work.key_of(&card).await.map_err(work_err)?;
+        Ok((card, key))
     }
 
     pub(crate) async fn run_question_answer(
@@ -6240,9 +6452,12 @@ impl HyllaServer {
             Err(source) => return Err(CardToolError::work(TOOL, source)),
         };
         // A reply is a write on the card the question hangs on, so the caller
-        // must reach that card.
-        let card_key = Self::question_card_key(work, TOOL, &question).await?;
-        self.reached(TOOL, Some(&card_key))?;
+        // must reach that card. A false below is the pin's own refusal, in the
+        // words `reach` gives it.
+        let (on, card_key) = Self::question_card(work, TOOL, &question).await?;
+        if !reaches_stored(TOOL, self.board_caller(TOOL)?, &on, &card_key)? {
+            self.reached(TOOL, Some(&card_key))?;
+        }
         let limits = self.limits_for(TOOL)?;
         let (reply, pushed) = match params.follow_up {
             None => {
@@ -6641,12 +6856,10 @@ impl HyllaServer {
                         .map_err(work_err)?
                         .ok_or_else(unseen)?;
                     let key_of = work.key_of(&on).await.map_err(work_err)?;
-                    let reached = match self.reached(tool, Some(&key_of)) {
-                        Ok(reached) => reached.to_owned(),
-                        Err(CardToolError::CardOutsidePin { .. }) => return Err(unseen()),
-                        Err(other) => return Err(other),
-                    };
-                    match self.existing_card(work, tool, &reached).await {
+                    if !reaches_stored(tool, self.board_caller(tool)?, &on, &key_of)? {
+                        return Err(unseen());
+                    }
+                    match self.existing_card(work, tool, &key_of).await {
                         Ok(_) => {}
                         Err(CardToolError::CardNotFound { .. }) => return Err(unseen()),
                         Err(other) => return Err(other),
@@ -7665,6 +7878,10 @@ impl HyllaServer {
 mod links_tests;
 
 #[cfg(test)]
+#[path = "card_bulk_read_tests.rs"]
+mod bulk_read_tests;
+
+#[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
     use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -7766,22 +7983,35 @@ mod tests {
                 None,
             ),
         );
-        let output = bound
-            .run_board_pending(BoardPendingParams::default())
-            .await
-            .expect("unrelated pending stays readable");
+        let logged = super::bulk_read_tests::Logged::default();
+        let output = {
+            let _in_this_read = tracing::subscriber::set_default(logged.clone());
+            bound
+                .run_board_pending(BoardPendingParams::default())
+                .await
+                .expect("unrelated pending stays readable")
+        };
         assert!(
             output
                 .items
                 .iter()
                 .any(|entry| entry.item_id == item.id.as_str())
         );
+        let lines = logged.0.lock().expect("log").clone();
+        super::bulk_read_tests::assert_logged(&lines, receipt.node.id.as_str());
         let warning = output.receipt_projection_warning.expect("visible warning");
         assert!(
             warning.contains("receipt projection not ready"),
             "{warning}"
         );
-        assert!(warning.contains(receipt.node.id.as_str()), "{warning}");
+        // A session reads this in a successful reply, and the row may be on a
+        // card it has no access to.
+        assert!(!warning.contains(receipt.node.id.as_str()), "{warning}");
+        assert_eq!(
+            warning,
+            "receipt projection not ready: board data failed a check; the server log has the detail",
+            "a fixed warning holds no reason"
+        );
         let work = bound.work_for("hylla_board_pending").expect("work");
         let before = work.reader_payload_row_count().expect("counter");
         for _ in 0..3 {

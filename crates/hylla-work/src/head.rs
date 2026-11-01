@@ -586,6 +586,17 @@ impl WorkHead {
     }
 }
 
+/// One card's own row at a pin, for a check made before reading anything else.
+#[derive(Debug, Clone)]
+pub struct CardAt {
+    /// The row.
+    pub node: WorkNode,
+    /// Its key.
+    pub key: String,
+    /// The column it sits in: its own, or for a run's card the one its body holds.
+    pub column: Option<String>,
+}
+
 /// "Your order" across the board.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoardOrder {
@@ -738,6 +749,17 @@ impl WorkGraph {
         facts: &[hylla_storage::WorkCardFacts],
         at: Snapshot,
     ) -> Result<BoardOrder, WorkError> {
+        self.board_orders_head_at(at)
+            .await?
+            .board_order_from_facts(facts)
+    }
+
+    /// Only the manual order rows at a pin: what a move anchors each new list
+    /// on, and with compact card facts all it needs to order the board.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_orders_head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
         let nodes: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -752,7 +774,7 @@ impl WorkGraph {
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        let orders = WorkHead {
+        Ok(WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -764,8 +786,105 @@ impl WorkGraph {
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        })
+    }
+
+    /// The cards under `card` at one pin, in the order they came under it. Only
+    /// the edges are read, so a caller can check each child before its content.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_children_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::ChildOf.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(added_order(edges.iter()))
+    }
+
+    /// The one card row `id` names at a pin, and nothing that hangs off it: what
+    /// an access check needs, read before any other row can fail the read.
+    /// `None` when no card holds that id at the pin: the row is missing, or it
+    /// is not a card.
+    ///
+    /// # Errors
+    /// A malformed card row or storage failure.
+    pub async fn card_at(&self, id: &NodeId, at: Snapshot) -> Result<Option<CardAt>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(id), at)
+            .try_collect()
+            .await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
         };
-        orders.board_order_from_facts(facts)
+        let node = decode(&row)?;
+        if node.kind != WorkNodeKind::Card {
+            return Ok(None);
+        }
+        let column = match &node.column {
+            Some(column) => Some(column.clone()),
+            None => self
+                .edge_target_at(id, WorkEdgeKind::StepOf, at)
+                .await?
+                .map(|_| node.body.clone()),
+        };
+        Ok(Some(CardAt {
+            key: row.core.name.to_string(),
+            node,
+            column,
+        }))
+    }
+
+    /// The card a thread entry hangs on at a pin, from edges alone: by its `on`
+    /// edge, or for an answer through its question's. `None` for an id with no
+    /// such edge.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn entry_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        if WorkNodeKind::of_id(id) != Some(WorkNodeKind::Answer) {
+            return self.edge_target_at(id, WorkEdgeKind::On, at).await;
+        }
+        match self.edge_target_at(id, WorkEdgeKind::Answers, at).await? {
+            Some(question) => self.edge_target_at(&question, WorkEdgeKind::On, at).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn edge_target_at(
+        &self,
+        from: &NodeId,
+        kind: WorkEdgeKind,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(from),
+                false,
+                &[kind.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(edges.into_iter().next().map(|edge| edge.to))
     }
 
     /// A card's own thread at one pin, without other cards' discussions.

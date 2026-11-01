@@ -290,6 +290,29 @@ pub(crate) struct Faulty {
     /// A second writer's batch, landed on `inner` the first time `high_water`
     /// is read: the gap a real concurrent caller can hit.
     pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
+    /// A second writer's call, run once when `high_water` is next read: a write
+    /// landing after what the caller read so far and before its pin.
+    pub(crate) at_high_water: OneShot,
+    /// A second writer's call, run once when `work_card_facts` next returns: a
+    /// write landing after the caller took its pin and read its facts.
+    pub(crate) after_card_facts: OneShot,
+    /// Reads that take the whole work graph or every card's body. Their cost
+    /// grows with the whole board whatever the caller asked for.
+    pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
+}
+
+/// A call armed by a test and taken by the first read that reaches it, so the
+/// call's own reads never run it again.
+pub(crate) type OneShot = std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>;
+
+async fn run_one_shot(armed: &OneShot) {
+    let call = armed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(call) = call {
+        call.await;
+    }
 }
 
 impl Faulty {
@@ -299,6 +322,9 @@ impl Faulty {
             inner,
             nodes: None,
             rival_at_high_water: std::sync::Mutex::new(None),
+            at_high_water: std::sync::Mutex::new(None),
+            after_card_facts: std::sync::Mutex::new(None),
+            bulk_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -592,7 +618,9 @@ impl Storage for Faulty {
         scope: &Scope,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        self.inner.work_card_facts(scope, at).await
+        let facts = self.inner.work_card_facts(scope, at).await;
+        run_one_shot(&self.after_card_facts).await;
+        facts
     }
 
     fn work_addressed_ids(
@@ -718,6 +746,10 @@ impl Storage for Faulty {
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         faulted(self.inner.nodes(q), self.nodes.as_ref())
     }
 
@@ -735,6 +767,10 @@ impl Storage for Faulty {
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        if q.from.is_none() && q.to.is_none() {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.inner.edges(q)
     }
 
@@ -764,6 +800,7 @@ impl Storage for Faulty {
         if let Some(rival) = rival {
             self.inner.apply(rival).await.expect("the rival lands");
         }
+        run_one_shot(&self.at_high_water).await;
         self.inner.high_water(scope).await
     }
 

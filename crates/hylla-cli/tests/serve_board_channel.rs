@@ -1347,6 +1347,14 @@ impl Serve {
         Self::spawn_command(command)
     }
 
+    /// `hylla serve` with `RUST_LOG` unset, whatever this test's own environment holds, so a test
+    /// sees what the compiled default logs.
+    fn spawn_with_default_log(data_dir: &Path) -> Self {
+        let mut command = settings_rows::hylla(data_dir);
+        command.env_remove("RUST_LOG").arg("serve");
+        Self::spawn_command(command)
+    }
+
     /// The serve's whole stderr once it has ended on its own, which must be a failure: the
     /// client still holds stdin open, as a session does.
     fn failed_stderr(mut self) -> String {
@@ -1429,6 +1437,47 @@ async fn a_serve_whose_work_db_fails_says_why_in_one_plain_line() {
         "is not a well-formed work row",
     );
     assert!(line.ends_with("reconnect (/mcp)"), "{line}");
+}
+
+/// A row that cannot be read reaches the real serve's stderr by id, at the level a serve
+/// logs by default, and the reply over stdio holds no id.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_row_is_named_in_the_serve_log_and_not_in_the_reply() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let bad = card(&work, CARD).await;
+    let mut serve = Serve::spawn_with_default_log(&fixture.data_dir);
+    serve.initialize();
+
+    let corrupted: Vec<String> = rusqlite::Connection::open(fixture.work_db.as_std_path())
+        .expect("open work.db")
+        .prepare("UPDATE nodes SET content = 'not a payload' WHERE kind = ?1 RETURNING kind")
+        .expect("prepare the corruption")
+        .query_map([WorkNodeKind::Card.as_str()], |row| row.get(0))
+        .expect("corrupt the card")
+        .collect::<Result<_, _>>()
+        .expect("corrupted rows");
+    assert_eq!(corrupted, [WorkNodeKind::Card.as_str()]);
+
+    let reply = serve.call("hylla_board_get", json!({}));
+    assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["hylla_error"],
+        json!("read-cannot-complete"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(bad.id.as_str()), "{reply}");
+
+    let deadline = Instant::now() + response_ceiling();
+    while !serve.io.stderr_so_far().contains(bad.id.as_str()) {
+        assert!(
+            Instant::now() < deadline,
+            "the log must name the row\n--- stderr ---\n{}",
+            serve.io.stderr_so_far()
+        );
+        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
+    }
+    serve.finish();
 }
 
 /// A `settings.db` that fails while the session runs ends the serve with one plain line.

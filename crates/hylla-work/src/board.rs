@@ -520,11 +520,12 @@ impl<'a> Board<'a> {
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
         columns.get(column)?;
-        // One view for the order shown and the order nodes it came from, so
-        // each new list is anchored on what it was made from.
-        let head = self.work.head().await?;
-        let created = self.work.first_versions(WorkNodeKind::Card).await?;
-        let order = head.board_order(&created)?;
+        // One pin for the order shown and the order nodes it came from, so each
+        // new list is anchored on what it was made from.
+        let at = self.work.high_water().await?;
+        let facts = self.work.card_facts_at(at).await?;
+        let head = self.work.board_orders_head_at(at).await?;
+        let order = head.board_order_from_facts(&facts)?;
         let shown_in =
             |name: &str| -> Vec<NodeId> { order.columns.get(name).cloned().unwrap_or_default() };
         let mut orders = Vec::new();
