@@ -23,6 +23,24 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
         .expect("open work graph")
 }
 
+/// Every card's facts, for a test comparing them with the whole head. No tool reads
+/// the board this way: each names its cards or their column.
+async fn every_card(
+    work: &WorkGraph,
+    at: hylla_model::Snapshot,
+) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+    work.card_facts_starting_at("", at).await
+}
+
+/// The order those facts make with the board's order rows.
+async fn whole_order(
+    work: &WorkGraph,
+    at: hylla_model::Snapshot,
+) -> Result<hylla_work::BoardOrder, WorkError> {
+    let facts = every_card(work, at).await?;
+    work.board_order_from_facts_at(&facts, at).await
+}
+
 fn columns() -> DeclaredColumns {
     DeclaredColumns::new(["todo", "doing"]).expect("declared columns")
 }
@@ -385,10 +403,10 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
                     .expect("validation SQL preserves malformed content");
                 assert_eq!(rows[0].core.content.as_deref(), Some("not a payload"));
                 assert!(
-                    matches!(work.card_facts_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                    matches!(every_card(&work, pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
                 );
                 assert!(
-                    matches!(work.board_order_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                    matches!(whole_order(&work, pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
                 );
             } else if ready {
                 let state = work
@@ -2766,7 +2784,7 @@ async fn compact_order_does_not_decode_foreign_order_rows() {
         .await
         .expect("foreign order");
     assert_eq!(
-        work.board_order_at(pin).await.expect("local order").columns["todo"],
+        whole_order(&work, pin).await.expect("local order").columns["todo"],
         vec![card.id.clone()]
     );
     let head = work.head_at(pin).await.expect("local head");
@@ -3548,7 +3566,11 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
     let before = work.reader_payload_row_count().expect("observer");
     let facts = work
         .storage()
-        .work_card_facts(&scope, pin)
+        .work_card_facts_of(
+            &scope,
+            &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+            pin,
+        )
         .await
         .expect("compact facts");
     assert_eq!(
@@ -3558,7 +3580,7 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
     );
     assert_eq!(facts.len(), 2);
     let before_order = work.reader_payload_row_count().expect("observer");
-    let compact_order = work.board_order_at(pin).await.expect("compact board order");
+    let compact_order = whole_order(&work, pin).await.expect("compact board order");
     assert_eq!(
         work.board_order_from_facts_at(&facts, pin)
             .await
@@ -3643,8 +3665,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .await
     .expect("manual placement");
     let placed = work.high_water().await.expect("placed pin");
-    let order = work
-        .board_order_at(placed)
+    let order = whole_order(&work, placed)
         .await
         .expect("compact placed order");
     assert_eq!(order.columns["todo"], vec![a.id.clone(), b.id.clone()]);
@@ -3662,8 +3683,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .expect("comment");
     let active = work.high_water().await.expect("active pin");
     let before = work.reader_payload_row_count().expect("observer");
-    let order = work
-        .board_order_at(active)
+    let order = whole_order(&work, active)
         .await
         .expect("compact active order");
     assert_eq!(
@@ -3673,7 +3693,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     );
     assert_eq!(order.columns["todo"], vec![b.id.clone(), a.id.clone()]);
     assert_eq!(
-        work.board_order_at(placed).await.expect("old pin").columns["todo"],
+        whole_order(&work, placed).await.expect("old pin").columns["todo"],
         vec![a.id.clone(), b.id.clone()]
     );
     let head = work.head_at(active).await.expect("reference");
@@ -3704,7 +3724,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .await
     .expect("later placement");
     assert_eq!(
-        work.board_order_at(active).await.expect("historical order"),
+        whole_order(&work, active).await.expect("historical order"),
         order
     );
 }

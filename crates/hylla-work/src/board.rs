@@ -520,22 +520,35 @@ impl<'a> Board<'a> {
         let from = Self::column_of(card)?.to_owned();
         let columns = board_columns(self.settings).await?;
         columns.get(column)?;
-        // One view for the order shown and the order nodes it came from, so
-        // each new list is anchored on what it was made from.
-        let head = self.work.head().await?;
-        let created = self.work.first_versions(WorkNodeKind::Card).await?;
-        let order = head.board_order(&created)?;
-        let shown_in =
-            |name: &str| -> Vec<NodeId> { order.columns.get(name).cloned().unwrap_or_default() };
+        // An archived card takes no place in any column.
+        let place = position.filter(|_| !card.archived);
+        if from == column && place.is_none() {
+            return Ok(outcome(self.work.current(card).await?, false));
+        }
+        // One pin for the order shown and the order nodes it came from, so each
+        // new list is anchored on what it was made from. This move costs what the
+        // columns it touches hold: only a place in one needs that column's cards.
+        let at = self.work.high_water().await?;
+        let target = vec![column.to_owned()];
+        let touched = if from == column {
+            target.clone()
+        } else {
+            vec![from.clone(), column.to_owned()]
+        };
+        let head = self.work.column_orders_head_at(&touched, at).await?;
+        let now = if place.is_some() {
+            let facts = self.work.card_facts_in_columns_at(&target, at).await?;
+            head.board_order_from_facts(&facts)?
+                .columns
+                .remove(column)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut orders = Vec::new();
-        if from == column {
-            let Some(position) = position else {
-                return Ok(outcome(self.work.current(card).await?, false));
-            };
-            if card.archived {
-                return Ok(outcome(self.work.current(card).await?, false));
-            }
-            let now = shown_in(column);
+        if from == column
+            && let Some(position) = place
+        {
             let next = placed(&now, &card.id, position);
             if next == now {
                 return Ok(outcome(self.work.current(card).await?, false));
@@ -580,10 +593,8 @@ impl<'a> Board<'a> {
             });
         }
         let mut at = None;
-        if let Some(position) = position
-            && !card.archived
-        {
-            let next = placed(&shown_in(column), &card.id, position);
+        if let Some(position) = place {
+            let next = placed(&now, &card.id, position);
             at = next.iter().position(|id| *id == card.id);
             orders.push(OrderWrite {
                 column: column.to_owned(),

@@ -1,290 +1,67 @@
-//! Recipient selection is a read, so it must not write the disk. SQLite builds a
-//! temporary B-tree for a bound `IN` list and spills it to a temp file once it
-//! outgrows the temp cache, so a list bound whole per statement writes the file
-//! again for every chunk. Real SQLite file, real selection, real process counter.
+//! Board reads must not write the disk. SQLite builds a temporary B-tree for a bound
+//! `IN` list or a materialized table and spills it to a temp file once it outgrows
+//! the temp cache, so a read that builds a large one writes the file every time it
+//! runs. Real SQLite file, real reads, real process counter.
 //!
-//! This file holds one test on purpose: the counter covers the whole process, and
-//! its own test binary keeps any other test from writing during the measurement.
+//! A read's limit is 0 bytes, because the ruling is that a read does not write. Only a
+//! move that lands, which does write, has a limit above that.
+//!
+//! The counter covers the whole process, so this file keeps to its own test binary
+//! and the mutex keeps its tests to one at a time within one process: no other test
+//! in that process writes during a measurement.
 
-use camino::Utf8PathBuf;
-use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
-use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeId, NodeIdBuilder, Scope,
-    Snapshot, SnapshotWindow,
+#[path = "support/big_board.rs"]
+mod big_board;
+
+use big_board::{
+    CARDS, COLUMN, COMMENTS, MOVE_COLUMN, NAMED_CARD_EVERY, RECEIPTS, RECEIPTS_FOR_READER,
+    SPREAD_COLUMNS, SettledBoard, assert_counter_sees_writes, settled_board,
 };
-use hylla_work::{
-    Author, DeclaredColumns, NewCard, NewWorkNode, ReceiptStage, WorkEdgeKind, WorkGraph,
-    WorkNodeKind,
-};
+use camino::Utf8Path;
+use hylla_model::Snapshot;
+use hylla_settings::SettingsDb;
+use hylla_work::write_counter::logical_bytes_written;
+use hylla_work::{Author, Board};
 
-// The size of a real board. A statement that bound every receipt for the reader as
-// one list would spill its temp B-tree to disk at this width: 15,000 ids write
-// 0.6 MiB, 16,000 write 1.8 MiB, 17,000 write 3.6 MiB and 18,000 write 5.9 MiB. So
-// with 15,000 such receipts or fewer, this test could not catch that regression.
-const COMMENTS: usize = 26_561;
-const RECEIPTS: usize = 41_711;
-const ADDRESSED_TO_READER: usize = 13_708;
-const RECEIPTS_FOR_READER: usize = 23_561;
-const COMMENT_ID_WIDTH: usize = 60;
-const RECEIPT_ID_WIDTH: usize = 107;
-const IDS_SEEN_OVER_THE_LIMIT: usize = 16_000;
-const _: () = assert!(RECEIPTS_FOR_READER >= IDS_SEEN_OVER_THE_LIMIT);
+static ONE_MEASURE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Items the reader has not yet received: one in this many addressed items, spread
-/// across the whole id range so the result depends on every part of the drain.
-const PENDING_EVERY: usize = 1_713;
+/// What a move that lands may write: its own rows and their indexes.
 const WRITE_LIMIT: u64 = 1024 * 1024;
-const READER: &str = "orch";
 
-#[cfg(target_os = "macos")]
-fn logical_bytes_written() -> u64 {
-    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
-    // SAFETY: `info` is a live buffer of exactly the struct this flavor fills, the
-    // call takes it typed as `rusage_info_t *`, and it is read only after success.
-    let info = unsafe {
-        let status = libc::proc_pid_rusage(
-            libc::getpid(),
-            libc::RUSAGE_INFO_V4,
-            info.as_mut_ptr().cast::<libc::rusage_info_t>(),
-        );
-        assert_eq!(status, 0, "proc_pid_rusage refused");
-        info.assume_init()
-    };
-    info.ri_logical_writes
-}
-
-#[cfg(target_os = "linux")]
-fn logical_bytes_written() -> u64 {
-    let io = std::fs::read_to_string("/proc/self/io").expect("read /proc/self/io");
-    io.lines()
-        .find_map(|line| line.strip_prefix("wchar: "))
-        .expect("/proc/self/io has wchar")
-        .parse()
-        .expect("wchar is a number")
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn logical_bytes_written() -> u64 {
-    unreachable!("the test is ignored on a platform with no per-process write counter")
-}
-
-/// A counter that stands still would pass every limit below, so it must first be
-/// seen moving by at least what this process really wrote.
-fn assert_counter_sees_writes(dir: &tempfile::TempDir) {
-    use std::io::Write;
-
-    const CONTROL_BYTES: usize = 4 * 1024 * 1024;
+/// Materializing the edges in scope at the pin is what no facts read may do. A plain
+/// connection carries none of the adapter's tuning, so it shows what that table does
+/// at SQLite's defaults, over the rows a facts read at this pin would see. It must
+/// spill past the limit: else this fixture could not catch a facts read that spills,
+/// and a low count would prove nothing.
+fn assert_default_connection_spills(path: &Utf8Path, pin: Snapshot) -> u64 {
+    let plain = rusqlite::Connection::open(path).expect("plain connection");
+    plain
+        .pragma_update(None, "query_only", true)
+        .expect("query only");
     let before = logical_bytes_written();
-    let mut file = std::fs::File::create(dir.path().join("control")).expect("control file");
-    file.write_all(&vec![7_u8; CONTROL_BYTES])
-        .expect("control write");
-    file.sync_all().expect("control sync");
-    let moved = logical_bytes_written() - before;
+    let (edges, bytes): (i64, i64) = plain
+        .query_row(
+            "WITH e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges
+                 WHERE scope_kind = 'artifact' AND artifact_id = 'hylla.work' AND branch = 'main'
+                 AND version_start <= ?1 AND (version_end IS NULL OR version_end > ?1))
+             SELECT count(*), sum(length(from_id) + length(to_id) + length(relation_kind)) FROM e",
+            [pin.value()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("materialize the edges");
+    let spilled = logical_bytes_written() - before;
+    eprintln!("spill control edges={edges} column_bytes={bytes} logical_bytes_written={spilled}");
     assert!(
-        moved >= CONTROL_BYTES as u64,
-        "the write counter moved {moved} bytes for a {CONTROL_BYTES} byte write"
+        edges >= (COMMENTS + RECEIPTS) as i64,
+        "the spill control read {edges} edges at the pin, so it measures other rows than the \
+         facts read does"
     );
-}
-
-fn padded_key(prefix: &str, id_width: usize) -> String {
-    // Both kinds' ids start `hylla.work@main/<kind>/`, 24 bytes.
-    let width = id_width - 24;
-    format!("{prefix:-<width$}")
-}
-
-struct Seeded {
-    expected: Vec<NodeId>,
-    card: NodeId,
-}
-
-/// Bulk rows come through the storage adapter's real `apply`, cloned from rows a
-/// real comment and real receipts wrote, because tens of thousands of single writes
-/// would cost more than the suite's per-test timeout. The window and the edges match
-/// what `WorkGraph` writes, so the projections validate them for real.
-async fn seed(work: &WorkGraph) -> Seeded {
-    let writer = Author::new("writer").expect("author");
-    let reader = Author::new(READER).expect("author");
-    let card = work
-        .create_card(
-            NewCard {
-                key: "selection-card".to_owned(),
-                author: writer.clone(),
-                title: "selection card".to_owned(),
-                column: "todo".to_owned(),
-                body: "body".to_owned(),
-                to: Vec::new(),
-            },
-            &DeclaredColumns::new(["todo"]).expect("columns"),
-        )
-        .await
-        .expect("card");
-    let template = work
-        .create(
-            NewWorkNode {
-                kind: WorkNodeKind::Comment,
-                key: "selection-template".to_owned(),
-                author: writer,
-                body: "a comment of ordinary length".to_owned(),
-                to: Vec::new(),
-            },
-            &[(WorkEdgeKind::On, card.id.clone())],
-        )
-        .await
-        .expect("template comment");
-    let delivered = work
-        .record_receipt(&template.id, &reader, ReceiptStage::Delivered)
-        .await
-        .expect("delivered receipt");
-    let received = work
-        .record_receipt(&template.id, &reader, ReceiptStage::Received)
-        .await
-        .expect("received receipt");
-
-    let artifact = ArtifactRef::new("hylla.work", "main").expect("artifact");
-    let scope = Scope::Artifact(artifact.clone());
-    let comment_row = work
-        .storage()
-        .get_node(&scope, &template.id)
-        .await
-        .expect("comment template");
-    let delivered_row = work
-        .storage()
-        .get_node(&scope, &delivered.node.id)
-        .await
-        .expect("delivered template");
-    let received_row = work
-        .storage()
-        .get_node(&scope, &received.node.id)
-        .await
-        .expect("received template");
-    let at =
-        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
-            .expect("pin");
-    let edge = |from: NodeId, to: NodeId, relation: &str| Edge {
-        from,
-        to,
-        edge_family: EdgeFamily::DependsOn,
-        relation_kind: Some(relation.into()),
-        scope: scope.clone(),
-        algo_provenance: "fixture".into(),
-        confidence: 1.0,
-        confidence_tier: ConfidenceTier::Extracted,
-        veracity: None,
-        version: SnapshotWindow::open(at),
-        span: None,
-    };
-
-    let mut rows = Vec::with_capacity(COMMENTS + RECEIPTS);
-    let mut edges = Vec::with_capacity(COMMENTS + RECEIPTS);
-    let mut serial = 0_u64;
-    let mut uuid = move || {
-        serial += 1;
-        format!("00000000-0000-4000-8000-{serial:012x}")
-    };
-    let mut receipts = 0_usize;
-    let mut add_receipt = |rows: &mut Vec<_>,
-                           edges: &mut Vec<_>,
-                           uuid: String,
-                           item: &NodeId,
-                           index: usize,
-                           owner: &str,
-                           received: bool| {
-        let template = if received {
-            &received_row
-        } else {
-            &delivered_row
-        };
-        let stage = if received { "received" } else { "delivered" };
-        let mut row = template.clone();
-        row.core.id = NodeIdBuilder::new(&artifact)
-            .segment("receipt")
-            .segment(padded_key(
-                &format!("{index:06}-{owner}-{stage}"),
-                RECEIPT_ID_WIDTH,
-            ))
-            .build();
-        assert_eq!(row.core.id.as_str().len(), RECEIPT_ID_WIDTH);
-        row.version = SnapshotWindow::open(at);
-        let mut payload: serde_json::Value =
-            serde_json::from_str(row.core.content.as_deref().expect("receipt")).expect("json");
-        payload["uuid"] = serde_json::json!(uuid);
-        payload["author"] = serde_json::json!(owner);
-        payload["receipt"]["to"] = serde_json::json!(owner);
-        row.core.content = Some(payload.to_string());
-        edges.push(edge(row.core.id.clone(), item.clone(), "receipt_of"));
-        rows.push(row);
-        receipts += 1;
-    };
-
-    let mut items = Vec::with_capacity(COMMENTS);
-    for index in 0..COMMENTS {
-        let mut row = comment_row.clone();
-        row.core.id = NodeIdBuilder::new(&artifact)
-            .segment("comment")
-            .segment(padded_key(&format!("{index:06}"), COMMENT_ID_WIDTH))
-            .build();
-        assert_eq!(row.core.id.as_str().len(), COMMENT_ID_WIDTH);
-        row.version = SnapshotWindow::open(at);
-        let to = if index < ADDRESSED_TO_READER {
-            READER
-        } else {
-            "builder"
-        };
-        let mut payload: serde_json::Value =
-            serde_json::from_str(row.core.content.as_deref().expect("comment")).expect("json");
-        payload["uuid"] = serde_json::json!(uuid());
-        payload["to"] = serde_json::json!([to]);
-        row.core.content = Some(payload.to_string());
-        edges.push(edge(row.core.id.clone(), card.id.clone(), "on"));
-        items.push(row.core.id.clone());
-        rows.push(row);
-    }
-
-    // Every addressed item carries a receipt, and all but the pending few are Received.
-    // Extra Delivered receipts then bring the reader's count up to the real one.
-    let mut expected = Vec::new();
-    let mut extra = RECEIPTS_FOR_READER - ADDRESSED_TO_READER;
-    for (index, item) in items.iter().enumerate().take(ADDRESSED_TO_READER) {
-        let pending = index % PENDING_EVERY == 0;
-        if pending {
-            expected.push(item.clone());
-        } else if extra > 0 {
-            add_receipt(&mut rows, &mut edges, uuid(), item, index, READER, false);
-            extra -= 1;
-        }
-        add_receipt(&mut rows, &mut edges, uuid(), item, index, READER, !pending);
-    }
-    assert_eq!(extra, 0, "the addressed items could not hold every receipt");
-
-    // Everyone else's receipts, on the items not addressed to the reader, so the
-    // total matches the real board and the reader's filter has something to skip.
-    let mut other = RECEIPTS - RECEIPTS_FOR_READER;
-    'others: for owner in ["builder", "planner"] {
-        for (index, item) in items.iter().enumerate().skip(ADDRESSED_TO_READER) {
-            if other == 0 {
-                break 'others;
-            }
-            add_receipt(&mut rows, &mut edges, uuid(), item, index, owner, true);
-            other -= 1;
-        }
-    }
-    assert_eq!(other, 0, "the other items could not hold every receipt");
-    assert_eq!(receipts, RECEIPTS);
-
-    work.storage()
-        .apply(ChangeSet {
-            scope: scope.clone(),
-            nodes: rows,
-            edges,
-            evict_file_paths: Vec::new(),
-        })
-        .await
-        .expect("owned board fixture");
-    expected.sort();
-    Seeded {
-        expected,
-        card: card.id,
-    }
+    assert!(
+        spilled >= WRITE_LIMIT,
+        "materializing {edges} edges of {bytes} column bytes wrote {spilled} bytes on a plain \
+         connection, under the {WRITE_LIMIT} byte limit, so this fixture cannot see a spill"
+    );
+    spilled
 }
 
 #[tokio::test]
@@ -292,55 +69,16 @@ async fn seed(work: &WorkGraph) -> Seeded {
     not(any(target_os = "macos", target_os = "linux")),
     ignore = "SKIP: no per-process write counter on this platform"
 )]
-async fn recipient_selection_after_an_unaddressed_comment_writes_under_one_mib() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut cascade = Cascade::new();
-    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
-    cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits definition"));
-    let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8 path");
-    let work = WorkGraph::open_at(&path, &cascade)
-        .await
-        .expect("open work graph");
-    let seeded = seed(&work).await;
-    eprintln!(
-        "selection fixture comments={COMMENTS} comment_id_width={COMMENT_ID_WIDTH} \
-         receipts={RECEIPTS} receipt_id_width={RECEIPT_ID_WIDTH} \
-         addressed_to_reader={ADDRESSED_TO_READER} receipts_for_reader={RECEIPTS_FOR_READER} \
-         expected={}",
-        seeded.expected.len()
-    );
-    let names = vec![READER.to_owned()];
-
-    // The first selection backfills both projections, a real write this test does
-    // not measure, and must already give the answer the measured one gives.
-    let mut settled = work
-        .recipient_ids_at(&names, work.high_water().await.expect("pin"))
-        .await
-        .expect("settling selection");
-    settled.sort();
-    assert_eq!(settled, seeded.expected, "settling selection");
-
-    work.create(
-        NewWorkNode {
-            kind: WorkNodeKind::Comment,
-            key: "addressed-to-no-one".to_owned(),
-            author: Author::new("writer").expect("author"),
-            body: "a comment for no one".to_owned(),
-            to: Vec::new(),
-        },
-        &[(WorkEdgeKind::On, seeded.card.clone())],
-    )
-    .await
-    .expect("comment for no one");
-    let pin = work.high_water().await.expect("pin");
-    // A comment addressed to no one must leave both projections ready, because that
-    // is the path production takes and the path the limit below has to hold on.
-    assert!(
-        work.receipt_projection_status()
-            .await
-            .expect("projection status"),
-        "both projections must be ready before the measured selection"
-    );
+async fn recipient_selection_after_an_unaddressed_comment_writes_nothing() {
+    let _measuring = ONE_MEASURE_AT_A_TIME.lock().await;
+    let SettledBoard {
+        dir,
+        work,
+        seeded,
+        names,
+        pin,
+        ..
+    } = settled_board().await;
     assert_counter_sees_writes(&dir);
 
     let before = logical_bytes_written();
@@ -357,9 +95,210 @@ async fn recipient_selection_after_an_unaddressed_comment_writes_under_one_mib()
     );
     ids.sort();
     assert_eq!(ids, seeded.expected, "measured selection");
-    eprintln!("selection logical_bytes_written={written} limit={WRITE_LIMIT}");
+    eprintln!("selection logical_bytes_written={written}");
+    assert_eq!(written, 0, "one recipient selection wrote the disk");
+}
+
+/// `Board::place_outcome` is what `hylla_card_move` calls. A card put back in its own
+/// place stops at the early return before any write, so all the path writes here is
+/// what its plan's reads write: that move proves nothing about a move that lands,
+/// which `a_real_move_within_a_column_writes_under_one_mib` measures. The facts read
+/// is the column's, the largest a move takes.
+#[tokio::test]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    ignore = "SKIP: no per-process write counter on this platform"
+)]
+async fn the_facts_read_and_a_moves_plan_write_nothing() {
+    let _measuring = ONE_MEASURE_AT_A_TIME.lock().await;
+    let SettledBoard {
+        dir,
+        path,
+        work,
+        seeded,
+        pin,
+        ..
+    } = settled_board().await;
+    let settings = SettingsDb::open(path.with_file_name("settings.db"))
+        .await
+        .expect("settings.db");
+    let card = work.node(&seeded.card).await.expect("card");
+    let by = Author::new("writer").expect("author");
+    let board = Board::new(&work, &settings);
+    assert_counter_sees_writes(&dir);
+    let spilled = assert_default_connection_spills(&path, pin);
+
+    let before = logical_bytes_written();
+    let facts = work
+        .card_facts_in_columns_at(&[COLUMN.to_owned()], pin)
+        .await;
+    let facts_written = logical_bytes_written() - before;
+
+    let before = logical_bytes_written();
+    let moved = board.place_outcome(&card, &by, COLUMN, Some(0)).await;
+    let plan_written = logical_bytes_written() - before;
+
+    // A read that stopped reaching the cards or the thread rows, or a move that
+    // wrote, would land on the limit below for the wrong reason.
+    let facts = facts.expect("measured facts read");
+    assert_eq!(
+        facts.len(),
+        CARDS.div_ceil(SPREAD_COLUMNS.len()),
+        "the column's cards, each once"
+    );
+    let on_top = facts
+        .iter()
+        .find(|fact| fact.id == seeded.card)
+        .expect("the named card among them");
+    assert_eq!(
+        on_top.column.as_deref(),
+        Some(COLUMN),
+        "measured facts read"
+    );
+    assert!(
+        on_top.thread_latest > on_top.current_start,
+        "the facts read must see the comment written after the card"
+    );
+    assert!(
+        !moved.expect("measured move").changed,
+        "a card put back in its own place stops before it writes"
+    );
+    eprintln!(
+        "facts logical_bytes_written={facts_written} \
+         move_plan logical_bytes_written={plan_written} \
+         plain_connection_spill={spilled}"
+    );
+    assert_eq!(
+        (facts_written, plan_written),
+        (0, 0),
+        "the facts read and a move's plan, against {spilled} bytes on a plain connection"
+    );
+}
+
+/// A move that lands: its reads of two cards, and its own write. That write goes to
+/// the file, so this limit is what a real move may cost, not a claim it writes nothing.
+#[tokio::test]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    ignore = "SKIP: no per-process write counter on this platform"
+)]
+async fn a_real_move_within_a_column_writes_under_one_mib() {
+    let _measuring = ONE_MEASURE_AT_A_TIME.lock().await;
+    let SettledBoard {
+        dir,
+        path,
+        work,
+        seeded,
+        ..
+    } = settled_board().await;
+    let settings = SettingsDb::open(path.with_file_name("settings.db"))
+        .await
+        .expect("settings.db");
+    let newer = work.node(&seeded.newer).await.expect("card");
+    let by = Author::new("writer").expect("author");
+    let board = Board::new(&work, &settings);
+    assert_counter_sees_writes(&dir);
+    // A checkpoint the fixture's bulk write left owed would land on the next write
+    // and count against it.
+    let checkpoint = rusqlite::Connection::open(&path).expect("plain connection");
+    let blocked: i64 = checkpoint
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", (), |row| row.get(0))
+        .expect("checkpoint");
+    assert_eq!(blocked, 0, "the checkpoint must complete");
+    drop(checkpoint);
+
+    let before = logical_bytes_written();
+    let moved = board.place_outcome(&newer, &by, MOVE_COLUMN, Some(1)).await;
+    let written = logical_bytes_written() - before;
+
+    assert!(moved.expect("measured move").changed, "the move must land");
+    let at = work.high_water().await.expect("pin");
+    let order = work
+        .column_orders_head_at(&[MOVE_COLUMN.to_owned()], at)
+        .await
+        .expect("order rows")
+        .order_node(MOVE_COLUMN)
+        .expect("order row")
+        .and_then(|row| row.order)
+        .expect("the move wrote an order");
+    assert_eq!(
+        order,
+        [seeded.older, seeded.newer],
+        "its place in the column"
+    );
+    eprintln!("real_move logical_bytes_written={written} limit={WRITE_LIMIT}");
     assert!(
         written < WRITE_LIMIT,
-        "one recipient selection wrote {written} bytes, above the {WRITE_LIMIT} byte limit"
+        "one real move wrote {written} bytes, above the {WRITE_LIMIT} byte limit"
+    );
+}
+
+/// What the storage reads of a named `hylla_board_get` and `hylla_card_get` write, on
+/// the busiest card: its own facts, its column's, and its thread. The tools' other reads
+/// and the tools themselves are measured by `the_named_tools_write_nothing` in
+/// `hylla-mcp`.
+#[tokio::test]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    ignore = "SKIP: no per-process write counter on this platform"
+)]
+async fn a_named_cards_reads_write_nothing() {
+    let _measuring = ONE_MEASURE_AT_A_TIME.lock().await;
+    let SettledBoard {
+        dir,
+        work,
+        seeded,
+        pin,
+        ..
+    } = settled_board().await;
+    assert_counter_sees_writes(&dir);
+
+    let before = logical_bytes_written();
+    let own = work
+        .card_facts_of_at(std::slice::from_ref(&seeded.card), pin)
+        .await;
+    let own_written = logical_bytes_written() - before;
+
+    let before = logical_bytes_written();
+    let column = work
+        .card_facts_in_columns_at(&[COLUMN.to_owned()], pin)
+        .await;
+    let column_written = logical_bytes_written() - before;
+
+    let before = logical_bytes_written();
+    let thread = work.card_thread_head_at(&seeded.card, pin).await;
+    let thread_written = logical_bytes_written() - before;
+
+    let own = own.expect("its own facts");
+    assert_eq!(own.len(), 1, "the named card");
+    assert!(own[0].thread_latest > own[0].current_start, "its activity");
+    let column = column.expect("its column's facts");
+    assert_eq!(
+        column.len(),
+        CARDS.div_ceil(SPREAD_COLUMNS.len()),
+        "its column's cards, and no others"
+    );
+    // The column's read pays for each card's thread only if the other cards have one.
+    let beside = column
+        .iter()
+        .find(|fact| fact.id != seeded.card)
+        .expect("a card beside the named one");
+    let beside = work
+        .card_thread_head_at(&beside.id, pin)
+        .await
+        .expect("the thread of a card beside it");
+    assert!(
+        beside.rows_read() > 1,
+        "the comments must spread over the column's cards"
+    );
+    assert!(
+        thread.expect("its thread").rows_read() >= COMMENTS / NAMED_CARD_EVERY,
+        "the thread read must reach the card's comments"
+    );
+    eprintln!("named_card own={own_written} column={column_written} thread={thread_written}");
+    assert_eq!(
+        (own_written, column_written, thread_written),
+        (0, 0, 0),
+        "its facts, its column and its thread"
     );
 }
