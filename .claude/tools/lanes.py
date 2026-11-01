@@ -69,6 +69,9 @@
                                                        declared memory limit, by exact pid
     python3 -B lanes.py helper-list <job>              the WebKit helpers of the job's test app; sends
                                                        no signal
+    python3 -B lanes.py helper-stop <job> gpu|network --for S
+                                                       stop that helper of the job's test app, wait,
+                                                       resume it
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -270,6 +273,12 @@ name matches every WebKit app's, and launchd is its parent, so only who macOS ho
 ties it to one app (`focus.responsible_pid`). A helper it cannot tie is said and left out; other apps'
 helpers are counted, never named. Exit 1 when the app has none; 3 on a refusal.
 
+`helper-stop <job> gpu|network --for S` SIGSTOPS THAT ONE HELPER OF THE JOB'S TEST APP FOR S SECONDS,
+then SIGCONTS it, and runs in the foreground throughout. For a probe of what its app does with a helper
+stopped, nothing else. Before the signal it reads the tie and the start identity again; a helper that
+changed, or two of a kind, gets no signal (exit 3). An interrupt or TERM still resumes. If it is killed
+outright, that helper stays stopped and its app frozen until `release`.
+
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
 `hylla serve` (the one `cli` builds) with a scrubbed env whose only HYLLA_DATA_DIR is that dir's
@@ -317,6 +326,7 @@ import pathlib
 import re
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -3679,10 +3689,12 @@ class HelperListRefused(LaneError):
 
 WEBKIT_HELPERS = {"com.apple.WebKit.GPU": "gpu", "com.apple.WebKit.Networking": "network",
                   "com.apple.WebKit.WebContent": "content"}
+HELPER_RESUME_LOOKS = 5
 
 
-def helper_list(job, root=None, out=_say):
-    """Print the WebKit helpers tied to `job`'s recorded app (module docstring). Returns the exit."""
+def _tied_helpers(job, root, out):
+    """(the job's recorded app pid, (kind, pid) of each WebKit helper tied to it, how many other
+    apps' helpers there are). A helper it cannot tie is said through `out` and left out."""
     try:
         lanetest.check_job(job)
         root = reap._root(root)
@@ -3698,7 +3710,7 @@ def helper_list(job, root=None, out=_say):
         raise HelperListRefused(str(e)) from None
     if listed.returncode:
         raise HelperListRefused(f"{lanetest.PS} exited {listed.returncode}: {listed.stderr.strip()}")
-    found, others = 0, 0
+    tied, others = [], 0
     for line in listed.stdout.splitlines():
         pid_text, _, comm = line.strip().partition(" ")
         kind = WEBKIT_HELPERS.get(os.path.basename(comm.strip()))
@@ -3711,14 +3723,73 @@ def helper_list(job, root=None, out=_say):
             out(f"pid {pid} ({kind}): left out, not tied to any app: {e}")
             continue
         if responsible == app:
-            found += 1
-            out(f"{kind} pid {pid} of app {app}")
+            tied.append((kind, pid))
         else:
             others += 1
+    return app, tied, others
+
+
+def helper_list(job, root=None, out=_say):
+    """Print the WebKit helpers tied to `job`'s recorded app (module docstring). Returns the exit."""
+    app, tied, others = _tied_helpers(job, root, out)
+    for kind, pid in tied:
+        out(f"{kind} pid {pid} of app {app}")
     out(f"{others} helper(s) of other apps, not named")
-    if not found:
+    if not tied:
         out(f"no WebKit helper tied to app {app}")
         return 1
+    return 0
+
+
+def _resume_helper(pid, ident, kind, out):
+    """SIGCONT `pid` while it is still the process `ident` names, saying so either way. A slow `ps`
+    gets more looks: this is the end of a probe on a loaded machine, and a helper left stopped keeps
+    its app frozen until `release`."""
+    for _ in range(HELPER_RESUME_LOOKS):
+        try:
+            now = lanetest.identity(pid)
+        except lanetest.LaneTestError as e:
+            out(f"{kind} pid {pid}: cannot read it yet: {e}")
+            continue
+        if now != ident:
+            out(f"{kind} pid {pid} not resumed: it is now {now}")
+            return
+        os.kill(pid, signal.SIGCONT)
+        out(f"{kind} pid {pid} resumed")
+        return
+    out(f"{kind} pid {pid} not resumed: it could not be read, so its app stays stopped until "
+        "`lanes.py release`")
+
+
+def helper_stop(job, kind, seconds, root=None, out=_say):
+    """SIGSTOP the one `kind` helper tied to `job`'s app for `seconds`, then SIGCONT it (module
+    docstring). The tie and its start identity are read again just before the signal."""
+    if not seconds > 0:
+        raise HelperListRefused(f"--for {seconds:g}: a stop needs a time above 0")
+    app, tied, _ = _tied_helpers(job, root, out)
+    pids = [pid for k, pid in tied if k == kind]
+    if len(pids) != 1:
+        raise HelperListRefused(f"{len(pids)} {kind} helpers tied to app {app}, not one: {pids}")
+    pid = pids[0]
+    try:
+        ident = lanetest.identity(pid)
+        again = focus.responsible_pid(pid)
+        if again != app or ident is None or lanetest.identity(pid) != ident:
+            raise HelperListRefused(f"{kind} pid {pid} changed before its stop; no signal sent")
+    except (lanetest.LaneTestError, OSError) as e:
+        raise HelperListRefused(f"{kind} pid {pid} could not be read again; no signal sent: "
+                                f"{e}") from None
+
+    def ended(signum, _frame):
+        raise SystemExit(128 + signum)
+    before = signal.signal(signal.SIGTERM, ended)
+    try:
+        os.kill(pid, signal.SIGSTOP)
+        out(f"{kind} pid {pid} of app {app} stopped for {seconds:g}s")
+        time.sleep(seconds)
+    finally:
+        _resume_helper(pid, ident, kind, out)
+        signal.signal(signal.SIGTERM, before)
     return 0
 
 
@@ -6545,6 +6616,11 @@ def main(argv):
     hl = sub.add_parser("helper-list", help="the WebKit helpers of the job's test app; sends no "
                                             "signal")
     hl.add_argument("job")
+    hs = sub.add_parser("helper-stop", help="SIGSTOP one WebKit helper of the job's test app, wait, "
+                                            "SIGCONT it")
+    hs.add_argument("job")
+    hs.add_argument("kind", choices=("gpu", "network"))
+    hs.add_argument("--for", dest="seconds", type=float, required=True, help="how long, above 0")
     w = sub.add_parser("memory-watch", help="hold one process recorded under the job to the "
                                             "declared memory limit, by exact pid")
     w.add_argument("job")
@@ -6799,6 +6875,8 @@ def main(argv):
         return 0
     if args.cmd == "helper-list":
         return helper_list(args.job)
+    if args.cmd == "helper-stop":
+        return helper_stop(args.job, args.kind, args.seconds)
     if args.cmd == "memory-watch":
         return memory_watch(args.job, pid=args.pid, role=args.role, command=args.command)
     if args.cmd == "click":
@@ -6840,7 +6918,7 @@ if __name__ == "__main__":
         print(f"lanes: memory-watch refused: {e}", file=sys.stderr)
         sys.exit(3)
     except HelperListRefused as e:
-        print(f"lanes: helper-list refused: {e}", file=sys.stderr)
+        print(f"lanes: helper refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

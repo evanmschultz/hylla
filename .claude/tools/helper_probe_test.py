@@ -8,7 +8,6 @@ identities of pids that do not exist, and the responsibility read, whose real fo
 """
 
 import os
-import shutil
 import signal
 import subprocess
 import time
@@ -255,8 +254,10 @@ class RealHelperStop(Confined):
         job = "realhelper"
         lanetest.ensure(job, self.root)
         named = os.path.join(self.box, "com.apple.WebKit.GPU")
-        shutil.copy("/bin/sleep", named)
-        helper = subprocess.Popen([named, "60"])
+        # Compiled, not a copy of a system program: macOS may kill a copied platform binary at once.
+        subprocess.run(["cc", "-x", "c", "-", "-o", named], check=True, capture_output=True,
+                       text=True, input="#include <unistd.h>\nint main(void){sleep(60);return 0;}\n")
+        helper = subprocess.Popen([named])
         self.addCleanup(helper.wait)
         self.addCleanup(helper.kill)
         app = subprocess.Popen(["/bin/sleep", "60"])
