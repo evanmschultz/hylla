@@ -2539,6 +2539,22 @@ async fn private_era_limit_fixed_words_lines_keep_their_author_and_sent_at() {
     }
 }
 
+/// A line already stored keeps these words, and they are its only mark. Rewording a
+/// constant would show the columns and places of every line stored in the old words.
+#[test]
+fn private_era_move_and_settle_words_stay_as_stored() {
+    assert_eq!(
+        hylla_work::PRIVATE_MOVE_WORDS,
+        "Moved while private.",
+        "the move words are stored"
+    );
+    assert_eq!(
+        hylla_work::PRIVATE_SETTLE_WORDS,
+        "Decided while private.",
+        "the settle words are stored"
+    );
+}
+
 /// The fixed words are the mark `change_wire` reads, and a line already stored keeps
 /// them. Rewording the writer alone would store lines the reader never strips, and
 /// rewording both would strip no line stored before, so the words are pinned here as
