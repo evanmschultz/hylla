@@ -35,8 +35,8 @@ pub const RECEIPT_ID_WIDTH: usize = 107;
 pub const IDS_SEEN_OVER_THE_LIMIT: usize = 16_000;
 const _: () = assert!(RECEIPTS_FOR_READER >= IDS_SEEN_OVER_THE_LIMIT);
 
-/// Every card on the board, in the columns of [`SPREAD_COLUMNS`]: a read that cost
-/// what the board holds would have all of them to pay for.
+/// Every card on the default board, in the columns of [`SPREAD_COLUMNS`]: a read that
+/// cost what the board holds would have all of them to pay for.
 pub const CARDS: usize = 1_500;
 /// A minted key is a UUID, 36 bytes, behind `hylla.work@main/card/`.
 pub const CARD_ID_WIDTH: usize = 57;
@@ -127,12 +127,21 @@ pub struct Seeded {
     pub older: NodeId,
 }
 
+/// How many cards a board holds, and how long their titles are. Every other count is
+/// the same at any size, so a read that follows the cards shows it.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardSize {
+    pub cards: usize,
+    /// The bulk cards' title length; `None` keeps the template's short one.
+    pub title_chars: Option<usize>,
+}
+
 /// Bulk rows come through the storage adapter's real `apply`, cloned from rows real
 /// writes made, because tens of thousands of single writes would cost more than the
 /// suite's per-test timeout. The window and the edges match what `WorkGraph` writes,
 /// so the projections validate them for real.
 #[allow(clippy::too_many_lines)]
-async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
+async fn seed(work: &WorkGraph, limits: &WorkLimits, size: BoardSize) -> Seeded {
     let writer = Author::new("writer").expect("author");
     let reader = Author::new(READER).expect("author");
     let declared = DeclaredColumns::new([COLUMN, MOVE_COLUMN]).expect("columns");
@@ -248,7 +257,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         span: None,
     };
 
-    let mut rows = Vec::with_capacity(COMMENTS + RECEIPTS + CARDS + 2 * QUESTIONS);
+    let mut rows = Vec::with_capacity(COMMENTS + RECEIPTS + size.cards + 2 * QUESTIONS);
     let mut edges = Vec::with_capacity(COMMENTS + RECEIPTS + 2 * QUESTIONS);
     let mut serial = 0_u64;
     let mut uuid = move || {
@@ -258,7 +267,7 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
 
     // The three cards written above count among the board's.
     let mut cards = vec![card.id.clone(), older.id.clone(), newer.id.clone()];
-    for index in cards.len()..CARDS {
+    for index in cards.len()..size.cards {
         let mut row = cloned_row(
             &card_row,
             &artifact,
@@ -271,6 +280,9 @@ async fn seed(work: &WorkGraph, limits: &WorkLimits) -> Seeded {
         let mut payload: serde_json::Value =
             serde_json::from_str(row.core.content.as_deref().expect("card")).expect("json");
         payload["column"] = serde_json::json!(SPREAD_COLUMNS[index % SPREAD_COLUMNS.len()]);
+        if let Some(chars) = size.title_chars {
+            payload["title"] = serde_json::json!(format!("{index:06} {}", "t".repeat(chars - 7)));
+        }
         row.core.content = Some(payload.to_string());
         cards.push(row.core.id.clone());
         rows.push(row);
@@ -438,6 +450,15 @@ pub struct SettledBoard {
 /// The board as production reads it: both projections backfilled and still ready
 /// after the latest write, and that write above every seeded row.
 pub async fn settled_board() -> SettledBoard {
+    settled_board_of(BoardSize {
+        cards: CARDS,
+        title_chars: None,
+    })
+    .await
+}
+
+/// [`settled_board`] at `size`.
+pub async fn settled_board_of(size: BoardSize) -> SettledBoard {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("storage definition"));
@@ -447,13 +468,14 @@ pub async fn settled_board() -> SettledBoard {
         .await
         .expect("open work graph");
     let limits = WorkLimits::resolve(&cascade).expect("limits");
-    let seeded = seed(&work, &limits).await;
+    let seeded = seed(&work, &limits, size).await;
     eprintln!(
-        "selection fixture cards={CARDS} card_id_width={CARD_ID_WIDTH} questions={QUESTIONS} \
+        "selection fixture cards={} card_id_width={CARD_ID_WIDTH} questions={QUESTIONS} \
          comments={COMMENTS} comment_id_width={COMMENT_ID_WIDTH} \
          receipts={RECEIPTS} receipt_id_width={RECEIPT_ID_WIDTH} \
          addressed_to_reader={ADDRESSED_TO_READER} receipts_for_reader={RECEIPTS_FOR_READER} \
          expected={}",
+        size.cards,
         seeded.expected.len()
     );
     let names = vec![READER.to_owned()];

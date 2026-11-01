@@ -628,6 +628,15 @@ impl Storage for Faulty {
         facts
     }
 
+    async fn work_card_places_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, StorageError> {
+        self.inner.work_card_places_of(scope, cards, at).await
+    }
+
     fn work_addressed_ids(
         &self,
         scope: Scope,

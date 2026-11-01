@@ -69,7 +69,7 @@ async fn comment(work: &WorkGraph, key: &str, on: &WorkNode) {
     .expect("comment");
 }
 
-async fn ask(work: &WorkGraph, key: &str, on: &WorkNode) {
+async fn ask(work: &WorkGraph, key: &str, on: &WorkNode) -> WorkNode {
     work.ask(
         &on.id,
         NewQuestion {
@@ -85,7 +85,7 @@ async fn ask(work: &WorkGraph, key: &str, on: &WorkNode) {
         &[],
     )
     .await
-    .expect("question");
+    .expect("question")
 }
 
 fn request(asked: Value) -> BoardSearchRequest {
@@ -645,8 +645,9 @@ async fn updated_seq_counts_thread_activity() {
     assert_eq!(after["cards"][0]["updated_seq"], after["at_seq"]);
 }
 
-/// A listing's cost does not grow with the threads under its cards: it decodes
-/// each card once and no comment at all.
+/// A listing's cost does not grow with the threads under its cards: a whole
+/// listing decodes each card once and no comment at all, and a range decodes only
+/// the cards it returns.
 #[tokio::test]
 async fn a_queryless_listing_decodes_no_thread_text() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -657,8 +658,10 @@ async fn a_queryless_listing_decodes_no_thread_text() {
             comment(&work, &format!("{key}-{n}"), &on).await;
         }
     }
-    let answer = search(&work, json!({"limit": 1})).await;
-    assert_eq!(answer["filtered"]["board_nodes_decoded"], 3);
+    let whole = search(&work, json!({})).await;
+    assert_eq!(whole["filtered"]["board_nodes_decoded"], 3);
+    let range = search(&work, json!({"limit": 1})).await;
+    assert_eq!(range["filtered"]["board_nodes_decoded"], 1);
 }
 
 /// `waiting` still comes through on a listing that reads no thread text.
@@ -669,19 +672,53 @@ async fn a_queryless_listing_still_says_waiting() {
     let a = card(&work, "a", "backlog").await;
     ask(&work, "a-q", &a).await;
     card(&work, "b", "backlog").await;
+    let c = card(&work, "c", "backlog").await;
+    let answered = ask(&work, "c-q", &c).await;
+    work.answer(&answered, orch(), "this one")
+        .await
+        .expect("answer");
     let waiting = search(&work, json!({"states": ["waiting"], "limit": 5})).await;
-    assert_eq!(keys(&waiting), ["a"]);
+    assert_eq!(keys(&waiting), ["a"], "not the one answered");
     assert_eq!(waiting["cards"][0]["states"], json!(["active", "waiting"]));
+    let all = search(&work, json!({"limit": 5})).await;
+    assert_eq!(all["cards"][0]["states"], json!(["active", "waiting"]));
+    assert_eq!(all["cards"][2]["states"], json!(["active"]));
 }
 
-/// A deleted card's column is read along its own versions: the rows counted
-/// are the two views the page needs and one read per version closed. A wider
-/// read done some other way would not show in this count.
+/// A row on a page says when its thread last moved, as the whole read does, though
+/// placing the cards read no thread.
+#[tokio::test]
+async fn a_row_on_a_page_says_when_its_thread_last_moved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let a = card(&work, "a", "backlog").await;
+    card(&work, "b", "backlog").await;
+    comment(&work, "a-note", &a).await;
+    let whole = search(&work, json!({})).await;
+    let page = search(&work, json!({"limit": 5})).await;
+    assert_eq!(
+        page["filtered"]["board_nodes_decoded"], 2,
+        "a range: {page}"
+    );
+    assert_eq!(page["cards"], whole["cards"]);
+    assert!(
+        page["cards"][0]["updated_seq"].as_i64() > page["cards"][1]["updated_seq"].as_i64(),
+        "the comment came after both cards: {page}"
+    );
+}
+
+/// A deleted card's column is read along its own versions. The payload rows read
+/// are the deleted cards' closed rows, each card's row at the pin, and the page's
+/// own rows: nothing of the cards that did not change, and nothing of the thread
+/// under `a`. A read past a card's last version finds no row, so it maps none.
 #[tokio::test]
 async fn a_deleted_card_reads_one_row_per_closed_version() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
-    card(&work, "a", "backlog").await;
+    let kept = card(&work, "a", "backlog").await;
+    for n in 0..5 {
+        comment(&work, &format!("a-{n}"), &kept).await;
+    }
     let doomed = [
         card(&work, "b", "backlog").await,
         card(&work, "c", "backlog").await,
@@ -691,25 +728,75 @@ async fn a_deleted_card_reads_one_row_per_closed_version() {
     let first = try_search(&work, json!({"limit": 1}), &private)
         .await
         .expect("first");
-    let pinned_rows = first["filtered"]["board_rows_read"].as_u64().expect("rows");
     for one in &doomed {
         work.delete_card(one).await.expect("delete");
     }
+    let before = work.reader_payload_row_count().expect("counter");
     let page = try_search(&work, json!({"cursor": first["next_cursor"]}), &private)
         .await
         .expect("page");
     assert_eq!(keys(&page), ["b", "c", "d"]);
-    let latest = try_search(&work, json!({"limit": 1}), &private)
-        .await
-        .expect("the board now");
-    let latest_rows = latest["filtered"]["board_rows_read"]
-        .as_u64()
-        .expect("rows");
     assert_eq!(
-        page["filtered"]["board_rows_read"].as_u64().expect("rows"),
-        pinned_rows + latest_rows + 3,
-        "both views, and one read for each deleted card's closed version"
+        work.reader_payload_row_count().expect("counter") - before,
+        3 + 3 + 3,
+        "closed rows, the pinned rows, the page"
     );
+}
+
+/// A private column holds on every read of a listing: a range, a cursor, counts at
+/// the pin, and a read with no paging. An archived card in it is private too.
+#[tokio::test]
+async fn a_private_column_holds_on_every_read_of_a_listing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let private = ["done"];
+    card(&work, "a", "backlog").await;
+    card(&work, "secret-open", "done").await;
+    let archived = card(&work, "secret-archived", "done").await;
+    work.archive_card(&archived, orch()).await.expect("archive");
+    card(&work, "z", "backlog").await;
+
+    let first = try_search(&work, json!({"limit": 1}), &private)
+        .await
+        .expect("first");
+    assert_eq!(keys(&first), ["a"]);
+    assert_eq!(first["listing"]["positions"], 2);
+    // One row decoded: the whole-board read decodes every card, and passes the rest.
+    assert_eq!(first["filtered"]["board_nodes_decoded"], 1, "{first}");
+    let listing = token(&first);
+
+    let ranged = try_search(
+        &work,
+        json!({"listing": listing, "offset": 1, "limit": 1}),
+        &private,
+    )
+    .await
+    .expect("a range");
+    let cursored = try_search(&work, json!({"cursor": first["next_cursor"]}), &private)
+        .await
+        .expect("the next page");
+    assert_eq!(ranged["cards"], cursored["cards"]);
+    assert_eq!(keys(&ranged), ["z"]);
+    assert_eq!(ranged["filtered"]["board_nodes_decoded"], 1, "{ranged}");
+    assert_eq!(cursored["filtered"]["board_nodes_decoded"], 1, "{cursored}");
+
+    let pinned_counts = try_search(
+        &work,
+        json!({"listing": listing, "count_only": true}),
+        &private,
+    )
+    .await
+    .expect("counts at the pin");
+    assert_eq!(pinned_counts["counts"]["columns"], json!({"backlog": 2}));
+    assert_eq!(pinned_counts["counts"]["states"], json!({"active": 2}));
+    assert_eq!(pinned_counts["matched"], 2);
+    assert_eq!(pinned_counts["filtered"]["on_board"], 2);
+
+    let whole = try_search(&work, json!({}), &private).await.expect("whole");
+    assert_eq!(keys(&whole), ["a", "z"]);
+    for answer in [&first, &ranged, &cursored, &pinned_counts, &whole] {
+        assert!(!answer.to_string().contains("secret"), "{answer}");
+    }
 }
 
 /// A card gone private is not on the reader's board at all, so no filter

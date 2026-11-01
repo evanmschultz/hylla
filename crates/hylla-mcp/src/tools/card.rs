@@ -416,6 +416,19 @@ pub(crate) enum CardToolError {
         tool: &'static str,
         entry_id: String,
     },
+    /// Entries of different kinds, each on a card this caller may read, hold one
+    /// bare key, so which is meant is not decidable.
+    #[error(
+        "`{tool}` refused: the key `{key}` names a {}; give the node id of the one you mean: {}",
+        kinds.join(" and a "),
+        ids.join(", ")
+    )]
+    EntryKeyAmbiguous {
+        tool: &'static str,
+        key: String,
+        kinds: Vec<String>,
+        ids: Vec<String>,
+    },
     /// A page cursor naming a child the card no longer has, so where the
     /// next page starts is not decidable.
     #[error(
@@ -765,21 +778,21 @@ const USING_DECLARATIONS: &str = "using the board's declarations";
 
 /// What a reply, a log line and a warning say of a failure whose detail stays in
 /// the log. True of every such failure: not all of them come from reading a row.
-const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+pub(super) const BOARD_DATA_FAILED: &str =
+    "board data failed a check; the server log has the detail";
 
 impl CardToolError {
     /// How a work-graph failure enters this type on a tool's normal path, so
     /// every reply and every batch item's text gets the same answer. This seals
     /// a row failure, and [`Self::refused_or_work`] and [`Self::board`] reach it.
-    /// Two other points seal one the same way: the closure in `raise_needs_you`,
-    /// whose reply still names the card, and `run_board_pending`, whose warning
-    /// sits in a successful reply.
+    /// Three other points seal one the same way: the closure in `raise_needs_you`,
+    /// whose reply still names the card, `run_board_pending`, whose warning sits in
+    /// a successful reply, and `hylla_board_search`, which has its own error type.
     ///
     /// Known routes that are not sealed, on card
     /// 327d6bc3-03db-4103-a8d9-ca1531ecc917: the `{e}` in `push_question`'s
     /// reply, the `Err(e)` arm of `push_if_wanted`, whose text reaches the same
-    /// reply, [`Self::settings`], and `hylla_board_search`, which has its own
-    /// error type.
+    /// reply, and [`Self::settings`].
     ///
     /// The person's screens call the work graph directly and keep the id.
     fn work(tool: &'static str, source: WorkError) -> Self {
@@ -938,6 +951,7 @@ impl CardToolError {
             Self::ReadCannotComplete { .. } => "read-cannot-complete",
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::EntryNotFound { .. } => "entry-not-found",
+            Self::EntryKeyAmbiguous { .. } => "entry-key-ambiguous",
             Self::ChildCursorStale { .. } => "cursor-stale",
             Self::NamedCardArchived { .. } => "card-archived",
             Self::ZeroLimit { .. } => "limit-invalid",
@@ -1026,6 +1040,10 @@ impl CardToolError {
                 if let Self::CardKeyAmbiguous { matches, .. } = self {
                     data["matches"] = serde_json::json!(matches);
                 }
+                if let Self::EntryKeyAmbiguous { kinds, ids, .. } = self {
+                    data["kinds"] = serde_json::json!(kinds);
+                    data["matches"] = serde_json::json!(ids);
+                }
                 data
             }
         }
@@ -1045,6 +1063,7 @@ impl CardToolError {
                 Some(("question_id", question_id.clone()))
             }
             Self::EntryNotFound { entry_id, .. } => Some(("entry_id", entry_id.clone())),
+            Self::EntryKeyAmbiguous { key, .. } => Some(("entry_id", key.clone())),
             Self::ChildCursorStale { cursor, .. } => Some(("cursor", cursor.clone())),
             Self::TargetNotOnCard { target_id, .. } => Some(("target_id", target_id.clone())),
             Self::BadLink { key, .. } => Some(("link_key", key.clone())),
@@ -1143,7 +1162,8 @@ pub struct BoardEntryGetParams {
     /// `node_id` in a board search reason or a card read, or a channel
     /// event's `item_id`; or its bare `key`, as a write returns it. An answer
     /// shares its question's key, so a bare key names the question, whose
-    /// `answer_ids` name the answer.
+    /// `answer_ids` name the answer. A key held by entries of any other kinds
+    /// is refused as `entry-key-ambiguous`, naming them.
     pub entry_id: String,
 }
 
@@ -3081,14 +3101,15 @@ fn place_of_fact(fact: &hylla_storage::WorkCardFacts) -> Place<'_> {
     }
 }
 
-/// The entry a bare `key` names at `at`: the one kind of entry on a card holding it,
-/// or the answer a decision ahead of the board will write under it.
-async fn bare_entry_id(
+/// Every entry a bare `key` names at `at`: each kind of entry on a card holding it,
+/// and the answer a decision ahead of the board will write under it.
+async fn bare_entry_ids(
     work: &WorkGraph,
     ahead: &DecisionsAhead,
     key: &str,
     at: Snapshot,
-) -> Result<Option<NodeId>, WorkError> {
+) -> Result<Vec<NodeId>, WorkError> {
+    let mut found = Vec::new();
     for kind in [
         WorkNodeKind::Comment,
         WorkNodeKind::Question,
@@ -3101,10 +3122,42 @@ async fn bare_entry_id(
         if ahead.by_question.values().any(|d| d.answer_id == id)
             || work.entry_card_at(&id, at).await?.is_some()
         {
-            return Ok(Some(id));
+            found.push(id);
         }
     }
-    Ok(None)
+    Ok(found)
+}
+
+/// The one entry `found` means. An answer always shares its question's key, and the
+/// question's `answer_ids` name the answer, so that pair is one answer. Any other
+/// entries sharing a key are different entries, and picking one would be a guess.
+///
+/// # Errors
+/// [`CardToolError::EntryKeyAmbiguous`] naming the kinds.
+fn one_bare_entry(
+    tool: &'static str,
+    key: &str,
+    mut found: Vec<NodeId>,
+) -> Result<Option<NodeId>, CardToolError> {
+    let question = found
+        .iter()
+        .any(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Question));
+    if question {
+        found.retain(|id| WorkNodeKind::of_id(id) != Some(WorkNodeKind::Answer));
+    }
+    if found.len() > 1 {
+        return Err(CardToolError::EntryKeyAmbiguous {
+            tool,
+            key: key.to_owned(),
+            kinds: found
+                .iter()
+                .filter_map(WorkNodeKind::of_id)
+                .map(|kind| kind.as_str().trim_start_matches("work.").to_owned())
+                .collect(),
+            ids: found.iter().map(ToString::to_string).collect(),
+        });
+    }
+    Ok(found.pop())
 }
 
 /// The one key among `keys` that starts with `named`. The caller has already tried
@@ -3709,6 +3762,36 @@ impl HyllaServer {
             .await
     }
 
+    /// Whether the card entry `id` hangs on is one this caller may read at `at`, by
+    /// the rule [`run_board_entry_get`](Self::run_board_entry_get) holds it to. A card
+    /// with no row is kept: that read names the damage.
+    async fn entry_in_sight(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        ahead: &DecisionsAhead,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<bool, CardToolError> {
+        let work_err = |source| CardToolError::work(tool, source);
+        let card_id = match work.entry_card_at(id, at).await.map_err(work_err)? {
+            Some(card) => card,
+            None => match ahead.by_question.values().find(|d| d.answer_id == *id) {
+                Some(decided) => decided.card.clone(),
+                None => return Ok(false),
+            },
+        };
+        let Some(card) = work.card_at(&card_id, at).await.map_err(work_err)? else {
+            return Ok(true);
+        };
+        if !reaches_stored(tool, self.board_caller(tool)?, &card_id, &card.key)? {
+            return Ok(false);
+        }
+        Ok(self.sight(tool).await?.sees_place(Place::Card {
+            column: ahead.column_of(&card_id, card.column.as_deref()),
+        }))
+    }
+
     /// One thread entry by its node id, with the key of the card it is on.
     /// The card's read boundary is applied before anything about the entry
     /// is returned: an entry on a card the caller does not reach, or on one
@@ -3749,10 +3832,20 @@ impl HyllaServer {
         let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
         let id = match whole {
             Some(id) => id,
-            None => bare_entry_id(work, &ahead, &params.entry_id, at)
-                .await
-                .map_err(work_err)?
-                .ok_or_else(not_found)?,
+            None => {
+                let found = bare_entry_ids(work, &ahead, &params.entry_id, at)
+                    .await
+                    .map_err(work_err)?;
+                // Only what this caller may read counts, so a refusal never says
+                // what a card out of its reach holds under that key.
+                let mut readable = Vec::with_capacity(found.len());
+                for id in found {
+                    if self.entry_in_sight(work, TOOL, &ahead, &id, at).await? {
+                        readable.push(id);
+                    }
+                }
+                one_bare_entry(TOOL, &params.entry_id, readable)?.ok_or_else(not_found)?
+            }
         };
         // An answer `settings.db` decided that the board does not hold yet
         // reads as every board read shows it.
@@ -7689,7 +7782,7 @@ impl HyllaServer {
     /// Reads one thread entry and the card it is on.
     #[tool(
         name = "hylla_board_entry_get",
-        description = "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, a channel event's item_id, or the bare key a write returns; an answer shares its question's key, so a bare key names the question). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
+        description = "Reads one comment, question, answer or outcome: give its id as entry_id (the node_id a board search reason or a card read names, a channel event's item_id, or the bare key a write returns; an answer shares its question's key, so a bare key names the question; a key other kinds share is refused, naming them). Returns its kind, author, text, when it was sent, and the key of the card it is on. Related entries (a question's answers, an answer's question, follow-ups) come as node ids only, never their text. An entry on a card you cannot read is refused exactly as an id that names nothing; a card-pinned agent reads only entries on its own card."
     )]
     async fn hylla_board_entry_get_tool(
         &self,

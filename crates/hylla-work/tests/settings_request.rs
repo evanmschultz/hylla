@@ -952,6 +952,73 @@ async fn a_decision_into_a_private_column_hides_the_card_on_a_paged_read() {
     assert!(!shown(&unpaged), "{unpaged}");
 }
 
+/// `decisions_ahead` says how many of this listing's cards hold a decision. A count
+/// of cards the filters left out misleads, and one of a card in a private column
+/// tells a reader that card holds a decision at all.
+#[tokio::test]
+async fn decisions_ahead_counts_only_cards_this_listing_holds() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "counted").await;
+    let asked_in = card.column.clone().expect("on the board");
+    let done = hylla_work::settings_request::decided_column(&w.settings)
+        .await
+        .expect("declared");
+    let read = |asked: serde_json::Value, private: &[&str]| {
+        let (settings, work) = (&w.settings, &w.work);
+        let private: std::collections::BTreeSet<String> =
+            private.iter().map(|c| (*c).to_owned()).collect();
+        async move {
+            let request = serde_json::from_value(asked).expect("request");
+            let answer =
+                hylla_work::search_board_withholding(work, Some(settings), None, request, private)
+                    .await
+                    .expect("search");
+            serde_json::to_value(answer).expect("wire")
+        }
+    };
+    let changes = match &question.settings_approval {
+        Some(SettingsApproval::Request { changes, .. }) => changes.clone(),
+        other => panic!("not a request: {other:?}"),
+    };
+    w.settings
+        .settings_request_decide(question.id.as_str(), SettingsDecision::Approve, &changes)
+        .await
+        .expect("record only");
+
+    let holds = read(serde_json::json!({"limit": 50}), &[]).await;
+    assert_eq!(holds["filtered"]["decisions_ahead"], 1, "{holds}");
+
+    let other_column = read(
+        serde_json::json!({"limit": 50, "columns": ["no-such-column"]}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        other_column["filtered"]["decisions_ahead"], 0,
+        "left out by columns: {other_column}"
+    );
+    let other_state = read(
+        serde_json::json!({"limit": 50, "states": ["archived"]}),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        other_state["filtered"]["decisions_ahead"], 0,
+        "left out by states: {other_state}"
+    );
+    let private_at_the_pin = read(serde_json::json!({"limit": 50}), &[asked_in.as_str()]).await;
+    assert_eq!(
+        private_at_the_pin["filtered"]["decisions_ahead"], 0,
+        "in a private column: {private_at_the_pin}"
+    );
+    let goes_private = read(serde_json::json!({"limit": 50}), &[done.as_str()]).await;
+    assert_eq!(
+        goes_private["filtered"]["decisions_ahead"], 0,
+        "the decision takes it private: {goes_private}"
+    );
+    assert_eq!(goes_private["filtered"]["withheld"], 1, "{goes_private}");
+}
+
 /// A decision whose answer has landed since the pin is not ahead of anything:
 /// the count reads the board as it is, though the rows stay the pin's.
 #[tokio::test]

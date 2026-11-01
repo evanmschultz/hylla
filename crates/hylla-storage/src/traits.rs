@@ -51,6 +51,22 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// Where one card sits at a pin and nothing of its thread, so a read that must place
+/// every card pays nothing for what any thread holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkCardPlace {
+    /// Stable card identity.
+    pub id: NodeId,
+    /// Caller-facing key.
+    pub key: String,
+    /// Explicit board column.
+    pub column: Option<String>,
+    /// Run-card column, only when a step edge supplies its meaning.
+    pub step_column: Option<String>,
+    /// Whether the card is archived.
+    pub archived: bool,
+}
+
 /// The cards one compact facts read covers, so its cost follows those cards and
 /// a bad row anywhere else neither costs it nor fails it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2796,6 +2812,21 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
+    /// Reads where the selected cards sit at one pin: the cards
+    /// [`work_card_facts_of`](Self::work_card_facts_of) selects, with no thread read.
+    ///
+    /// # Errors
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_places_of(
+        &self,
+        _scope: &Scope,
+        _cards: &WorkCardSelection,
+        _at: Snapshot,
+    ) -> Result<Vec<WorkCardPlace>, StorageError> {
+        Err(StorageError::WorkBoardReadUnsupported)
+    }
+
     /// Reads one identity at a temporal pin without hydrating unrelated payloads.
     ///
     /// # Errors
@@ -3542,6 +3573,23 @@ mod tests {
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
         ));
+    }
+
+    /// An adapter without the place list says so: an empty list would read as an empty
+    /// board.
+    #[tokio::test]
+    async fn the_place_list_refuses_on_an_adapter_without_it() {
+        let refused = DefaultOnlyStore
+            .work_card_places_of(
+                &Scope::Corpus,
+                &WorkCardSelection::Ids(Vec::new()),
+                Snapshot::new(1),
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(StorageError::WorkBoardReadUnsupported)),
+            "{refused:?}"
+        );
     }
 
     /// A partial adapter must never silently opt into only one checkpoint leg:

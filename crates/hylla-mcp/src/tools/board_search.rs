@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::tools::card::BOARD_DATA_FAILED;
 use crate::tools::settings::SettingsModelToolError;
 
 const TOOL: &str = "hylla_board_search";
@@ -307,8 +308,9 @@ pub struct BoardSearchReportDto {
     /// this page, or in the whole listing for `count_only`. Each keeps its
     /// position, so no other card moves.
     pub withheld: usize,
-    /// Cards with a settings decision the board does not hold yet. A paged
-    /// listing shows them as the board holds them.
+    /// Cards this listing holds, and you see, with a settings decision the
+    /// board does not hold yet. A paged listing shows them as the board holds
+    /// them. A card outside the filters or gone private is not counted here.
     pub decisions_ahead: usize,
 }
 
@@ -433,6 +435,10 @@ pub(crate) enum BoardSearchToolError {
         cause: hylla_work::IndexFailCause,
         reason: String,
     },
+    /// A row of board data failed. The reply says nothing of which, because the row can
+    /// be a private card's, and a whole listing fails on any card's row.
+    #[error("`{TOOL}` cannot complete: {BOARD_DATA_FAILED}")]
+    BoardDataFailed,
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
@@ -450,6 +456,7 @@ impl BoardSearchToolError {
         match self {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
+            Self::BoardDataFailed => "read-cannot-complete",
             Self::Fields(
                 BoardSearchFieldsError::Unknown { .. } | BoardSearchFieldsError::Empty,
             ) => "field-invalid",
@@ -507,7 +514,10 @@ impl BoardSearchToolError {
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
+            Self::WorkNotConfigured
+            | Self::Settings(_)
+            | Self::ServeIndexFailed { .. }
+            | Self::BoardDataFailed => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
             Self::OrchOnly { .. } | Self::Fields(_) => false,
         }
@@ -541,6 +551,20 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         } else {
             rmcp::ErrorData::invalid_params(err.to_string(), Some(data))
         }
+    }
+}
+
+/// A row failure holds the row's id or text, and an agent may not read that card. The
+/// log keeps it, for the person to find the row; their own screens keep it too.
+fn sealing_a_row_failure(error: BoardSearchToolError) -> BoardSearchToolError {
+    match &error {
+        BoardSearchToolError::Search(BoardSearchRefusal::Work(source))
+            if source.is_row_failure() =>
+        {
+            tracing::error!(tool = TOOL, error = %source, "{BOARD_DATA_FAILED}");
+            BoardSearchToolError::BoardDataFailed
+        }
+        _ => error,
     }
 }
 
@@ -674,7 +698,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card returns card_id, title, column and updated_seq, and score with a query, unless fields names others; reasons says why it matched, only when named. Every match is returned unless limit pages them, so to list a whole board pass limit 200 or name fewer fields: 500 default rows are about 95,000 characters, which a client may refuse; filtered counts what was left out. count_only returns counts per column and per state and no cards; state counts overlap. An answer with no query carries listing, unless it shows a settings decision not yet written (limit starts one then): pass its token with offset and limit to read the same cards by id at the same write, however the board changes, so several agents can split one listing; a cursor from a query is refused once the board changes."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card returns card_id, title, column and updated_seq, and score with a query, unless fields names others; reasons says why it matched, only when named. Every match is returned unless limit pages them, and a whole board is pages: pass limit and read on with next_cursor, or with listing and offset. A page's size follows its titles: 200 default rows with 90-character titles stay under 45,000 characters, longer titles need a smaller limit, and 500 default rows are about 95,000, which a client may refuse. filtered counts what was left out. count_only returns counts per column and per state and no cards; state counts overlap. An answer with no query carries listing, unless it shows a settings decision not yet written (limit starts one then): pass its token with offset and limit to read the same cards by id at the same write, however the board changes, so several agents can split one listing; a cursor from a query is refused once the board changes."
     )]
     async fn hylla_board_search_tool(
         &self,
@@ -788,7 +812,8 @@ impl HyllaServer {
         )
         .await
         .map_err(|e| self.naming_unreadable(e))
-        .map_err(|e| self.naming_index_failure(e))?;
+        .map_err(|e| self.naming_index_failure(e))
+        .map_err(sealing_a_row_failure)?;
         Ok(board_search_output(page, &fields))
     }
 
@@ -922,6 +947,10 @@ fn narrow_modes(tool: &mut rmcp::model::Tool, modes: &[BoardSearchMode]) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "board_listing_cost_tests.rs"]
+mod listing_cost_tests;
 
 #[cfg(test)]
 mod tests {

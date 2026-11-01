@@ -742,6 +742,48 @@ impl WorkGraph {
         .await
     }
 
+    /// Where every card with a key starting with `start` sits at the caller's pin, with
+    /// nothing read of any card's thread.
+    ///
+    /// # Errors
+    /// Invalid stored fields of one of them or storage failure.
+    pub(crate) async fn card_places_starting_at(
+        &self,
+        start: &str,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.selected_card_places(
+            WorkCardSelection::IdsStarting(self.card_id_named(start).to_string()),
+            at,
+        )
+        .await
+    }
+
+    /// Where the cards with these ids sit at the caller's pin, in id order; an id with
+    /// no card there is left out.
+    ///
+    /// # Errors
+    /// Invalid stored fields of one of them or storage failure.
+    pub(crate) async fn card_places_of_at(
+        &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.selected_card_places(WorkCardSelection::Ids(ids.to_vec()), at)
+            .await
+    }
+
+    async fn selected_card_places(
+        &self,
+        cards: WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardPlace>, WorkError> {
+        self.storage
+            .work_card_places_of(&self.scope, &cards, at)
+            .await
+            .map_err(facts_error)
+    }
+
     /// Facts of the open cards these columns hold at the caller's pin: every card a
     /// column's order is made of, and no archived one, which takes no place in it.
     ///

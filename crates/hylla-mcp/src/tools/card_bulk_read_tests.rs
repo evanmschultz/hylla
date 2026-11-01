@@ -2866,6 +2866,343 @@ async fn children_come_in_the_order_they_came_under_the_card_not_id_order() {
     assert_eq!(cursor, None, "the last page says it is the last");
 }
 
+// ------------------------------------------------- a bare key several entries hold
+
+impl Rig {
+    async fn comment_keyed(&self, key: &str, card: &str) -> String {
+        let work = self.work();
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: key.into(),
+                author: Author::new(ORCH).expect("author"),
+                body: format!("comment {key}"),
+                to: Vec::new(),
+            },
+            &[(
+                WorkEdgeKind::On,
+                work.id_for(WorkNodeKind::Card, card).expect("id"),
+            )],
+        )
+        .await
+        .expect("comment")
+        .id
+        .to_string()
+    }
+
+    async fn question_keyed(&self, key: &str, card: &str) -> WorkNode {
+        let work = self.work();
+        work.ask(
+            &work.id_for(WorkNodeKind::Card, card).expect("id"),
+            hylla_work::NewQuestion {
+                key: key.into(),
+                author: Author::new(ORCH).expect("author"),
+                title: "Which?".into(),
+                body: format!("question {key}"),
+                refs: Vec::new(),
+                to: Vec::new(),
+                terminal: None,
+            },
+            self.server
+                .limits_for("hylla_question_ask")
+                .expect("limits"),
+            &[],
+        )
+        .await
+        .expect("question")
+    }
+}
+
+/// Node ids hold a kind, so a comment and a question may share a key. MCP writes mint
+/// their keys, so only another writer of the store can make such a pair, and a read
+/// by that key must not pick one of them by the order kinds are tried in.
+#[tokio::test]
+async fn a_bare_key_two_kinds_share_is_refused_naming_them() {
+    let rig = Rig::new().await;
+    let comment = rig.comment_keyed("shared", "parent").await;
+    let question = rig.question_keyed("shared", "other").await;
+
+    let refused = rig.server.run_board_entry_get(read_entry("shared")).await;
+    let Err(err) = refused else {
+        panic!("a shared key must refuse: {refused:?}");
+    };
+    assert_eq!(err.code(), "entry-key-ambiguous", "{err:?}");
+    let said = err.to_string();
+    assert!(
+        said.contains("comment") && said.contains("question"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&comment) && said.contains(question.id.as_str()),
+        "{said}"
+    );
+
+    let by_id = rig
+        .server
+        .run_board_entry_get(read_entry(&comment))
+        .await
+        .expect("the node id says which");
+    assert_eq!(by_id.entry.entry.body, "comment shared");
+}
+
+/// Only what this caller may read counts, in both orders the kinds are tried. A
+/// refusal saying a second kind holds the key would tell of a card out of sight.
+#[tokio::test]
+async fn a_key_shared_with_an_entry_out_of_sight_reads_the_one_in_sight() {
+    let rig = Rig::new().await;
+    rig.server
+        .run_card_create(create("hidden", "ready", None))
+        .await
+        .expect("card");
+    rig.question_keyed("flip", "parent").await;
+    rig.comment_keyed("flip", "hidden").await;
+    rig.comment_keyed("flop", "parent").await;
+    rig.question_keyed("flop", "hidden").await;
+    rig.question_keyed("gone", "hidden").await;
+    rig.set_private("ready", true).await;
+
+    let flip = rig
+        .server
+        .run_board_entry_get(read_entry("flip"))
+        .await
+        .expect("the question in sight");
+    assert_eq!(flip.entry.entry.kind, "question");
+    let flop = rig
+        .server
+        .run_board_entry_get(read_entry("flop"))
+        .await
+        .expect("the comment in sight");
+    assert_eq!(flop.entry.entry.kind, "comment");
+    let gone = rig.server.run_board_entry_get(read_entry("gone")).await;
+    assert!(
+        matches!(gone, Err(CardToolError::EntryNotFound { .. })),
+        "{gone:?}"
+    );
+}
+
+/// An answer always shares its question's key, so that pair is no guess: the key
+/// reads the question, which names the answer. A third kind under the key refuses.
+#[tokio::test]
+async fn a_question_and_its_answer_read_as_the_question() {
+    let rig = Rig::new().await;
+    let question = rig.question_keyed("asked", "parent").await;
+    let answer = rig
+        .work()
+        .answer(&question, Author::new(ORCH).expect("author"), "this one")
+        .await
+        .expect("answer");
+
+    let read = rig
+        .server
+        .run_board_entry_get(read_entry("asked"))
+        .await
+        .expect("the question");
+    assert_eq!(read.entry.entry.kind, "question");
+    assert_eq!(read.entry.answer_ids, [answer.id.to_string()]);
+
+    rig.comment_keyed("asked", "other").await;
+    let Err(err) = rig.server.run_board_entry_get(read_entry("asked")).await else {
+        panic!("a comment under the key too must refuse");
+    };
+    assert_eq!(err.code(), "entry-key-ambiguous", "{err:?}");
+}
+
+/// A run's card takes its column from its body on a paged listing too, and a column
+/// turning private refuses the listing and leaves its cards out of the next.
+#[tokio::test]
+async fn a_run_card_in_a_private_column_is_out_of_a_listing() {
+    let rig = Rig::new().await;
+    rig.run_step("stepcard", "ready", None).await;
+    let search = |listing: Option<String>| {
+        rig.server
+            .run_board_search(super::super::board_search::BoardSearchParams {
+                listing,
+                limit: Some(50),
+                fields: Some(vec!["card_id".into(), "kind".into(), "column".into()]),
+                ..Default::default()
+            })
+    };
+    // No bulk read: the whole-board read makes one, and passes all of this too.
+    let (first, bulk) = rig.counting(search(None)).await;
+    let first = first.expect("a listing");
+    assert_eq!(bulk, 0, "a page read the whole board");
+    let row = first
+        .cards
+        .iter()
+        .find(|row| row.card_id.as_deref() == Some("stepcard"))
+        .expect("the run's card, while it is public");
+    assert_eq!(row.kind.as_deref(), Some("run_step"));
+    assert_eq!(row.column, Some(Some("ready".to_owned())));
+    let token = first.listing.as_ref().expect("a listing").token.clone();
+
+    rig.set_private("ready", true).await;
+    assert!(search(Some(token)).await.is_err(), "the listing refuses");
+    let after = search(None).await.expect("a new listing");
+    assert!(
+        after
+            .cards
+            .iter()
+            .all(|row| row.card_id.as_deref() != Some("stepcard")),
+        "out of the new listing"
+    );
+}
+
+fn listing_params(asked: serde_json::Value) -> super::super::board_search::BoardSearchParams {
+    serde_json::from_value(asked).expect("a well-shaped request")
+}
+
+/// A pinned agent's bare key reads only what its own card holds. The other card's
+/// question under the key must not turn this read into a refusal that names it, and
+/// that question's key alone reads as nothing there.
+#[tokio::test]
+async fn a_key_held_on_another_card_tells_a_pinned_agent_nothing() {
+    let rig = Rig::new().await;
+    let comment = rig.comment_keyed("shared-key", "parent").await;
+    let question = rig.question_keyed("shared-key", "other").await;
+    let lone = rig.question_keyed("lone-key", "other").await;
+    let pinned = rig.pinned_to("parent").await;
+
+    let read = pinned
+        .run_board_entry_get(read_entry("shared-key"))
+        .await
+        .unwrap_or_else(|refused| {
+            assert!(
+                !refused.to_string().contains(question.id.as_str()),
+                "the refusal named the other card's question: {refused}"
+            );
+            panic!("the comment on its own card must read: {refused}")
+        });
+    assert_eq!(read.entry.entry.node_id, comment);
+    assert_eq!(read.entry.entry.kind, "comment");
+
+    let refused = pinned.run_board_entry_get(read_entry("lone-key")).await;
+    let Err(err) = refused else {
+        panic!("a key held only on another card reads as nothing there");
+    };
+    assert!(
+        matches!(err, CardToolError::EntryNotFound { .. }),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains(lone.id.as_str()), "{err}");
+}
+
+/// A bare key is placed where a decision ahead leaves its card, as a read by id is. Each
+/// way round, a holder counted by the column its row still says would change the answer:
+/// a refusal naming the one going private, or nothing found for the one coming out.
+#[tokio::test]
+async fn a_key_held_on_a_card_a_decision_moves_is_placed_where_the_decision_leaves_it() {
+    let rig = Rig::new().await;
+    rig.question_keyed("moving-key", "parent").await;
+    let elsewhere = rig.comment_keyed("moving-key", "other").await;
+    rig.decided_ahead("parent").await;
+
+    // The decision takes `parent` into a private column, out of the public one it sits in.
+    rig.set_private("done", true).await;
+    let read = rig
+        .server
+        .run_board_entry_get(read_entry("moving-key"))
+        .await
+        .expect("the comment in sight, and the card going private counts for nothing");
+    assert_eq!(read.entry.entry.node_id, elsewhere);
+
+    // The decision takes `parent` out of a private column; `other` stays in it.
+    rig.set_private("done", false).await;
+    rig.set_private("backlog", true).await;
+    let read = rig
+        .server
+        .run_board_entry_get(read_entry("moving-key"))
+        .await
+        .expect("the question on the card the decision makes public");
+    assert_eq!(read.entry.entry.kind, "question");
+}
+
+/// A listing fails on a bad row of any card, a private one's too, because each page
+/// places every card. The reply must not name that card; the log must, for the person.
+#[tokio::test]
+async fn a_bad_private_card_row_is_named_only_in_the_log_on_a_listing() {
+    let rig = Rig::new().await;
+    rig.card("secret-row", "ready", None).await;
+    rig.set_private("ready", true).await;
+    let bad = rig.id_of("secret-row");
+    rig.corrupt(&bad).await;
+
+    let (read, lines) = logged_while(rig.server.run_board_search(listing_params(
+        serde_json::json!({
+            "limit": 50
+        }),
+    )))
+    .await;
+    let Err(err) = read else {
+        panic!("a bad row must fail the listing");
+    };
+    let wire = serde_json::to_value(rmcp::ErrorData::from(err)).expect("wire json");
+    assert_eq!(wire["code"], -32603, "{wire}");
+    assert_eq!(
+        wire["data"]["hylla_error"], "read-cannot-complete",
+        "{wire}"
+    );
+    assert_says_board_data_failed(&wire);
+    assert_no_row_text(&wire, &["secret-row"]);
+    assert_logged(&lines, &bad);
+}
+
+/// A page's places read no thread, so damage in a thread fails only a page holding that
+/// card. The page holding it still fails loud, and the facts read would fail them all.
+#[tokio::test]
+async fn a_page_reads_past_a_bad_thread_on_a_card_it_does_not_hold() {
+    let rig = Rig::new().await;
+    rig.close_row(&rig.comment).await;
+    let first = rig
+        .server
+        .run_board_search(listing_params(serde_json::json!({"limit": 1})))
+        .await
+        .expect("the page holds `child`, and `parent`'s thread is not its to read");
+    assert_eq!(first.cards[0].card_id.as_deref(), Some("child"));
+    let token = first.listing.as_ref().expect("a listing").token.clone();
+    let holding = rig
+        .server
+        .run_board_search(listing_params(serde_json::json!({
+            "listing": token, "offset": 2, "limit": 1
+        })))
+        .await;
+    let Err(err) = holding else {
+        panic!("the page holding `parent` must fail loud");
+    };
+    let wire = serde_json::to_value(rmcp::ErrorData::from(err)).expect("wire json");
+    assert_eq!(
+        wire["data"]["hylla_error"], "read-cannot-complete",
+        "{wire}"
+    );
+}
+
+/// A filter on `waiting` asks it of the cards its columns keep, and of no other. Damage
+/// on a thread outside them shows it: a read of every card's thread would fail on it.
+#[tokio::test]
+async fn a_waiting_filter_asks_only_the_cards_its_columns_keep() {
+    let rig = Rig::new().await;
+    rig.card("kept", "ready", None).await;
+    rig.damage(&format!(
+        "UPDATE edges SET from_id = 'hylla.work@main/nosuchkind/x' \
+         WHERE relation_kind = 'on' AND from_id = '{}'",
+        rig.comment
+    ));
+    let kept = rig
+        .server
+        .run_board_search(listing_params(serde_json::json!({
+            "columns": ["ready"], "states": ["waiting"], "limit": 5
+        })))
+        .await
+        .expect("`parent` is out of these columns, so its thread is not asked");
+    assert!(kept.cards.is_empty());
+    let holding = rig
+        .server
+        .run_board_search(listing_params(serde_json::json!({
+            "columns": ["backlog"], "states": ["waiting"], "limit": 5
+        })))
+        .await;
+    assert!(holding.is_err(), "control: the damage fails its own column");
+}
+
 // ---------------------------------------------- run cards hold their own column
 
 #[tokio::test]

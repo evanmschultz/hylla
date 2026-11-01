@@ -37,7 +37,7 @@ use hylla_model::{
 };
 use hylla_search::Normalized;
 use hylla_settings::SettingsDb;
-use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, WorkCardPlace};
 use serde::{Deserialize, Serialize};
 
 use crate::settings_request::DecisionsAhead;
@@ -306,8 +306,9 @@ pub struct BoardSearchReport {
     /// Each keeps its position.
     #[serde(default)]
     pub withheld: usize,
-    /// Cards with a settings decision `work.db` does not hold yet, which this
-    /// paged read does not lay over its rows.
+    /// Cards this listing holds, and this reader sees, with a settings decision
+    /// `work.db` does not hold yet, which a paged read does not lay over its rows.
+    /// A card outside the filters or gone private is not counted here.
     #[serde(default)]
     pub decisions_ahead: usize,
 }
@@ -787,15 +788,7 @@ impl Board {
                 waiting
             };
 
-            let mut states = vec![if node.archived {
-                CardState::Archived
-            } else {
-                CardState::Active
-            }];
-            if waiting {
-                states.push(CardState::Waiting);
-            }
-            states.sort();
+            let states = card_states(node.archived, waiting);
             let kept = if left_by_columns(req, column.as_ref()) {
                 report.not_in_columns += 1;
                 false
@@ -831,6 +824,42 @@ fn left_by_columns(req: &BoardSearch, column: Option<&String>) -> bool {
     req.columns
         .as_ref()
         .is_some_and(|keep| !column.is_some_and(|c| keep.contains(c)))
+}
+
+/// The column a card's place holds it in: its own, or a run's card's.
+fn listed_column(place: &WorkCardPlace) -> Option<&String> {
+    place.column.as_ref().or(place.step_column.as_ref())
+}
+
+/// Every state a card is in, in order.
+fn card_states(archived: bool, waiting: bool) -> Vec<CardState> {
+    let mut states = vec![if archived {
+        CardState::Archived
+    } else {
+        CardState::Active
+    }];
+    if waiting {
+        states.push(CardState::Waiting);
+    }
+    states.sort();
+    states
+}
+
+/// Totals per column and per state. A card on no column is under the empty name.
+fn count_rows<'a>(
+    rows: impl Iterator<Item = (Option<&'a String>, &'a Vec<CardState>)>,
+) -> BoardSearchCounts {
+    let mut counts = BoardSearchCounts::default();
+    for (column, states) in rows {
+        *counts
+            .columns
+            .entry(column.cloned().unwrap_or_default())
+            .or_default() += 1;
+        for state in states {
+            *counts.states.entry(*state).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// Whether card `id` carries a question nobody has answered, read from row
@@ -969,41 +998,22 @@ impl WorkGraph {
             }
         }
         let offset = pin.as_ref().map_or(0, |pin| pin.offset);
-        let head = self
-            .head_at(pin.as_ref().map_or(high, |pin| pin.at))
-            .await?;
-        // Only a pin older than now can hold a card that has gone private or
-        // an answer that has landed since, and only a reader with private
-        // columns or decisions to read needs to know.
-        let now = if head.at() < high && (!req.withheld.is_empty() || settings.is_some()) {
-            Some(self.head_at(high).await?)
-        } else {
-            None
-        };
-        let latest = now.as_ref().unwrap_or(&head);
+        let at = pin.as_ref().map_or(high, |pin| pin.at);
+        if req.query.is_none() && (req.limit.is_some() || pin.is_some()) {
+            return self
+                .listing_range(req, settings, &binding, at, offset, high)
+                .await;
+        }
+        let head = self.head_at(at).await?;
         let mut report = BoardSearchReport {
-            board_rows_read: head.row_count()
-                + head.edge_count()
-                + now
-                    .as_ref()
-                    .map_or(0, |now| now.row_count() + now.edge_count()),
+            board_rows_read: head.row_count() + head.edge_count(),
             ..BoardSearchReport::default()
         };
-        let decided = match settings {
-            Some(settings) => DecisionsAhead::read(self, latest, settings).await?,
+        let overlay = match settings {
+            Some(settings) => DecisionsAhead::read(self, &head, settings).await?,
             None => DecisionsAhead::default(),
         };
-        // A decision is read from settings.db as it is now, so laying it over a
-        // paged listing could move a card between two of its pages.
-        let paged = req.query.is_none() && (req.limit.is_some() || pin.is_some());
-        let none_ahead = DecisionsAhead::default();
-        let overlay = if paged {
-            report.decisions_ahead = decided.cards().len();
-            &none_ahead
-        } else {
-            &decided
-        };
-        let board = Board::read(&head, req, overlay, &mut report)?;
+        let board = Board::read(&head, req, &overlay, &mut report)?;
 
         let ranked: Option<Ranked> = match (&req.query, vectors) {
             (None, _) => None,
@@ -1058,15 +1068,6 @@ impl WorkGraph {
         report.not_matched = not_matched;
         report.board_nodes_decoded = usize::try_from(head.decode_count()).unwrap_or(usize::MAX);
 
-        // A paged read's rows hold no decision, so one that moves a card into
-        // a private column is only seen here.
-        let gone = if paged && !req.withheld.is_empty() {
-            self.gone_private(&head, latest, &decided, &board, req, &mut report)
-                .await?
-        } else {
-            HashSet::new()
-        };
-        report.on_board = report.on_board.saturating_sub(gone.len());
         let positions = hits.len();
         // A token reads stored rows, so an answer showing a decision they do
         // not hold yet could only name a listing other than the one it shows.
@@ -1074,22 +1075,12 @@ impl WorkGraph {
             token: listing_token(head.at(), &binding),
             positions,
         });
-        let hidden = hits.iter().filter(|hit| gone.contains(&hit.id)).count();
-        let matched = positions - hidden;
         if req.count_only {
-            report.withheld = hidden;
-            let mut counts = BoardSearchCounts::default();
-            for hit in hits.iter().filter(|hit| !gone.contains(&hit.id)) {
-                let column = hit.column.clone().unwrap_or_default();
-                *counts.columns.entry(column).or_default() += 1;
-                for state in &hit.states {
-                    *counts.states.entry(*state).or_default() += 1;
-                }
-            }
+            let counts = count_rows(hits.iter().map(|hit| (hit.column.as_ref(), &hit.states)));
             return Ok(BoardSearchPage {
                 at: head.at(),
                 cards: Vec::new(),
-                matched,
+                matched: positions,
                 truncated: false,
                 next_cursor: None,
                 report,
@@ -1100,23 +1091,16 @@ impl WorkGraph {
         let end = req
             .limit
             .map_or(positions, |l| offset.saturating_add(l.get()).min(positions));
-        let mut cards = Vec::new();
-        for hit in hits
+        let cards = hits
             .into_iter()
             .skip(offset)
             .take(end.saturating_sub(offset))
-        {
-            if gone.contains(&hit.id) {
-                report.withheld += 1;
-            } else {
-                cards.push(hit);
-            }
-        }
+            .collect();
         let truncated = end < positions;
         Ok(BoardSearchPage {
             at: head.at(),
             cards,
-            matched,
+            matched: positions,
             truncated,
             next_cursor: truncated.then(|| cursor(head.at(), end, &binding)),
             report,
@@ -1125,39 +1109,343 @@ impl WorkGraph {
         })
     }
 
-    /// The cards of `board`, read at the pin `pinned`, that are in a private
-    /// column now, or will be once a decision lands. One the filters left out
-    /// stops counting as left out: to this reader it is not there.
+    /// One range of a queryless listing at `at`, or its totals. A position depends on
+    /// every card before it, so each read takes one place row per card id the board has
+    /// ever held: its cost grows with the cards, on every page. It does not grow with
+    /// their threads: only the range's own cards have a title, an activity and a
+    /// `waiting` read. Two more reads follow what else changed: a filter or a count on
+    /// `waiting` reads the `on` edges of every card the columns keep, and a page behind
+    /// the board reads the card rows closed since its pin.
+    ///
+    /// A decision is read from `settings.db` as it is now, so laying it over the
+    /// rows could move a card between two pages: it is only counted, and hides a
+    /// card it takes into a private column.
+    async fn listing_range(
+        &self,
+        req: &BoardSearch,
+        settings: Option<&SettingsDb>,
+        binding: &Binding,
+        at: Snapshot,
+        offset: usize,
+        high: Snapshot,
+    ) -> Result<BoardSearchPage, WorkError> {
+        let places = self.card_places_starting_at("", at).await?;
+        let mut report = BoardSearchReport {
+            board_rows_read: places.len(),
+            ..BoardSearchReport::default()
+        };
+        let places: Vec<WorkCardPlace> = places
+            .into_iter()
+            .filter(|place| !listed_column(place).is_some_and(|c| req.withheld.contains(c)))
+            .collect();
+        report.on_board = places.len();
+
+        // A filter or a count on `waiting` asks it of every card the columns keep.
+        // Anything else asks it only of the cards a range returns.
+        let every_waiting = req.count_only
+            || req
+                .states
+                .as_ref()
+                .is_some_and(|keep| keep.contains(&CardState::Waiting));
+        let waiting = if every_waiting {
+            let ids: Vec<NodeId> = places
+                .iter()
+                .filter(|place| !left_by_columns(req, listed_column(place)))
+                .map(|place| place.id.clone())
+                .collect();
+            self.waiting_at(&ids, at).await?
+        } else {
+            HashSet::new()
+        };
+
+        let mut listed = Vec::new();
+        let mut kept_ids = HashSet::new();
+        for place in &places {
+            let states = card_states(place.archived, waiting.contains(&place.id));
+            if left_by_columns(req, listed_column(place)) {
+                report.not_in_columns += 1;
+            } else if req
+                .states
+                .as_ref()
+                .is_some_and(|keep| !states.iter().any(|s| keep.contains(s)))
+            {
+                report.not_in_states += 1;
+            } else {
+                kept_ids.insert(&place.id);
+                listed.push((place, states));
+            }
+        }
+
+        let decided = match settings {
+            Some(settings) => {
+                let pin = self.recipient_items_head_at(Vec::new(), high).await?;
+                DecisionsAhead::read(self, &pin, settings).await?
+            }
+            None => DecisionsAhead::default(),
+        };
+        let gone = if req.withheld.is_empty() {
+            HashSet::new()
+        } else {
+            self.gone_private(&places, &kept_ids, (at, high), &decided, req, &mut report)
+                .await?
+        };
+        report.on_board -= gone.len();
+        report.decisions_ahead = decided
+            .cards()
+            .iter()
+            .filter(|card| kept_ids.contains(*card) && !gone.contains(*card))
+            .count();
+
+        let positions = listed.len();
+        let hidden = listed
+            .iter()
+            .filter(|(place, _)| gone.contains(&place.id))
+            .count();
+        let matched = positions - hidden;
+        let listing = Some(BoardListing {
+            token: listing_token(at, binding),
+            positions,
+        });
+        if req.count_only {
+            report.withheld = hidden;
+            let counts = count_rows(
+                listed
+                    .iter()
+                    .filter(|(place, _)| !gone.contains(&place.id))
+                    .map(|(place, states)| (listed_column(place), states)),
+            );
+            return Ok(BoardSearchPage {
+                at,
+                cards: Vec::new(),
+                matched,
+                truncated: false,
+                next_cursor: None,
+                report,
+                listing,
+                counts: Some(counts),
+            });
+        }
+
+        let end = req
+            .limit
+            .map_or(positions, |l| offset.saturating_add(l.get()).min(positions));
+        let mut shown = Vec::new();
+        for (place, states) in listed
+            .into_iter()
+            .skip(offset)
+            .take(end.saturating_sub(offset))
+        {
+            if gone.contains(&place.id) {
+                report.withheld += 1;
+            } else {
+                shown.push((place, states));
+            }
+        }
+        let cards = self
+            .listed_hits(shown, every_waiting, at, &mut report)
+            .await?;
+        let truncated = end < positions;
+        Ok(BoardSearchPage {
+            at,
+            cards,
+            matched,
+            truncated,
+            next_cursor: truncated.then(|| cursor(at, end, binding)),
+            report,
+            listing,
+            counts: None,
+        })
+    }
+
+    /// The rows of one range: each card's title from its own stored row at the
+    /// pin, when it last moved from its thread, its other fields from its place, and
+    /// whether it waits from its thread's edges, unless the filter already asked.
+    async fn listed_hits(
+        &self,
+        shown: Vec<(&WorkCardPlace, Vec<CardState>)>,
+        waiting_known: bool,
+        at: Snapshot,
+        report: &mut BoardSearchReport,
+    ) -> Result<Vec<CardHit>, WorkError> {
+        use futures::TryStreamExt;
+
+        let ids: Vec<NodeId> = shown.iter().map(|(place, _)| place.id.clone()).collect();
+        let rows: Vec<hylla_model::Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        report.board_rows_read += rows.len();
+        let mut titles = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            titles.insert(row.core.id.clone(), crate::decode(row)?.title);
+        }
+        report.board_nodes_decoded += rows.len();
+        let latest: HashMap<NodeId, Snapshot> = self
+            .card_facts_of_at(&ids, at)
+            .await?
+            .into_iter()
+            .map(|fact| (fact.id, fact.thread_latest))
+            .collect();
+        report.board_rows_read += latest.len();
+        let waiting = if waiting_known {
+            HashSet::new()
+        } else {
+            self.waiting_at(&ids, at).await?
+        };
+        shown
+            .into_iter()
+            .map(|(place, states)| {
+                let (Some(title), Some(latest)) = (titles.remove(&place.id), latest.get(&place.id))
+                else {
+                    return Err(WorkError::Corrupt {
+                        id: place.id.clone(),
+                        reason: "a card's place has no stored row at the same pin".to_owned(),
+                    });
+                };
+                Ok(CardHit {
+                    id: place.id.clone(),
+                    key: place.key.clone(),
+                    kind: if place.column.is_some() {
+                        CardKind::Board
+                    } else {
+                        CardKind::RunStep
+                    },
+                    title,
+                    column: listed_column(place).cloned(),
+                    states: if waiting.contains(&place.id) {
+                        card_states(place.archived, true)
+                    } else {
+                        states
+                    },
+                    score: None,
+                    reasons: Vec::new(),
+                    updated_seq: latest.value() / Snapshot::SCALE,
+                })
+            })
+            .collect()
+    }
+
+    /// Which of `cards` carry a question nobody has answered at `at`, read from
+    /// edges alone, so no thread text is read to say so.
+    async fn waiting_at(
+        &self,
+        cards: &[NodeId],
+        at: Snapshot,
+    ) -> Result<HashSet<NodeId>, WorkError> {
+        use futures::TryStreamExt;
+
+        let on: Vec<hylla_model::Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                cards,
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut open = HashMap::new();
+        for edge in on {
+            match self.kind_in_id(&edge.from) {
+                Some(WorkNodeKind::Question) => {
+                    open.insert(edge.from, edge.to);
+                }
+                Some(WorkNodeKind::Comment | WorkNodeKind::Outcome) => {}
+                other => {
+                    return Err(WorkError::Corrupt {
+                        id: edge.from,
+                        reason: format!("{other:?} node is `on` a card"),
+                    });
+                }
+            }
+        }
+        let questions: Vec<NodeId> = open.keys().cloned().collect();
+        let answers: Vec<hylla_model::Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &questions,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        for answer in answers {
+            open.remove(&answer.to);
+        }
+        Ok(open.into_values().collect())
+    }
+
+    /// The kind `id` names under this graph's own artifact.
+    /// [`WorkNodeKind::of_id`] reads only the shipped artifact's ids.
+    fn kind_in_id(&self, id: &NodeId) -> Option<WorkNodeKind> {
+        let rest = id.as_str().strip_prefix(&format!("{}/", self.artifact))?;
+        let (segment, _) = rest.split_once('/')?;
+        WorkNodeKind::ALL
+            .into_iter()
+            .find(|kind| kind.segment() == segment)
+    }
+
+    /// The cards of `places`, read at the pin, that are in a private column now,
+    /// or will be once a decision lands. Only a card whose row closed since the
+    /// pin can have moved, and only a card with a decision ahead will, so no other
+    /// card is read. One the filters left out stops counting as left out: to this
+    /// reader it is not there.
     async fn gone_private(
         &self,
-        pinned: &WorkHead,
-        now: &WorkHead,
+        places: &[WorkCardPlace],
+        kept: &HashSet<&NodeId>,
+        (at, high): (Snapshot, Snapshot),
         decided: &DecisionsAhead,
-        board: &Board,
         req: &BoardSearch,
         report: &mut BoardSearchReport,
     ) -> Result<HashSet<NodeId>, WorkError> {
+        let mut changed = decided.cards();
+        if at < high {
+            let closed = self.closed_since(WorkNodeKind::Card, at, high).await?;
+            report.board_rows_read += closed.len();
+            changed.extend(closed);
+        }
+        let listed: HashMap<&NodeId, &WorkCardPlace> =
+            places.iter().map(|place| (&place.id, place)).collect();
+        let changed: Vec<NodeId> = changed
+            .into_iter()
+            .filter(|id| listed.contains_key(id))
+            .collect();
+        let now: HashMap<NodeId, WorkCardPlace> = self
+            .card_places_of_at(&changed, high)
+            .await?
+            .into_iter()
+            .map(|place| (place.id.clone(), place))
+            .collect();
+        report.board_rows_read += now.len();
+
         let mut gone = HashSet::new();
-        for card in &board.cards {
-            let column = if now.ids_contains(&card.id) {
-                now.column_of(&card.id)?
-            } else {
-                let (column, reads) = self.last_column(pinned.row_of(&card.id)?).await?;
-                report.board_rows_read += reads;
-                column
+        for id in changed {
+            let column = match now.get(&id) {
+                Some(place) => listed_column(place).cloned(),
+                None => {
+                    let row = self.storage.get_node_at(&self.scope, &id, at).await?;
+                    let (column, reads) = self.last_column(&row).await?;
+                    report.board_rows_read += 1 + reads;
+                    column
+                }
             };
             if decided
-                .column_of(&card.id, column.as_deref())
+                .column_of(&id, column.as_deref())
                 .is_some_and(|column| req.withheld.contains(column))
             {
-                gone.insert(card.id.clone());
-                if !card.kept {
-                    if left_by_columns(req, card.column.as_ref()) {
+                if !kept.contains(&id) {
+                    if left_by_columns(req, listed_column(listed[&id])) {
                         report.not_in_columns -= 1;
                     } else {
                         report.not_in_states -= 1;
                     }
                 }
+                gone.insert(id);
             }
         }
         Ok(gone)

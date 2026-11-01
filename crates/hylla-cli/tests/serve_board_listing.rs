@@ -23,6 +23,9 @@ struct Env {
 
 fn env() -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
+    // The project serve works in, so a file attached here stays here and no
+    // copy lands in the checkout the tests run from.
+    std::fs::create_dir_all(dir.path().join(".git")).expect("a repository");
     let data_dir = dir.path().join("state");
     std::fs::create_dir_all(&data_dir).expect("data dir");
     Env {
@@ -37,6 +40,11 @@ fn env() -> Env {
 fn one(data_dir: &Path, name: &str, args: Value) -> Value {
     let mut child = settings_rows::hylla(data_dir)
         .arg("serve")
+        .current_dir(
+            data_dir
+                .parent()
+                .expect("the sandbox holds the data folder"),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -213,12 +221,11 @@ fn fill(dir: &Path, cards: usize, title_chars: usize) {
     }
 }
 
-/// The reply an agent's client takes, whole: the same text a real board's keys
-/// and titles make. Claude Code saved a 49.6 KB reply to a file instead of
-/// showing it, and a saved reply is what pushes an agent to parse board data
-/// outside the MCP, so narrow rows and a default page stay under 45,000. A
-/// reply over 95,170 characters was seen refused outright. The sizes of the
-/// wider rows are printed, because they decide what a page should hold.
+/// DL-710, "Broken if: a 500-card listing with fields overflows one reply". The text
+/// is what a real board's keys and titles make. Narrow rows stay under the figure held
+/// on card 67d51015 on both routes, the whole read and one range, so that a client
+/// shows the reply whole and no agent has to parse board data outside the MCP. The
+/// sizes of the wider rows are printed, because they decide what a page should hold.
 #[test]
 fn five_hundred_card_listing_fits_one_real_stdio_reply() {
     let env = env();
@@ -242,14 +249,21 @@ fn five_hundred_card_listing_fits_one_real_stdio_reply() {
         (rows, text, response.to_string().len())
     };
     let narrow = size(json!({"fields": ["card_id", "column"]}));
+    let narrow_range = size(json!({"fields": ["card_id", "column"], "limit": 500}));
     let titled = size(json!({"fields": ["card_id", "title"]}));
     let default = size(json!({}));
     let page = size(json!({"limit": 200}));
     println!(
-        "NARROW_500={narrow:?} TITLED_500={titled:?} DEFAULT_500={default:?} DEFAULT_200={page:?}"
+        "NARROW_500={narrow:?} NARROW_RANGE_500={narrow_range:?} TITLED_500={titled:?} \
+         DEFAULT_500={default:?} DEFAULT_200={page:?}"
     );
     assert_eq!(narrow.0, 500);
     assert!(narrow.1 < 45_000, "narrow rows, as text: {narrow:?}");
+    assert_eq!(narrow_range.0, 500);
+    assert!(
+        narrow_range.1 < 45_000,
+        "narrow rows in one range, as text: {narrow_range:?}"
+    );
     assert_eq!(page.0, 200);
     assert!(page.1 < 45_000, "a default page of 200, as text: {page:?}");
     assert!(
@@ -669,5 +683,38 @@ fn entry_get_takes_the_bare_key() {
     assert!(
         !by_key.to_string().contains("a private comment"),
         "{by_key}"
+    );
+}
+
+/// An answer shares its question's key, by construction. The bare key names the
+/// question, and the question names the answer, so nothing is left to guess.
+#[test]
+fn a_bare_key_on_an_answered_question_reads_the_question_and_names_the_answer() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    create(dir, "asked", "backlog", "public");
+    ok(
+        dir,
+        "hylla_board_batch",
+        json!({"author": ORCH, "items": [
+            {"op": "ask", "card_key": "asked", "title": "Which?", "body": "the question"}
+        ]}),
+    );
+    let thread = ok(dir, "hylla_card_get", json!({"card_id": "asked"}));
+    let question = thread["questions"][0]["node_id"]
+        .as_str()
+        .expect("question");
+    let answered = ok(
+        dir,
+        "hylla_question_answer",
+        json!({"question_id": question, "author": ORCH, "body": "this one"}),
+    );
+    let bare = question.rsplit_once('/').expect("a node id").1;
+    let read = ok(dir, "hylla_board_entry_get", json!({"entry_id": bare}));
+    assert_eq!(read["entry"]["kind"], "question", "{read}");
+    assert_eq!(
+        read["entry"]["answer_ids"],
+        json!([answered["node_id"]]),
+        "the question names its answer: {read}"
     );
 }

@@ -2189,6 +2189,10 @@ mod tests {
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
+            "work_card_places_of",
+            Inherited::Refuses("work-board-read-unsupported"),
+        ),
+        (
             "work_pending_request_ids",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2460,6 +2464,18 @@ mod tests {
                 door(
                     "work_card_facts_of",
                     view.work_card_facts_of(
+                        &scope,
+                        &hylla_storage::WorkCardSelection::Ids(Vec::new()),
+                        band,
+                    )
+                    .await,
+                ),
+                "work-board-read-unsupported",
+            ),
+            (
+                door(
+                    "work_card_places_of",
+                    view.work_card_places_of(
                         &scope,
                         &hylla_storage::WorkCardSelection::Ids(Vec::new()),
                         band,
