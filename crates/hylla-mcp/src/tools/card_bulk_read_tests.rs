@@ -3538,10 +3538,20 @@ async fn a_children_read_refuses_a_row_named_for_another_card() {
     rig.damage(&format!(
         "UPDATE nodes SET name = 'parent' WHERE node_id = '{other}'"
     ));
-    match rig.server.run_card_children(children_of("other")).await {
+    let (read, lines) = logged_while(rig.server.run_card_children(children_of("other"))).await;
+    match read {
         Err(err) => assert_eq!(err.code(), "card-not-found", "{err:?}"),
         Ok(children) => panic!("the read answered with another card: {children:?}"),
     }
+    assert_logged(&lines, &other);
+    let (write, lines) = logged_while(rig.server.run_card_comment(note_params(
+        "other",
+        "lands nowhere",
+        Vec::new(),
+    )))
+    .await;
+    assert_eq!(code_of(write), "card-not-found");
+    assert_logged(&lines, &other);
 }
 
 #[tokio::test]
@@ -4284,6 +4294,356 @@ async fn a_damaged_key_starting_with_the_name_counts_for_no_read_or_write() {
         }
     }
     assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+// ------------------------------------------------- a chosen key on a private card
+
+/// `key` chosen for a new card, as the whole reply reads with the key taken out, so
+/// replies about different holders compare whole.
+async fn taken_reply(rig: &Rig, key: &str) -> String {
+    wire_of(
+        rig.server
+            .run_card_create(create(key, "backlog", None))
+            .await,
+    )
+    .to_string()
+    .replace(key, "KEY")
+}
+
+/// A NAMED LIMIT, not a guarantee: agents choose keys, and a taken key cannot be made
+/// over, so `hylla_card_create` tells whether a key is held, private holder included.
+/// The caller learns no word of the card. Its author and column differ between these
+/// holders, so one reply for all shows it names neither. The person's own client may choose
+/// a key for a private card. Our screens send a random one.
+#[tokio::test]
+async fn a_chosen_key_says_only_that_it_is_held_limit() {
+    let rig = Rig::new().await;
+    rig.server
+        .run_card_create(CardCreateParams {
+            author: "holder-writer".into(),
+            ..create("held-moved", "backlog", None)
+        })
+        .await
+        .expect("an agent's card, public first");
+    rig.server
+        .run_card_move(move_to("held-moved", "done", None))
+        .await
+        .expect("moved");
+    rig.card("held-public", "ready", None).await;
+    rig.set_private("done", true).await;
+    rig.work()
+        .create_card(
+            hylla_work::NewCard {
+                key: "held-his".into(),
+                author: Author::new(hylla_work::DEVELOPER).expect("author"),
+                title: "His".into(),
+                column: "done".into(),
+                body: "his words".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["done"]).expect("columns"),
+        )
+        .await
+        .expect("a card made in a private column");
+    let before = rig.work().high_water().await.expect("pin");
+
+    let public = taken_reply(&rig, "held-public").await;
+    assert!(public.contains("already-exists"), "{public}");
+    assert_eq!(taken_reply(&rig, "held-moved").await, public);
+    assert_eq!(taken_reply(&rig, "held-his").await, public);
+    for word in ["holder-writer", hylla_work::DEVELOPER, "\"done\""] {
+        assert!(!public.contains(word), "{word} in {public}");
+    }
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+    assert_eq!(
+        code_of(rig.server.run_card_get(get_card("held-moved")).await),
+        "card-not-found",
+        "held, and still out of sight"
+    );
+    let free = rig
+        .server
+        .run_card_create(create("held-by-no-one", "backlog", None))
+        .await
+        .expect("a free key");
+    assert_eq!(free.card_id, "held-by-no-one");
+}
+
+// ------------------------------------------------- an answer to a question out of sight
+
+fn absent_question(rig: &Rig) -> String {
+    rig.work()
+        .id_for(WorkNodeKind::Question, "no-such-question")
+        .expect("id")
+        .to_string()
+}
+
+/// The whole refusal of `params`, with the id it named taken out.
+async fn answer_reply(rig: &Rig, params: QuestionAnswerParams) -> String {
+    let named = params.question_id.clone();
+    wire_of(rig.server.run_question_answer(params).await)
+        .to_string()
+        .replace(&named, "QUESTION")
+}
+
+/// A question on a private card is not there: every shape of answer gets an absent
+/// question's whole reply, an answered question's "already answered" and an empty
+/// answer's refusal included, and nothing is written.
+#[tokio::test]
+async fn an_answer_to_a_question_on_a_private_card_refuses_as_an_absent_one_does() {
+    let rig = Rig::new().await;
+    let open = rig.question_on("other").await;
+    let answered = rig.question_on("other").await;
+    rig.server
+        .run_question_answer(answer_to(&answered))
+        .await
+        .expect("the control: a public card's question takes an answer");
+    rig.set_private("backlog", true).await;
+    let absent = absent_question(&rig);
+    let before = rig.work().high_water().await.expect("pin");
+    let follow_up = |question: &str| QuestionAnswerParams {
+        follow_up: Some(FollowUpParams {
+            title: "f".into(),
+            refs: Vec::new(),
+            work_refs: Vec::new(),
+        }),
+        ..answer_to(question)
+    };
+    let empty = |question: &str| QuestionAnswerParams {
+        body: " ".into(),
+        ..answer_to(question)
+    };
+    let says_absent = answer_reply(&rig, answer_to(&absent)).await;
+    assert!(says_absent.contains("question-not-found"), "{says_absent}");
+    for question in [&open, &answered] {
+        assert_eq!(answer_reply(&rig, answer_to(question)).await, says_absent);
+        assert_eq!(answer_reply(&rig, follow_up(question)).await, says_absent);
+        assert_eq!(answer_reply(&rig, empty(question)).await, says_absent);
+    }
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+    rig.set_private("backlog", false).await;
+    let card = rig
+        .server
+        .run_card_get(get_card("other"))
+        .await
+        .expect("the card");
+    let question = card
+        .questions
+        .iter()
+        .find(|q| q.node_id == open)
+        .expect("the question");
+    assert!(question.answers.is_empty(), "{:?}", question.answers);
+    assert!(question.follow_ups.is_empty(), "{:?}", question.follow_ups);
+}
+
+/// Sight is the column a decision leaves the card in, as every other route has it, though
+/// the card's row still says an open column.
+#[tokio::test]
+async fn an_answer_is_refused_on_a_card_a_decision_takes_private() {
+    let rig = Rig::new().await;
+    rig.card("going", "backlog", None).await;
+    let going = rig.question_on("going").await;
+    rig.decided_ahead("going").await;
+    rig.set_private("done", true).await;
+    let absent = absent_question(&rig);
+    let before = rig.work().high_water().await.expect("pin");
+    assert_eq!(
+        answer_reply(&rig, answer_to(&going)).await,
+        answer_reply(&rig, answer_to(&absent)).await,
+        "the decision takes the card out of sight, though its row says an open column"
+    );
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+/// The other way round: a decision brings a card out, though its row says a private column.
+#[tokio::test]
+async fn an_answer_lands_on_a_card_a_decision_brings_out() {
+    let rig = Rig::new().await;
+    rig.card("coming", "ready", None).await;
+    let coming = rig.question_on("coming").await;
+    rig.decided_ahead("coming").await;
+    rig.set_private("ready", true).await;
+    rig.server
+        .run_question_answer(answer_to(&coming))
+        .await
+        .expect("the decision brings the card out, though its row says a private column");
+}
+
+/// A pinned agent is refused before any of this, on any card, as it always was.
+#[tokio::test]
+async fn a_pinned_agent_is_still_refused_an_answer_before_sight_is_asked() {
+    let rig = Rig::new().await;
+    let question = rig.question_on("other").await;
+    rig.set_private("backlog", true).await;
+    let pinned = rig.pinned_with_settings("other").await;
+    let refused = pinned
+        .run_question_answer(answer_to(&question))
+        .await
+        .expect_err("orch only");
+    assert!(
+        matches!(refused, CardToolError::OrchOnly { .. }),
+        "{refused:?}"
+    );
+}
+
+/// The control. The person settles a request through `settings_request::record`, the
+/// route `CardAnswerRunner::decide` takes, and no sight of an agent's stands in it. So
+/// the tool refuses the request's question on a private card, and the person's Deny lands.
+#[tokio::test]
+async fn the_persons_decision_on_a_private_card_does_not_go_through_this_refusal() {
+    let rig = Rig::new().await;
+    rig.card("asked", "ready", None).await;
+    let (question, _) = rig.asked_settings("asked").await;
+    rig.set_private("ready", true).await;
+    assert_eq!(
+        code_of(
+            rig.server
+                .run_question_answer(answer_to(question.id.as_str()))
+                .await
+        ),
+        "question-not-found"
+    );
+    let recorded = hylla_work::settings_request::record(
+        rig.work(),
+        rig.settings(),
+        &question.id,
+        &Author::new(hylla_work::DEVELOPER).expect("author"),
+        hylla_settings::SettingsDecision::Deny { comment: None },
+        None,
+    )
+    .await
+    .expect("the person's decision");
+    assert!(recorded.own, "the person's decision is recorded as theirs");
+}
+
+// ------------------------------------------------- a key printed from a stored name
+
+impl Rig {
+    /// Gives card `key`'s row the name `name`, with its own id still `key`'s. The card's
+    /// id, for the checks.
+    fn rename_row(&self, key: &str, name: &str) -> String {
+        let id = self.id_of(key);
+        self.damage(&format!(
+            "UPDATE nodes SET name = '{name}' WHERE node_id = '{id}'"
+        ));
+        id
+    }
+}
+
+/// The card's description of this damage: `other`'s id and `parent`'s name. The read
+/// would print `card_id: parent` over `other`'s content, and a later write by that key
+/// would land on the real `parent`. The row's own id decides, so the read fails loud,
+/// and the real `parent` still reads as itself.
+#[tokio::test]
+async fn board_get_by_card_ids_refuses_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let shown = rig.board_json(named(&["other"])).await;
+    assert_eq!(
+        shown["cards"][0]["card_id"], "other",
+        "the control: {shown}"
+    );
+    let other = rig.rename_row("other", "parent");
+
+    let (read, lines) = logged_while(rig.server.run_board_get(named(&["other"]))).await;
+    assert_sealed_and_logged(read.expect_err("the row's id says other"), &lines, &other);
+
+    let real = rig.board_json(named(&["parent"])).await;
+    assert_eq!(real["cards"][0]["card_id"], "parent", "{real}");
+    assert_eq!(real["cards"][0]["node_id"], rig.id_of("parent"), "{real}");
+}
+
+/// Each other read that prints a card's key: none prints it from a name its id denies.
+#[tokio::test]
+async fn no_read_prints_a_key_from_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let on_other = rig.note_on("other", "my note", Vec::new()).await;
+    let other = rig.rename_row("other", "parent");
+
+    let (read, lines) = logged_while(rig.server.run_card_get(get_card("other"))).await;
+    assert_sealed_and_logged(read.expect_err("card_get"), &lines, &other);
+
+    let (read, lines) = logged_while(rig.server.run_board_entry_get(read_entry(&on_other))).await;
+    assert_sealed_and_logged(read.expect_err("entry_get"), &lines, &other);
+
+    let (read, lines) = logged_while(rig.server.run_board_get(BoardGetParams::default())).await;
+    assert_sealed_and_logged(read.expect_err("the whole board"), &lines, &other);
+
+    let (read, lines) = logged_while(
+        rig.server
+            .run_board_search(listing_params(serde_json::json!({"limit": 50}))),
+    )
+    .await;
+    let Err(refused) = read else {
+        panic!("a listing holding the row must fail");
+    };
+    let wire = serde_json::to_value(rmcp::ErrorData::from(refused)).expect("wire json");
+    assert_eq!(
+        wire["data"]["hylla_error"], "read-cannot-complete",
+        "{wire}"
+    );
+    assert_logged(&lines, &other);
+}
+
+/// An answer's card is the card its question hangs on, so a name saying another is damage:
+/// looking the card up by that name would ask about the wrong card.
+#[tokio::test]
+async fn an_answer_refuses_a_row_named_for_another_card_and_writes_nothing() {
+    let rig = Rig::new().await;
+    let question = rig.question_on("other").await;
+    let other = rig.rename_row("other", "parent");
+    let before = rig.work().high_water().await.expect("pin");
+    let (read, lines) = logged_while(rig.server.run_question_answer(answer_to(&question))).await;
+    assert_sealed_and_logged(read.expect_err("the row's id says other"), &lines, &other);
+    assert_eq!(rig.work().high_water().await.expect("pin"), before);
+}
+
+#[tokio::test]
+async fn a_children_read_prints_no_key_from_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let child = rig.rename_row("child", "other");
+    let (read, lines) = logged_while(rig.server.run_card_children(children_of("parent"))).await;
+    assert_sealed_and_logged(read.expect_err("the child's key"), &lines, &child);
+}
+
+#[tokio::test]
+async fn a_card_read_prints_no_parent_key_from_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let parent = rig.rename_row("parent", "other");
+    let (read, lines) = logged_while(rig.server.run_board_get(named(&["child"]))).await;
+    assert_sealed_and_logged(read.expect_err("the parent's key"), &lines, &parent);
+}
+
+#[tokio::test]
+async fn a_link_prints_no_key_from_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    rig.note_on("other", "[x](./ref/s)", link_to_card("child"))
+        .await;
+    let child = rig.rename_row("child", "parent");
+    let (read, lines) = logged_while(rig.server.run_board_get(named(&["other"]))).await;
+    assert_sealed_and_logged(read.expect_err("the link's key"), &lines, &child);
+}
+
+/// A link to a comment prints its card's key too, so a mismatch fails as a card link's does,
+/// rather than reading as a comment on no card.
+#[tokio::test]
+async fn a_comment_link_prints_no_key_from_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let said = rig.note_on("child", "said", Vec::new()).await;
+    rig.note_on(
+        "other",
+        "[x](./ref/s)",
+        vec![LinkWire {
+            key: "s".into(),
+            target: LinkTargetWire::Comment { node_id: said },
+        }],
+    )
+    .await;
+    let child = rig.rename_row("child", "parent");
+    let (read, lines) = logged_while(rig.server.run_board_get(named(&["other"]))).await;
+    assert_sealed_and_logged(
+        read.expect_err("the comment link's card key"),
+        &lines,
+        &child,
+    );
 }
 
 /// A decision's row is keyed by its request, and the request names its card, so damage

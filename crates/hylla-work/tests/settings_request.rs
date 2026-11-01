@@ -1849,7 +1849,7 @@ async fn a_read_on_one_card_opens_no_decision_on_another() {
 
     assert_eq!(
         hylla_test_support::sqlite_fault::damage_with(
-            w.settings_path.as_std_path(),
+            &w._dir.path().join("settings.db"),
             &format!(
                 "UPDATE settings_decisions SET recipients = '[1]' WHERE request = '{}'",
                 damaged_question.id

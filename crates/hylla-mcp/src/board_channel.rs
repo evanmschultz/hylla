@@ -379,8 +379,13 @@ pub(crate) fn due_events(
             let Some(card_id) = card_of(head, item)? else {
                 continue;
             };
-            let card_key = head.key(&card_id)?.to_owned();
-            if channel.card.as_deref().is_some_and(|pin| pin != card_key) {
+            // The id's own key answers this, so damage on a card the reader is not
+            // pinned to stops nothing.
+            if channel
+                .card
+                .as_deref()
+                .is_some_and(|pin| hylla_work::check_stored_card_key(&card_id, pin).is_err())
+            {
                 continue;
             }
             let card = head.node(&card_id)?;
@@ -406,6 +411,8 @@ pub(crate) fn due_events(
             if mine(ReceiptStage::Received) {
                 continue;
             }
+            // Only a row this reader would be sent is asked for its stored key.
+            let card_key = head.card_key(&card_id)?.to_owned();
             let again = mine(ReceiptStage::Delivered);
             let files = head.attachments_of(&id)?.len();
             let title = if hidden {
@@ -989,6 +996,94 @@ mod tests {
         )
         .await
         .expect("question")
+    }
+
+    /// An item on a row named for another card would reach a reader under that card's
+    /// key, and a write by that key would land there. The scan fails as on any bad row.
+    #[tokio::test]
+    async fn a_row_named_for_another_card_fails_the_scan_and_sends_nothing() {
+        let dir = tempfile::tempdir().expect("dir");
+        let work = work(&dir).await;
+        let on = card(&work, "other", "planner", &[]).await;
+        comment(&work, &on, "says", "planner", &["orchestrator"]).await;
+        let sent = HashSet::new();
+        let reader = names(&["orchestrator"]);
+        let healthy = due_events(
+            &work.head().await.expect("head"),
+            &channel(None),
+            &reader,
+            &sent,
+            &BTreeSet::new(),
+        )
+        .expect("the control: the healthy row's item goes out");
+        assert!(!healthy.is_empty(), "the control has an item to send");
+        let damaged = hylla_test_support::sqlite_fault::damage_with(
+            &dir.path().join("work.db"),
+            &format!(
+                "UPDATE nodes SET name = 'parent' WHERE node_id = '{}'",
+                on.id
+            ),
+        );
+        assert!(damaged > 0, "no row to damage");
+        let scan = due_events(
+            &work.head().await.expect("head"),
+            &channel(None),
+            &reader,
+            &sent,
+            &BTreeSet::new(),
+        );
+        assert!(
+            matches!(&scan, Err(WorkError::Corrupt { id, .. }) if *id == on.id),
+            "{scan:?}"
+        );
+    }
+
+    /// Damage on a row this reader would never be sent stops nothing: a reader pinned to
+    /// another card keeps its own events, and a private card sends nothing either way.
+    #[tokio::test]
+    async fn a_damaged_row_the_reader_would_not_be_sent_stops_no_scan() {
+        let dir = tempfile::tempdir().expect("dir");
+        let work = work(&dir).await;
+        let mine = card(&work, "mine", "planner", &[]).await;
+        let for_me = comment(&work, &mine, "for-me", "planner", &["orchestrator"]).await;
+        let elsewhere = card(&work, "elsewhere", "planner", &[]).await;
+        comment(&work, &elsewhere, "also-me", "planner", &["orchestrator"]).await;
+        let damaged = hylla_test_support::sqlite_fault::damage_with(
+            &dir.path().join("work.db"),
+            &format!(
+                "UPDATE nodes SET name = 'mine' WHERE node_id = '{}'",
+                elsewhere.id
+            ),
+        );
+        assert!(damaged > 0, "no row to damage");
+        let head = work.head().await.expect("head");
+        let sent = HashSet::new();
+        let reader = names(&["orchestrator"]);
+        let pinned = due_events(
+            &head,
+            &channel(Some("mine")),
+            &reader,
+            &sent,
+            &BTreeSet::new(),
+        )
+        .expect("the pinned reader's scan");
+        let items: Vec<&NodeId> = pinned.iter().map(|event| &event.item).collect();
+        assert_eq!(items, [&for_me.id], "its own card's event still goes out");
+        let private = due_events(
+            &head,
+            &channel(None),
+            &reader,
+            &sent,
+            &BTreeSet::from(["todo".to_owned()]),
+        )
+        .expect("the private card's row is not the reader's to send");
+        assert!(private.is_empty(), "{private:?}");
+        // The control: a row this reader would be sent still fails the scan.
+        let whole = due_events(&head, &channel(None), &reader, &sent, &BTreeSet::new());
+        assert!(
+            matches!(&whole, Err(WorkError::Corrupt { id, .. }) if *id == elsewhere.id),
+            "{whole:?}"
+        );
     }
 
     #[test]

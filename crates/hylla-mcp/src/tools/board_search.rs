@@ -814,6 +814,12 @@ impl HyllaServer {
         .map_err(|e| self.naming_unreadable(e))
         .map_err(|e| self.naming_index_failure(e))
         .map_err(sealing_a_row_failure)?;
+        for card in &page.cards {
+            hylla_work::check_stored_card_key(&card.id, &card.key)
+                .map_err(BoardSearchRefusal::from)
+                .map_err(BoardSearchToolError::from)
+                .map_err(sealing_a_row_failure)?;
+        }
         Ok(board_search_output(page, &fields))
     }
 

@@ -19,6 +19,22 @@ use super::{
     decode, receipt_from,
 };
 
+/// Refuses a card row whose stored `key` is not the key its `id` was made from. The id
+/// decides which card a row is. A name saying another key, printed, would send the
+/// reader's next write by it to that other card.
+///
+/// # Errors
+/// [`WorkError::Corrupt`] naming `id`, a row failure.
+pub fn check_stored_card_key(id: &NodeId, key: &str) -> Result<(), WorkError> {
+    if id.as_str().rsplit_once('/').map(|(_, own)| own) == Some(key) {
+        return Ok(());
+    }
+    Err(WorkError::Corrupt {
+        id: id.clone(),
+        reason: "the stored card key is not the key its id was made from".to_owned(),
+    })
+}
+
 /// Every work node and edge open at one snapshot.
 ///
 /// Rows are decoded when asked for, so a malformed row fails only the reader
@@ -274,6 +290,16 @@ impl WorkHead {
     /// [`StorageError::NodeNotFound`] for an id with no row open here.
     pub fn key(&self, id: &NodeId) -> Result<&str, WorkError> {
         Ok(self.row(id)?.core.name.as_str())
+    }
+
+    /// The key to print for card `id`: as stored, once its own id agrees.
+    ///
+    /// # Errors
+    /// As [`key`](Self::key) and [`check_stored_card_key`].
+    pub fn card_key(&self, id: &NodeId) -> Result<&str, WorkError> {
+        let key = self.key(id)?;
+        check_stored_card_key(id, key)?;
+        Ok(key)
     }
 
     /// `id`'s outgoing edges.

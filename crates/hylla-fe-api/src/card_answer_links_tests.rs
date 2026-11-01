@@ -416,6 +416,26 @@ async fn an_answer_on_a_runs_card_carries_no_links() {
     s.runner.caught_up().await;
 }
 
+/// The control: the person answers on their own private card through this route. A
+/// refusal for what an agent cannot see has no place here.
+#[tokio::test]
+async fn the_persons_answer_on_a_private_card_still_lands() {
+    let s = scene().await;
+    let (card, question) = s.board_question("mine").await;
+    s.settings
+        .board_column_set_private("todo", true)
+        .await
+        .expect("private");
+    let mut request = Scene::answer(&card, &question, Vec::new());
+    request.text = "yes".to_owned();
+    s.runner
+        .answer_request(request)
+        .await
+        .expect("the person's answer");
+    s.runner.caught_up().await;
+    assert_eq!(s.answers(&card).await.len(), 1);
+}
+
 /// Approve or Deny carries no links, refused before anything is read.
 #[tokio::test]
 async fn a_decision_carries_no_links() {

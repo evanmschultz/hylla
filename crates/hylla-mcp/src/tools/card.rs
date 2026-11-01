@@ -3267,6 +3267,7 @@ async fn named_card_facts(
         .await
         .map_err(work_err)?;
     if let Some(fact) = exact.into_iter().find(|fact| admitted(fact)) {
+        hylla_work::check_stored_card_key(&fact.id, &fact.key).map_err(work_err)?;
         return Ok(fact);
     }
     starting_card_fact(work, tool, named, at, admitted).await
@@ -3441,7 +3442,9 @@ fn card_view(
         .into_iter()
         .find(|e| e.kind == WorkEdgeKind::ChildOf)
     {
-        Some(parent) if shows(Subject::Card(&parent.to))? => Some(head.key(&parent.to)?.to_owned()),
+        Some(parent) if shows(Subject::Card(&parent.to))? => {
+            Some(head.card_key(&parent.to)?.to_owned())
+        }
         Some(_) | None => None,
     };
     let counts = ThreadCounts {
@@ -3786,6 +3789,14 @@ impl HyllaServer {
                     .await
                     .map_err(|source| CardToolError::work(tool, source))?;
                 if row.is_some_and(|row| row.key != named) {
+                    // The reply must read as a name that holds nothing; the person needs to
+                    // find the row.
+                    tracing::error!(
+                        tool,
+                        id = %card.id,
+                        named,
+                        "a card row is named for another card"
+                    );
                     return Err(CardToolError::CardNotFound {
                         tool,
                         card_id: named.to_owned(),
@@ -4055,6 +4066,7 @@ impl HyllaServer {
         }) {
             return Err(not_found());
         }
+        hylla_work::check_stored_card_key(&card_id, &key).map_err(work_err)?;
         let head = work
             .card_thread_head_at(&card_id, at)
             .await
@@ -4231,6 +4243,7 @@ impl HyllaServer {
             if !reaches_stored(TOOL, caller, &id, &child_key)? {
                 continue;
             }
+            hylla_work::check_stored_card_key(&id, &child_key).map_err(work_err)?;
             let column = ahead
                 .column_of(&id, child.column.as_deref())
                 .map(str::to_owned);
@@ -4442,7 +4455,9 @@ impl HyllaServer {
         };
         note.check_escalation()?;
         // Last, so a refusal above never leaves a copy made for a link.
-        note.links = self.wire_links(tool, work, Some(&note.card), links).await?;
+        note.links = self
+            .wire_links(tool, work, Some(&note.card), &note.to, links)
+            .await?;
         self.write_note(work, note).await
     }
 
@@ -4481,7 +4496,7 @@ impl HyllaServer {
         };
         // Last, so a refusal above never leaves a copy made for a link.
         note.links = self
-            .wire_links(tool, work, Some(&note.card), params.links)
+            .wire_links(tool, work, Some(&note.card), &note.to, params.links)
             .await?;
         self.write_note(work, note).await
     }
@@ -4525,7 +4540,7 @@ impl HyllaServer {
                 continue;
             }
             let card = head.node(&id).map_err(work_err)?;
-            let key = head.key(&id).map_err(work_err)?.to_owned();
+            let key = head.card_key(&id).map_err(work_err)?.to_owned();
             visible.push((key, card));
         }
         let mut filtered = BoardFilterReport {
@@ -5250,6 +5265,7 @@ impl HyllaServer {
                         "hylla_card_create",
                         work,
                         None,
+                        &step.new.to,
                         links,
                         Some((plan, prior_creates)),
                     )
@@ -5307,11 +5323,13 @@ impl HyllaServer {
                     )
                     .await?;
                 let card = plan.cards.get(&step.card_key).map(|c| c.id.clone());
+                let people = plan.people_with(&step.card_key, &step.question.to);
                 step.links = self
                     .wire_links_in_plan(
                         "hylla_question_ask",
                         work,
                         planned_link_card(plan, card.as_ref()),
+                        &people,
                         links,
                         Some((plan, plan.created.len())),
                     )
@@ -5390,11 +5408,13 @@ impl HyllaServer {
         mut note: NoteStep,
         links: Vec<LinkWire>,
     ) -> Result<NoteStep, CardToolError> {
+        let people = plan.people_with(&note.card_key, &note.to);
         note.links = self
             .wire_links_in_plan(
                 note.tool,
                 work,
                 planned_link_card(plan, Some(&note.card)),
+                &people,
                 links,
                 Some((plan, plan.created.len())),
             )
@@ -5730,7 +5750,9 @@ impl HyllaServer {
             .await?;
         // Probed before any write, so a bad path refuses with nothing written.
         step.files = self.probe_files(TOOL, params.attachments).await?;
-        step.links = self.wire_links(TOOL, work, None, params.links).await?;
+        step.links = self
+            .wire_links(TOOL, work, None, &step.new.to, params.links)
+            .await?;
         self.apply_create(work, &mut plan, step).await
     }
 
@@ -5853,13 +5875,13 @@ impl HyllaServer {
         }
         let links = match params.links {
             Some(wire) => Some(
-                self.wire_links(TOOL, self.work_for(TOOL)?, Some(&card.id), wire)
+                self.wire_links(TOOL, self.work_for(TOOL)?, Some(&card.id), &[], wire)
                     .await?,
             ),
             None => None,
         };
         let (item_links, copies) = match links {
-            Some(WireLinks { links, copies }) => (Some(links), copies),
+            Some(WireLinks { links, copies, .. }) => (Some(links), copies),
             None => (None, Vec::new()),
         };
         let edited = board
@@ -6090,7 +6112,9 @@ impl HyllaServer {
                     });
                 }
             };
-            steps.push((tool, args, Planned::Board(step)));
+            let planned = Planned::Board(step);
+            plan.note_people(&planned);
+            steps.push((tool, args, planned));
         }
         self.run_planned(BOARD_BATCH, work, &mut plan, steps).await
     }
@@ -6105,6 +6129,7 @@ impl HyllaServer {
         let card = self
             .existing_card(work, CARD_BATCH, &params.card_id)
             .await?;
+        let mut plan = BoardPlan::default();
         let mut steps = Vec::with_capacity(params.items.len());
         let CardBatchParams {
             card_id,
@@ -6123,6 +6148,7 @@ impl HyllaServer {
             let checked = self
                 .plan_card_item(
                     work,
+                    &plan,
                     &card,
                     (&card_id, &agent_id),
                     tool,
@@ -6142,9 +6168,10 @@ impl HyllaServer {
                     });
                 }
             };
-            steps.push((tool, args, Planned::Note(note)));
+            let planned = Planned::Note(note);
+            plan.note_people(&planned);
+            steps.push((tool, args, planned));
         }
-        let mut plan = BoardPlan::default();
         self.run_planned(CARD_BATCH, work, &mut plan, steps).await
     }
 
@@ -6155,6 +6182,7 @@ impl HyllaServer {
     async fn plan_card_item(
         &self,
         work: &WorkGraph,
+        plan: &BoardPlan,
         card: &WorkNode,
         (card_key, agent_id): (&str, &str),
         tool: &'static str,
@@ -6188,7 +6216,11 @@ impl HyllaServer {
         if note.notifies() {
             self.notify_for(tool)?;
         }
-        note.links = self.wire_links(tool, work, Some(&card.id), links).await?;
+        // Its people's ids wait until every item of the batch has passed.
+        let people = plan.people_with(card_key, &note.to);
+        note.links = self
+            .wire_links_in_plan(tool, work, Some(&card.id), &people, links, None)
+            .await?;
         Ok(note)
     }
 
@@ -6200,9 +6232,19 @@ impl HyllaServer {
         batch: &'static str,
         work: &WorkGraph,
         plan: &mut BoardPlan,
-        steps: Vec<(&'static str, serde_json::Value, Planned)>,
+        mut steps: Vec<(&'static str, serde_json::Value, Planned)>,
     ) -> Result<BatchOutput, CardToolError> {
-        let audit = self.item_audit(batch)?;
+        let audit = match self.item_audit(batch) {
+            Ok(audit) => audit,
+            Err(e) => {
+                discard_planned(steps.iter().map(|(_, _, step)| step));
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.settle_planned(batch, &mut steps).await {
+            discard_planned(steps.iter().map(|(_, _, step)| step));
+            return Err(e);
+        }
         let mut items = Vec::with_capacity(steps.len());
         let mut stopped: Option<String> = None;
         for (index, (tool, args, step)) in steps.into_iter().enumerate() {
@@ -6861,7 +6903,7 @@ impl HyllaServer {
             .id_for(WorkNodeKind::Card, &step.card_key)
             .map_err(|source| CardToolError::refused_or_work(TOOL, source))?;
         step.links = self
-            .wire_links(TOOL, work, Some(&card), params.links)
+            .wire_links(TOOL, work, Some(&card), &step.question.to, params.links)
             .await?;
         self.apply_ask(work, step).await
     }
@@ -6898,6 +6940,9 @@ impl HyllaServer {
         const TOOL: &str = "hylla_question_answer";
         self.refuse_pinned(TOOL)?;
         let work = self.work_for(TOOL)?;
+        // Before the lookup, so a caller who reaches no card learns nothing of which ids
+        // name a question.
+        let caller = self.board_caller(TOOL)?;
         let refuse = |source| CardToolError::refused_or_work(TOOL, source);
         let author = writer(TOOL, params.author)?;
         let not_found = || CardToolError::QuestionNotFound {
@@ -6916,17 +6961,26 @@ impl HyllaServer {
         // must reach that card. A false below is the pin's own refusal, in the
         // words `reach` gives it.
         let (on, card_key) = Self::question_card(work, TOOL, &question).await?;
-        if !reaches_stored(TOOL, self.board_caller(TOOL)?, &on, &card_key)? {
+        if !reaches_stored(TOOL, caller, &on, &card_key)? {
             self.reached(TOOL, Some(&card_key))?;
         }
+        hylla_work::check_stored_card_key(&on, &card_key)
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+        // A question on a card out of sight is not there. This comes before any check
+        // of the answer, whose refusal would tell it from an absent question.
+        match self.existing_card(work, TOOL, &card_key).await {
+            Ok(_) => {}
+            Err(CardToolError::CardNotFound { .. }) => return Err(not_found()),
+            Err(other) => return Err(other),
+        }
         let limits = self.limits_for(TOOL)?;
+        let asker = vec![question.author.as_str().to_owned()];
         let (reply, pushed) = match params.follow_up {
             None => {
                 limits.check_body("answer", &params.body).map_err(refuse)?;
                 let links = self
-                    .question_links(TOOL, work, &card_key, params.links)
+                    .question_links(TOOL, work, &card_key, &asker, params.links)
                     .await?;
-                let asker = vec![question.author.as_str().to_owned()];
                 let answer = work
                     .answer_with_links(&question, author, params.body, asker, links.links)
                     .await
@@ -6941,7 +6995,7 @@ impl HyllaServer {
                 let refs = parse_refs(follow_up.refs).map_err(refuse)?;
                 let related = parse_work_refs(follow_up.work_refs);
                 let links = self
-                    .question_links(TOOL, work, &card_key, params.links)
+                    .question_links(TOOL, work, &card_key, &asker, params.links)
                     .await?;
                 let asked = work
                     .follow_up_with_links(
@@ -6953,7 +7007,7 @@ impl HyllaServer {
                             body: params.body,
                             refs,
                             // A follow-up is a reply, so it goes to whoever asked.
-                            to: vec![question.author.as_str().to_owned()],
+                            to: asker,
                             terminal: self.terminal_identity().map(str::to_owned),
                         },
                         limits,
@@ -7141,6 +7195,9 @@ impl LandedFiles {
 struct WireLinks {
     links: hylla_work::ItemLinks,
     copies: Vec<std::path::PathBuf>,
+    /// Each link whose person has no board id yet: its place in `links`, and the name the
+    /// id is kept under. Making an id writes a row that a refused call must not leave.
+    owed: Vec<(usize, String)>,
 }
 
 impl WireLinks {
@@ -7166,28 +7223,97 @@ impl HyllaServer {
     /// name the board knows; a file is pinned where it lies in the project, or copied in from
     /// outside it, reusing a copy the card already holds. No trust is recorded for any file: an
     /// agent's link is the agent's, so the person is asked before it first opens. Every check
-    /// runs before anything is written, and a refusal removes the copies already made.
+    /// runs before anything is written, and a refusal removes the copies already made. `own_to`
+    /// is whom the item itself is sent to, who are on the card with it.
     async fn wire_links(
         &self,
         tool: &'static str,
         work: &WorkGraph,
         card: Option<&NodeId>,
+        own_to: &[String],
         wire: Vec<LinkWire>,
     ) -> Result<WireLinks, CardToolError> {
-        self.wire_links_in_plan(tool, work, card, wire, None).await
+        let mut links = self
+            .wire_links_in_plan(tool, work, card, own_to, wire, None)
+            .await?;
+        if let Err(e) = self.settle_mentions(tool, &mut links).await {
+            links.discard();
+            return Err(e);
+        }
+        Ok(links)
     }
 
+    /// Makes the id each person `links` owes one will write under, and reads the names
+    /// again so the write knows them. This writes to `settings.db`, so a batch calls it
+    /// only once every item has passed its checks.
+    async fn settle_mentions(
+        &self,
+        tool: &'static str,
+        links: &mut WireLinks,
+    ) -> Result<(), CardToolError> {
+        if links.owed.is_empty() {
+            return Ok(());
+        }
+        let settings = self
+            .settings_db()
+            .map_err(|_| CardToolError::SettingsNotConfigured { tool })?;
+        for (at, name) in std::mem::take(&mut links.owed) {
+            let link = &mut links.links.links[at];
+            let id = hylla_work::keep_mention_id(settings, &name)
+                .await
+                .map_err(|source| CardToolError::settings(tool, FINDING_MENTION, source))?
+                .ok_or_else(|| CardToolError::BadLink {
+                    tool,
+                    key: link.key.clone(),
+                    reason: format!(
+                        "no one on this board goes by {name:?}; a person is linked by the name they write under"
+                    ),
+                })?;
+            link.target = hylla_work::NewLinkTarget::Person(id);
+        }
+        links.links.names = settings
+            .board_names()
+            .await
+            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
+        Ok(())
+    }
+
+    /// [`settle_mentions`](Self::settle_mentions) for every checked item of a batch.
+    async fn settle_planned(
+        &self,
+        batch: &'static str,
+        steps: &mut [(&'static str, serde_json::Value, Planned)],
+    ) -> Result<(), CardToolError> {
+        for (index, (tool, _, step)) in steps.iter_mut().enumerate() {
+            if let Some(links) = step.links_mut() {
+                self.settle_mentions(*tool, links).await.map_err(|source| {
+                    CardToolError::BatchItem {
+                        batch,
+                        index,
+                        source: Box::new(source),
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `wire` checked and resolved with no id kept. `people` are those the card will hold
+    /// when this item's write comes, beyond its thread now.
     async fn wire_links_in_plan(
         &self,
         tool: &'static str,
         work: &WorkGraph,
         card: Option<&NodeId>,
+        people: &[String],
         wire: Vec<LinkWire>,
         planned: Option<(&BoardPlan, usize)>,
     ) -> Result<WireLinks, CardToolError> {
         if wire.is_empty() {
             return Ok(WireLinks::default());
         }
+        hylla_work::check_link_keys(wire.iter().map(|l| l.key.as_str()))
+            .map_err(|e| CardToolError::refused_or_work(tool, WorkError::Link(e)))?;
         for link in &wire {
             if let LinkTargetWire::Card { card_id } = &link.target {
                 check_card_key(tool, "links[].target.card_id", card_id)?;
@@ -7206,11 +7332,15 @@ impl HyllaServer {
                 names,
             },
             copies: Vec::new(),
+            owed: Vec::new(),
         };
-        match self
+        let mut checked = self
             .resolve_wire(tool, work, card, wire, &mut done, planned)
-            .await
-        {
+            .await;
+        if checked.is_ok() {
+            checked = check_people_linked(tool, work, card, people, &done).await;
+        }
+        match checked {
             Ok(()) => Ok(done),
             Err(e) => {
                 done.discard();
@@ -7333,15 +7463,23 @@ impl HyllaServer {
                         Subject::Person,
                         format!("no one on this board goes by {name:?}"),
                     )?;
-                    let id = hylla_work::mention_id(settings, &done.links.names, &name)
+                    let found = hylla_work::mention_of(settings, &done.links.names, &name)
                         .await
-                        .map_err(|source| CardToolError::settings(tool, FINDING_MENTION, source))?
-                        .ok_or_else(|| {
-                            bad(format!(
+                        .map_err(|source| CardToolError::settings(tool, FINDING_MENTION, source))?;
+                    match found {
+                        hylla_work::Mention::Known(id) => hylla_work::NewLinkTarget::Person(id),
+                        // Nil until settled. A route that skipped settling is refused at the
+                        // write, as nil is on no card.
+                        hylla_work::Mention::Owed(current) => {
+                            done.owed.push((done.links.links.len(), current));
+                            hylla_work::NewLinkTarget::Person(uuid::Uuid::nil())
+                        }
+                        hylla_work::Mention::NoOne => {
+                            return Err(bad(format!(
                                 "no one on this board goes by {name:?}; a person is linked by the name they write under"
-                            ))
-                        })?;
-                    hylla_work::NewLinkTarget::Person(id)
+                            )));
+                        }
+                    }
                 }
                 LinkTargetWire::File {
                     path,
@@ -7402,11 +7540,6 @@ impl HyllaServer {
             };
             done.links.links.push(hylla_work::NewLink { key, target });
         }
-        // Read again: a mention may have made the id its person writes under.
-        done.links.names = settings
-            .board_names()
-            .await
-            .map_err(|source| CardToolError::settings(tool, READING_NAMES, source))?;
         Ok(())
     }
 }
@@ -7418,13 +7551,73 @@ impl HyllaServer {
         tool: &'static str,
         work: &WorkGraph,
         card_key: &str,
+        own_to: &[String],
         wire: Vec<LinkWire>,
     ) -> Result<WireLinks, CardToolError> {
         let card = work
             .id_for(WorkNodeKind::Card, card_key)
             .map_err(|source| CardToolError::refused_or_work(tool, source))?;
-        self.wire_links(tool, work, Some(&card), wire).await
+        self.wire_links(tool, work, Some(&card), own_to, wire).await
     }
+}
+
+/// Refuses a person link the write would refuse, before the id of a person who has none is
+/// kept: such a row would outlive the refusal. The write checks again, against the thread it
+/// finds. A person with no id is looked for by name, as they hold no id to look for.
+async fn check_people_linked(
+    tool: &'static str,
+    work: &WorkGraph,
+    card: Option<&NodeId>,
+    people: &[String],
+    done: &WireLinks,
+) -> Result<(), CardToolError> {
+    let links = &done.links.links;
+    if !links
+        .iter()
+        .any(|link| matches!(link.target, hylla_work::NewLinkTarget::Person(_)))
+    {
+        return Ok(());
+    }
+    let names = &done.links.names;
+    let (mut ids, mut current) = match card {
+        Some(card) => work
+            .people_and_names_on_card(card, names)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?,
+        None => Default::default(),
+    };
+    for name in people {
+        current.insert(names.current(name).to_owned());
+        ids.extend(
+            names
+                .id_of(name)
+                .and_then(|id| uuid::Uuid::parse_str(id).ok()),
+        );
+    }
+    for (at, link) in links.iter().enumerate() {
+        let hylla_work::NewLinkTarget::Person(id) = &link.target else {
+            continue;
+        };
+        match done.owed.iter().find(|(place, _)| *place == at) {
+            Some((_, name)) if !current.contains(name) => {
+                return Err(CardToolError::BadLink {
+                    tool,
+                    key: link.key.clone(),
+                    reason: format!(
+                        "{name:?} is not on this card yet, so this item cannot tag them"
+                    ),
+                });
+            }
+            None if !ids.contains(id) => {
+                return Err(CardToolError::refused_or_work(
+                    tool,
+                    WorkError::Link(hylla_work::LinkError::NotOnCard { id: *id }),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The card a batch item's links may reuse copies from: `card`, unless an earlier item of the
@@ -7484,15 +7677,15 @@ fn link_dtos(
             }
             let target = match &link.target {
                 hylla_work::LinkTarget::Card { id } => LinkTargetDto::Card {
-                    card_id: head.key(id)?.to_owned(),
+                    card_id: head.card_key(id)?.to_owned(),
                     node_id: id.to_string(),
                 },
                 hylla_work::LinkTarget::Comment { id, card } => LinkTargetDto::Comment {
                     node_id: id.to_string(),
                     card_id: card
                         .as_ref()
-                        .and_then(|c| head.key(c).ok())
-                        .map(str::to_owned),
+                        .map(|c| head.card_key(c).map(str::to_owned))
+                        .transpose()?,
                 },
                 hylla_work::LinkTarget::File { attachment, lines } => LinkTargetDto::File {
                     attachment_id: attachment.to_string(),
@@ -7618,6 +7811,59 @@ struct BoardPlan {
     /// Ids the items so far create.
     created: Vec<NodeId>,
     columns: Option<BoardColumns>,
+    /// Who the items so far put on each card, by key: they are in its thread by the time
+    /// a later item's write looks.
+    people: HashMap<String, Vec<String>>,
+}
+
+impl BoardPlan {
+    /// Puts `step`'s writer and recipients on its card for the items after it.
+    fn note_people(&mut self, step: &Planned) {
+        let none: &[String] = &[];
+        let (key, author, to, asks) = match step {
+            Planned::Board(BoardStep::Create(step)) => (
+                step.new.key.as_str(),
+                &step.new.author,
+                step.new.to.as_slice(),
+                step.asks,
+            ),
+            Planned::Board(BoardStep::Move(step)) => {
+                (step.card_key.as_str(), &step.author, none, step.asks)
+            }
+            Planned::Board(BoardStep::Archive(step)) => {
+                (step.card_key.as_str(), &step.author, none, false)
+            }
+            Planned::Board(BoardStep::Ask(step)) => (
+                step.card_key.as_str(),
+                &step.question.author,
+                step.question.to.as_slice(),
+                false,
+            ),
+            Planned::Board(BoardStep::Note(note)) | Planned::Note(note) => (
+                note.card_key.as_str(),
+                &note.author,
+                note.to.as_slice(),
+                false,
+            ),
+            Planned::Board(BoardStep::Attach(step)) => {
+                (step.card_key.as_str(), &step.author, none, false)
+            }
+        };
+        let people = self.people.entry(key.to_owned()).or_default();
+        people.push(author.as_str().to_owned());
+        people.extend_from_slice(to);
+        // A step that asks raises its question to the developer once it lands.
+        if asks {
+            people.push(hylla_work::DEVELOPER.to_owned());
+        }
+    }
+
+    /// Who the items so far put on the card keyed `key`, and `own_to`, whom the item being
+    /// checked is itself sent to.
+    fn people_with(&self, key: &str, own_to: &[String]) -> Vec<String> {
+        let earlier = self.people.get(key).map_or(&[][..], Vec::as_slice);
+        [earlier, own_to].concat()
+    }
 }
 
 /// What a check needs to know of one card.
@@ -7822,6 +8068,16 @@ impl Planned {
             }
         };
         links.discard();
+    }
+
+    /// This item's links, when its kind carries any.
+    fn links_mut(&mut self) -> Option<&mut WireLinks> {
+        match self {
+            Self::Board(BoardStep::Create(step)) => Some(&mut step.links),
+            Self::Board(BoardStep::Ask(step)) => Some(&mut step.links),
+            Self::Board(BoardStep::Note(note)) | Self::Note(note) => Some(&mut note.links),
+            Self::Board(BoardStep::Move(_) | BoardStep::Archive(_) | BoardStep::Attach(_)) => None,
+        }
     }
 }
 
@@ -9423,6 +9679,51 @@ mod tests {
             .await
             .expect("board");
         assert!(board.cards[0].comments.is_empty(), "{:?}", board.cards);
+    }
+
+    /// The dispatcher refuses a bound serve this tool, so only a direct call shows the handler
+    /// asking. It asks first: an id that names a question and one that names nothing answer alike.
+    #[tokio::test]
+    async fn an_answer_from_a_bound_serve_with_no_card_says_nothing_of_the_question() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let mut declared = Cascade::new();
+        declared
+            .push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("id");
+        let asked = work
+            .ask(
+                &card,
+                NewQuestion {
+                    key: "q".to_owned(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "t".to_owned(),
+                    body: "b".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                &WorkLimits::resolve(&declared).expect("limits"),
+                &[],
+            )
+            .await
+            .expect("the question")
+            .id
+            .to_string();
+        let bound = authority_bound(work_graph_reopen(&dir).await).await;
+        for question_id in [asked, "hylla.work@main/question/absent".to_owned()] {
+            let err = bound
+                .run_question_answer(QuestionAnswerParams {
+                    question_id,
+                    author: "orchestrator".into(),
+                    body: "b".into(),
+                    follow_up: None,
+                    links: Vec::new(),
+                })
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CardToolError::NotPinned { .. }), "{err:?}");
+        }
     }
 
     /// A board batch's comment, outcome and attach items ask the same reach
@@ -12133,7 +12434,7 @@ mod tests {
             },
         }];
         let err = orch
-            .wire_links("test", work, None, links)
+            .wire_links("test", work, None, &[], links)
             .await
             .err()
             .expect("nested wrong shape");
