@@ -1772,7 +1772,7 @@ describe("the phone reconnects by itself", () => {
     const second = desktop.link.liveId;
     expect(second).not.toBe(first);
     expect(
-      desktop.link.sendLinkIds.at(-1),
+      desktop.link.sendLinkIds[desktop.link.sendLinkIds.length - 1],
       "the replacement's sends must name the replacement",
     ).toBe(second);
     expect([...new Set(desktop.link.sendLinkIds)]).toEqual([first, second]);
