@@ -186,6 +186,9 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                 self.assertIn('kept', stdout)
             self.assertEqual(report['failed'], [])
             self.assertIn(f'pid {inherited}', stdout)
+            # The run's own witness holds the slot until the run is over, so it is no leftover.
+            # Saying it was kept is how a real leftover's line comes to read as noise.
+            self.assertNotIn(f"pid {record['witness']['pid']} ", stdout)
             for pid in (closed, bystander.pid):
                 self.assertEqual(lanetest.identity(pid), identities[pid])
                 self.assertFalse(any(f'pid {pid} ' in label for label, _ in report['kept']))
@@ -427,6 +430,50 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
 
     def test_session_candidate_with_program_binding_allows_term(self):
         self.witnessed_case(matched=True)
+
+    def own_witness_report(self, seen_start='witness-start', holder_pid=None):
+        """`lease_leftovers` over one external holder, the run's witness as recorded. This process
+        is the slot's holder unless `holder_pid` says another; `seen_start` is the start `ps`
+        reports for that holder pid now. The report, and whether the holder pid was named."""
+        job = 'external-owner'
+        witness = 2147482800
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        wrapper = holder_pid or os.getpid()
+        holder = dict(job=job, slot=0, token='current-run', pid=wrapper,
+                      identity=['wrapper-start', '/wrapper'])
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        Path(lanes.slot_command_path(str(self.root), 0)).write_text(json.dumps(dict(
+            job=job, slot=0, token='current-run', pid=2147482801, children=[], session=witness,
+            identity=['command-start', '/command'],
+            witness=dict(pid=witness, session=witness, exe='/python',
+                         identity=['witness-start', '/python']))))
+        identities = {wrapper: ('wrapper-start', '/wrapper'), witness: (seen_start, '/python')}
+        report = {'kept': [], 'failed': [], 'killed': []}
+        with mock.patch.object(lanetest, 'lease_holders', return_value=[witness]), \
+             mock.patch.object(lanetest, 'identity', side_effect=identities.get), \
+             mock.patch.object(lanetest, 'executable', return_value='/python'):
+            targets = lanetest.lease_leftovers(job, lock, str(self.root), report)
+        self.assertEqual(targets, [])
+        return report, any(f'pid {witness} ' in label for label, _ in report['kept'])
+
+    def test_the_runs_own_witness_is_no_leftover(self):
+        """Catches: every run ending on a false `kept pid`."""
+        report, named = self.own_witness_report()
+        self.assertFalse(named, report)
+        self.assertEqual(report['failed'], [])
+
+    def test_a_process_reusing_the_witness_pid_is_still_kept_and_said(self):
+        """Catches: a skip by pid alone, which hides a real leftover that took the number."""
+        report, named = self.own_witness_report(seen_start='another-start')
+        self.assertTrue(named, report)
+
+    def test_another_runs_witness_is_still_kept_and_said(self):
+        """A release pass is not that run, and cannot vouch for its witness. Catches: a skip with no
+        check that this process holds the slot."""
+        report, named = self.own_witness_report(holder_pid=os.getpid() + 1)
+        self.assertTrue(named, report)
 
     def test_real_selector_signals_only_own_build_dir_lease_holder(self):
         own, external, closed, bystander = range(2147482900, 2147482904)
