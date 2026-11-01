@@ -174,7 +174,6 @@ import {
   Composer,
   focusComposerBox,
   namesInWords,
-  newKey,
   type SendFailure,
   SendRefused,
   sendFailure,
@@ -240,6 +239,7 @@ import {
   SettingsRequestView,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
+import { useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 
@@ -1851,8 +1851,7 @@ function CommentForm({
     links,
     setLinks,
   });
-  // Kept until the comment is saved, so sending again never saves it twice.
-  const [key, setKey] = useState(newKey);
+  const keys = useSendKeys();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
@@ -1865,23 +1864,30 @@ function CommentForm({
     setFailure(null);
     onSending();
     const sentTo = [...to];
+    const paths = files.map((f) => f.path);
+    const sentLinks = linksInText(text, links);
     try {
-      const made = await client.kanbanCardComment(
-        cardId,
-        key,
-        text,
-        sentTo,
-        files.map((f) => f.path),
-        [],
-        linksInText(text, links),
+      const nodeId = await keys.send(
+        { text, to: sentTo, files: paths, links: sentLinks },
+        async (key) =>
+          (
+            await client.kanbanCardComment(
+              cardId,
+              key,
+              text,
+              sentTo,
+              paths,
+              [],
+              sentLinks,
+            )
+          ).node_id,
       );
       draftSent();
       void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
-      setKey(newKey());
-      onSaved(made.node_id, sentTo);
+      onSaved(nodeId, sentTo);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {
@@ -1893,7 +1899,7 @@ function CommentForm({
     <Composer
       client={client}
       testId="kanban-comment-form"
-      sendKey={key}
+      sendKey={keys.filesKey}
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}

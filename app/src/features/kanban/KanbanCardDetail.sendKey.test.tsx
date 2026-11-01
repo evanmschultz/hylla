@@ -524,6 +524,43 @@ describe("what a saved comment leaves behind", () => {
     expect(d.saved).toEqual([FIRST, FIRST]);
     await savedClean(form);
   });
+
+  // Wrong fix: a landing forgets every key, so the first words, which may be
+  // saved, take a new key and are saved twice.
+  it("keeps other words' key when a different send lands", async () => {
+    const d = commentDesk();
+    const { form } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    await send(form, d);
+    await savedClean(form);
+    write(form, FIRST);
+    await send(form, d);
+    const [first, second, third] = d.keys();
+    expect(second).not.toBe(first);
+    expect(third, "the first words under a key of their own again").toBe(first);
+    expect(d.saved).toEqual([FIRST, SECOND]);
+    await savedClean(form);
+  });
+
+  // The desktop's refusal under a key removes that key's unlinked files. A file
+  // saved under the first send's key and still in the box makes it other content,
+  // so it never goes under that key. Wrong fix: files left out of the compare.
+  it("sends a box still holding a file under a key other than the one it was saved under", async () => {
+    const d = commentDesk({ lostReplies: 2 });
+    const { form } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await addFile(form, "shot.png");
+    await sendUnanswered(form, d, SECOND);
+    write(form, FIRST);
+    await send(form, d);
+    const [first, second, third] = d.sent();
+    expect(d.files.parts.map((p) => p.send)).toEqual([first.key]);
+    expect(third.attachments).toEqual([`${FOLDER}/shot.png`]);
+    expect(third.key).not.toBe(first.key);
+    expect(third.key).not.toBe(second.key);
+    await savedClean(form);
+  });
 });
 
 describe("a refusal for words this box never sent under that key", () => {

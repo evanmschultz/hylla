@@ -271,6 +271,19 @@ export function changedElsewhere(e: unknown): boolean {
 }
 
 /**
+ * The node a write's key already holds, when `e` refuses the write for that
+ * reason; otherwise `null`. A refusal that names no node is not this one: a
+ * caller cannot treat what it cannot point at as saved. Branches on the
+ * backend's fields, never its words.
+ */
+export function alreadySavedAs(e: unknown): string | null {
+  if (!(e instanceof HyllaClientError)) return null;
+  if (e.body?.already_saved !== true) return null;
+  const nodeId = e.body.node_id;
+  return typeof nodeId === "string" ? nodeId : null;
+}
+
+/**
  * Runs `call`, and puts a refusal in the backend's own short words: the
  * HTTP leg otherwise reads its status and the whole body as the message.
  */

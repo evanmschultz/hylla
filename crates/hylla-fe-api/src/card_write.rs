@@ -60,6 +60,8 @@ pub enum CardWriteError {
         what: &'static str,
         /// The key as given.
         key: String,
+        /// The node saved under the key.
+        node_id: String,
     },
     /// A file was refused, before anything was written.
     #[error(transparent)]
@@ -158,6 +160,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -253,6 +256,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
@@ -270,10 +274,14 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "This card is no longer on the board, so nothing was saved.",
             Some(e.to_string()),
         ),
-        CardWriteError::AlreadySaved { .. } => words(
-            "This was already saved. Check the board before sending it again.",
-            None,
-        ),
+        CardWriteError::AlreadySaved { node_id, .. } => AttachmentSaveRefusal {
+            already_saved: true,
+            node_id: Some(node_id.clone()),
+            ..words(
+                "This was already saved. Check the board before sending it again.",
+                None,
+            )
+        },
         CardWriteError::Attachment(inner) => attachment_save_refusal(inner),
         CardWriteError::Recipients(inner) => recipient_refusal(inner),
         CardWriteError::Work(WorkError::EmptyTitle) => words("Give the card a title.", None),
@@ -338,6 +346,7 @@ fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentS
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -724,6 +733,14 @@ pub(crate) async fn card_comment_at(
         label: request.label,
         notify: Some(!to.is_empty()),
     };
+    let key = request.key;
+    // Never this send, wherever the sweep runs: a refused write is tried again
+    // from the open sheet with the copy it already uploaded, so that copy must
+    // outlive the refusal, and the skip is what keeps it. Before the files are
+    // checked, because a file saved for another send can be one this send names:
+    // gone, it refuses here with the words still in the box, and never becomes a
+    // comment pointing at a file that cannot open.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
         .await?
         .into_iter()
@@ -736,11 +753,6 @@ pub(crate) async fn card_comment_at(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let (links, copies) = item_links(work, settings, Some(&card.id), request.links).await?;
-    let key = request.key;
-    // Never this send, wherever the sweep runs: a refused write is tried again
-    // from the open sheet with the copy it already uploaded, so that copy must
-    // outlive the refusal, and the skip is what keeps it.
-    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
         .entry_with_links(
             NewWorkNode {
@@ -808,9 +820,10 @@ async fn markup_files(
 
 fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError {
     match e {
-        WorkError::AlreadyExists { .. } => CardWriteError::AlreadySaved {
+        WorkError::AlreadyExists { id } => CardWriteError::AlreadySaved {
             what,
             key: key.to_owned(),
+            node_id: id.as_str().to_owned(),
         },
         WorkError::ColumnGoing { column } => CardWriteError::ColumnGoing { column },
         other => other.into(),
@@ -1917,6 +1930,7 @@ mod tests {
                 CardWriteError::AlreadySaved {
                     what: "card",
                     key: "k".to_owned(),
+                    node_id: "hylla.work@main/card/k".to_owned(),
                 },
                 "This was already saved. Check the board before sending it again.",
             ),
