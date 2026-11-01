@@ -186,6 +186,9 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                 self.assertIn('kept', stdout)
             self.assertEqual(report['failed'], [])
             self.assertIn(f'pid {inherited}', stdout)
+            # The run's own witness holds the slot until the run is over, so it is no leftover.
+            # Saying it was kept is how a real leftover's line comes to read as noise.
+            self.assertNotIn(f"pid {record['witness']['pid']} ", stdout)
             for pid in (closed, bystander.pid):
                 self.assertEqual(lanetest.identity(pid), identities[pid])
                 self.assertFalse(any(f'pid {pid} ' in label for label, _ in report['kept']))
@@ -427,6 +430,170 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
 
     def test_session_candidate_with_program_binding_allows_term(self):
         self.witnessed_case(matched=True)
+
+    def own_witness_report(self, seen_start='witness-start', holder_pid=None,
+                           own_start='wrapper-start', sidecar_token='current-run', also_holds=(),
+                           holder_job='external-owner', damage=None, identity=None):
+        """`lease_leftovers` over one external holder, the run's witness as recorded. This process
+        is the slot's holder unless `holder_pid` says another, or `holder_job` names another job;
+        `seen_start` is the start `ps` reports for the witness now, and `own_start` for this
+        process. `also_holds` are this job's other slots. `damage` runs on the written files, and
+        `identity` replaces the reader. The report, and whether the witness was named."""
+        job = 'external-owner'
+        witness = 2147482800
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        wrapper = holder_pid or os.getpid()
+        holder = dict(job=holder_job, slot=0, token='current-run', pid=wrapper,
+                      identity=['wrapper-start', '/wrapper'])
+        others = [dict(job=job, slot=slot, token=f'other-run-{slot}', pid=2147482810 + slot,
+                       identity=['other-start', '/other']) for slot in also_holds]
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder, *others]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        sidecar = Path(lanes.slot_command_path(str(self.root), 0))
+        sidecar.write_text(json.dumps(dict(
+            job=holder_job, slot=0, token=sidecar_token, pid=2147482801, children=[],
+            session=witness, identity=['command-start', '/command'],
+            witness=dict(pid=witness, session=witness, exe='/python',
+                         identity=['witness-start', '/python']))))
+        if damage is not None:
+            damage(sidecar)
+        identities = {os.getpid(): (own_start, '/wrapper'), witness: (seen_start, '/python')}
+        report = {'kept': [], 'failed': [], 'killed': []}
+        with mock.patch.object(lanetest, 'lease_holders', return_value=[witness]), \
+             mock.patch.object(lanetest, 'identity', side_effect=identity or identities.get), \
+             mock.patch.object(lanetest, 'executable', return_value='/python'):
+            targets = lanetest.lease_leftovers(job, lock, str(self.root), report)
+        self.assertEqual(targets, [])
+        return report, any(f'pid {witness} ' in label for label, _ in report['kept'])
+
+    def test_a_holder_with_our_start_but_another_pid_does_not_vouch(self):
+        """This process's start matches the holder's, so only the pid check can tell them apart.
+        Catches: that check dropped."""
+        report, named = self.own_witness_report(holder_pid=os.getpid() + 1)
+        self.assertTrue(named, report)
+
+    def test_a_holder_with_our_pid_but_another_start_does_not_vouch(self):
+        """A reused pid: the record's holder is gone. Catches: the start check dropped."""
+        report, named = self.own_witness_report(own_start='another-start')
+        self.assertTrue(named, report)
+
+    def test_a_slow_ps_in_the_own_witness_check_raises_and_says_no_kept_line(self):
+        """A slow `ps` says nothing of the witness, and the caller's `could not end` line says so.
+        Catches: the timeout swallowed, which brings the false kept line back."""
+        witness = 2147482800
+
+        def slow(pid):
+            if pid == os.getpid():
+                raise lanetest.PsTimeout('ps never answers')
+            return ('witness-start', '/python') if pid == witness else None
+        with self.assertRaises(lanetest.PsTimeout):
+            self.own_witness_report(identity=slow)
+
+    def test_a_sidecar_of_an_older_run_does_not_vouch(self):
+        """Its witness is another run's. Catches: the sidecar read with no check of its token."""
+        report, named = self.own_witness_report(sidecar_token='older-run')
+        self.assertTrue(named, report)
+
+    def test_the_jobs_other_slot_does_not_hide_its_own_witness(self):
+        """A job may hold two slots. Catches: the holder chosen by job alone, which finds two and
+        brings the false kept line back."""
+        report, named = self.own_witness_report(also_holds=(1,))
+        self.assertFalse(named, report)
+
+    def test_another_jobs_holder_of_the_slot_does_not_vouch(self):
+        """Catches: the holder chosen by slot alone."""
+        report, named = self.own_witness_report(holder_job='another-job')
+        self.assertTrue(named, report)
+
+    def test_bad_state_or_sidecar_ends_the_pass_with_the_witness_named(self):
+        """No proof means no skip, and never a pass that dies. Catches: any of these reads left to
+        raise out of the release."""
+        state_path = self.root / lanes.QUEUE_STATE
+
+        def gone(_sidecar):
+            state_path.unlink()
+
+        def garbled(_sidecar):
+            state_path.write_text('{')
+
+        def no_holders(_sidecar):
+            state_path.write_text('{}')
+
+        def holder_not_a_record(_sidecar):
+            state_path.write_text(json.dumps({'holders': [7]}))
+
+        def no_witness(sidecar):
+            command = json.loads(sidecar.read_text())
+            del command['witness']
+            sidecar.write_text(json.dumps(command))
+
+        def witness_not_a_record(sidecar):
+            command = json.loads(sidecar.read_text())
+            command['witness'] = 7
+            sidecar.write_text(json.dumps(command))
+        good = state_path.read_text()
+        for damage in (gone, garbled, no_holders, holder_not_a_record, no_witness,
+                       witness_not_a_record):
+            with self.subTest(damage.__name__):
+                report, named = self.own_witness_report(damage=damage)
+                self.assertTrue(named, report)
+            state_path.write_text(good)
+
+    def test_the_runs_own_witness_is_no_leftover(self):
+        """Catches: every run ending on a false `kept pid`."""
+        report, named = self.own_witness_report()
+        self.assertFalse(named, report)
+        self.assertEqual(report['failed'], [])
+
+    def test_a_process_reusing_the_witness_pid_is_still_kept_and_said(self):
+        """Catches: a skip by pid alone, which hides a real leftover that took the number."""
+        report, named = self.own_witness_report(seen_start='another-start')
+        self.assertTrue(named, report)
+
+    def test_another_runs_witness_is_still_kept_and_said(self):
+        """A release pass is not that run, and cannot vouch for its witness. Catches: a skip with no
+        check that this process holds the slot."""
+        report, named = self.own_witness_report(holder_pid=os.getpid() + 1)
+        self.assertTrue(named, report)
+
+    def session_scan_report(self, command_pid):
+        """`witnessed_leftovers` for this process's own run, its command still reading as live, with
+        `command_pid` as the sidecar's command."""
+        job = 'external-owner'
+        witness = 2147482800
+        lock = str(self.root / '.hylla-run-slot-0.lock')
+        wrapper = os.getpid()
+        holder = dict(job=job, slot=0, token='current-run', pid=wrapper,
+                      identity=['wrapper-start', '/wrapper'])
+        with lanes.queue_state(str(self.root)) as state:
+            state['holders'] = [holder]
+            lanes.validate_queue_state(state, str(self.root / lanes.QUEUE_STATE))
+        Path(lanes.slot_command_path(str(self.root), 0)).write_text(json.dumps(dict(
+            job=job, slot=0, token='current-run', pid=command_pid, children=[], session=witness,
+            identity=['command-start', '/command'],
+            witness=dict(pid=witness, session=witness, exe='/python',
+                         identity=['witness-start', '/python']))))
+        identities = {wrapper: ('wrapper-start', '/wrapper'), witness: ('witness-start', '/python')}
+        report = {'kept': [], 'failed': [], 'killed': []}
+        with mock.patch.object(lanetest, 'identity', side_effect=identities.get), \
+             mock.patch.object(lanes, '_gone', return_value=False):
+            targets = lanetest.witnessed_leftovers(job, lock, str(self.root), report,
+                                                   lanetest.PassBound(job, report))
+        self.assertEqual(targets, [])
+        return report
+
+    def test_a_command_never_recorded_says_no_session_scan_ran(self):
+        """When the second record fails the sidecar still names the witness as the command, and the
+        witness outlives the command. Catches: a same-session leftover passing with no scan and no
+        line."""
+        report = self.session_scan_report(command_pid=2147482800)
+        self.assertTrue(any('session scan' in why for _, why in report['kept']), report)
+
+    def test_a_live_command_needs_no_line(self):
+        """Control. Catches: every live run reporting a skipped scan."""
+        report = self.session_scan_report(command_pid=2147482801)
+        self.assertEqual(report, {'kept': [], 'failed': [], 'killed': []})
 
     def test_real_selector_signals_only_own_build_dir_lease_holder(self):
         own, external, closed, bystander = range(2147482900, 2147482904)
