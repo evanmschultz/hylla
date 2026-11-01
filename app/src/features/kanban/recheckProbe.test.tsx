@@ -19,7 +19,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
-import { KanbanCardDetail } from "./KanbanCardDetail";
+import { commentDraftKey, KanbanCardDetail } from "./KanbanCardDetail";
+import { readFieldDraft } from "@/lib/fieldDraft";
 import { SendRefused } from "./Composer";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
@@ -550,6 +551,150 @@ describe("retry outcomes retain only live uncertainty", () => {
     expect(form.textContent).not.toContain("Send it again as it is");
     redraw(1);
     await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    await savedClean(form);
+  });
+});
+
+describe("person-facing send guards", () => {
+  it.each([
+    false,
+    true,
+  ])("clears the persisted draft after confirmation=%s", async (confirm) => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      lostReplies: confirm ? 1 : 0,
+      more: { hylla_kanban_card: () => read() },
+    });
+    read.mockImplementation(boardOf(() => d.sent()));
+    const { form, redraw, unmount } = panel(d);
+    write(form, FIRST);
+    expect(readFieldDraft(commentDraftKey(CARD))).toBe(FIRST);
+    await send(form, d);
+    if (confirm) {
+      await within(form).findByText(NO_REPLY);
+      redraw(1);
+    }
+    await savedClean(form);
+    unmount();
+    expect(readFieldDraft(commentDraftKey(CARD))).toBe("");
+    const reopened = panel(d);
+    expect(boxOf(reopened.form).value).toBe("");
+  });
+  it.each(["", "   \n  "])("does not send blank words %j", async (words) => {
+    const d = commentDesk();
+    const { form } = panel(d);
+    write(form, words);
+    press(form);
+    await settle();
+    expect(d.sent()).toHaveLength(0);
+  });
+
+  it("holds sending while the thread is stale", async () => {
+    const d = commentDesk();
+    const { form } = panel(d, boardCard({ thread_stale: true }));
+    write(form, FIRST);
+    press(form);
+    await settle();
+    expect(d.sent()).toHaveLength(0);
+  });
+
+  it("does not send to an empty recipient set", async () => {
+    const d = commentDesk();
+    const { form } = panel(d);
+    write(form, FIRST);
+    fireEvent.click(within(form).getByRole("button", { name: "Remove lead" }));
+    press(form);
+    await settle();
+    expect(d.sent()).toHaveLength(0);
+  });
+
+  it("keeps one request in flight and sends no invented markup", async () => {
+    const reply = deferred<unknown>();
+    const d = commentDesk({ lostReplies: 0, held: { 1: reply.promise } });
+    const { form } = panel(d);
+    write(form, FIRST);
+    const sendButton = within(form).getByRole("button", {
+      name: "Send comment",
+    });
+    fireEvent.click(sendButton);
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(d.sent()).toHaveLength(1));
+    expect(form.textContent).toContain("Sending…");
+    expect(d.sent()[0]).toEqual({
+      card_id: CARD,
+      key: d.keys()[0],
+      text: FIRST,
+      to: ["lead"],
+    });
+    reply.resolve(undefined);
+    await savedClean(form);
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it("dismisses an error without changing the kept words", async () => {
+    const d = commentDesk();
+    const { form } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() => expect(alerts(form)).toEqual([]));
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(form.textContent).not.toContain("Comment confirmation failed");
+  });
+
+  it("an absent card cannot confirm or discard an attempt", async () => {
+    const read = vi.fn(() => ({ card: null, free_card: null }));
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw, onAnswered } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(onAnswered).not.toHaveBeenCalled();
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+  });
+
+  it("an empty read retains attempts for a later confirming read", async () => {
+    const read = vi.fn((): unknown => ({ card: null, free_card: boardCard() }));
+    const d = commentDesk({ more: { hylla_kanban_card: () => read() } });
+    const { form, redraw, onAnswered } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await settle();
+    read.mockImplementation(boardOf(() => d.sent()));
+    redraw(2);
+    await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    await savedClean(form);
+  });
+
+  it("an obsolete rejected read cannot change a newer successful send", async () => {
+    let reject!: (error: unknown) => void;
+    const late = new Promise((_resolve, fail) => {
+      reject = fail;
+    });
+    const read = vi
+      .fn()
+      .mockImplementationOnce(() => late)
+      .mockImplementation(() => ({ card: null, free_card: boardCard() }));
+    const reply = deferred<unknown>();
+    const d = commentDesk({
+      more: { hylla_kanban_card: read },
+      held: { 2: reply.promise },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    write(form, SECOND);
+    press(form);
+    await waitFor(() => expect(d.sent()).toHaveLength(2));
+    reject("Obsolete read failure.");
+    await settle();
+    expect(form.textContent).not.toContain("Obsolete read failure.");
+    reply.resolve(undefined);
     await savedClean(form);
   });
 });
