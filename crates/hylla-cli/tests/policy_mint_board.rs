@@ -598,7 +598,8 @@ impl Gated {
         init["result"].clone()
     }
 
-    /// Sends `method` and returns its response, setting aside any channel event in between.
+    /// Sends `method` and returns its response, setting aside any channel event in between,
+    /// and the tool list's change notice a column change sends a serve that is running.
     fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
@@ -607,6 +608,9 @@ impl Gated {
             let msg = self.recv();
             if msg["id"] == json!(id) {
                 return msg;
+            }
+            if msg["method"] == json!("notifications/tools/list_changed") {
+                continue;
             }
             assert_eq!(msg["method"], json!(CHANNEL_METHOD), "stray line: {msg}");
         }

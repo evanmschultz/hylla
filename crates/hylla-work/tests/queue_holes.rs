@@ -1574,7 +1574,7 @@ async fn a_gone_cards_row_before_a_bad_row_answers_as_the_whole_history_does() {
 
     let f = Fixture::new().await;
     let (first_gone, first) = f.assigned("a-gone", false).await;
-    let (live, live_row) = f.assigned("c-live", false).await;
+    let (_, live_row) = f.assigned("c-live", false).await;
     let (_, bad) = f.assigned("m-bad", false).await;
     let (last_gone, last) = f.assigned("z-gone", false).await;
     assert!(
@@ -1641,7 +1641,6 @@ async fn a_gone_cards_row_before_a_bad_row_answers_as_the_whole_history_does() {
         );
     };
     let first_join = ("a-gone".to_owned(), first_gone.uuid, false);
-    let live_join = ("c-live".to_owned(), live.uuid, true);
     let last_join = ("z-gone".to_owned(), last_gone.uuid, false);
 
     refused(answers(None, None).await, "the walk reaches the bad row");
@@ -1655,10 +1654,9 @@ async fn a_gone_cards_row_before_a_bad_row_answers_as_the_whole_history_does() {
         answers(Some(&first.id), None).await,
         "a cursor between the gone row and the bad row",
     );
-    assert_eq!(
-        answers(Some(&first.id), Some(1)).await.unwrap(),
-        [live_join],
-        "a page that ends before the bad row"
+    refused(
+        answers(Some(&first.id), Some(1)).await,
+        "a page looks one row past its end, and that row is the bad one",
     );
     assert_eq!(
         answers(Some(&bad.id), None).await.unwrap(),
