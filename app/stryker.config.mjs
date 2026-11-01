@@ -46,6 +46,9 @@ export default {
   // Bounded on purpose: a lane shares the machine with other lanes. Under the
   // run queue the run's budget; otherwise 4. `--concurrency <n>` outranks both.
   concurrency: concurrency(),
+  // A widely imported file reaches hundreds of tests with per-test coverage, which
+  // the default 5 minutes does not hold on a busy machine.
+  dryRunTimeoutMinutes: 30,
   incremental: true,
   incrementalFile: ".stryker/incremental.json",
   tempDirName: ".stryker/tmp",
