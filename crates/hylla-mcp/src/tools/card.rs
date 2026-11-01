@@ -2712,7 +2712,8 @@ pub struct CardDto {
     pub colour: Option<String>,
     /// Its place in its column's order ("Your order": pinned cards first,
     /// then new arrivals newest first, then the cards in the order the person
-    /// put them), counted from 0; absent for an archived card.
+    /// put them), counted from 0; absent for an archived card and for a run's
+    /// card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<usize>,
     /// The card version this read saw; a new one on every change to the card.
