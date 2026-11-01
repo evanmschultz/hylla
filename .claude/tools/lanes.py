@@ -3736,12 +3736,15 @@ def memory_watch(job, pid=None, role=None, command=(), root=None):
     if rec.get("role") == "app":
         raise MemoryWatchRefused(f"pid {pid} is {job}'s app, which its owner watch already holds "
                                  "to the limit")
-    if now != (rec.get("start"), rec.get("comm")):
+    recorded = (rec.get("start"), rec.get("comm"))
+    # A child's Popen holds its pid, so only a --pid can have become another process; a child that
+    # re-executed since its record is found moved by the watch's first look (`watch_recorded`).
+    if child is None and now != recorded:
         raise MemoryWatchRefused(f"pid {pid} is not the process recorded under {job}: now {now}, "
-                                 f"recorded {(rec.get('start'), rec.get('comm'))}")
+                                 f"recorded {recorded}")
     print(f"memory-watch {job}: holding pid {pid} ({rec.get('role')}) to the declared limit, by "
           "that pid's footprint alone", flush=True)
-    return focus.watch_recorded(pid, now, rec.get("role"), job, root, child=child)
+    return focus.watch_recorded(pid, recorded, rec.get("role"), job, root, child=child)
 
 
 class ClickRefused(LaneError):
