@@ -444,6 +444,25 @@ describe("what makes a re-check read, and what it believes", () => {
 });
 
 describe("a late read", () => {
+  it("does not start a re-check while a newer send is in flight", async () => {
+    const reply = deferred<unknown>();
+    const read = vi.fn(() => ({ card: null, free_card: boardCard() }));
+    const d = commentDesk({
+      more: { hylla_kanban_card: read },
+      held: { 2: reply.promise },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    press(form);
+    await waitFor(() => expect(d.sent()).toHaveLength(2));
+    redraw(1);
+    await settle();
+    expect(read).not.toHaveBeenCalled();
+    reply.resolve(undefined);
+    await savedClean(form);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  });
   it("P03 does nothing after the form is gone", async () => {
     const late = deferred<unknown>();
     const read = vi.fn(() => late.promise);
@@ -485,13 +504,18 @@ describe("a late read", () => {
 });
 
 describe("two sends with no reply", () => {
-  it("P05a never saves either twice, whatever was found", async () => {
+  it("P05a an unconfirmed older attempt keeps its retry key", async () => {
     const read = vi.fn((): unknown => null);
     const d = commentDesk({
       lostReplies: 2,
       more: { hylla_kanban_card: () => read() },
     });
-    read.mockImplementation(boardOf(() => d.sent()));
+    read.mockImplementation(
+      boardOf(
+        () => d.sent(),
+        (s) => s.text === SECOND,
+      ),
+    );
     const { form, redraw } = panel(d);
     await sendUnanswered(form, d, FIRST);
     await sendUnanswered(form, d, SECOND);
@@ -525,6 +549,89 @@ describe("two sends with no reply", () => {
     expect(within(form).getByText(NO_REPLY)).toBeTruthy();
     expect(d.sent()).toHaveLength(2);
   });
+  it("one read confirms both attempts and repeating confirmed words uses a fresh key", async () => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      lostReplies: 2,
+      more: { hylla_kanban_card: () => read() },
+    });
+    const { form, onAnswered, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await sendUnanswered(form, d, SECOND);
+    write(form, FIRST);
+    read.mockImplementation(boardOf(() => d.sent()));
+    redraw(1);
+    await savedClean(form);
+    expect(onAnswered).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    write(form, FIRST);
+    await send(form, d);
+    await savedClean(form);
+    expect(d.keys()[2]).not.toBe(d.keys()[0]);
+    expect(d.saved).toEqual([FIRST, SECOND, FIRST]);
+  });
+
+  it("a repeated no-reply retry is confirmed once", async () => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({
+      more: {
+        hylla_kanban_card: () => read(),
+        hylla_card_comment: () => {
+          throw new RemoteError("disconnected", "reply lost");
+        },
+      },
+    });
+    const { form, onAnswered, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await sendUnanswered(form, d, FIRST);
+    read.mockImplementation(boardOf(() => d.sent().slice(0, 1)));
+    redraw(1);
+    await savedClean(form);
+    expect(onAnswered).toHaveBeenCalledTimes(1);
+    expect(d.keys()[0]).toBe(d.keys()[1]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("three held attempts share one read per board progress", async () => {
+    const read = vi.fn(() => ({ card: null, free_card: boardCard() }));
+    const d = commentDesk({
+      lostReplies: 3,
+      more: { hylla_kanban_card: read },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await sendUnanswered(form, d, SECOND);
+    await sendUnanswered(form, d, "Third words.");
+    redraw(1);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("older confirmation preserves the fresh upload key after a newer landing", async () => {
+    const read = vi.fn((): unknown => null);
+    const d = commentDesk({ more: { hylla_kanban_card: () => read() } });
+    const { form, onAnswered, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    await send(form, d);
+    await savedClean(form);
+    onAnswered.mockClear();
+    read.mockImplementation(
+      boardOf(
+        () => d.sent(),
+        (s) => s.text === FIRST,
+      ),
+    );
+    redraw(1);
+    await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
+    write(form, "With a file.");
+    await addFile(form, "fresh.png");
+    await send(form, d);
+    await savedClean(form);
+    expect(d.sent()[2].key).toBe(d.files.parts[0].send);
+  });
+
   it("keeps an older attempt eligible after a newer send lands", async () => {
     const read = vi.fn((): unknown => null);
     const d = commentDesk({ more: { hylla_kanban_card: () => read() } });

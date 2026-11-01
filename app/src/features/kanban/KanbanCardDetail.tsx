@@ -1860,12 +1860,15 @@ function CommentForm({
     setLinks,
   });
   const keys = useSendKeys();
-  const [uncertain, setUncertain] = useState<{
-    key: string;
-    content: SendContent;
-    reads: number;
-    misses: number;
-  } | null>(null);
+  const [uncertain, setUncertain] = useState<
+    {
+      key: string;
+      content: SendContent;
+      reads: number;
+      misses: number;
+    }[]
+  >([]);
+  const failureAttempt = useRef<string | null>(null);
   const latest = useRef({
     text,
     to,
@@ -1885,37 +1888,61 @@ function CommentForm({
   const inFlight = useRef(false);
   const sendable = threadReady && text.trim() !== "" && !sending;
   useEffect(() => {
-    if (uncertain === null || sending) return;
-    if (reads === uncertain.reads && misses === uncertain.misses) return;
+    if (sending) return;
+    const eligible = uncertain.filter(
+      (attempt) => reads !== attempt.reads || misses !== attempt.misses,
+    );
+    if (eligible.length === 0) return;
     let current = true;
     void client.kanbanCard(cardId).then(
       (read) => {
         if (!current || inFlight.current) return;
         const card = read.free_card ?? read.card;
-        const nodeId = `hylla.work@main/comment/${uncertain.key}`;
-        const found = card?.comments.find(
-          (comment) =>
-            comment.id === nodeId && comment.body === uncertain.content.text,
+        const confirmed = eligible.flatMap((attempt) => {
+          const nodeId = `hylla.work@main/comment/${attempt.key}`;
+          const found = card?.comments.find(
+            (comment) =>
+              comment.id === nodeId && comment.body === attempt.content.text,
+          );
+          return found !== undefined &&
+            keys.confirm(attempt.content, attempt.key)
+            ? [{ attempt, nodeId: found.id }]
+            : [];
+        });
+        const cleared = confirmed.find(({ attempt }) =>
+          sameSendContent(latest.current, attempt.content),
         );
-        if (
-          found === undefined ||
-          !keys.confirm(uncertain.content, uncertain.key)
-        )
-          return;
-        const unchanged = sameSendContent(latest.current, uncertain.content);
-        if (unchanged) {
+        if (cleared !== undefined) {
           draftSent();
           void board.sent();
           setText("");
           setFiles([]);
           setLinks([]);
         }
-        setUncertain(null);
-        setFailure(null);
-        onSaved(found.id, uncertain.content.to, !unchanged);
+        const done = new Set(confirmed.map(({ attempt }) => attempt.key));
+        const checked = new Set(eligible.map((attempt) => attempt.key));
+        setUncertain((held) =>
+          held
+            .filter((attempt) => !done.has(attempt.key))
+            .map((attempt) =>
+              checked.has(attempt.key)
+                ? { ...attempt, reads, misses }
+                : attempt,
+            ),
+        );
+        if (
+          failureAttempt.current !== null &&
+          done.has(failureAttempt.current)
+        ) {
+          failureAttempt.current = null;
+          setFailure(null);
+        }
+        for (const match of confirmed) {
+          onSaved(match.nodeId, match.attempt.content.to, match !== cleared);
+        }
       },
       (error: unknown) => {
-        if (!current) return;
+        if (!current || inFlight.current) return;
         setFailure((previous) =>
           previous === null
             ? null
@@ -1957,7 +1984,10 @@ function CommentForm({
           )
         ).node_id;
       });
-      setUncertain(null);
+      setUncertain((held) =>
+        held.filter((attempt) => attempt.key !== attemptedKey),
+      );
+      failureAttempt.current = null;
       draftSent();
       void board.sent();
       setText("");
@@ -1967,8 +1997,14 @@ function CommentForm({
     } catch (err) {
       const failed = sendFailure(err);
       setFailure(failed);
-      if (failed.unsure && attemptedKey !== null) {
-        setUncertain({ key: attemptedKey, content, ...counts.current });
+      failureAttempt.current = attemptedKey;
+      const key = attemptedKey;
+      if (key !== null) {
+        const attempt = { key, content, ...counts.current };
+        setUncertain((held) => [
+          ...held.filter((previous) => previous.key !== key),
+          ...(failed.unsure ? [attempt] : []),
+        ]);
       }
     } finally {
       inFlight.current = false;

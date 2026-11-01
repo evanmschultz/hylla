@@ -145,7 +145,7 @@ export function useSendKeys(first?: string): SendKeys {
     // A newer editor may already have uploaded under start. Keep that upload
     // lifetime and reserve start so the next attempt cannot reuse the saved key.
     tried.current.delete(held);
-    startUsed.current = true;
+    if (entry.key === start) startUsed.current = true;
     return true;
   };
   return { filesKey: start, send, confirm };
