@@ -6016,6 +6016,53 @@ impl WorkGraph {
         }
     }
 
+    /// Lands `next` as the new version of the row `stored`, which cannot be read, so
+    /// nothing here decodes it. The write is anchored on that row's own bytes. Answers
+    /// false, with nothing landed, when a rival wrote over them first.
+    async fn land_over_unreadable(
+        &self,
+        stored: &Node,
+        next: &mut WorkNode,
+    ) -> Result<bool, WorkError> {
+        self.identify(next).await?;
+        let next = &*next;
+        let anchors = BTreeMap::from([(
+            stored.core.id.clone(),
+            VeracityAnchor {
+                expected_version_start: stored.version.version_start,
+                expected_content_hash: stored.core.content_fingerprint(),
+            },
+        )]);
+        let name = stored.core.name.as_str();
+        let (_, landed) = self
+            .land_forward(|at| {
+                Ok((
+                    ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.row(next, name, SnapshotWindow::open(at))?],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: stored.core.id.clone(),
+                        expected_version_start: stored.version.version_start,
+                        intent: CasIntent::VeracityWrite {
+                            anchors: anchors.clone(),
+                        },
+                    },
+                ))
+            })
+            .await?;
+        match landed {
+            Ok(_) => Ok(true),
+            Err(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent,
+                ..
+            }) => Ok(false),
+            Err(other) => Err(other.into()),
+        }
+    }
+
     /// Every question asked from the desktop terminal `terminal` that already
     /// told the person about that terminal's wait, lowest id first: one whose
     /// phone push went out ([`ReceiptStage::Pushed`]), that is unanswered, on

@@ -711,6 +711,7 @@ async fn a_close_by_handle_is_the_queue_holders_alone_and_names_nothing() {
         json!({"assignee": "b-x"}),
         json!({"rank": 1}),
         json!({"blocked_by": ["some-card"]}),
+        json!({"repair_row": "some-row"}),
     ] {
         let mut args = json!({"close_handle": handle, "author": "orch", "state": "done"});
         args.as_object_mut()
@@ -740,4 +741,289 @@ async fn a_close_by_handle_is_the_queue_holders_alone_and_names_nothing() {
     assert_eq!(closed.state, "done");
     let holes = holder.run_board_holes().await.expect("holes");
     assert!(holes.hidden_rows.is_empty(), "{holes:?}");
+}
+
+/// The whole of what a refusal says, so two can be compared.
+fn said(refused: CardToolError) -> String {
+    let refused = rmcp::ErrorData::from(refused);
+    format!("{} {:?}", refused.message, refused.data)
+}
+
+/// A settle spending a hidden row's offer is a write of that row, so its handle moves
+/// though nothing closed it. The old handle gets the one refusal, and the new one closes.
+#[tokio::test]
+async fn a_handle_goes_stale_when_a_settle_rewrites_its_row() {
+    let board = Board::new().await;
+    let vault = board.card("SECRET-key", "vault").await;
+    board.assign(&vault, None, "b-x", Vec::new(), None).await;
+    let work = board.work().await;
+    let mut queue = shipped_board_queue().expect("the seed");
+    queue.eligible_columns.push("vault".to_owned());
+    let public = Sight::new(Reader::Agent, BTreeSet::new());
+    let names = no_aliases();
+    work.queue_owed_check(
+        "b-x",
+        QueueRules {
+            queue: &queue,
+            sight: &public,
+            names: &names,
+        },
+    )
+    .await
+    .expect("look")
+    .expect("told while it read as public");
+    let told = work.node(&vault.id).await.expect("the card");
+    work.delete_card(&told).await.expect("deleted");
+
+    let holder = board.serve_as("orch", Some("orch")).await;
+    let holes = holder.run_board_holes().await.expect("holes");
+    let stale = holes.hidden_rows[0].close_handle.clone();
+    let close = |handle: &str| {
+        set_params(json!({"close_handle": handle, "author": "orch", "state": "done"}))
+    };
+    let unknown = holder
+        .run_assignment_set(close("00000000-0000-4000-8000-000000000000"))
+        .await
+        .expect_err("a handle naming nothing");
+
+    let declared = holder.queue_declared(SET).await.expect("declared");
+    work.queue_available("b-x", declared.rules())
+        .await
+        .expect("available");
+    let holes = holder.run_board_holes().await.expect("holes");
+    let fresh = holes.hidden_rows[0].close_handle.clone();
+    assert_ne!(fresh, stale, "the settle moved it");
+
+    let refused = holder
+        .run_assignment_set(close(&stale))
+        .await
+        .expect_err("a handle gone stale");
+    assert_eq!(said(refused), said(unknown));
+    let closed = holder
+        .run_assignment_set(close(&fresh))
+        .await
+        .expect("the close");
+    assert_eq!(closed.state, "done");
+}
+
+/// A close frees the hidden row's own assignee for its next work, and that line names
+/// the card it goes on and nothing of the row closed.
+#[tokio::test]
+async fn a_close_hands_the_hidden_rows_assignee_its_next_work() {
+    let board = Board::new().await;
+    let vault = board.card("SECRET-key", "vault").await;
+    let hidden = board.assign(&vault, None, "b-x", Vec::new(), None).await;
+    let later = board.card("later", "ready").await;
+    board.assign(&later, None, "b-x", Vec::new(), None).await;
+    let work = board.work().await;
+    work.delete_card(&vault).await.expect("deleted");
+    assert_eq!(
+        work.assignment(&later.id, None)
+            .await
+            .expect("read")
+            .expect("there")
+            .record
+            .offer,
+        None,
+        "control: no line yet"
+    );
+
+    let holder = board.serve_as("orch", Some("orch")).await;
+    holder
+        .run_assignment_set(set_params(json!({
+            "close_handle": hidden.version.to_string(),
+            "author": "orch",
+            "state": "done",
+        })))
+        .await
+        .expect("the close");
+
+    let offer = work
+        .assignment(&later.id, None)
+        .await
+        .expect("read")
+        .expect("there")
+        .record
+        .offer
+        .expect("told");
+    let line = work.node(&offer.line).await.expect("the line");
+    assert!(line.body.contains("Next work for b-x"), "{}", line.body);
+    assert!(!line.body.contains("SECRET"), "{}", line.body);
+}
+
+/// A row that cannot be read is repaired only by a serve holding the queue's holder's
+/// name, and that serve learns nothing of it. A repair names no other argument, its
+/// reply carries no key or duty, and whatever else an id names gets one refusal.
+#[tokio::test]
+async fn a_repair_is_the_queue_holders_alone_and_names_nothing() {
+    let board = Board::new().await;
+    let card = board.card("SECRET-key", "ready").await;
+    let bad = board
+        .assign(&card, Some("SECRET-duty"), "b-x", Vec::new(), None)
+        .await;
+    let other = board.card("other", "ready").await;
+    let good = board.assign(&other, None, "b-y", Vec::new(), None).await;
+    board.corrupt(&bad.id).await;
+    let work = board.work().await;
+    assert!(
+        work.assignment(&card.id, Some("SECRET-duty"))
+            .await
+            .is_err(),
+        "control: the row cannot be read"
+    );
+    let repair = |id: &str, author: &str, state: &str| {
+        set_params(json!({"repair_row": id, "author": author, "state": state}))
+    };
+    let bad_id = bad.id.as_str();
+
+    for (what, serve) in [
+        ("no channel", board.serve().await),
+        ("no lock", board.serve_as("orch", None).await),
+        ("another's serve", board.serve_as("b-x", Some("b-x")).await),
+        ("another's lock", board.serve_as("orch", Some("b-y")).await),
+    ] {
+        let refused = serve
+            .run_assignment_set(repair(bad_id, "orch", "done"))
+            .await
+            .expect_err(what);
+        assert_eq!(code(refused), json!("holder-not-bound"), "{what}");
+    }
+    assert!(
+        work.assignment(&card.id, Some("SECRET-duty"))
+            .await
+            .is_err(),
+        "nothing was repaired"
+    );
+
+    let holder = board.serve_as("orch", Some("orch")).await;
+    let refused = holder
+        .run_assignment_set(repair(bad_id, "b-x", "done"))
+        .await
+        .expect_err("another writer");
+    assert_eq!(code(refused), json!("holder-not-bound"));
+    let refused = holder
+        .run_assignment_set(repair(bad_id, "orch", "queued"))
+        .await
+        .expect_err("a state that does not finish");
+    assert_eq!(code(refused), json!("assignment-invalid"));
+    for extra in [
+        json!({"card_key": "SECRET-key"}),
+        json!({"duty": "SECRET-duty"}),
+        json!({"scope": "a new scope"}),
+        json!({"version": bad.version.to_string()}),
+        json!({"owner": "orch"}),
+        json!({"assignee": "b-x"}),
+        json!({"rank": 1}),
+        json!({"blocked_by": ["some-card"]}),
+        json!({"close_handle": bad.version.to_string()}),
+    ] {
+        let mut args = json!({"repair_row": bad_id, "author": "orch", "state": "done"});
+        args.as_object_mut()
+            .expect("an object")
+            .extend(extra.as_object().expect("an object").clone());
+        let refused = holder
+            .run_assignment_set(set_params(args))
+            .await
+            .expect_err("a repair goes alone");
+        assert_eq!(code(refused), json!("assignment-invalid"), "{extra}");
+    }
+
+    let nothing = said(
+        holder
+            .run_assignment_set(repair(
+                "hylla.work@main/assignment/no-such-row",
+                "orch",
+                "done",
+            ))
+            .await
+            .expect_err("an id naming nothing"),
+    );
+    for wrong in [
+        good.id.as_str(),
+        card.id.as_str(),
+        "not-an-id",
+        "hylla.work@main/assignment/",
+    ] {
+        let refused = holder
+            .run_assignment_set(repair(wrong, "orch", "done"))
+            .await
+            .expect_err(wrong);
+        assert_eq!(said(refused), nothing, "{wrong}");
+    }
+
+    let repaired = holder
+        .run_assignment_set(repair(bad_id, "orch", "done"))
+        .await
+        .expect("the repair");
+    let reply = serde_json::to_value(&repaired).expect("json");
+    let mut keys: Vec<&str> = reply
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["at", "author", "state", "version"], "{reply}");
+    assert!(!reply.to_string().contains("SECRET"), "{reply}");
+
+    let refused = holder
+        .run_assignment_set(repair(bad_id, "orch", "done"))
+        .await
+        .expect_err("a row that reads now");
+    assert_eq!(said(refused), nothing);
+    let read = work
+        .assignment(&card.id, Some("SECRET-duty"))
+        .await
+        .expect("it reads")
+        .expect("there");
+    assert_eq!(read.record.state, "done");
+    assert_eq!(read.record.assignee, None);
+    let next = board
+        .serve_as("b-y", Some("b-y"))
+        .await
+        .run_board_next()
+        .await
+        .expect("the queue reads again");
+    assert_eq!(next.status, "next", "{next:?}");
+}
+
+/// Two bad rows: the repair of one stands, and its reply names the other, since the
+/// release it runs goes on past that one and says so.
+#[tokio::test]
+async fn a_repair_says_so_when_another_row_is_still_bad() {
+    let board = Board::new().await;
+    let first_on = board.card("first", "ready").await;
+    let first = board.assign(&first_on, None, "b-x", Vec::new(), None).await;
+    let second_on = board.card("second", "ready").await;
+    let second = board
+        .assign(&second_on, None, "b-y", Vec::new(), None)
+        .await;
+    let waits_on = board.card("waits", "ready").await;
+    board
+        .assign(&waits_on, None, "b-z", vec![first.id.clone()], None)
+        .await;
+    board.corrupt(&first.id).await;
+    board.corrupt(&second.id).await;
+
+    let holder = board.serve_as("orch", Some("orch")).await;
+    let repaired = holder
+        .run_assignment_set(set_params(json!({
+            "repair_row": first.id.as_str(),
+            "author": "orch",
+            "state": "done",
+        })))
+        .await
+        .expect("the repair stands");
+    let said = repaired.queue_push_failed.expect("it says so");
+    assert!(said.contains(second.id.as_str()), "{said}");
+    let work = board.work().await;
+    assert_eq!(
+        work.assignment(&first_on.id, None)
+            .await
+            .expect("it reads")
+            .expect("there")
+            .record
+            .state,
+        "done"
+    );
 }

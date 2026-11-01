@@ -1730,7 +1730,7 @@ pub struct CardDeleteParams {
 #[serde(deny_unknown_fields)]
 pub struct AssignmentSetParams {
     /// The card's key, as `card_id` in `hylla_board_get`. Required, unless
-    /// `close_handle` is given, which refuses it.
+    /// `close_handle` or `repair_row` is given, which refuse it.
     #[serde(default)]
     pub card_key: Option<String>,
     /// Who writes it.
@@ -1749,8 +1749,8 @@ pub struct AssignmentSetParams {
     /// queue reports.
     #[serde(default)]
     pub rank: Option<u32>,
-    /// A state the `board.queue` setting declares. With `close_handle`, one that
-    /// finishes a row.
+    /// A state the `board.queue` setting declares. With `close_handle` or
+    /// `repair_row`, one that finishes a row.
     pub state: String,
     /// What must finish first: a card's key or `node_id`, or the `node_id` of
     /// an assignment or a question on a card you can read. A blocker no longer
@@ -1759,7 +1759,7 @@ pub struct AssignmentSetParams {
     #[serde(default)]
     pub blocked_by: Vec<String>,
     /// The full scope of the duty, as it should stand. Required, unless
-    /// `close_handle` is given, which refuses it.
+    /// `close_handle` or `repair_row` is given, which refuse it.
     #[serde(default)]
     pub scope: Option<String>,
     /// The `version` you read, to write over it. Omitted: a first write. Either
@@ -1771,6 +1771,28 @@ pub struct AssignmentSetParams {
     /// and only the queue's holder may write it. The reply names no key, duty or note.
     #[serde(default)]
     pub close_handle: Option<String>,
+    /// The id of a row that cannot be read, as a failed push or the serve's log names
+    /// it: writes a new version of that row, finished in `state` and carrying nothing
+    /// it cannot read, and keeps the old version as history. It goes with `author` and
+    /// `state` and no other argument, and only the queue's holder may write it.
+    #[serde(default)]
+    pub repair_row: Option<String>,
+}
+
+impl AssignmentSetParams {
+    /// Whether this says more of a row than its writer and state. A write by handle or
+    /// by a bad row's id takes nothing else, since its writer may not be told, or nothing
+    /// can read, what that row holds.
+    fn names_more_than_a_finish(&self) -> bool {
+        self.card_key.is_some()
+            || self.duty.is_some()
+            || self.owner.is_some()
+            || self.assignee.is_some()
+            || self.rank.is_some()
+            || !self.blocked_by.is_empty()
+            || self.scope.is_some()
+            || self.version.is_some()
+    }
 }
 
 /// One assignment, as a write or a read returns it.
@@ -1808,6 +1830,10 @@ pub struct AssignmentOutput {
     /// Nothing can say they finished, so this write is what ended their wait.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gone_blockers_cleared: Option<usize>,
+    /// For `repair_row`: why what waits on the row was not all told. The repair stands,
+    /// and the next write or look tells what this left out. Absent when all of it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_push_failed: Option<String>,
     /// Why its assignee stopped it, as they said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -1863,6 +1889,7 @@ impl AssignmentOutput {
             blocked_by,
             blocked_out_of_sight: (out_of_sight > 0).then_some(out_of_sight),
             gone_blockers_cleared: None,
+            queue_push_failed: None,
             note: read.record.note,
             held_by: read.record.held_by,
             handed_over: read.record.offer.map(|offer| QueueOfferDto {
@@ -1901,6 +1928,7 @@ impl AssignmentOutput {
             blocked_by: Vec::new(),
             blocked_out_of_sight: None,
             gone_blockers_cleared: None,
+            queue_push_failed: None,
             note: None,
             held_by: None,
             handed_over: None,
@@ -6227,11 +6255,15 @@ impl HyllaServer {
         if let Some(handle) = params.close_handle.clone() {
             return self.close_hidden_row(TOOL, handle, params).await;
         }
+        if let Some(row) = params.repair_row.clone() {
+            return self.repair_bad_row(TOOL, row, params).await;
+        }
         let (Some(named), Some(scope)) = (params.card_key.clone(), params.scope.clone()) else {
             return Err(CardToolError::refused_or_work(
                 TOOL,
                 WorkError::BadAssignment {
-                    reason: "a write names card_key and scope; only close_handle goes without them"
+                    reason: "a write names card_key and scope; only close_handle and repair_row \
+                             go without them"
                         .to_owned(),
                 },
             ));
@@ -6390,15 +6422,7 @@ impl HyllaServer {
                 },
             )
         };
-        if params.card_key.is_some()
-            || params.duty.is_some()
-            || params.owner.is_some()
-            || params.assignee.is_some()
-            || params.rank.is_some()
-            || !params.blocked_by.is_empty()
-            || params.scope.is_some()
-            || params.version.is_some()
-        {
+        if params.repair_row.is_some() || params.names_more_than_a_finish() {
             return Err(refused(
                 "close_handle goes with author and state and no other argument",
             ));
@@ -6407,6 +6431,73 @@ impl HyllaServer {
         let limits = self.limits_for(tool)?;
         let author = writer(tool, params.author)?;
         let declared = self.queue_declared(tool).await?;
+        self.check_holder_writes(tool, &author, &declared)?;
+        // No row's version is the nil id, so a handle that is no uuid names nothing too.
+        let handle = uuid::Uuid::parse_str(&handle).unwrap_or(uuid::Uuid::nil());
+        work.close_hidden_row(handle, &params.state, author, declared.rules(), limits)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(tool, source))?
+            .map(AssignmentOutput::closed)
+            .ok_or_else(|| {
+                refused("close_handle names no row you can close; read hylla_board_holes again")
+            })
+    }
+
+    /// The one route to a row that cannot be read, which no other write can reach since
+    /// each decodes what it writes over. Only the queue's holder, on a serve holding that
+    /// name, takes it, and it is refused before any row is read. A row that reads, and an
+    /// id naming nothing, get one reply, which echoes nothing, so this cannot probe.
+    async fn repair_bad_row(
+        &self,
+        tool: &'static str,
+        row: String,
+        params: AssignmentSetParams,
+    ) -> Result<AssignmentOutput, CardToolError> {
+        self.refuse_pinned(tool)?;
+        let refused = |reason: &str| {
+            CardToolError::refused_or_work(
+                tool,
+                WorkError::BadAssignment {
+                    reason: reason.to_owned(),
+                },
+            )
+        };
+        if params.names_more_than_a_finish() {
+            return Err(refused(
+                "repair_row goes with author and state and no other argument",
+            ));
+        }
+        let work = self.work_for(tool)?;
+        let author = writer(tool, params.author)?;
+        let declared = self.queue_declared(tool).await?;
+        self.check_holder_writes(tool, &author, &declared)?;
+        let id = super::search::parse_node_id(row);
+        let repaired = work
+            .repair_bad_row(&id, &params.state, author.clone(), declared.rules())
+            .await
+            .map_err(|source| CardToolError::refused_or_work(tool, source))?
+            .ok_or_else(|| refused("repair_row names no row that needs repair"))?;
+        // The repair has landed, so a push that cannot finish says so beside it, as a
+        // move does, and another bad row is named here for the same repair.
+        let queue_push_failed = work
+            .queue_released(&id, author.as_str(), declared.rules())
+            .await
+            .err()
+            .map(|failed| failed.to_string());
+        Ok(AssignmentOutput {
+            queue_push_failed,
+            ..AssignmentOutput::closed(repaired)
+        })
+    }
+
+    /// Refuses a writer who is not the queue's holder, or a serve not holding its name:
+    /// a name in the arguments proves nothing, so writing as it takes the live lock.
+    fn check_holder_writes(
+        &self,
+        tool: &'static str,
+        author: &Author,
+        declared: &QueueDeclared,
+    ) -> Result<(), CardToolError> {
         let holder = declared.names.current(&declared.queue.holds_by);
         if declared.names.current(author.as_str()) != holder
             || !self
@@ -6419,15 +6510,7 @@ impl HyllaServer {
                 holder: holder.to_owned(),
             });
         }
-        // No row's version is the nil id, so a handle that is no uuid names nothing too.
-        let handle = uuid::Uuid::parse_str(&handle).unwrap_or(uuid::Uuid::nil());
-        work.close_hidden_row(handle, &params.state, author, declared.rules(), limits)
-            .await
-            .map_err(|source| CardToolError::refused_or_work(tool, source))?
-            .map(AssignmentOutput::closed)
-            .ok_or_else(|| {
-                refused("close_handle names no row you can close; read hylla_board_holes again")
-            })
+        Ok(())
     }
 
     /// The id of the card this write closes a duty on, when the card is no
@@ -9357,7 +9440,7 @@ impl HyllaServer {
     /// Writes who owes and does one duty on a card, and its queue place.
     #[tool(
         name = "hylla_assignment_set",
-        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder, on a serve holding that name, closes the row instead: close_handle from hidden_rows in hylla_board_holes, with author and a state that finishes it and no other argument. The reply names no key, duty or note, and what waits on the row is released as by any finish. A handle changes with every write of its row, and one gone stale, or naming anything else, gets one refusal that says nothing of what it named. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder, on a serve holding that name, closes the row instead: close_handle from hidden_rows in hylla_board_holes, with author and a state that finishes it and no other argument. The reply names no key, duty or note, and what waits on the row is released as by any finish. A handle changes with every write of its row, and one gone stale, or naming anything else, gets one refusal that says nothing of what it named. A row that cannot be read stops the queue tools until it is repaired. The queue's holder, on a serve holding that name, gives its id as repair_row, as a failed push or the serve's log names it, with author and a state that finishes it and no other argument. That writes a new version, finished and carrying nothing it cannot read, keeps the old version as history and tells no one who held it. The reply names nothing of the row, what waits on it is released as by any finish, and queue_push_failed says if that could not finish. An id naming a row that reads, or naming nothing, gets one refusal that says nothing more. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
     )]
     async fn hylla_assignment_set_tool(
         &self,
@@ -9372,7 +9455,7 @@ impl HyllaServer {
     /// What this serve's agent does next.
     #[tool(
         name = "hylla_board_next",
-        description = "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. The board pushes your work to you; call hylla_board_available when you doubt that, or when you have no line yet. A serve pinned to a card has no queue."
+        description = "What you do next, by your channel name: the assignment you are on, else the next you may start, else why nothing can be handed to you. A row on a card deleted from a column you may not see is left out, for the queue's holder to close. It reserves nothing, and asking again answers the same until something changes. A line from the queue only points here; this answer is the truth. The board pushes your work to you; call hylla_board_available when you doubt that, or when you have no line yet. A serve pinned to a card has no queue."
     )]
     async fn hylla_board_next_tool(
         &self,
@@ -9387,7 +9470,7 @@ impl HyllaServer {
     /// This serve's agent says it is free.
     #[tool(
         name = "hylla_board_available",
-        description = "Says you are free, by your channel name. Answers as hylla_board_next does, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. The board pushes your work to you; call this when you doubt that, or when you have no line yet."
+        description = "Says you are free, by your channel name. Answers as hylla_board_next does, leaving out the same rows, and hands your next work over: one addressed line on its card, recorded with the assignment in one write, unless it was handed over already or the board's queue does not declare this event. The board pushes your work to you; call this when you doubt that, or when you have no line yet."
     )]
     async fn hylla_board_available_tool(
         &self,
@@ -9402,7 +9485,7 @@ impl HyllaServer {
     /// This serve's agent says where its assignment stands.
     #[tool(
         name = "hylla_assignment_report",
-        description = "Says where your assignment stands: a state the board's queue declares, over the version hylla_board_next gave you. Only its current assignee may say. Report the start before the finish: you may start only work that could be handed over now, and finish only work you started with nothing still blocking it. A state that stops the work needs its reason in note, and you can clear only a stop you set yourself. A finishing or stopping state hands your next work over in the same write, and a finish hands over what it released, as the queue declares."
+        description = "Says where your assignment stands: a state the board's queue declares, over the version hylla_board_next gave you. Only its current assignee may say, and a row on a card deleted from a column you may not see is refused as one you do not hold. A serve's look or any other write makes a new version, and a report over the old one is refused as drift: read hylla_board_next again. Report the start before the finish: you may start only work that could be handed over now, and finish only work you started with nothing still blocking it. A state that stops the work needs its reason in note, and you can clear only a stop you set yourself. A finishing or stopping state hands your next work over in the same write, and a finish hands over what it released, as the queue declares."
     )]
     async fn hylla_assignment_report_tool(
         &self,

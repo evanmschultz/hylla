@@ -364,8 +364,8 @@ const WITNESS_GROUP_MISSING: &str = "group-not-found";
 /// same stage: a synthesized string names no declared column and no stored card or question. A
 /// synthesized board search setting with embeddings on names no model, or weighs both legs 0. A
 /// synthesized board queue declares no state, and settings refuse it as the caller's declaration.
-/// A queue write takes a key and a scope or else a close handle, a choice the schema leaves to the
-/// handler, so a witness of only the required fields names neither.
+/// A queue write takes a key and a scope, or else a close handle or a row to repair, a choice the
+/// schema leaves to the handler, so a witness of only the required fields names none of them.
 ///
 /// ENUMERATED, never "any error": accepting an unnamed tag is how a re-stubbed handler would pass
 /// this test. Each tag owes a nonempty `data` field naming WHAT it refused, asserted below.

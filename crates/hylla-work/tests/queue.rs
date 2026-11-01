@@ -5905,6 +5905,313 @@ async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
     }
 }
 
+/// A session that began a row holds its key already. Hiding the row when its card goes out
+/// of sight would leave it no word to stop and no way to say it finished.
+#[tokio::test]
+async fn a_row_begun_stays_with_its_assignee_when_its_card_goes_out_of_sight() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-key", "secret").await;
+    let row = assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = report(&work, "b-an1", &row, active(), None)
+        .await
+        .expect("started");
+    work.delete_card(&secret).await.expect("deleted");
+    let hidden = hiding("secret");
+
+    let read = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    let current = match read {
+        NextWork::Waiting(rows) if rows.len() == 1 && rows[0].0.id == started.id => {
+            rows[0].0.clone()
+        }
+        other => panic!("the row stays: {other:?}"),
+    };
+    let done = work
+        .assignment_report(
+            "b-an1",
+            &current.id,
+            current.version,
+            &finished(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect("it can say it finished");
+    assert_eq!(done.record.state, finished());
+}
+
+/// A row on a card deleted from a column the reader may not see is nothing to its own
+/// assignee: no read returns it and a report on it reads as a report on no row, whatever
+/// version it names. A row deleted in sight stays, and the same row reads under a sight
+/// that takes in that column, the controls.
+#[tokio::test]
+async fn a_row_on_a_card_deleted_out_of_sight_is_nothing_to_its_assignee() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let secret = card_in(&work, "secret-key", "secret").await;
+    let hidden_row = assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
+    let public = card_in(&work, "public-key", "backlog").await;
+    let shown_row = assign(&work, &public, Some("b-an1"), Some(2), Vec::new()).await;
+    work.delete_card(&secret).await.expect("deleted");
+    work.delete_card(&public).await.expect("deleted");
+    let lines_before = work
+        .head()
+        .await
+        .expect("head")
+        .ids_of(WorkNodeKind::Comment);
+
+    let hidden = hiding("secret");
+    let only_shown = |next: &NextWork| match next {
+        NextWork::Waiting(rows) => {
+            rows.len() == 1
+                && rows[0].0.id == shown_row.id
+                && matches!(rows[0].1, QueueWait::CardGone)
+        }
+        _ => false,
+    };
+    let read = work
+        .queue_next("b-an1", hidden.rules())
+        .await
+        .expect("next");
+    assert!(only_shown(&read), "{read:?}");
+    let free = work
+        .queue_available("b-an1", hidden.rules())
+        .await
+        .expect("available");
+    assert!(only_shown(&free), "{free:?}");
+    let seen = work
+        .queue_next("b-an1", given().rules())
+        .await
+        .expect("next");
+    assert!(
+        matches!(&seen, NextWork::Waiting(rows) if rows.len() == 2),
+        "control: in sight: {seen:?}"
+    );
+
+    let word = async |id: &NodeId, version: uuid::Uuid| {
+        work.assignment_report(
+            "b-an1",
+            id,
+            version,
+            &active(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect_err("refused")
+        .to_string()
+    };
+    let nothing = word(
+        &work
+            .id_for(WorkNodeKind::Assignment, "no-such-row")
+            .expect("an id"),
+        hidden_row.version,
+    )
+    .await;
+    assert_eq!(word(&hidden_row.id, hidden_row.version).await, nothing);
+    assert_eq!(
+        word(&hidden_row.id, uuid::Uuid::new_v4()).await,
+        nothing,
+        "a version cannot probe it"
+    );
+    assert_ne!(
+        word(&shown_row.id, shown_row.version).await,
+        nothing,
+        "control: a row it holds says why it cannot start"
+    );
+    assert_eq!(
+        work.head()
+            .await
+            .expect("head")
+            .ids_of(WorkNodeKind::Comment),
+        lines_before,
+        "no line went"
+    );
+}
+
+/// What only the queue's holder may do to a row that cannot be read, on a real file. A
+/// new version finishes it, carrying only what its id says. Its old bytes stay closed,
+/// the row reads from then on, and what waited on it is told by the release.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let on = card(&work, "bad-on").await;
+    let duty = "a.b/c";
+    let bad = work
+        .assignment_set(
+            AssignmentSet {
+                duty: Some(duty.to_owned()),
+                ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+            },
+            None,
+            quiet().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("written");
+    let other = card(&work, "other").await;
+    let good = assign(&work, &other, Some("b-an2"), Some(1), Vec::new()).await;
+    let waits_on = card(&work, "waits-on").await;
+    assign(
+        &work,
+        &waits_on,
+        Some("b-an3"),
+        Some(1),
+        vec![bad.id.clone()],
+    )
+    .await;
+    store_content(&dir, bad.id.as_str(), MISSING_ITS_TIME);
+    let rules = given();
+    let done = finished();
+
+    let refused = |outcome: Result<Option<Assignment>, WorkError>, what: &str| {
+        assert!(
+            matches!(outcome, Err(WorkError::BadAssignment { .. })),
+            "{what}: {outcome:?}"
+        );
+    };
+    refused(
+        work.repair_bad_row(&bad.id, &waiting(), orch(), rules.rules())
+            .await,
+        "a state that does not finish",
+    );
+    refused(
+        work.repair_bad_row(
+            &bad.id,
+            &done,
+            Author::new("b-an2").expect("author"),
+            rules.rules(),
+        )
+        .await,
+        "another writer",
+    );
+    let person = Given {
+        sight: Sight::person(),
+        ..given()
+    };
+    refused(
+        work.repair_bad_row(&bad.id, &done, orch(), person.rules())
+            .await,
+        "a person's sight",
+    );
+    let nothing = work
+        .id_for(WorkNodeKind::Assignment, "no-such-row")
+        .expect("an id");
+    for (what, id) in [
+        ("a row that reads", &good.id),
+        ("no row", &nothing),
+        ("a card", &on.id),
+    ] {
+        assert_eq!(
+            work.repair_bad_row(id, &done, orch(), rules.rules())
+                .await
+                .expect("one answer"),
+            None,
+            "{what}"
+        );
+    }
+    names_row(
+        &work
+            .queue_next("b-an2", rules.rules())
+            .await
+            .expect_err("control: the row still stops the queue"),
+        &bad,
+    );
+
+    let plain = rusqlite::Connection::open(dir.path().join("work.db")).expect("plain connection");
+    let open_bytes = |plain: &rusqlite::Connection| -> String {
+        plain
+            .query_row(
+                "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+                [bad.id.as_str()],
+                |row| row.get(0),
+            )
+            .expect("the open row")
+    };
+    let bytes = open_bytes(&plain);
+    let repaired = work
+        .repair_bad_row(&bad.id, &done, orch(), rules.rules())
+        .await
+        .expect("the repair")
+        .expect("the row");
+    assert_eq!(repaired.id, bad.id);
+    assert_eq!(repaired.record.card, on.id);
+    assert_eq!(repaired.record.duty.as_deref(), Some(duty));
+    assert_eq!(repaired.record.state, done);
+    for empty in [
+        &repaired.record.owner,
+        &repaired.record.assignee,
+        &repaired.record.note,
+        &repaired.record.held_by,
+        &repaired.record.started_by,
+    ] {
+        assert_eq!(empty, &None, "{repaired:?}");
+    }
+    assert_eq!(repaired.record.rank, None);
+    assert_eq!(repaired.record.offer, None);
+    assert!(repaired.record.blocked_by.is_empty());
+    assert_eq!(repaired.scope, "");
+    assert_eq!(repaired.author.as_str(), "orch");
+    assert_ne!(open_bytes(&plain), bytes, "a new version stands");
+    let closed: i64 = plain
+        .query_row(
+            "SELECT COUNT(*) FROM nodes \
+             WHERE node_id = ?1 AND version_end IS NOT NULL AND content = ?2",
+            [bad.id.as_str(), bytes.as_str()],
+            |row| row.get(0),
+        )
+        .expect("the history");
+    assert_eq!(closed, 1, "the old bytes stay, closed");
+
+    let read = work
+        .assignment(&on.id, Some(duty))
+        .await
+        .expect("it reads")
+        .expect("there");
+    assert_eq!(read, repaired);
+    assert_eq!(
+        work.repair_bad_row(&bad.id, &done, orch(), rules.rules())
+            .await
+            .expect("one answer"),
+        None,
+        "it reads now"
+    );
+    assert_eq!(next_id(&next_of(&work, "b-an2").await), &good.id);
+
+    assert_eq!(now(&work, &waits_on).await.record.offer, None, "not yet");
+    let told = work
+        .queue_released(&repaired.id, "orch", rules.rules())
+        .await
+        .expect("released");
+    assert_eq!(told.len(), 1, "{told:?}");
+    let offer = now(&work, &waits_on).await.record.offer.expect("told");
+    assert_eq!(offer.cause, QueueTrigger::Released);
+    assert_eq!(lines(&work, &waits_on).await.len(), 1);
+
+    let again = work
+        .assignment_set(
+            AssignmentSet {
+                duty: Some(duty.to_owned()),
+                ..set_of(&on.id, Some("b-an1"), Some(1), waiting(), Vec::new())
+            },
+            Some(read.version),
+            given().rules(),
+            &known(),
+            &limits(),
+        )
+        .await
+        .expect("an ordinary row from then on");
+    assert_eq!(again.record.assignee.as_deref(), Some("b-an1"));
+}
+
 /// One bad row stops no look: the session gets its work, and the look says which row
 /// it went without, so the serve can say so loudly.
 #[tokio::test]

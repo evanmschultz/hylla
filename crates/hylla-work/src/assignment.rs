@@ -198,6 +198,50 @@ fn assignment_key(card: &NodeId, duty: Option<&str>) -> String {
     )
 }
 
+/// The card and duty the id of an assignment was made from. A row that cannot be read
+/// cannot say them, and a new version of it has to. `None` for an id no such key made.
+fn card_and_duty_of(id: &NodeId) -> Option<(NodeId, Option<String>)> {
+    let key = id.as_str().rsplit('/').next()?;
+    let (card, duty) = key.split_once('.')?;
+    let part = |raw: &str| {
+        raw.replace("%2F", "/")
+            .replace("%2E", ".")
+            .replace("%25", "%")
+    };
+    let card: NodeId = serde_json::from_value(serde_json::Value::String(part(card))).ok()?;
+    let duty = (!duty.is_empty()).then(|| part(duty));
+    (WorkNodeKind::of_id(&card) == Some(WorkNodeKind::Card)
+        && assignment_key(&card, duty.as_deref()) == key)
+        .then_some((card, duty))
+}
+
+/// Refuses all but a finish written as the queue's holder. A row whose reader cannot be
+/// told what it holds has nothing else to be asked, so this is decided before any row is
+/// read.
+fn check_holder_finishes(
+    state: &str,
+    author: &Author,
+    rules: QueueRules<'_>,
+) -> Result<(), WorkError> {
+    rules.check_writes_for_agents()?;
+    let finishes = rules
+        .queue
+        .state(state)
+        .is_some_and(|declared| declared.means == QueueStateMeans::Finished);
+    if !finishes {
+        return Err(WorkError::BadAssignment {
+            reason: format!("state {state:?} is not one that finishes a row"),
+        });
+    }
+    let holder = rules.names.current(&rules.queue.holds_by);
+    if rules.names.current(author.as_str()) != holder {
+        return Err(WorkError::BadAssignment {
+            reason: format!("only {holder} closes or repairs a row this way"),
+        });
+    }
+    Ok(())
+}
+
 impl WorkGraph {
     fn assignment_id(&self, card: &NodeId, duty: Option<&str>) -> Result<NodeId, WorkError> {
         self.id_for(WorkNodeKind::Assignment, &assignment_key(card, duty))
@@ -722,22 +766,7 @@ impl WorkGraph {
         rules: QueueRules<'_>,
         limits: &WorkLimits,
     ) -> Result<Option<Assignment>, WorkError> {
-        rules.check_writes_for_agents()?;
-        let finishes = rules
-            .queue
-            .state(state)
-            .is_some_and(|declared| declared.means == QueueStateMeans::Finished);
-        if !finishes {
-            return Err(WorkError::BadAssignment {
-                reason: format!("state {state:?} is not one that finishes a row"),
-            });
-        }
-        let holder = rules.names.current(&rules.queue.holds_by);
-        if rules.names.current(author.as_str()) != holder {
-            return Err(WorkError::BadAssignment {
-                reason: format!("only {holder} closes a hidden row"),
-            });
-        }
+        check_holder_finishes(state, &author, rules)?;
         let Some(row) = self
             .assignment_rows()
             .await?
@@ -786,6 +815,66 @@ impl WorkGraph {
             }
             Err(AssignmentError::Work(other)) => Err(other),
         }
+    }
+
+    /// Writes a new version of the row `id` when that row cannot be read: finished in
+    /// `state`, and carrying only what its id says, since nothing else in it can be
+    /// trusted. Its old version stays as closed history, and later writes of the row go
+    /// on from this one. No one is told: nothing left says who held it. The caller
+    /// releases what waits on it, as [`Self::queue_released`] does for any finish.
+    ///
+    /// `None` for an id naming a row that can be read, naming nothing, or naming what a
+    /// rival wrote over first. A caller cannot tell these apart, so this cannot probe.
+    ///
+    /// # Errors
+    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer other
+    /// than the queue's `holds_by`, or a person's sight, each decided before any row is
+    /// read; [`WorkError::Corrupt`] for a bad row whose id no key could have made;
+    /// storage failure.
+    pub async fn repair_bad_row(
+        &self,
+        id: &NodeId,
+        state: &str,
+        author: Author,
+        rules: QueueRules<'_>,
+    ) -> Result<Option<Assignment>, WorkError> {
+        check_holder_finishes(state, &author, rules)?;
+        if WorkNodeKind::of_id(id) != Some(WorkNodeKind::Assignment) {
+            return Ok(None);
+        }
+        let stored = match self.storage.get_node(&self.scope, id).await {
+            Ok(row) => row,
+            Err(StorageError::NodeNotFound { .. }) => return Ok(None),
+            Err(other) => return Err(other.into()),
+        };
+        if decode(&stored).and_then(assignment_of).is_ok() {
+            return Ok(None);
+        }
+        let (card, duty) = card_and_duty_of(id).ok_or_else(|| WorkError::Corrupt {
+            id: id.clone(),
+            reason: "a row that cannot be read has an id naming no card".to_owned(),
+        })?;
+        let mut next = WorkNode::fresh(id.clone(), WorkNodeKind::Assignment, author, String::new());
+        let record = AssignmentRecord {
+            card,
+            duty,
+            owner: None,
+            assignee: None,
+            rank: None,
+            state: state.to_owned(),
+            blocked_by: Vec::new(),
+            note: None,
+            held_by: None,
+            started_by: None,
+            offer: None,
+            at: now_rfc3339().map_err(|reason| WorkError::Clock { reason })?,
+        };
+        record.check()?;
+        next.assignment = Some(record);
+        if !self.land_over_unreadable(&stored, &mut next).await? {
+            return Ok(None);
+        }
+        Ok(Some(assignment_of(next)?))
     }
 
     /// The refusal of a write that was not over the version there, with what
@@ -895,5 +984,39 @@ mod tests {
         let unique: std::collections::BTreeSet<_> = keys.iter().collect();
         assert_eq!(unique.len(), keys.len(), "{keys:?}");
         assert!(keys.iter().all(|k| !k.contains('/')), "{keys:?}");
+    }
+
+    fn assignment_id_for(card: &str, duty: Option<&str>) -> NodeId {
+        id(&format!(
+            "hylla.work@main/assignment/{}",
+            assignment_key(&id(card), duty)
+        ))
+    }
+
+    /// An id gives back the card and duty it was made from, whatever either holds, and
+    /// nothing for an id no key could have made.
+    #[test]
+    fn an_assignment_id_gives_back_its_card_and_duty() {
+        for (card, duty) in [
+            ("hylla.work@main/card/plan", None),
+            ("hylla.work@main/card/plan.x", None),
+            ("hylla.work@main/card/plan", Some("ship")),
+            ("hylla.work@main/card/plan.x", Some("a.b/c")),
+            ("hylla.work@main/card/50%2F", Some("100%2E.%25")),
+        ] {
+            assert_eq!(
+                card_and_duty_of(&assignment_id_for(card, duty)),
+                Some((id(card), duty.map(str::to_owned))),
+                "{card} {duty:?}"
+            );
+        }
+        for raw in [
+            "hylla.work@main/assignment/no-separator",
+            "hylla.work@main/assignment/not-a-card.duty",
+            "hylla.work@main/assignment/hylla%2Ework@main%2Fquestion%2Fask.",
+            "hylla.work@main/assignment/hylla%2Ework@main%2Fcard%2Fplan.a.b",
+        ] {
+            assert_eq!(card_and_duty_of(&id(raw)), None, "{raw}");
+        }
     }
 }

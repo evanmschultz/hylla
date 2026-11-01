@@ -95,8 +95,10 @@ impl WorkGraph {
     /// against the CURRENT sight, as every row is, so a card going private during
     /// a drain leaves its later pages. A column since removed proves nothing, so
     /// such a row is left out, and the queue's holder closes it by the handle
-    /// [`board_holes`](Self::board_holes) gives. A row that cannot prove where its card
-    /// stood refuses the read rather than assuming it may be shown.
+    /// [`board_holes`](Self::board_holes) gives. Its own assignee reads no more of it,
+    /// on [`queue_next`](Self::queue_next) or anywhere else, since the handle ends the
+    /// duty without the key. A row that cannot prove where its card stood refuses the read
+    /// rather than assuming it may be shown.
     ///
     /// # Errors
     /// [`QueueHolesError`], with nothing written.

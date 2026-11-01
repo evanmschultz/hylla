@@ -3629,10 +3629,25 @@ fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
     let handle = entry["close_handle"].as_str().expect("handle").to_owned();
     assert_eq!(handle, stopped["version"].as_str().expect("version"));
 
-    let next = ok_as(dir, "b-vaulted", NEXT, json!({}));
-    assert!(
-        next.to_string().contains("vault-note"),
-        "its assignee: {next}"
+    // Its own assignee reads nothing of it, and its word on it is a word on nothing.
+    for read in [
+        ok_as(dir, "b-vaulted", NEXT, json!({})),
+        ok_as(dir, "b-vaulted", AVAILABLE, json!({})),
+    ] {
+        assert_eq!(read["status"], "waiting", "{read}");
+        let shown = read.to_string();
+        for hidden in ["vault-key", "vault-duty", "vault-note"] {
+            assert!(!shown.contains(hidden), "{hidden}: {shown}");
+        }
+    }
+    let mut no_such_row = report(&stopped, "started");
+    no_such_row["assignment_id"] = json!("hylla.work@main/assignment/no-such-row");
+    let refused = as_agent(dir, "b-vaulted", REPORT, report(&stopped, "started"));
+    assert_eq!(refusal_code(&refused), "assignment-invalid", "{refused}");
+    assert_eq!(
+        refused["error"],
+        as_agent(dir, "b-vaulted", REPORT, no_such_row)["error"],
+        "the same as a row that does not exist"
     );
     let held_up = ok_as(dir, "b-waiter", NEXT, json!({}));
     assert_eq!(held_up["status"], "waiting", "{held_up}");
@@ -3811,6 +3826,411 @@ fn a_look_leaves_a_hold_held() {
     let event = session.next_event();
     assert_eq!(event["meta"]["card_id"], "work", "{event}");
     session.close();
+}
+
+/// A column turning public is a settings write, which sends nothing, and a look is what
+/// tells the row it brought into sight, within the declared interval. A row told before
+/// its column went private keeps its offer, so going private and back sends no second
+/// line, and only a read says it is there again.
+#[test]
+fn a_column_turning_public_is_told_by_the_next_look() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    looks_every_second(dir);
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    let given = ok(dir, SET, assigned_to("work", "b-x", 1));
+    assert!(given.get("handed_over").is_none(), "{given}");
+    set_private(dir, "ready", true);
+
+    let mut session = Session::as_agent(dir, "b-x");
+    std::thread::sleep(LOOKS_PASS);
+    let read = session.ok(NEXT, json!({}));
+    assert!(read.get("assignment").is_none(), "control: hidden: {read}");
+
+    set_private(dir, "ready", false);
+    let event = session.next_event();
+    assert_eq!(event["meta"]["card_id"], "work", "{event}");
+    let content = event["content"].as_str().expect("content");
+    assert!(content.contains("Next work for b-x"), "{content}");
+    assert_eq!(
+        queue_lines(dir, "work").len(),
+        1,
+        "no line while it was hidden"
+    );
+    let read = session.ok(NEXT, json!({}));
+    let told = &read["assignment"]["handed_over"];
+    assert_eq!(told["cause"], "owed_check", "{read}");
+    assert_eq!(told["line"], event["meta"]["item_id"], "{read}");
+
+    set_private(dir, "ready", true);
+    std::thread::sleep(LOOKS_PASS);
+    set_private(dir, "ready", false);
+    std::thread::sleep(LOOKS_PASS);
+    assert_eq!(
+        queue_lines(dir, "work").len(),
+        1,
+        "told once, however it hid"
+    );
+    let again = session.ok(NEXT, json!({}));
+    assert_eq!(again["status"], "next", "{again}");
+    assert_eq!(again["assignment"]["handed_over"]["line"], told["line"]);
+    session.close();
+}
+
+/// A look hands a row with no offer to its session by a new version, so a report over
+/// the version read before that look is refused as drift, and the read gives the new one.
+/// Nothing is raced: the look has landed before the report starts.
+#[test]
+fn a_report_over_the_version_a_look_replaced_is_told_drift() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    set_queue(dir, |queue| queue["triggers"] = json!(ALL_BUT_ASSIGNED));
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    let given = ok(dir, SET, assigned_to("work", "b-x", 1));
+    assert!(given.get("handed_over").is_none(), "{given}");
+
+    let session = Session::as_agent(dir, "b-x");
+    let started = Instant::now();
+    while queue_lines(dir, "work").is_empty() {
+        assert!(started.elapsed() < response_ceiling(), "no look landed");
+        std::thread::sleep(Duration::from_millis(POLL_MS));
+    }
+    session.close();
+
+    let refused = as_agent(dir, "b-x", REPORT, report(&given, "started"));
+    assert_eq!(refusal_code(&refused), "drift", "{refused}");
+    let read = ok_as(dir, "b-x", NEXT, json!({}));
+    assert_ne!(read["assignment"]["version"], given["version"], "{read}");
+    let started = ok_as(dir, "b-x", REPORT, report(&read["assignment"], "started"));
+    assert_eq!(started["state"], "started", "{started}");
+}
+
+/// A report can only go from what was started, so an assignee closes a duty it never
+/// began through a write of the row. That write takes a row with no stop on it, and a row
+/// on a card deleted in its sight. A hold stays the holder's.
+#[test]
+fn an_assignee_closes_its_unstarted_duty_only_through_a_set() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x"]);
+    create(dir, "work", "ready");
+    let given = ok(dir, SET, assigned_to("work", "b-x", 1));
+    let by_report = as_agent(dir, "b-x", REPORT, report(&given, "done"));
+    assert_eq!(
+        refusal_code(&by_report),
+        "assignment-invalid",
+        "{by_report}"
+    );
+    let closing = |card: &str, row: &Value| {
+        let mut close = assigned_to(card, "b-x", 1);
+        close["author"] = json!("b-x");
+        close["state"] = json!("done");
+        close["version"] = row["version"].clone();
+        close
+    };
+    let closed = ok_as(dir, "b-x", SET, closing("work", &given));
+    assert_eq!(closed["state"], "done", "{closed}");
+    assert_eq!(closed["author"], "b-x", "{closed}");
+
+    create(dir, "doomed", "backlog");
+    let doomed = ok(dir, SET, assigned_to("doomed", "b-x", 1));
+    delete_card(dir, "doomed");
+    let closed = ok_as(dir, "b-x", SET, closing("doomed", &doomed));
+    assert_eq!(closed["state"], "done", "{closed}");
+
+    create(dir, "held", "ready");
+    let mut hold = assigned_to("held", "b-x", 1);
+    hold["state"] = json!("blocked");
+    let held = ok(dir, SET, hold);
+    let refused = as_agent(dir, "b-x", SET, closing("held", &held));
+    assert_eq!(refusal_code(&refused), "assignment-invalid", "{refused}");
+    let read = ok(dir, QUEUE, json!({}));
+    let row = queue_row(&read, "held");
+    assert_eq!(row["version"], held["version"], "{row}");
+}
+
+/// `hylla board column` with `args`, which must succeed.
+fn board_column(data_dir: &Path, args: &[&str]) {
+    let output = settings_rows::hylla(data_dir)
+        .args(["board", "column"])
+        .args(args)
+        .output()
+        .expect("hylla board column");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Only a column's name is compared, so a name removed and declared again goes by what
+/// it is now. Public, the row on a card deleted from the old column shows again and its
+/// key closes it. Private, it stays hidden and takes the holder's handle. Between the two,
+/// neither read shows it.
+#[test]
+fn a_removed_columns_name_declared_again_goes_by_its_new_sight() {
+    for private_again in [false, true] {
+        let env = env();
+        let dir = env.data_dir.as_path();
+        bind(dir, &["b-x"]);
+        board_column(dir, &["add", "vault"]);
+        create(dir, "vault-key", "vault");
+        let given = ok(dir, SET, assigned_to("vault-key", "b-x", 1));
+        set_private(dir, "vault", true);
+        on_work(dir, async |work| {
+            let id = work.id_for(WorkNodeKind::Card, "vault-key").expect("an id");
+            let card = work.node(&id).await.expect("the card");
+            work.delete_card(&card).await.expect("deleted");
+        });
+        board_column(dir, &["remove", "vault"]);
+        assert!(
+            !ok(dir, QUEUE, json!({})).to_string().contains("vault-key"),
+            "control: removed, it proves nothing"
+        );
+
+        board_column(dir, &["add", "vault"]);
+        let mut by_key = assigned_to("vault-key", "b-x", 1);
+        by_key["state"] = json!("done");
+        by_key["version"] = given["version"].clone();
+        if private_again {
+            set_private(dir, "vault", true);
+            let shown = ok(dir, QUEUE, json!({})).to_string();
+            assert!(!shown.contains("vault-key"), "{shown}");
+            let next = ok_as(dir, "b-x", NEXT, json!({})).to_string();
+            assert!(!next.contains("vault-key"), "{next}");
+            let refused = one(dir, SET, by_key);
+            assert_eq!(refusal_code(&refused), "card-not-found", "{refused}");
+            let told = ok_as(dir, HOLDER, HOLES, json!({}));
+            let handle = told["hidden_rows"][0]["close_handle"].clone();
+            assert!(handle.is_string(), "{told}");
+            let closed = ok(
+                dir,
+                SET,
+                json!({"close_handle": handle, "author": ORCH, "state": "done"}),
+            );
+            assert_eq!(closed["state"], "done", "{closed}");
+        } else {
+            let read = ok(dir, QUEUE, json!({}));
+            let row = queue_row(&read, "vault-key");
+            assert_eq!(row["card_on_board"], false, "{row}");
+            let next = ok_as(dir, "b-x", NEXT, json!({}));
+            assert_eq!(next["waiting"][0]["why"], "card_gone", "{next}");
+            assert!(next.to_string().contains("vault-key"), "{next}");
+            let closed = ok(dir, SET, by_key);
+            assert_eq!(closed["state"], "done", "{closed}");
+        }
+    }
+}
+
+/// Work on an archived card reaches its agent's open session when the card comes back,
+/// as a card moved to an eligible column's does: a read said it was stopped, so nothing
+/// else would tell the agent.
+#[test]
+fn restoring_an_archived_card_pushes_its_own_work() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    create(dir, "parked", "ready");
+    let mut session = Session::as_agent(dir, "b-x");
+    ok(dir, SET, assigned_to("parked", "b-x", 1));
+    let told = session.next_event();
+    assert_eq!(told["meta"]["card_id"], "parked", "control: {told}");
+
+    let card = json!({"card_key": "parked", "author": ORCH});
+    let archived = ok(dir, "hylla_card_archive", card.clone());
+    assert!(archived.get("queue_push_failed").is_none(), "{archived}");
+    let read = session.ok(NEXT, json!({}));
+    assert_eq!(read["status"], "waiting", "control: stopped: {read}");
+
+    let restored = ok(dir, "hylla_card_unarchive", card);
+    assert!(restored.get("queue_push_failed").is_none(), "{restored}");
+    // The card's own change lines may be addressed to this session too.
+    let event = loop {
+        let event = session.next_event();
+        let says = event["content"].as_str().expect("content");
+        if says.contains("Next work for b-x") {
+            break event;
+        }
+    };
+    assert_eq!(event["meta"]["card_id"], "parked", "{event}");
+    assert_ne!(event["meta"]["item_id"], told["meta"]["item_id"], "{event}");
+    let next = session.ok(NEXT, json!({}));
+    assert_eq!(next["status"], "next", "{next}");
+    assert_eq!(
+        next["assignment"]["handed_over"]["line"],
+        event["meta"]["item_id"]
+    );
+    session.close();
+}
+
+/// A row's content changed as another build could have written it, answering the bytes.
+fn break_row(data_dir: &Path, id: &str) -> String {
+    let plain = rusqlite::Connection::open(data_dir.join("work.db")).expect("plain connection");
+    let changed = plain
+        .execute(
+            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND version_end IS NULL",
+            [id],
+        )
+        .expect("write the row");
+    assert_eq!(changed, 1, "{id}");
+    plain
+        .query_row(
+            "SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NULL",
+            [id],
+            |row| row.get(0),
+        )
+        .expect("the bytes")
+}
+
+/// Every stored version of a row, oldest first: its bytes, and whether its window closed.
+fn row_versions(data_dir: &Path, id: &str) -> Vec<(String, bool)> {
+    let plain = rusqlite::Connection::open(data_dir.join("work.db")).expect("plain connection");
+    let mut versions = plain
+        .prepare(
+            "SELECT content, version_end IS NOT NULL FROM nodes \
+             WHERE node_id = ?1 ORDER BY version_start",
+        )
+        .expect("the read");
+    versions
+        .query_map([id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })
+        .expect("the rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("each row")
+}
+
+/// One row that cannot be read stops the queue's tools, for everyone but the push past
+/// it. The queue's holder alone repairs it, by its id, through the real binary. The tools
+/// work again, what waited on it goes on, and its old bytes stay as closed history. A
+/// plain serve and another's serve are refused, the controls, and an id naming a row that
+/// reads, or nothing, gets one refusal.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn a_bad_row_is_repaired_by_the_holder_and_the_queue_works_again() {
+    let env = env();
+    let dir = env.data_dir.as_path();
+    bind(dir, &["b-x", "b-y", "b-w"]);
+    create(dir, "bad-on", "ready");
+    create(dir, "later", "ready");
+    create(dir, "waits", "ready");
+    let bad = ok(dir, SET, assigned_to("bad-on", "b-x", 1));
+    let later = ok(dir, SET, assigned_to("later", "b-y", 1));
+    let mut waits = assigned_to("waits", "b-w", 1);
+    waits["blocked_by"] = json!([bad["assignment_id"]]);
+    let waiting = ok(dir, SET, waits);
+    assert!(waiting.get("handed_over").is_none(), "{waiting}");
+    let bad_id = bad["assignment_id"].as_str().expect("id").to_owned();
+    let bytes = break_row(dir, &bad_id);
+
+    for (tool, read) in [
+        (NEXT, as_agent(dir, "b-y", NEXT, json!({}))),
+        (AVAILABLE, as_agent(dir, "b-y", AVAILABLE, json!({}))),
+        (
+            REPORT,
+            as_agent(dir, "b-y", REPORT, report(&later, "started")),
+        ),
+    ] {
+        assert!(read.get("error").is_some(), "control: {tool}: {read}");
+    }
+    create(dir, "another", "ready");
+    let write = one(dir, SET, assigned_to("another", "b-y", 2));
+    assert!(write.get("error").is_some(), "control: {SET}: {write}");
+
+    let repair =
+        |row: &str, state: &str| json!({"repair_row": row, "author": ORCH, "state": state});
+    let plain = one_on(dir, &["serve"], SET, repair(&bad_id, "done"));
+    assert_eq!(refusal_code(&plain), "holder-not-bound", "{plain}");
+    let another = as_agent(dir, "b-x", SET, repair(&bad_id, "done"));
+    assert_eq!(refusal_code(&another), "holder-not-bound", "{another}");
+    let held = as_agent(
+        dir,
+        "b-x",
+        SET,
+        json!({"repair_row": bad_id, "author": "b-x", "state": "done"}),
+    );
+    assert_eq!(refusal_code(&held), "holder-not-bound", "{held}");
+    let wrong_state = one(dir, SET, repair(&bad_id, "queued"));
+    assert_eq!(
+        refusal_code(&wrong_state),
+        "assignment-invalid",
+        "{wrong_state}"
+    );
+    assert_eq!(row_versions(dir, &bad_id).last().expect("a row").0, bytes);
+
+    let nothing = one(
+        dir,
+        SET,
+        repair("hylla.work@main/assignment/no-such-row", "done"),
+    );
+    assert_eq!(refusal_code(&nothing), "assignment-invalid", "{nothing}");
+    let reads = one(
+        dir,
+        SET,
+        repair(later["assignment_id"].as_str().expect("id"), "done"),
+    );
+    assert_eq!(reads["error"], nothing["error"], "{reads}");
+
+    let repaired = ok(dir, SET, repair(&bad_id, "done"));
+    assert_eq!(repaired["state"], "done", "{repaired}");
+    let mut fields: Vec<&str> = repaired
+        .as_object()
+        .expect("a reply")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["at", "author", "state", "version"], "{repaired}");
+    let again = one(dir, SET, repair(&bad_id, "done"));
+    assert_eq!(again["error"], nothing["error"], "{again}");
+
+    let versions = row_versions(dir, &bad_id);
+    assert_eq!(
+        versions
+            .iter()
+            .filter(|(content, closed)| *closed && *content == bytes)
+            .count(),
+        1,
+        "the old bytes stay, closed: {versions:?}"
+    );
+    let open: Vec<&String> = versions
+        .iter()
+        .filter(|(_, closed)| !closed)
+        .map(|(content, _)| content)
+        .collect();
+    assert_eq!(open.len(), 1, "{versions:?}");
+    assert_ne!(open[0], &bytes, "{versions:?}");
+
+    let next = ok_as(dir, "b-y", NEXT, json!({}));
+    assert_eq!(next["assignment"]["card_id"], "later", "{next}");
+    let free = ok_as(dir, "b-y", AVAILABLE, json!({}));
+    assert_eq!(free["assignment"]["card_id"], "later", "{free}");
+    let started = ok_as(dir, "b-y", REPORT, report(&next["assignment"], "started"));
+    assert_eq!(started["state"], "started", "{started}");
+    ok(dir, SET, assigned_to("another", "b-y", 2));
+
+    let read = ok(dir, QUEUE, json!({}));
+    let row = queue_row(&read, "bad-on");
+    assert_eq!(row["state"], "done", "{row}");
+    assert!(row["assignee"].is_null(), "{row}");
+    holes(dir);
+    let held_by_no_one = ok_as(dir, "b-x", NEXT, json!({}));
+    assert_eq!(held_by_no_one["status"], "waiting", "{held_by_no_one}");
+
+    let freed = ok_as(dir, "b-w", NEXT, json!({}));
+    assert_eq!(freed["status"], "next", "{freed}");
+    assert_eq!(freed["assignment"]["card_id"], "waits", "{freed}");
+    assert_eq!(
+        freed["assignment"]["handed_over"]["cause"], "released",
+        "{freed}"
+    );
+    assert_eq!(queue_lines(dir, "waits").len(), 1);
+    assert!(
+        !queue_lines(dir, "waits")[0].to_string().contains("bad-on"),
+        "the line says only what its session is to do"
+    );
 }
 
 /// A pinned serve has no queue, a plain serve has no channel, and with no queue row

@@ -409,6 +409,43 @@ impl WorkGraph {
             .map(Option::flatten)
     }
 
+    /// Of `cards`, those gone from the board at `head`'s pin that `rules`'s sight may not
+    /// see where they last stood. A card with no last column proves nothing, so it counts.
+    /// This reads every card's history, so a read naming no gone card pays nothing.
+    ///
+    /// # Errors
+    /// A malformed card row or storage failure.
+    pub(crate) async fn cards_gone_out_of_sight<'c>(
+        &self,
+        head: &WorkHead,
+        cards: impl IntoIterator<Item = &'c NodeId>,
+        rules: QueueRules<'_>,
+    ) -> Result<BTreeSet<NodeId>, WorkError> {
+        let gone: BTreeSet<&NodeId> = cards
+            .into_iter()
+            .filter(|card| !head.ids_contains(card))
+            .collect();
+        if gone.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let history = self.card_history(head.at()).await?;
+        let (_, latest) = first_and_latest(&history);
+        let mut hidden = BTreeSet::new();
+        for card in gone {
+            let column = latest
+                .get(card)
+                .map(|stored| crate::decode(stored))
+                .transpose()?
+                .and_then(|node| node.column);
+            if !rules.sight.sees_place(Place::GoneCard {
+                column: column.as_deref(),
+            }) {
+                hidden.insert(card.clone());
+            }
+        }
+        Ok(hidden)
+    }
+
     /// Every visible structural hole and observed escalation reason, without a
     /// cap. `last_placement` authorizes deleted cards against the CURRENT Sight,
     /// where a column since removed proves nothing and its row is left out of

@@ -2111,6 +2111,47 @@ mod tests {
         }
     }
 
+    /// An alias declared under two running serves makes one session of them, and each
+    /// keeps its own record of what it sent. So the serve of the older name offers a line
+    /// the other has delivered and no one has acknowledged, marked as sent again, until
+    /// that serve next marks its name and ends. This holds that limit where a change to
+    /// it would show: a line can reach the two serves once each.
+    #[tokio::test]
+    async fn an_alias_under_two_running_serves_offers_an_unread_line_to_both() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "shared", "developer", &["b-new"]).await;
+        let serving = |name: &str| {
+            Watcher::start(
+                BoardChannel::new(Duration::from_millis(1), author(name), None),
+                Arc::clone(&work),
+                Some(settings.clone()),
+            )
+        };
+        let (mut older, mut newer) = (serving("b-old"), serving("b-new"));
+        assert!(take(&mut older).await.is_empty(), "control: not its name");
+        let first = take(&mut newer).await;
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(first[0].item, on.id);
+        assert!(!first[0].replay, "{first:?}");
+
+        settings
+            .board_aliases_set(&hylla_settings::BoardAliases {
+                aliases: [("b-old".to_owned(), "b-new".to_owned())].into(),
+            })
+            .await
+            .expect("alias write");
+        let second = take(&mut older).await;
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0].item, on.id);
+        assert!(second[0].replay, "says it was sent before: {second:?}");
+        assert!(
+            take(&mut newer).await.is_empty(),
+            "within one serve an item goes once"
+        );
+    }
+
     #[tokio::test]
     async fn polling_gate_unchanged_settings_content_does_not_change_tools() {
         let dir = tempfile::tempdir().expect("tempdir");

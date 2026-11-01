@@ -816,7 +816,7 @@ impl HyllaServer {
     /// Replaces the whole board queue declaration (orch-only).
     #[tool(
         name = "hylla_settings_board_queue_set",
-        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides."
+        description = "Orch-only: replaces the whole board.queue declaration: states, eligible_columns, released_columns, quiet_seconds, owed_check_seconds, triggers, writes_as and holds_by. Only a serve started with --board-channel under the current holds_by may ask; the person still decides. owed_check_seconds is also how soon a column turning public is heard of, since that settings write sends nothing: a serve's next look tells a row it brought into sight, when that row has no offer. A row told before its column went private keeps its offer and is not told again."
     )]
     async fn hylla_settings_board_queue_set_tool(
         &self,

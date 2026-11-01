@@ -238,6 +238,13 @@ struct View<'a> {
     rows: &'a BTreeMap<NodeId, Assignment>,
 }
 
+/// Whether `record` stands in a state its assignee has begun.
+fn begun(rules: QueueRules<'_>, record: &AssignmentRecord) -> bool {
+    rules
+        .state_of(record)
+        .is_some_and(|state| state.means == QueueStateMeans::Active)
+}
+
 fn sees_card(sight: &Sight, head: &WorkHead, card: &NodeId) -> Result<Option<bool>, WorkError> {
     if !head.ids_contains(card) {
         return Ok(None);
@@ -391,7 +398,9 @@ fn queue_order(assignment: &Assignment) -> (bool, u32, String) {
 
 /// What `who` does next. A card the reader may not see gives no row, as if it
 /// were not there. Started work that cannot go on says why, like any other, and
-/// holds nothing back.
+/// holds nothing back. A row on a card gone from out of sight is not told apart here,
+/// since that takes the card's history: it can only wait, so what is owed goes the same
+/// way, and [`WorkGraph::without_rows_gone_from_sight`] takes it out of what is read.
 fn next_among(view: &View<'_>, who: &str) -> Result<NextWork, WorkError> {
     let mut own = Vec::new();
     for assignment in view.rows.values() {
@@ -1069,14 +1078,40 @@ impl WorkGraph {
     ) -> Result<NextWork, WorkError> {
         let head = self.queue_view(&[]).await?;
         let rows = assignments_in(&head)?;
-        next_among(
+        let next = next_among(
             &View {
                 head: &head,
                 rules,
                 rows: &rows,
             },
             who,
-        )
+        )?;
+        self.without_rows_gone_from_sight(next, &head, rules).await
+    }
+
+    /// `next` with no row on a card deleted from a column `rules`'s sight may not see.
+    /// Such a row's id, duty and note would name what the reader may no longer read,
+    /// and the queue's holder ends it by a handle, so its assignee needs none of them.
+    /// A card gone stops all work on it, so only a waiting row can be one. A row its
+    /// assignee already began stays: that session holds its key, and hiding it would
+    /// leave it no word to stop and no way to say it finished.
+    async fn without_rows_gone_from_sight(
+        &self,
+        next: NextWork,
+        head: &WorkHead,
+        rules: QueueRules<'_>,
+    ) -> Result<NextWork, WorkError> {
+        let NextWork::Waiting(rows) = next else {
+            return Ok(next);
+        };
+        let hidden = self
+            .cards_gone_out_of_sight(head, rows.iter().map(|(row, _)| &row.record.card), rules)
+            .await?;
+        Ok(NextWork::Waiting(
+            rows.into_iter()
+                .filter(|(row, _)| !hidden.contains(&row.record.card) || begun(rules, &row.record))
+                .collect(),
+        ))
     }
 
     /// Every assignment row at one mark, with what the queue's rules read of them and
@@ -1151,7 +1186,9 @@ impl WorkGraph {
         let head = self.queue_view(&[]).await?;
         let mut write = QueueWrite::new(self, &head, rules)?;
         write.settle()?;
-        let next = write.next_of(who)?;
+        let next = self
+            .without_rows_gone_from_sight(write.next_of(who)?, &head, rules)
+            .await?;
         if rules.is_queue_name(who)
             && rules.queue.triggers.contains(&QueueTrigger::Available)
             && write.owed(who)?.is_some()
@@ -1480,6 +1517,11 @@ impl WorkGraph {
             .as_deref()
             .is_some_and(|name| rules.same(name, who))
             || sees_card(rules.sight, &head, &record.card)? == Some(false)
+            || (!begun(rules, &record)
+                && !self
+                    .cards_gone_out_of_sight(&head, [&record.card], rules)
+                    .await?
+                    .is_empty())
         {
             return Err(refused());
         }
@@ -1960,6 +2002,12 @@ mod look_tests {
             l.row(&on, who, vec![blocker]).await;
         }
 
+        // Deleted from a column this sight may not see, so nothing of it is read back,
+        // though only the card's history says where it stood.
+        let gone_from_vault = l.card("gone-from-vault", "vault").await;
+        l.row(&gone_from_vault, "r12", Vec::new()).await;
+        l.work.delete_card(&gone_from_vault).await.expect("deleted");
+
         let aliased = l.ready_card("under-a-new-name").await;
         let aliased_row = l.row(&aliased, "r10", Vec::new()).await;
         // Told of the lesser row, then of the better, which finishes under a queue that
@@ -2108,9 +2156,42 @@ mod look_tests {
             ),
             "an older name means its session"
         );
+        for (over, rows) in [(&view, &on_view), (&head, &on_head)] {
+            let on_it = View {
+                head: over,
+                rules,
+                rows,
+            };
+            assert_eq!(
+                l.work
+                    .cards_gone_out_of_sight(
+                        over,
+                        [&gone_from_vault.id, &gone_card.id, &aliased.id],
+                        rules
+                    )
+                    .await
+                    .expect("read"),
+                BTreeSet::from([gone_from_vault.id.clone()]),
+                "only the card gone from out of sight, and control: not one gone in it"
+            );
+            let raw = next_among(&on_it, "r12").expect("next");
+            assert!(
+                matches!(&raw, NextWork::Waiting(rows) if rows.len() == 1),
+                "control: the rule alone holds it: {raw:?}"
+            );
+            let left = l
+                .work
+                .without_rows_gone_from_sight(raw, over, rules)
+                .await
+                .expect("read");
+            assert!(
+                matches!(&left, NextWork::Waiting(rows) if rows.is_empty()),
+                "{left:?}"
+            );
+        }
         for who in [
             "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "old-r10", "r11",
-            "no-one",
+            "r12", "no-one",
         ] {
             assert_eq!(
                 next_among(&over_view, who).expect("view"),
@@ -2151,6 +2232,155 @@ mod look_tests {
             !sees_blocker(&sight, &named, &lone.id).expect("view"),
             "a named question goes by its own card"
         );
+    }
+
+    /// The rows alone answer no only for work the owed rule itself passes over, and yes
+    /// for each kind it could pick. A look a no stops pays for nothing more, so a wrong no
+    /// would lose that session's line for good. Each row belongs to its own session, so
+    /// no other row can change that session's answer.
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn the_rows_alone_never_say_no_to_what_is_owed() {
+        let l = Look::new().await;
+        let names = BoardNames::new(
+            BoardAliases {
+                aliases: BTreeMap::from([("old-r1".to_owned(), "r1".to_owned())]),
+            },
+            Vec::new(),
+        );
+        let rules = QueueRules {
+            names: &names,
+            ..l.rules()
+        };
+
+        let fresh = l.ready_card("fresh").await;
+        l.row(&fresh, "r1", Vec::new()).await;
+
+        let no_rank = l.ready_card("no-rank").await;
+        l.work
+            .assignment_set(
+                AssignmentSet {
+                    rank: None,
+                    ..l.set(
+                        &no_rank.id,
+                        "r2",
+                        l.state(QueueStateMeans::Waiting),
+                        Vec::new(),
+                    )
+                },
+                None,
+                l.quiet_rules(),
+                &["r2".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("no rank");
+
+        let told = l.ready_card("told").await;
+        l.row(&told, "r3", Vec::new()).await;
+        l.work
+            .queue_owed_check("r3", l.rules())
+            .await
+            .expect("look")
+            .expect("told");
+
+        let began = l.ready_card("began").await;
+        let row = l.row(&began, "r4", Vec::new()).await;
+        l.report("r4", &row, QueueStateMeans::Active).await;
+
+        let held = l.ready_card("held").await;
+        l.work
+            .assignment_set(
+                l.set(&held.id, "r5", l.state(QueueStateMeans::Held), Vec::new()),
+                None,
+                l.quiet_rules(),
+                &["r5".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("held");
+
+        let finished = l.ready_card("finished").await;
+        let row = l.row(&finished, "r6", Vec::new()).await;
+        let row = l.report("r6", &row, QueueStateMeans::Active).await;
+        l.report("r6", &row, QueueStateMeans::Finished).await;
+
+        let parked = l.card("parked", "backlog").await;
+        l.row(&parked, "r7", Vec::new()).await;
+
+        let handed_running = l.ready_card("handed-running").await;
+        l.work
+            .assignment_set(
+                l.set(
+                    &handed_running.id,
+                    "r8",
+                    l.state(QueueStateMeans::Active),
+                    Vec::new(),
+                ),
+                None,
+                l.quiet_rules(),
+                &["r8".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("running");
+
+        let lesser = l.ready_card("lesser").await;
+        let told_lesser = AssignmentSet {
+            rank: Some(5),
+            ..l.set(
+                &lesser.id,
+                "r9",
+                l.state(QueueStateMeans::Waiting),
+                Vec::new(),
+            )
+        };
+        l.work
+            .assignment_set(told_lesser, None, l.rules(), &["r9".to_owned()], &l.limits)
+            .await
+            .expect("told first");
+        let better = l.ready_card("better").await;
+        let row = l
+            .work
+            .assignment_set(
+                l.set(
+                    &better.id,
+                    "r9",
+                    l.state(QueueStateMeans::Waiting),
+                    Vec::new(),
+                ),
+                None,
+                l.rules(),
+                &["r9".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("told next");
+        let row = l.report("r9", &row, QueueStateMeans::Active).await;
+        l.report("r9", &row, QueueStateMeans::Finished).await;
+
+        let head = l.work.head().await.expect("head");
+        let rows: Vec<Assignment> = assignments_in(&head).expect("rows").into_values().collect();
+        let (write, _) = QueueWrite::of_readable_rows(&l.work, &head, rules);
+        for (who, could, owed) in [
+            ("old-r1", true, true),
+            ("r2", false, false),
+            ("r3", false, false),
+            ("r4", false, false),
+            ("r5", false, false),
+            ("r6", false, false),
+            ("r7", true, false),
+            ("r8", true, true),
+            ("r9", true, true),
+            ("no-one", false, false),
+        ] {
+            assert_eq!(could_be_owed(rules, who, &rows), could, "{who}: the rows");
+            assert_eq!(
+                write.owed(who).expect("owed").is_some(),
+                owed,
+                "{who}: the rule"
+            );
+        }
     }
 
     /// A rival landing across the read of the rows leaves them newer than the mark, so
