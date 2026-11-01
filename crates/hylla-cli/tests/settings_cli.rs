@@ -1032,6 +1032,29 @@ async fn the_channel_shape_rows_are_shown_and_reset_and_set_stays_refused() {
     );
     json_out(data, &["reset", ORCH]);
     assert_eq!(stored(data, ORCH).await, None);
+
+    // Both verbs name the row too, for an end no stored date can say and for an
+    // array, and the reset they name works.
+    for row in [
+        json!({"timed": {"mode": "full", "until": "0000-01-01T00:00:00+23:59"}}),
+        json!([{"mode": "preview", "preview_chars": 5}]),
+    ] {
+        db.setting_set(ORCH, &row).await.expect("a corrupt row");
+        for verb in [vec!["settings", "get", ORCH], vec!["settings", "list"]] {
+            let out = hylla(data)
+                .args(&verb)
+                .output()
+                .expect("run hylla settings");
+            assert!(!out.status.success(), "{verb:?} over {row}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(&format!("hylla settings reset {ORCH}")),
+                "{verb:?} over {row}: {stderr}"
+            );
+        }
+        json_out(data, &["reset", ORCH]);
+        assert_eq!(stored(data, ORCH).await, None);
+    }
 }
 
 /// The language-server session bounds are read, set field by field and reset

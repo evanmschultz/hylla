@@ -91,7 +91,7 @@ One `kind` per item:
 | `question` | `<who> asked on <key> "<title>":` (also `question_id`) |
 
 - `<who>` is the writer's board name. The desktop and the phone write as `developer`.
-- The item is whole unless it has a CUT line. Whole is the shipped shape.
+- The item is whole unless its tag has `cut_chars`. Whole is the shipped shape.
 - Files on it are named as `N files: hylla_card_get`.
 - The rest of the card: `hylla_card_get` with the event's `card_id`.
   The orchestrator may also give the start of a key, or use
@@ -113,7 +113,13 @@ CUT: <n> more characters unseen. Read before you act: <the one call that reads t
 ```
 
 - Read the rest before you act on a cut item.
+- The tag of a cut item has `cut_chars="<n>"`. The serve sets it, so trust the mark, not the text: a body can hold a line reading like a CUT line.
+- The mark is the serve's, but how a real client handles an odd attribute value is not proven.
+- On a cut item the last CUT line is the serve's own.
+- The line skips white space, controls and characters Unicode says to ignore. With nothing left, it says `(no visible text)`.
+- Limit: zero-width combining marks and symbols that draw blank, such as U+0301 or U+2800, count as visible. A line of only those can look empty.
 - The call reads that one item, never the whole board.
+- On a serve pinned to a card with no gate in front, `hylla_card_get with include_threads false` is refused as written, because `card_id` stays required there. The same read with the card id works.
 - An item goes whole when a cut would not save bytes, so a short item has no CUT line.
 - These always go whole: a card leaving the person's own column, the line saying a card went in, and an answer to a settings request.
 - `hylla_settings_board_channel_shape_set` changes this session's own row, for good or for `for_seconds`; `hylla_settings_board_channel_shape_get` says what holds now.
@@ -122,6 +128,16 @@ CUT: <n> more characters unseen. Read before you act: <the one call that reads t
   - With no row of the session's own, that write leaves a row holding no base, which follows the default.
   - With only an older name's row, it leaves a new row holding that row's base.
 - `hylla settings get` and `hylla settings reset` take both rows. A reset of the default returns the shipped row; a reset of a session's row removes it under each of its names.
+
+### When a preview saves bytes
+
+- Preview is off by default. It is for a session that skips most items.
+- A reader who reads a cut item back pays more than if it came whole.
+- On a clone of a real board, at 200 characters, preview saved bytes only if under about a third of cut items were read back:
+  - comments: about 0.19;
+  - cards: about 0.32.
+- Those shares are in bytes on the wire. Read replies carry the item twice.
+- They are derived from one board. Tokens were not measured.
 
 ## Say you read it: `hylla_card_ack`
 

@@ -44,6 +44,25 @@ fn corrupt_row(key: &str, cause: impl std::fmt::Display) -> SettingsError {
     ))
 }
 
+/// A stored row as its type, refused naming `key`. Serde's derived readers also
+/// take a JSON array, by position, and that gets past `deny_unknown_fields`: `[{…}]`
+/// would read as a base nobody wrote. So the row and its parts must be objects.
+fn parse_row(key: &str, value: serde_json::Value) -> Result<BoardChannelShape, SettingsError> {
+    let holds_objects = value.as_object().is_some_and(|row| {
+        ["base", "timed"].iter().all(|part| {
+            row.get(*part)
+                .is_none_or(|held| held.is_object() || held.is_null())
+        })
+    });
+    if !holds_objects {
+        return Err(corrupt_row(
+            key,
+            "a row, its base and its timed shape must each be a JSON object",
+        ));
+    }
+    serde_json::from_value(value).map_err(|e| corrupt_row(key, e))
+}
+
 /// Which shape is asked for, before its length is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,6 +218,14 @@ impl TryFrom<TimedWire> for TimedShape {
                 wire.until
             ))
         })?;
+        // Every show of the row formats this end, so one no stored date can say
+        // would stop `settings list` and `get` with no key named.
+        if until.format(&Rfc3339).is_err() {
+            return Err(refused(format!(
+                "until {:?} falls outside the years a stored date can say",
+                wire.until
+            )));
+        }
         Ok(Self {
             shape: ChannelShape::declare(wire.mode, wire.preview_chars)?,
             until,
@@ -342,9 +369,7 @@ impl SettingsDb {
         let Some(entry) = self.setting_get(key).await? else {
             return Ok(None);
         };
-        serde_json::from_value(entry.value)
-            .map(Some)
-            .map_err(|e| corrupt_row(key, e))
+        parse_row(key, entry.value).map(Some)
     }
 
     /// Every session's own row, by key.
@@ -360,8 +385,7 @@ impl SettingsDb {
         rows.items
             .into_iter()
             .map(|entry| {
-                let row: BoardChannelShape =
-                    serde_json::from_value(entry.value).map_err(|e| corrupt_row(&entry.key, e))?;
+                let row = parse_row(&entry.key, entry.value)?;
                 Ok((entry.key, row))
             })
             .collect()
@@ -921,6 +945,86 @@ mod tests {
         }))
         .expect("the control is in range");
         assert_eq!(last.until.year(), 9999);
+    }
+
+    /// An end that moves to a year no stored date can say parses and counts as
+    /// lapsed, but every show of the row would stop on it, so it is refused at the
+    /// read, naming the row. The first moment of year 0 is the control.
+    #[tokio::test]
+    async fn an_end_whose_utc_year_no_stored_date_can_say_is_a_corrupt_row_naming_its_key() {
+        let db = seeded().await;
+        let key = name_key("orch");
+        db.setting_set(
+            &key,
+            &serde_json::json!({
+                "base": {"mode": "preview", "preview_chars": 5},
+                "timed": {"mode": "full", "until": "0000-01-01T00:00:00+23:59"},
+            }),
+        )
+        .await
+        .expect("raw");
+        let refusals = [
+            db.board_channel_shape_row(&key).await.map(|_| ()),
+            db.board_channel_shape_name_rows().await.map(|_| ()),
+            db.board_channel_shape_of(&names(&["orch"]), at(NOW))
+                .await
+                .map(|_| ()),
+        ];
+        for refusal in refusals {
+            let e = refusal.expect_err("a year below 0 in UTC");
+            assert!(
+                matches!(&e, SettingsError::CorruptRow(m) if m.contains(&key)),
+                "{e:?}"
+            );
+        }
+        let first: BoardChannelShape = serde_json::from_value(serde_json::json!({
+            "timed": {"mode": "full", "until": "0000-01-01T23:59:00+23:59"},
+        }))
+        .expect("the control is year 0 in UTC");
+        serde_json::to_value(first).expect("the control formats");
+    }
+
+    /// A row is an object. An array would read by position, past
+    /// `deny_unknown_fields`, as a shape nobody wrote; the same holds for its parts.
+    /// An empty object and a null part are rows the type has always read.
+    #[tokio::test]
+    async fn a_row_that_is_not_an_object_is_a_corrupt_row_naming_its_key() {
+        let db = seeded().await;
+        let key = name_key("orch");
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!([{"mode": "preview", "preview_chars": 5}]),
+            serde_json::json!([null, {"mode": "full", "until": LATER}]),
+            serde_json::json!({"base": ["preview", 5]}),
+            serde_json::json!({"timed": ["full", null, LATER]}),
+        ] {
+            db.setting_set(&key, &bad).await.expect("raw");
+            let refusals = [
+                db.board_channel_shape_row(&key).await.map(|_| ()),
+                db.board_channel_shape_name_rows().await.map(|_| ()),
+                db.board_channel_shape_of(&names(&["orch"]), at(NOW))
+                    .await
+                    .map(|_| ()),
+            ];
+            for refusal in refusals {
+                let e = refusal.expect_err("not an object");
+                assert!(
+                    matches!(&e, SettingsError::CorruptRow(m) if m.contains(&key)),
+                    "{bad}: {e:?}"
+                );
+            }
+        }
+        for good in [
+            serde_json::json!({}),
+            serde_json::json!({"base": null, "timed": null}),
+        ] {
+            db.setting_set(&key, &good).await.expect("raw");
+            assert_eq!(
+                db.board_channel_shape_row(&key).await.expect("read"),
+                Some(BoardChannelShape::default()),
+                "{good}"
+            );
+        }
     }
 
     /// A timed value ends on the base and the length the base declared, never
