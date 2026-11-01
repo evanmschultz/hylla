@@ -1090,6 +1090,31 @@ def _external_guard(job, lock, root, pid, now, exe, binding=None):
         raise LaneTestError(f"external child binding refused: {error}") from None
 
 
+def _own_witness(job, lock, root):
+    """(pid, identity) of the session witness of the run this process holds the slot for, or None
+    when this process holds no such slot or no record names one. Only the run's own wrapper can
+    vouch for it: it started that witness, which holds the lease until the run is over. A slow `ps`
+    raises, since it says nothing either way."""
+    import lanes
+    match = re.fullmatch(r'\.hylla-run-slot-([0-9]+)\.lock', os.path.basename(lock))
+    if match is None:
+        return None
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            state = json.load(fh)
+        holders = [h for h in state['holders'] if h['job'] == job and h['slot'] == int(match[1])]
+        if len(holders) != 1 or holders[0]['pid'] != os.getpid():
+            return None
+        command = read_bound_command(root, holders[0])
+        witness = command['witness']
+        ours = identity(os.getpid()) == tuple(holders[0]['identity'])
+        return (witness['pid'], tuple(witness['identity'])) if ours else None
+    except PsTimeout:
+        raise
+    except (LaneTestError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def lease_leftovers(job, lock, root, report, bound=None):
     """Targets holding the job's lease: its build binaries, or explicitly bound external children.
 
@@ -1100,6 +1125,7 @@ def lease_leftovers(job, lock, root, report, bound=None):
     builds = _lane_build_dirs(job, root)
     targets = []
     holders = lease_holders(lock)
+    own_witness = _own_witness(job, lock, root) if holders else None
     for i, pid in enumerate(holders):
         if bound is not None and bound.past(f"{len(holders) - i} holder(s) of "
                                             f"{os.path.basename(lock)} not judged"):
@@ -1109,7 +1135,9 @@ def lease_leftovers(job, lock, root, report, bound=None):
         now = identity(pid)
         if now is None:
             continue
-        label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
+        if own_witness == (pid, now):
+            continue
+        label =f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
         exe = _readable_exe(pid, label, report)
         if exe is None:
             continue
