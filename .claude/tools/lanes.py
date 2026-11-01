@@ -67,6 +67,8 @@
     python3 -B lanes.py memory-watch <job> --role R -- <argv>
     python3 -B lanes.py memory-watch <job> --pid P     hold one process recorded under the job to the
                                                        declared memory limit, by exact pid
+    python3 -B lanes.py helper-list <job>              the WebKit helpers of the job's test app; sends
+                                                       no signal
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -262,6 +264,11 @@ when stopped over the limit; 3 on a refusal, with nothing started or watched, or
 could not be recorded ended again and said so. If the watch itself is killed, the process runs on
 unwatched until `release` ends it by its record. Run it through `lanes.py run`, which holds the slot
 while it lives.
+
+`helper-list` NAMES THE WEBKIT HELPERS OF THE JOB'S RECORDED TEST APP, and signals nothing. A helper's
+name matches every WebKit app's, and launchd is its parent, so only who macOS holds responsible for it
+ties it to one app (`focus.responsible_pid`). A helper it cannot tie is said and left out; other apps'
+helpers are counted, never named. Exit 1 when the app has none; 3 on a refusal.
 
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
@@ -3666,6 +3673,55 @@ def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     return {"udid": sim["udid"], "at": at, "element": got[0]}
 
 
+class HelperListRefused(LaneError):
+    """Nothing was listed: the job's app, or the machine's processes, could not be read."""
+
+
+WEBKIT_HELPERS = {"com.apple.WebKit.GPU": "gpu", "com.apple.WebKit.Networking": "network",
+                  "com.apple.WebKit.WebContent": "content"}
+
+
+def helper_list(job, root=None, out=_say):
+    """Print the WebKit helpers tied to `job`'s recorded app (module docstring). Returns the exit."""
+    try:
+        lanetest.check_job(job)
+        root = reap._root(root)
+        apps = [r for r in lanetest.records(lanetest.testdir(job, root)) if r.get("role") == "app"]
+        if not apps:
+            raise HelperListRefused(f"{job} has no recorded app; start one with `lanes.py app {job}`")
+        app = apps[-1]["pid"]
+        now = lanetest.identity(app)
+        if now != (apps[-1].get("start"), apps[-1].get("comm")):
+            raise HelperListRefused(f"pid {app} is not the app recorded under {job}: now {now}")
+        listed = lanetest._ps("-axo", "pid=,comm=")
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        raise HelperListRefused(str(e)) from None
+    if listed.returncode:
+        raise HelperListRefused(f"{lanetest.PS} exited {listed.returncode}: {listed.stderr.strip()}")
+    found, others = 0, 0
+    for line in listed.stdout.splitlines():
+        pid_text, _, comm = line.strip().partition(" ")
+        kind = WEBKIT_HELPERS.get(os.path.basename(comm.strip()))
+        if kind is None or not pid_text.isdecimal():
+            continue
+        pid = int(pid_text)
+        try:
+            responsible = focus.responsible_pid(pid)
+        except OSError as e:
+            out(f"pid {pid} ({kind}): left out, not tied to any app: {e}")
+            continue
+        if responsible == app:
+            found += 1
+            out(f"{kind} pid {pid} of app {app}")
+        else:
+            others += 1
+    out(f"{others} helper(s) of other apps, not named")
+    if not found:
+        out(f"no WebKit helper tied to app {app}")
+        return 1
+    return 0
+
+
 class MemoryWatchRefused(LaneError):
     """Nothing was started or watched, or what was started is ended again, and the words say so."""
 
@@ -6486,6 +6542,9 @@ def main(argv):
     t.add_argument("--source", choices=("native", "web"),
                    help="web: what only the walk meets, inside a web view; native: every "
                         "other element (a keyboard key, a system prompt, a Home-screen icon)")
+    hl = sub.add_parser("helper-list", help="the WebKit helpers of the job's test app; sends no "
+                                            "signal")
+    hl.add_argument("job")
     w = sub.add_parser("memory-watch", help="hold one process recorded under the job to the "
                                             "declared memory limit, by exact pid")
     w.add_argument("job")
@@ -6738,6 +6797,8 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
+    if args.cmd == "helper-list":
+        return helper_list(args.job)
     if args.cmd == "memory-watch":
         return memory_watch(args.job, pid=args.pid, role=args.role, command=args.command)
     if args.cmd == "click":
@@ -6777,6 +6838,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except MemoryWatchRefused as e:
         print(f"lanes: memory-watch refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except HelperListRefused as e:
+        print(f"lanes: helper-list refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

@@ -1068,6 +1068,18 @@ def read_app_footprint(pid):
     return info.ri_phys_footprint
 
 
+def responsible_pid(pid):
+    """The pid macOS holds responsible for `pid`, or an OSError. launchd is a WebKit helper's parent,
+    so this is the only tie from a helper to its app. Private API, read by name on each call, so a
+    macOS that drops it fails here rather than naming the wrong app."""
+    call = ctypes.CDLL(LIBSYSTEM, use_errno=True).responsibility_get_pid_responsible_for_pid
+    call.argtypes, call.restype = [ctypes.c_int], ctypes.c_int
+    got = call(pid)
+    if got <= 0:
+        raise OSError(f"no responsible process for pid {pid}")
+    return got
+
+
 class MemoryGuard:
     """One test app's memory limit, polled by whichever loop serves it, so there is one stop path.
 
