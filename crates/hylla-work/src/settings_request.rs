@@ -655,12 +655,11 @@ impl DecisionsAhead {
             else {
                 continue;
             };
-            let question = crate::decode(
-                &work
-                    .storage
-                    .get_node_at(&work.scope, &id, head.at())
-                    .await?,
-            )?;
+            let row = work
+                .storage
+                .get_node_at(&work.scope, &id, head.at())
+                .await?;
+            let question = crate::decode(&row)?;
             let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
                 continue;
             };
@@ -690,15 +689,14 @@ impl DecisionsAhead {
             ahead.by_question.insert(
                 id.clone(),
                 DecidedAhead {
-                    answer_id: work.id_for(
-                        WorkNodeKind::Answer,
-                        work.storage
-                            .get_node_at(&work.scope, &id, head.at())
-                            .await?
-                            .core
-                            .name
-                            .as_str(),
-                    )?,
+                    // The name is the store's, so `id_for` refusing it is damage
+                    // on this row and not a mistake a caller can fix.
+                    answer_id: work
+                        .id_for(WorkNodeKind::Answer, row.core.name.as_str())
+                        .map_err(|error| WorkError::Corrupt {
+                            id: id.clone(),
+                            reason: format!("the stored name makes no answer id: {error}"),
+                        })?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
                     to: answer_to_at(work, head, settings, &decision, &question, &card).await?,

@@ -812,7 +812,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,

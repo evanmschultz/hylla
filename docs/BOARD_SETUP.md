@@ -6,37 +6,69 @@ You answer on the phone or the desktop.
 Claude wakes up with your answer.
 Your own cards and comments reach Claude the same way.
 
-No config file. Every setting is a `hylla settings set` command.
+**This guide is for contributors who run Claude Code agents on the board. A person does these steps, except where step 1 names the orchestrator.**
+No one who installs Hylla is expected to have the CLI. It is optional, and we do not recommend it.
+The app's optional `hylla` command is a link to the app itself. It is not the CLI this guide builds.
+Agents must not rely on the CLI. Today their board runs on it as a temporary route, until they reach the board through what the installed app ships and that is proven.
+
+No config file. This guide saves each setting with a `hylla settings set` command.
 
 ---
 
-## 1. Build both from the same commit
+## 1. Build the CLI from the installed app's commit
 
-The CLI and Hylla share one `work.db`.
-An older build refuses a newer database.
+The CLI this guide builds and the installed app open the same data folder.
+
+- A CLI newer than the app can move that data forward when it opens it, even for a read. The older app then refuses to start.
+- A CLI older than the app is refused once a stored schema has moved. Its agent then cannot reach the board.
+
+Matching the commit only stops these two failures.
+The CLI is still a second copy of Hylla's core on the same data. It is not proven isolated or safe.
 
 **The app and `hylla serve` must run the same build.**
-An older build cannot read a receipt, and it drops who an item is for when it
-edits a card.
+
+Build it from the installed app's commit. Never use a later commit.
+
+**Where an orchestrator runs the installs:** only the orchestrator does this step.
+It installs the app first, then this CLI, and writes the commit on the install's board card, titled `Stable install from main <commit>`.
+Other agents never run it.
+
+**On your own machine, with no orchestrator yet:** build the app and the CLI from one commit.
+Install and open the app first.
+
+If you cannot name the commit, stop. Do not guess.
+
+In a clean checkout at that commit, from its root, run:
 
 ```sh
-cd ~/Developer/hylla/hylla/main
 cargo install --locked --path crates/hylla-cli
 ```
 
-Then install and open the matching **Hylla** app.
+Then check which `hylla` runs. Step 6 starts the first one on your PATH:
+
+```sh
+command -v hylla
+```
+
+It must print the path of the CLI you just built.
+A running board server keeps its old build until it restarts.
+
+You cannot check the commit afterward.
+`hylla --version` and the app's About page show no commit, and the version does not change between builds.
 
 ## 2. Point the CLI at Hylla's data folder
 
 Every command below reads and writes this folder.
+Finish step 1 first. A newer CLI can change this folder when it opens it.
 
 ```sh
 export HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app"
 ```
 
-Use `io.hylla.app-dev` instead to set up **Hylla Dev**.
-
 ## 3. Save the embedding route
+
+The board runs without this route. Tools that embed Hylla's corpus refuse until it is set.
+Board search by meaning is off by default. When enabled, it uses the model row named by `board.search.embedding_model`.
 
 Check first. Hylla may already have one:
 
@@ -44,7 +76,7 @@ Check first. Hylla may already have one:
 hylla settings get models.embed_content
 ```
 
-- Fields shown → it is set. Skip this step.
+- Fields shown → the model is set. Also check its provider row, for example `hylla settings get providers.openrouter`. If both are set, skip this step.
 - No fields → save both rows:
 
 ```sh
@@ -61,10 +93,16 @@ existing ntfy setup stays on beside Apple push until
 Apple push is proven on your phone; then it is switched off and removed. Declare both with
 `"kind":"ntfy,apns"` — see "Phone alerts for questions" in the README for the `apns` keys.
 
+```sh
+hylla settings set notify '{"enabled":true,"kind":"apns","apns_topic":"io.hylla.mobile","apns_team_id_env_var":"APPLE_DEVELOPMENT_TEAM","apns_key_id_env_var":"APNS_KEY_ID","apns_key_path_env_var":"APNS_KEY_PATH","timeout_ms":5000,"connect_timeout_ms":2000}'
+```
+
+The phone must be paired and hold `phone_push_register` (Settings > Pairing > What the phone may start).
+
 The ntfy setup, while it lasts:
 
-Push goes to **your own ntfy server on your Mac, reached over Tailscale** — never the public
-`ntfy.sh` (DL-391).
+Push goes to **your own ntfy server on your Mac, reached over Tailscale**.
+Do not use a public ntfy server: it can read every message.
 
 ```sh
 hylla settings set notify '{"enabled":true,"kind":"ntfy","url":"https://<your-mac>.<tailnet>.ts.net/<topic>","token_env_var":"NTFY_TOKEN","timeout_ms":5000,"connect_timeout_ms":3000}'
@@ -102,6 +140,8 @@ An empty list, or a blank, padded or repeated name, is refused.
 
 ## 6. Connect Claude Code to the board
 
+This runs the agent's board on the CLI. That is a temporary route, not the design.
+
 Remove the old registration first. `add` fails on a name that exists.
 
 ```sh
@@ -109,13 +149,16 @@ claude mcp remove hylla_board
 claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Application Support/io.hylla.app" -- hylla serve --board-channel orchestrator
 ```
 
-- `--board-channel orchestrator` wakes this session with every card, comment and answer
-  addressed to `orchestrator`.
+- `--board-channel orchestrator` wakes this session with each card, comment, question and answer addressed to it.
+- `orchestrator` is an older name of `orch`. The session answers to both.
+- These do not wake it: its own writes, and items sent with `notify: false`.
+- A card in a private column, such as Drafts, sends only the one line that says it went in.
+- One live session holds a name. A second serve with that name is refused.
 - The queue's holder must run bound like this. A write as `holds_by` from any other serve is
   refused as `holder-not-bound`.
 - Claude calls `hylla_card_ack` after reading each one, so you see "Received" on the card.
-- The old `--config .hylla/board.toml` form is gone.
-  A file or `HYLLA_BOARD__CHANNEL__*` variable that declares `enabled` or `author` is refused.
+- `--config` is refused. Every setting is a `settings.db` row.
+- `HYLLA_BOARD__CHANNEL__ENABLED` or `HYLLA_BOARD__CHANNEL__AUTHOR` is refused when `hylla serve` starts.
 
 Start the orchestrator:
 
@@ -124,8 +167,9 @@ claude --dangerously-load-development-channels server:hylla_board
 ```
 
 - Confirm the flag once when Claude starts.
-- `OPENROUTER_API_KEY` (and `NTFY_TOKEN`, deprecated, if used) must be set in that shell.
-- For Apple push, the three variables `notify.apns_*_env_var` name must be set there too.
+- Set the key variable your provider row names in that shell. Without it, `hylla serve` and the board still run, and a tool that embeds refuses, naming the variable.
+- ntfy only: if you declared `NTFY_TOKEN`, set it there too.
+- For Apple push, export the three variables `notify.apns_*_env_var` name in your shell's startup file. `hylla serve` reads a missing one from your login shell.
 - Without the flag, answers still land on the board. Claude is just not woken.
 - After a restart, anything Claude never acknowledged is sent again, marked
   `(sent again: not yet acknowledged)`.
@@ -139,11 +183,11 @@ claude --dangerously-load-development-channels server:hylla_board
 ## 7. Test it (2 minutes)
 
 1. Tell Claude: **"Ask me a test question on the board."**
-   - The tool result says `notify: sent`.
-2. Your phone buzzes: **Hylla has a question**.
-3. Answer it on the desktop: command palette → **Open the board** → the card → type → **Answer**.
+   - The tool result holds `notify` with `status` `sent`.
+2. Your phone buzzes. Apple push says **A card needs you**. ntfy says **Hylla has a question**.
+3. Answer it on the desktop: command palette → **Open the board** → the card → type → **Send reply**.
 4. Claude shows a `<channel … kind="answer">` line with your answer.
-5. Comment on any card, sent to `orchestrator`. Claude shows a
+5. Comment on a card outside Drafts, sent to `orchestrator`. Claude shows a
    `<channel … kind="comment">` line and acknowledges it.
 
 ---
@@ -152,13 +196,16 @@ claude --dangerously-load-development-channels server:hylla_board
 
 | You see | Fix |
 | --- | --- |
-| `schema version … is newer than supported` | Step 1: rebuild the CLI. |
-| `OPENROUTER_API_KEY … is unset` | Export it in the shell that starts Claude. |
+| The CLI says `This settings file is from a newer Hylla`, `newer than the` or `newer than supported` | The data is newer than the CLI. Run step 1 at the installed app's commit, never a later one. |
+| The app will not start and says `was written by a newer Hylla build` | A newer build moved this data forward. Rebuilding the CLI does not undo this. |
+| `api key environment variable … is unset or blank` | Export the variable it names in the shell that starts Claude. |
 | `board.channel.enabled` … `no longer read` | Remove that declaration. Use step 6. |
-| `notify: failed` in the tool result | Run the `curl` check in step 4. |
-| `--board-channel needs the board.channel row` | Run step 5. |
+| `notify` status `failed` in the tool result | Read its `error`. For ntfy, also run the `curl` check in step 4. |
+| `notify` status `disabled` | The `notify` row is off. Run step 4. |
+| `notify` status `off` | Phone notices for board questions are off. Turn them on under Notices in the app's Settings. |
+| ``--board-channel needs the `board.channel` row`` | Run step 5. |
 | Phone buzzes, Claude never wakes | Start Claude with the flag in step 6. |
 | You answered while Claude was restarting | Nothing: it is sent when Claude's serve starts again. |
-| `Pick who gets this.` | Pick at least one recipient, or set `board.recipients`. |
+| `Pick who gets this` | Pick at least one recipient, or set `board.recipients`. |
 
 More detail: [`BOARD_CHANNEL.md`](BOARD_CHANNEL.md) · README "Phone alerts for questions".

@@ -1,10 +1,11 @@
-# Board channel — what the person sends reaches the session at once
+# Board channel — board items reach the sessions they name
 
-When the person sends a card, a comment or an answer on the board, `hylla serve`
-hands it to each Claude Code session it is addressed to. The session does not
-poll.
+When a card, comment, question or answer names a session as a recipient, `hylla serve` hands it to that Claude Code session.
+The serve checks `work.db` at the interval you save.
+The session does not poll.
 
 Off by default. Research preview in Claude Code.
+These commands are for contributors who run agents on the board. Installing Hylla does not require the CLI.
 
 ## Turn it on
 
@@ -26,7 +27,9 @@ Two parts:
 - The flag with no saved row is refused, naming the command above.
 - **Pinned serve** (`--card-id` + `--agent-id`): the flag must name the same
   agent. It then gets only that card's items.
-- The name must be non-blank, with no leading or trailing spaces.
+- The name holds only lowercase ASCII letters, digits, `-`, `_` and `.`.
+- One live session holds a name. A second serve on a connected name is refused. A pinned serve takes no hold.
+- Without a pin, an older name means the session's current name. The serve says so when it starts.
 
 The name is a flag, not a setting, because every serve on a data folder
 shares `settings.db`.
@@ -36,7 +39,12 @@ shares `settings.db`.
 - Every card, comment and answer the person writes names its recipients.
 - The person picks them on the screen. Text in the body never addresses
   anything.
-- With no pick, they go to the default recipients:
+- With no pick, a new card goes to the default recipients.
+- With no pick, a comment goes to the default recipients, less any the card took off.
+- With no pick, an answer goes to the asker first, then to that same list.
+- With no pick, a card or comment in a column that is the person's alone names no one.
+- Anywhere else, a write that would reach no one is refused.
+- See or set the default recipients:
 
   ```sh
   hylla settings get board.recipients
@@ -44,8 +52,9 @@ shares `settings.db`.
   ```
 
 - An empty list, or a blank, padded or repeated name, is refused.
-- A serve gets an item when its name is a recipient and it did not write the
-  item itself.
+- A serve gets an item when its name, or an older name of it, is a recipient and it did not write the item itself.
+- An entry sent with `notify` false is recorded and never sent.
+- Nothing on a card in a column that is the person's alone goes out. The one exception is the line saying the card went in. That line names the card by its key alone.
 
 ## Launch Claude with it
 
@@ -55,6 +64,9 @@ claude --dangerously-load-development-channels server:<name>
 
 `<name>` is the hylla MCP server's name (in [`BOARD_SETUP.md`](BOARD_SETUP.md): `hylla_board`).
 
+Claude asks you to confirm the flag when it starts.
+Run it in an interactive session. With `-p`, Claude Code ignores the flag and the channel does not register.
+
 Without the flag, Claude Code drops every event. Nothing is lost: the item
 stays unreceived and is offered to the next session (see below).
 
@@ -62,7 +74,7 @@ stays unreceived and is offered to the next session (see below).
 
 ```
 <channel source="<name>" kind="comment" card_id="…" item_id="…" to="orchestrator">
-evan commented on <card key> "<card title>":
+<who> commented on <card key> "<card title>":
 <the whole comment>
 </channel>
 ```
@@ -71,12 +83,14 @@ One `kind` per item:
 
 | kind | first line |
 | --- | --- |
-| `card` | `evan made card <key>: <title>` |
-| `comment` | `evan commented on <key> "<title>":` |
-| `answer` | `evan answered: <question title>` (also `question_id`, `answer_id`) |
-| `follow_up` | `evan asked a follow-up on: <question title>` (also `question_id`, `follow_up_id`) |
-| `question` | `<who> asked on <key> "<title>":` |
+| `card` | `<who> made card <key>: <title>`, or `<adder> added you to card <key>: <title>` |
+| `comment` | `<who> commented on <key> "<title>":` |
+| `board_change` | `<who> changed <key> "<title>":` (also `action`) |
+| `answer` | `<who> answered: <question title>` (also `question_id`, `answer_id`) |
+| `follow_up` | `<who> asked a follow-up on: <question title>` (also `question_id`, `follow_up_id`) |
+| `question` | `<who> asked on <key> "<title>":` (also `question_id`) |
 
+- `<who>` is the writer's board name. The desktop and the phone write as `developer`.
 - The item arrives in full, every line of it.
 - Files on it are named as `N files: hylla_card_get`.
 - The rest of the card: `hylla_card_get` with the event's `card_id`.
@@ -95,7 +109,8 @@ One `kind` per item:
 - The card is named `card_key`, never `card_id`: the orchestrator's lagom
   ceiling keeps no card pin, and a tool that declares `card_id` must carry one.
 - A second call writes nothing and returns the first receipt.
-- Refused, each with its own code:
+- Refused with a code, including:
+  - `card-not-found`: no such card, or a card in a column that is the person's alone;
   - `board-channel-off`: this serve was started without `--board-channel`;
   - `item-not-on-card`: the item is not on that card;
   - `not-addressed`: the item is not addressed to this serve's name;
@@ -196,16 +211,18 @@ removed proves nothing, because it may have been private. So `hylla_board_queue`
 
 Each item keeps one receipt per recipient and stage. Neither is ever changed.
 
-- `delivered`: this serve handed the item to its session.
+- `delivered`: a serve wrote the item to its connection. It does not prove a session saw it.
 - `received`: the session called `hylla_card_ack`.
 
-The board shows them as "Not delivered yet", "Delivered, not yet received"
-and "Received".
+Under each item, the board shows one line per state: "Not delivered to <name>", "Delivered to <name>" or "Received by <name>". More names show as "and N more".
+One fold arrow shows every name with its times.
+The item's details say "Not delivered yet", "Delivered, not yet received" or "Received".
 
 ## Delivered until received
 
-- Nothing is marked seen when a serve starts. Items written while no session
-  ran go out on the first check, oldest first.
+- Nothing is marked seen when a serve starts. Items written while no session ran are still sent.
+- New items go first, oldest first, starting at the first check.
+- Items offered again follow, oldest first, one per check. A new message does not wait behind them.
 - Within one session, each item goes once.
 - An item that was delivered but never acknowledged is offered again to the
   next session. Its first line then ends `(sent again: not yet acknowledged)`.
@@ -222,6 +239,5 @@ for good (DL-555 item 1).
     unreceived past a declared time;
   - a "failed delivery" state;
   - an "unapproved channel" state.
-- An item written before this build has no recipients and is never sent.
-- The app and the serve must run the same build: an older build cannot read
-  a receipt, and drops recipients when it edits a card.
+- An item with no recipients is never sent.
+- The app and the serve must run the same build. See step 1 of [`BOARD_SETUP.md`](BOARD_SETUP.md).

@@ -3522,6 +3522,57 @@ mod tests {
         }
     }
 
+    /// A private column stops an item being sent, and delivery decides that only
+    /// after selection has read the row. The real private set is in force here, so
+    /// a broken row cannot pass as one this reader was never meant to see.
+    #[tokio::test]
+    async fn corrupt_comment_on_a_private_card_ends_the_poll_naming_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let on = card(&work, "private-corrupt", "developer", &[]).await;
+        let item = comment(&work, &on, "private-row", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        // A valid row sends nothing, so only the broken row can end the poll below.
+        let valid = watcher.poll().await.expect("poll with a valid comment");
+        assert!(valid.is_empty(), "{valid:?}");
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let mut row = work
+            .storage()
+            .get_node(&scope, &item.id)
+            .await
+            .expect("row");
+        let at = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("next");
+        row.version = hylla_model::SnapshotWindow::open(at);
+        row.core.content = Some("not a payload".into());
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("corrupt comment");
+        let result = watcher.poll().await;
+        assert!(
+            matches!(
+                &result,
+                Err(BoardChannelError::Work(WorkError::Corrupt { id, .. })) if *id == item.id
+            ),
+            "{result:?}"
+        );
+    }
+
     #[tokio::test]
     async fn received_card_used_as_support_is_not_replayed() {
         let dir = tempfile::tempdir().expect("tempdir");
