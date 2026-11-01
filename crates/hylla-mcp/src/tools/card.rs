@@ -3059,11 +3059,11 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
 
-/// The one key `named` means among `keys`: itself when a card has it, else
-/// the only key that starts with it. A blank name means no card.
+/// The one key among `keys` that starts with `named`. The caller has already tried
+/// `named` as a whole key. A blank name means no card.
 ///
 /// # Errors
-/// [`CardToolError::CardNotFound`] when no key is or starts with it;
+/// [`CardToolError::CardNotFound`] when no key starts with it;
 /// [`CardToolError::CardKeyAmbiguous`] when several start with it.
 fn resolve_key<'k>(
     tool: &'static str,
@@ -3077,9 +3077,6 @@ fn resolve_key<'k>(
     };
     let mut matches = Vec::new();
     for key in keys {
-        if key == named {
-            return Ok(key.to_owned());
-        }
         if key.starts_with(named) {
             matches.push(key.to_owned());
         }
