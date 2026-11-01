@@ -927,6 +927,166 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn saved_comment_retry_can_fail_attachment_validation_before_saved_key_check() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("work limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("retry-validation", "Retry", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let uploads = tempfile::tempdir().expect("owned external attachment folder");
+        let attachment = file(uploads.path(), "retry.png", b"\x89PNG\r\n\x1a\ncomment");
+        let mut request = comment_to(&card.card_id, "same-attempt", &[DEFAULT]);
+        request.attachments = vec![attachment];
+        let saved = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect("first write commits");
+        let id = crate::parse_node_id(&saved.node_id).expect("comment id");
+        let original = work.node(&id).await.expect("persisted first write");
+        let limits = settings
+            .attachment_limits()
+            .await
+            .expect("limits read")
+            .expect("declared limits");
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(1).expect("positive"),
+            })
+            .await
+            .expect("edit limit");
+        let refused = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect_err("retry validation refuses");
+        assert!(
+            matches!(refused, CardWriteError::Attachment(_)),
+            "{refused:?}"
+        );
+        assert_eq!(
+            work.node(&id).await.expect("first write remains").body,
+            original.body
+        );
+        settings
+            .attachment_limits_set(&limits)
+            .await
+            .expect("restore declared limit");
+        let duplicate = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect_err("saved key refuses after validation passes");
+        assert!(
+            matches!(duplicate, CardWriteError::AlreadySaved { .. }),
+            "{duplicate:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn comment_send_delay_baseline_with_unrelated_board_growth() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned work database");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        let made = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("delay-target", "Target", &column, vec![]),
+        )
+        .await
+        .expect("target");
+        let mut created = 0;
+        for unrelated in [0, 256, 4100] {
+            if unrelated != 0 {
+                for index in created..unrelated {
+                    let other = card_create(
+                        &work,
+                        &settings,
+                        &person(),
+                        create(
+                            &format!("delay-unrelated-{index}"),
+                            "Unrelated",
+                            &column,
+                            vec![],
+                        ),
+                    )
+                    .await
+                    .expect("unrelated card");
+                    let other_id = crate::parse_node_id(&other.card_id).expect("other id");
+                    for entry in 0..4 {
+                        work.create(
+                            NewWorkNode {
+                                kind: WorkNodeKind::Comment,
+                                key: format!("delay-thread-{index}-{entry}"),
+                                author: person(),
+                                body: "Owned realistic thread payload. ".repeat(32),
+                                to: vec![DEFAULT.to_owned()],
+                            },
+                            &[(WorkEdgeKind::On, other_id.clone())],
+                        )
+                        .await
+                        .expect("unrelated thread entry");
+                    }
+                }
+                created = unrelated;
+            }
+            let rows = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let before = work.reader_timing().expect("reader timing");
+            let started = std::time::Instant::now();
+            let outcome = card_comment(
+                &work,
+                &settings,
+                &person(),
+                comment_to(
+                    &made.card_id,
+                    &format!("delay-send-{unrelated}"),
+                    &[DEFAULT],
+                ),
+            )
+            .await
+            .expect("comment committed");
+            let elapsed = started.elapsed();
+            let after = work.reader_timing().expect("reader timing");
+            let scanned = work.reader_payload_row_count().expect("rows") - rows;
+            let persisted = work
+                .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                .await
+                .expect("independent persisted read");
+            assert_eq!(persisted.body, format!("comment delay-send-{unrelated}"));
+            println!(
+                "SEND_BASELINE unrelated={unrelated} elapsed_us={} payload_rows={scanned} reader_gate_ns={} reader_queue_ns={} reader_operation_ns={}",
+                elapsed.as_micros(),
+                after.0 - before.0,
+                after.1 - before.1,
+                after.2 - before.2
+            );
+        }
+    }
+
     /// A card and a comment go to exactly the names picked, stamped with when
     /// they were sent; a name that has written on the card may be picked as
     /// well as a default one, and the card lists everyone who wrote on it.
