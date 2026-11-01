@@ -917,6 +917,48 @@ class QueueCommand(QueueCase):
                              f"{word} {value} is not in the history: {got.text}")
 
 
+class SwapOnTheLines(QueueCase):
+    """Swap is printed for the next freeze's log, and decides nothing: no threshold has been measured."""
+
+    def admitted_line(self, seen):
+        lines = [n for n in seen.notes if "admitted" in n]
+        self.assertTrue(lines, f"no admitted line: {seen.notes}")
+        return lines[0]
+
+    def test_the_waiting_and_admitted_lines_both_name_swap(self):
+        """Catches: swap on one line only, and used and total crossed."""
+        with mock.patch.object(lanes, "read_swap_usage", create=True, return_value=(300.5, 1024.0)):
+            seen = self.run_looks([look(load1=150.25), look(load1=122.5)])
+        self.assertAdmittedAfter(seen, 1, "load1 over its limit, then under")
+        self.assertIn("swap used 300.5 of 1024 M", self.waiting_line(seen))
+        self.assertIn("swap used 300.5 of 1024 M", self.admitted_line(seen))
+
+    def test_full_swap_holds_nothing(self):
+        """Catches: the print line growing into a guard no measurement backs."""
+        with mock.patch.object(lanes, "read_swap_usage", create=True, return_value=(1024.0, 1024.0)):
+            seen = self.run_looks([look()])
+        self.assertAdmittedAfter(seen, 0, "swap full, every guard clear")
+        self.assertIn("swap used 1024 of 1024 M", self.admitted_line(seen))
+
+    def test_a_failed_swap_read_holds_nothing_and_says_so(self):
+        """Catches: a failed read ending the run or holding admission, as a memory read does, and a
+        failure printed as a reading."""
+        with mock.patch.object(lanes, "read_swap_usage", create=True,
+                               side_effect=lanes.LaneError("swap reader broke")):
+            seen = self.run_looks([look()])
+        self.assertAdmittedAfter(seen, 0, "swap unread, every guard clear")
+        line = self.admitted_line(seen)
+        self.assertIn("swap unread", line)
+        self.assertIn("swap reader broke", line)
+
+    def test_a_failed_memory_read_still_names_swap(self):
+        """The look that cannot read memory is the look whose swap reading is most wanted."""
+        with mock.patch.object(lanes, "read_swap_usage", create=True, return_value=(300.5, 1024.0)):
+            seen = self.run_looks([look(fail=lanes.LaneError("memory read broke")), look()])
+        self.assertAdmittedAfter(seen, 1, "memory unread, then read")
+        self.assertIn("swap used 300.5 of 1024 M", self.waiting_line(seen))
+
+
 class OlderStateShape(QueueCase):
     def test_the_state_keeps_exactly_its_keys_through_a_guarded_admission(self):
         """A running older reader refuses any key it does not know. Read during the hold, when an
@@ -1730,6 +1772,43 @@ class RealMemoryReader(Confined):
         self.assertEqual(float(printed["kern.memorystatus_level"]), float(free))
         self.assertGreaterEqual(pressure, 0)
         self.assertTrue(0 <= free <= 100, free)
+
+
+class RealSwapReader(Confined):
+    def script(self, body):
+        path = os.path.join(self.box, "fake-sysctl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        os.chmod(path, 0o755)
+        return path
+
+    def read_with(self, body):
+        with mock.patch.object(lanes, "SYSCTL", self.script(body)):
+            return attempt(lanes.read_swap_usage)
+
+    def test_it_reads_used_and_total_from_the_sysctl_form(self):
+        """The form this Mac prints. Catches: used and total crossed, free taken for either."""
+        got = self.read_with('#!/bin/sh\necho "vm.swapusage: total = 2048.00M  used = 414.69M  '
+                             'free = 1633.31M  (encrypted)"\n')
+        self.assertIsNone(got.error, got.text)
+        self.assertEqual(got.result, (414.69, 2048.0), got.text)
+
+    def test_a_bad_reading_raises_and_never_reads_as_a_number(self):
+        """Catches: a parse failure turned into zero swap used, which would read as a calm machine
+        in the very log this line exists for."""
+        for label, body in (("no such key", "#!/bin/sh\necho 'other: 1'\n"),
+                            ("no used", '#!/bin/sh\necho "vm.swapusage: total = 2048.00M"\n'),
+                            ("exit 3", '#!/bin/sh\necho "vm.swapusage: total = 2.00M  used = 1.00M"'
+                                       "\nexit 3\n")):
+            with self.subTest(case=label):
+                got = self.read_with(body)
+                self.assertIsInstance(got.error, lanes.LaneError, f"{label}: {got.result!r}")
+
+    def test_the_real_read_names_a_reading_within_its_total(self):
+        """The one read of this host, which changes nothing."""
+        used, total = lanes.read_swap_usage()
+        self.assertGreaterEqual(used, 0)
+        self.assertLessEqual(used, total)
 
 
 class JobWatch(WatchCase):
