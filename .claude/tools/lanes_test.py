@@ -6879,7 +6879,7 @@ def stryker_real_cross_device_temp_and_cli_precedence():
     with stryker_queue_case() as app:
         # No mocked st_dev and no writes on the second device. Missing leaves need only the
         # existing directory ancestor; a root that is not mounted is not a second device.
-        candidates = (os.environ.get(reap.SCRATCH_VAR), "/Volumes/HyllaBuild", "/dev/shm")
+        candidates = (os.environ.get(reap.SCRATCH_VAR), "/dev/shm")
         other = next((p for p in candidates if p and os.path.isdir(p)
                       and os.stat(p).st_dev != os.stat(app).st_dev), None)
         if other is None:

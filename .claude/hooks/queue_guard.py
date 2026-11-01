@@ -56,6 +56,17 @@ HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair
 HELP_ONLY = (['--help'], ['-h'])
 
 
+def runner_file(path, cwd):
+    """The file a runner path names for the shell that will run it, which starts in the payload's
+    `cwd`, never in this hook's directory. None when that cwd cannot say, which no trusted runner
+    equals."""
+    if os.path.isabs(path):
+        return os.path.realpath(path)
+    if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+        return os.path.realpath(os.path.join(cwd, path))
+    return None
+
+
 def boots_simulator(argv):
     """Whether one simple command boots a simulator: `xcrun [opts] simctl boot …`, or
     `simctl bootstatus … -b`, which boots a device that is not booted."""
@@ -120,10 +131,13 @@ def reason(command, background, subagent=False, cwd=None):
                 option, equals, _ = rest[0].partition('=')
                 if '--repo'.startswith(option) and len(option) > 2:
                     rest = rest[1:] if equals else rest[2:]
+            # argparse drops one `--` before the verb, so the line still runs that verb.
+            if rest[:1] == ['--']:
+                rest = rest[1:]
             if rest[:1] == ['run']:
                 # `--main` changes only where the command starts; the queue admits it the same.
                 words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
-                trusted = os.path.realpath(path) in trusted_runners()
+                trusted = runner_file(path, cwd) in trusted_runners()
                 # A verb asked only for its help prints and exits. Only this tool's own runner is
                 # known to, so any other `lanes.py` stays heavy.
                 if trusted and words in HELP_ONLY:
@@ -139,7 +153,7 @@ def reason(command, background, subagent=False, cwd=None):
                     heavy.append(argv)
                 return True
             if rest[:2] == ['seed', 'refresh']:
-                if rest[2:] in HELP_ONLY and os.path.realpath(path) in trusted_runners():
+                if rest[2:] in HELP_ONLY and runner_file(path, cwd) in trusted_runners():
                     verified.append(argv)
                 else:
                     heavy.append(argv)
