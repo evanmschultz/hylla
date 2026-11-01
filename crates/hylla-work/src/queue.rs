@@ -1960,28 +1960,6 @@ mod look_tests {
             l.row(&on, who, vec![blocker]).await;
         }
 
-        // Told, then its card moved away with no release, so a settle stops it.
-        let told_card = l.ready_card("told-then-moved").await;
-        l.row(&told_card, "r8", Vec::new()).await;
-        l.work
-            .queue_owed_check("r8", l.rules())
-            .await
-            .expect("look")
-            .expect("told");
-        l.work
-            .move_card(&told_card, orch(), "backlog", &columns())
-            .await
-            .expect("moved");
-        // Told, then its card deleted, so its line went with it.
-        let gone_card = l.ready_card("told-then-deleted").await;
-        l.row(&gone_card, "r9", Vec::new()).await;
-        l.work
-            .queue_owed_check("r9", l.rules())
-            .await
-            .expect("look")
-            .expect("told");
-        let gone_now = l.work.node(&gone_card.id).await.expect("card");
-        l.work.delete_card(&gone_now).await.expect("deleted");
         let aliased = l.ready_card("under-a-new-name").await;
         let aliased_row = l.row(&aliased, "r10", Vec::new()).await;
         // Told of the lesser row, then of the better, which finishes under a queue that
@@ -2026,6 +2004,26 @@ mod look_tests {
             .expect("told next");
         let started = l.report("r11", &better_row, QueueStateMeans::Active).await;
         l.report("r11", &started, QueueStateMeans::Finished).await;
+
+        // Each told, then one card moved away and one deleted with no release, so a
+        // settle stops both. Last, since any queue write settles them itself.
+        let told_card = l.ready_card("told-then-moved").await;
+        l.row(&told_card, "r8", Vec::new()).await;
+        let gone_card = l.ready_card("told-then-deleted").await;
+        l.row(&gone_card, "r9", Vec::new()).await;
+        for who in ["r8", "r9"] {
+            l.work
+                .queue_owed_check(who, l.rules())
+                .await
+                .expect("look")
+                .expect("told");
+        }
+        l.work
+            .move_card(&told_card, orch(), "backlog", &columns())
+            .await
+            .expect("moved");
+        let gone_now = l.work.node(&gone_card.id).await.expect("card");
+        l.work.delete_card(&gone_now).await.expect("deleted");
 
         let view = l.work.queue_view(&[]).await.expect("view");
         let head = l.work.head().await.expect("head");
