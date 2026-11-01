@@ -21500,3 +21500,10 @@ default in a language that does not import folders; a settings file is treated a
 5. **This is our contributor workflow.** "hylla itself is built to be flexible!" Nothing here is compiled into Hylla.
 
 Broken if: part of HYLLA.md survives once its rules load elsewhere; a rule leaves before its load proof; agents route routine work through orch once queuing is proven; this workflow is hardcoded in the product.
+
+## DL-756 · THE DL WINS OVER EVERY DETAIL FILE; WORKTREE CONSENT COVERS ONLY DISCARDING UNMERGED WORK (orch-ruled 2026-10-31 under DL-337 item 10, card hylla-md-delete-state-2026-10-31, on the record for the developer to overturn; widens HYLLA.md's "Where a line and its DL disagree, the DL wins"; narrows `process.md` "Worktree completion")
+
+1. **Where a detail file in `docs/constitution/`, or a brief of one in a constitution, disagrees with its DL, the DL wins.** The old line reached `architecture.md` only, so a stale line in another detail file could beat a ruling.
+2. **Worktree completion is consent-gated only where it discards unmerged work.** Removal after a merge stands. The old line also gated fetch, pull, merge, rebase, push and branch removal. No DL ruled that wide gate, and DL-675 and `process.md` §6 already give those acts their own rules. Every other outward or destructive act still asks.
+
+Broken if: a stale detail line is cited over a DL on a question the DL rules; an agent discards unmerged work without consent; a merged lane stays because its removal waits on consent.
