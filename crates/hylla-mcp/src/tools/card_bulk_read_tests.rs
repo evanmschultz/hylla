@@ -3153,6 +3153,38 @@ async fn naming_an_archived_card_without_asking_for_archived_cards_is_refused() 
     assert_eq!(beside["cards"][0]["card_id"], "parent", "{beside}");
 }
 
+/// An archived card holds no place, so a bad row in the column its own row still names
+/// is no reason to fail a read of it. The live card shows that row does fail a read of
+/// that column.
+#[tokio::test]
+async fn naming_an_archived_card_reads_nothing_of_the_column_its_row_names() {
+    let rig = Rig::new().await;
+    rig.server
+        .run_card_archive(
+            "hylla_card_archive",
+            true,
+            CardArchiveParams {
+                card_key: "other".into(),
+                author: ORCH.into(),
+                archive_reach: None,
+            },
+        )
+        .await
+        .expect("archive");
+    let bad = rig.id_of("child");
+    rig.rewrite(&bad, r#"{"column":"backlog","pinned":1}"#)
+        .await;
+    let shown = rig.board_json(named(&["other"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
+    assert_eq!(shown["cards"][0]["archived"], true, "{shown}");
+    let live = rig
+        .server
+        .run_board_get(named(&["parent"]))
+        .await
+        .expect_err("the live card's read holds the bad row's column");
+    assert_eq!(live.code(), "read-cannot-complete", "{live:?}");
+}
+
 /// A row whose name makes another card's id names no card. Reading on by that name
 /// would answer with the other card's children.
 #[tokio::test]
@@ -3191,6 +3223,127 @@ async fn a_named_read_shows_a_decision_ahead_of_the_board_as_the_whole_board_doe
         .await;
     assert_eq!(&after["cards"][0], whole);
     assert_eq!(after["filtered"]["unchanged"], 0, "{after}");
+}
+
+async fn card_read(rig: &Rig, key: &str) -> serde_json::Value {
+    let card = rig
+        .server
+        .run_card_get(CardGetParams {
+            card_id: key.to_owned(),
+            include_threads: None,
+        })
+        .await
+        .expect("the card read");
+    serde_json::to_value(card).expect("card json")
+}
+
+/// Both narrow routes and the whole board must give `key` this one place, because a
+/// reader who compares them has no other way to tell which is right.
+async fn assert_placed(rig: &Rig, key: &str, column: &str, position: i32) {
+    let shown = rig.board_json(named(&[key])).await;
+    let card = card_read(rig, key).await;
+    let board = rig.whole_board().await;
+    for (route, read) in [
+        ("hylla_board_get by name", &shown["cards"][0]),
+        ("hylla_card_get", &card),
+        ("the whole board", card_in(&board, key)),
+    ] {
+        assert_eq!(read["column"], column, "{key} on {route}: {read}");
+        assert_eq!(read["position"], position, "{key} on {route}: {read}");
+    }
+}
+
+/// Only a pinned card separates reading the destination from not reading it: with
+/// none there, a card the decision sends is on top either way.
+#[tokio::test]
+async fn a_decided_card_is_placed_among_the_cards_of_the_column_it_goes_to() {
+    let rig = Rig::new().await;
+    rig.card("kept", "done", None).await;
+    rig.card("on-top", "done", None).await;
+    rig.server
+        .run_card_pin(CardPinParams {
+            card_key: "on-top".into(),
+            author: ORCH.into(),
+            pinned: true,
+        })
+        .await
+        .expect("pin");
+    rig.decided_ahead("other").await;
+    assert_placed(&rig, "other", "done", 1).await;
+    assert_placed(&rig, "on-top", "done", 0).await;
+    assert_placed(&rig, "kept", "done", 2).await;
+}
+
+/// A settings request waiting on another card is the normal case, so it must not
+/// cost a read that has no other reason to hold that card.
+#[tokio::test]
+async fn a_decision_ahead_on_a_card_in_no_column_read_fails_no_named_read() {
+    let rig = Rig::new().await;
+    rig.card("first", "ready", None).await;
+    rig.card("second", "ready", None).await;
+    rig.decided_ahead("parent").await;
+    assert_placed(&rig, "second", "ready", 0).await;
+    assert_placed(&rig, "first", "ready", 1).await;
+    let board = rig.whole_board().await;
+    assert_eq!(card_in(&board, "parent")["column"], "done", "{board}");
+    assert_eq!(card_in(&board, "parent")["position"], 0, "{board}");
+}
+
+/// A card already where its decision leaves it does not move, so it keeps whatever
+/// the read holds of it, and a second copy would push every card under it down.
+#[tokio::test]
+async fn a_decided_card_already_in_the_column_it_goes_to_takes_one_place() {
+    let rig = Rig::new().await;
+    rig.card("beneath", "done", None).await;
+    rig.card("settled", "done", None).await;
+    rig.decided_ahead("settled").await;
+    assert_placed(&rig, "beneath", "done", 1).await;
+    assert_placed(&rig, "settled", "done", 0).await;
+}
+
+/// The column the decided card leaves is read for the card named there, so the
+/// place it leaves must close up.
+#[tokio::test]
+async fn a_decided_card_leaves_no_gap_in_the_named_cards_column() {
+    let rig = Rig::new().await;
+    rig.card("first", "ready", None).await;
+    rig.card("mover", "ready", None).await;
+    rig.card("last", "ready", None).await;
+    rig.decided_ahead("mover").await;
+    assert_placed(&rig, "last", "ready", 0).await;
+    assert_placed(&rig, "first", "ready", 1).await;
+    assert_placed(&rig, "mover", "done", 0).await;
+}
+
+/// A run's card is told no place, though it takes one: the plain card beside it counts
+/// it, which also shows each read holds an order that could have named it.
+#[tokio::test]
+async fn a_run_card_has_no_position_on_any_read_and_the_card_beside_it_does() {
+    let rig = Rig::new().await;
+    rig.card("plain", "ready", None).await;
+    rig.run_step("stepcard", "ready", None).await;
+    let shown = rig.board_json(named(&["stepcard", "plain"])).await;
+    let (step_read, plain_read) = (
+        card_read(&rig, "stepcard").await,
+        card_read(&rig, "plain").await,
+    );
+    let board = rig.whole_board().await;
+    for (route, step, plain) in [
+        (
+            "hylla_board_get by name",
+            card_in(&shown, "stepcard"),
+            card_in(&shown, "plain"),
+        ),
+        ("hylla_card_get", &step_read, &plain_read),
+        (
+            "the whole board",
+            card_in(&board, "stepcard"),
+            card_in(&board, "plain"),
+        ),
+    ] {
+        assert_eq!(step.get("position"), None, "{route}: {step}");
+        assert_eq!(plain["position"], 1, "{route}: {plain}");
+    }
 }
 
 // --------------------------------------------------------------- one entry
