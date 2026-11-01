@@ -371,8 +371,12 @@ fn a_first_line_skips_markup_and_marks_code() {
         ("~~~~\n~~~\nreal\n~~~~\nAfter.", "code: real", 4),
         ("```\n~~~\nreal\n```\nAfter.", "code: real", 4),
         ("```\n```x```\n```", "code: ```x```", 7),
+        // CommonMark's backtick rule binds only a backtick fence.
+        ("~~~ a `b`\nreal\n~~~\nAfter.", "code: real", 4),
         // Every line that is not blank is in a fence: the first shows, as code.
         ("```\n---\n```", "code: ---", 3),
+        // A blank line says nothing, so it is never the line shown.
+        ("```\n\n---\n```", "code: ---", 3),
         ("```\n```", "code: ```", 3),
         ("```rust\n```", "code: ```rust", 7),
         ("~~~", "code: ~~~", 3),
@@ -980,4 +984,63 @@ async fn a_preview_never_costs_more_than_full() {
         answered.len() < of_kind(&events, "answer").content.len(),
         "the answer's own text still saved bytes"
     );
+}
+
+/// The cost rule's edge: a cut of exactly as many bytes as the whole text saves
+/// nothing, so the whole text goes, and one byte more of text makes the cut worth
+/// sending. The CUT line here is 142 bytes with its line break, and it hides 142.
+#[tokio::test]
+async fn a_cut_of_equal_bytes_sends_the_whole_text() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    let on = card_saying(&work, "c1", Vec::new(), "text").await;
+    let body = |filler| format!("Yes.\n{}", "x".repeat(filler));
+    let equal = comment_saying(&work, &on, "equal", &body(141)).await;
+    let larger = comment_saying(&work, &on, "larger", &body(142)).await;
+    let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+    let events = watcher.poll().await.expect("poll");
+
+    let at_the_edge = events.iter().find(|e| e.item == equal.id).expect("edge");
+    let parts = at_the_edge.preview.as_ref().expect("it has text");
+    assert_eq!(
+        parts.cut(&at_the_edge.content, 200).expect("a cut").len(),
+        at_the_edge.content.len(),
+        "the fixture lands on equal bytes"
+    );
+    assert_eq!(
+        at_the_edge.text(&preview(200)),
+        at_the_edge.content,
+        "a cut of equal bytes saves nothing"
+    );
+
+    let past_it = events.iter().find(|e| e.item == larger.id).expect("past");
+    assert_eq!(
+        past_it.text(&preview(200)),
+        cut(
+            "developer commented on c1 \"Title c1\":",
+            "Yes.",
+            143,
+            READ_ENTRY
+        )
+    );
+}
+
+/// A blank item is its head alone, with no line break after it. A cut would start
+/// past the end ("out of bounds for string"), and that panic ends the serve's task,
+/// so such an item always goes whole.
+#[tokio::test]
+async fn a_blank_item_goes_whole_and_never_reaches_the_cut() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open_work(&dir).await;
+    card_saying(&work, "c1", to_me(), "").await;
+    let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+    let events = watcher.poll().await.expect("poll");
+    let blank = of_kind(&events, "card");
+    for chars in [1, 200] {
+        assert_eq!(
+            blank.text(&preview(chars)),
+            "developer made card c1: Title c1"
+        );
+    }
+    assert_eq!(blank.preview, None, "it always goes whole");
 }

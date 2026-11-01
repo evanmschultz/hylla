@@ -1660,6 +1660,51 @@ mod tests {
         );
     }
 
+    /// `default` gives back the row under every name the session goes by: an older
+    /// name's row left behind would take over the moment the current one goes.
+    #[tokio::test]
+    async fn board_channel_shape_default_removes_the_row_of_every_name() {
+        let off = orch_server().await;
+        let seeding = off.settings.as_ref().unwrap();
+        seeding
+            .seed_default_board_channel_shape()
+            .await
+            .expect("seed the shape");
+        seeding
+            .seed_default_board_aliases()
+            .await
+            .expect("seed the aliases");
+        let server = off.with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_secs(1),
+            hylla_work::Author::new("orch").expect("author"),
+            None,
+        ));
+        let db = server.settings.as_ref().unwrap();
+        for name in ["orch", "orchestrator"] {
+            db.board_channel_shape_set(
+                &[name.to_owned()],
+                hylla_settings::ChannelShapeWrite::Permanent(hylla_settings::ChannelShape::Full),
+            )
+            .await
+            .expect("a row");
+        }
+
+        let back = server
+            .run_board_channel_shape_set(BoardChannelShapeSetParams {
+                shape: BoardChannelShapeArg::Default,
+                preview_chars: None,
+                for_seconds: None,
+            })
+            .await
+            .expect("default");
+        assert_eq!(back.row, None, "an older name's row goes too");
+        assert_eq!(back.source, "default_base");
+        assert_eq!(
+            db.board_channel_shape_name_rows().await.expect("rows"),
+            Vec::new()
+        );
+    }
+
     /// The thresholds get answers a typed absent, then exactly the row the
     /// linker reads once it is declared, and a corrupt row is an error, never
     /// an absent. Only a get is served: the set waits for the approval gate.

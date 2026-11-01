@@ -591,6 +591,131 @@ mod tests {
         );
     }
 
+    /// A row standing before the seed was ever recorded is someone's declaration,
+    /// so the first seed leaves it as it is.
+    #[tokio::test]
+    async fn a_row_present_before_the_first_seed_keeps_what_it_holds() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let edited = BoardChannelShape {
+            base: Some(preview(40)),
+            timed: None,
+        };
+        db.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::to_value(edited).expect("row"),
+        )
+        .await
+        .expect("edit");
+        assert_eq!(
+            db.seed_default_board_channel_shape().await.expect("seed"),
+            0,
+            "the seed writes nothing over a row"
+        );
+        assert_eq!(
+            db.board_channel_shape_row(BOARD_CHANNEL_SHAPE_KEY)
+                .await
+                .expect("read"),
+            Some(edited)
+        );
+    }
+
+    /// Which shape: the name row's live timed, else its base, else the default's
+    /// live timed, else its base. The default's timed shape is live at each of the
+    /// first three reads, so only the order can decide them.
+    #[tokio::test]
+    async fn the_walk_reads_the_name_row_before_the_defaults_live_timed() {
+        const OWN_END: &str = "2026-11-01T12:30:00Z";
+        let db = seeded().await;
+        let who = names(&["orch"]);
+        let own_key = name_key("orch");
+        db.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::to_value(BoardChannelShape {
+                base: Some(ChannelShape::Full),
+                timed: Some(timed(preview(7), LATER)),
+            })
+            .expect("row"),
+        )
+        .await
+        .expect("default");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Permanent(preview(200)))
+            .await
+            .expect("base");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(5), OWN_END)))
+            .await
+            .expect("timed");
+        let read = |now| db.board_channel_shape_of(&who, now);
+
+        assert_eq!(
+            read(at(NOW)).await.expect("read"),
+            ChannelShapeNow {
+                row: Some(own_key.clone()),
+                shape: preview(5),
+                source: ChannelShapeSource::NameTimed,
+                until: Some(at(OWN_END)),
+            },
+            "the name row's live timed comes first"
+        );
+        assert_eq!(
+            read(at(OWN_END)).await.expect("read"),
+            ChannelShapeNow {
+                row: Some(own_key.clone()),
+                shape: preview(200),
+                source: ChannelShapeSource::NameBase,
+                until: None,
+            },
+            "then the name row's base, over the default's live timed"
+        );
+
+        db.board_channel_shape_clear(&who).await.expect("clear");
+        db.board_channel_shape_set(&who, ChannelShapeWrite::Timed(timed(preview(5), OWN_END)))
+            .await
+            .expect("a row with no base");
+        assert_eq!(
+            read(at(OWN_END)).await.expect("read"),
+            ChannelShapeNow {
+                row: Some(own_key.clone()),
+                shape: preview(7),
+                source: ChannelShapeSource::DefaultTimed,
+                until: Some(at(LATER)),
+            },
+            "then the default's live timed"
+        );
+        assert_eq!(
+            read(at(LATER)).await.expect("read"),
+            ChannelShapeNow {
+                row: Some(own_key.clone()),
+                shape: ChannelShape::Full,
+                source: ChannelShapeSource::DefaultBase,
+                until: None,
+            },
+            "then the default's base"
+        );
+    }
+
+    /// A row's end is stored in RFC 3339, which says only the years 0 to 9999, so
+    /// a caller's moment outside them is refused before anything is stored. The
+    /// first year it can say is the control.
+    #[test]
+    fn a_timed_end_no_stored_date_can_say_is_refused() {
+        let start_of = |year| {
+            time::Date::from_calendar_date(year, time::Month::January, 1)
+                .expect("a date")
+                .midnight()
+                .assume_utc()
+        };
+        let e = TimedShape::for_seconds(ChannelShape::Full, 1, start_of(-1))
+            .expect_err("year -1 has no stored form");
+        assert!(e.is_declaration_refusal(), "{e:?}");
+        let held = TimedShape::for_seconds(ChannelShape::Full, 1, start_of(0))
+            .expect("year 0 has a stored form");
+        assert_eq!(
+            (held.until.year(), held.until.second()),
+            (0, 1),
+            "the end is one second on"
+        );
+    }
+
     /// A timed shape holds strictly before its end, and the end itself reverts
     /// it with no write at all.
     #[tokio::test]
@@ -978,5 +1103,11 @@ mod tests {
                 "{bad}"
             );
         }
+        // A word the code does not read could be a setting a person believes holds.
+        let stray = serde_json::json!({"base": {"mode": "full", "extra": 1}});
+        assert!(
+            serde_json::from_value::<BoardChannelShape>(stray.clone()).is_err(),
+            "{stray}"
+        );
     }
 }

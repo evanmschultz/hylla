@@ -959,6 +959,32 @@ async fn a_late_approval_with_only_an_alias_row_copies_its_base_limit() {
     serve.finish();
 }
 
+/// What goes out on the wire walks every name a session goes by, as the read of
+/// what holds does: an older name's row counts while the current name has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_for_a_session_with_only_an_alias_row_goes_by_that_row() {
+    const ALIAS_ROW: &str = "board.channel_shape.orchestrator";
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    fixture
+        .set_row(
+            ALIAS_ROW,
+            json!({"base": {"mode": "preview", "preview_chars": 100}}),
+        )
+        .await;
+    let on = card(&work, CARD, ASKER, &[], "").await;
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    comment(&work, &on.id, "said", &[ASKER], &long_text("alias-tail")).await;
+    let (event, text) = serve.next_text();
+    assert_eq!(event["meta"]["kind"], "comment", "{event}");
+    assert!(
+        text.contains(CUT) && !text.contains("alias-tail"),
+        "the older name's row decides the shape: {text}"
+    );
+    assert_eq!(text.lines().nth(1), Some(FIRST), "{text}");
+    serve.finish();
+}
+
 /// A restart reads the stored end: a live timed shape still holds, a lapsed one
 /// does not, and no flag is left to flip.
 #[tokio::test(flavor = "multi_thread")]
