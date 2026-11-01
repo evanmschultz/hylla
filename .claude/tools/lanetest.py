@@ -45,6 +45,7 @@ are never read.
 """
 
 import json
+import math
 import os
 import plistlib
 import re
@@ -53,6 +54,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -671,16 +673,23 @@ def format_orphans(report, execute=False):
     return "\n".join(lines)
 
 
-def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
-    """Launch `argv` detached, in its own session, and record it. Returns the pid."""
+def start(job, argv, role, root=None, env=None, log=None, cwd=None):
+    """Launch `argv` detached, in its own session, logging to the job's dir. Returns the Popen,
+    not yet recorded."""
     root = reap._root(root)
     path, _ = ensure(job, root)
     out = open(log or os.path.join(path, f"{role}.log"), "ab")
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                start_new_session=True, env=env, cwd=cwd)
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True, env=env, cwd=cwd)
     finally:
         out.close()
+
+
+def spawn(job, argv, role, root=None, env=None, log=None, cwd=None):
+    """Launch `argv` detached, in its own session, and record it. Returns the pid."""
+    root = reap._root(root)
+    proc = start(job, argv, role, root, env=env, log=log, cwd=cwd)
     record(job, proc.pid, role, root)
     return proc.pid
 
@@ -904,6 +913,8 @@ def _term_all(targets, report, bound=None):
     WHY `bound` (`PassBound`): no signal goes out past it, and every read after the signals
     stops at the grace's end, so the time this takes is the grace plus one read in flight, never
     a read per target."""
+    guards = {target[0]: target[3] for target in targets if len(target) == 4}
+    targets = [target[:3] for target in targets]
     sent = []
     for i, (pid, now, label) in enumerate(targets):
         if bound is not None and bound.past(f"{len(targets) - i} leftover(s) found but not "
@@ -920,6 +931,16 @@ def _term_all(targets, report, bound=None):
             _ended_unsignalled(report, label, "it is no longer the process judged (it ended, or "
                                               "its pid now names another process)")
             continue
+        if pid in guards:
+            try:
+                guards[pid]()
+                if identity(pid) != now:
+                    raise LaneTestError("external child identity changed at signal boundary")
+                if bound is not None and bound.past("external child not signalled"):
+                    raise LaneTestError("external child not signalled: past the pass's bound")
+            except LaneTestError as error:
+                report["failed"].append((label, f"not signalled: {error}"))
+                continue
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -970,7 +991,16 @@ def lease_holders(lock):
 def stop_lease_leftovers(job, lock, root, report):
     """TERM what still holds the job's run-slot lock `lock` once its run is over, when it runs
     from the job's own build dirs (`lease_leftovers`), waiting one grace; how many it signalled."""
-    return _term_all(lease_leftovers(job, lock, root, report), report)
+    import lanes
+    with lanes._queue_held(root):
+        bound = PassBound(job, report)
+        targets = lease_leftovers(job, lock, root, report, bound)
+        try:
+            targets += witnessed_leftovers(job, lock, root, report, bound,
+                                           skip={target[0] for target in targets})
+        except (LaneTestError, OSError, ValueError, KeyError, TypeError) as error:
+            report['kept'].append((lock, f'session scan refused: {error}'))
+        return _term_all(targets, report, bound)
 
 
 def _readable_exe(pid, label, report):
@@ -1006,18 +1036,103 @@ class PassBound:
         return True
 
 
-def lease_leftovers(job, lock, root, report, bound=None):
-    """The `(pid, identity, label)` of what still holds the job's run-slot lock `lock` and runs
-    from the job's own build dirs; anything else holding it is named in `report["kept"]`.
+def bound_run(state, job, slot, token):
+    matches = [h for h in (state or {}).get("holders", [])
+               if h["job"] == job and h["slot"] == slot and h["token"] == token]
+    if len(matches) != 1:
+        raise LaneTestError("external child: missing or stale job/token/slot holder")
+    return matches[0]
 
-    WHY: a run's command hands its slot lease to every descendant, so a test daemon that detached
-    from a test the run started keeps the slot taken after the run ends, and nothing else ends
-    it: its data dir is a test's temp dir, never the job's test dir `_stop_strays` reads. Holding
-    the lease proves the run started it; running from the job's own build dirs proves it is the
-    job's binary. A holder outside them is not this tool's to judge."""
+
+def read_bound_command(root, holder):
+    import lanes
+    try:
+        with open(lanes.slot_command_path(root, holder["slot"])) as fh:
+            command = json.load(fh)
+    except (OSError, ValueError) as error:
+        raise LaneTestError(f"external child: unreadable command sidecar: {error}") from None
+    if not isinstance(command, dict) or any(command.get(k) != holder[k]
+                                          for k in ("job", "slot", "token")) \
+            or type(command.get("pid")) is not int or command["pid"] <= 1 \
+            or not isinstance(command.get("identity"), list) \
+            or len(command["identity"]) != 2 \
+            or not all(isinstance(v, str) and v for v in command["identity"]) \
+            or not isinstance(command.get("children"), list):
+        raise LaneTestError("external child: malformed or stale command sidecar")
+    return command
+
+
+def _external_guard(job, lock, root, pid, now, exe, binding=None):
+    """Re-read the run and its exact launch evidence before an individual TERM."""
+    import lanes
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            state = json.load(fh)
+        slot_text = os.path.basename(lock).removeprefix(".hylla-run-slot-").removesuffix(".lock")
+        slot = int(slot_text)
+        if os.path.abspath(lock) != os.path.join(root, f".hylla-run-slot-{slot}.lock"):
+            raise ValueError("not a run slot lock")
+        holders = [h for h in state["holders"] if h["job"] == job and h["slot"] == slot]
+        if len(holders) != 1:
+            raise ValueError("missing or ambiguous slot holder")
+        holder = bound_run(state, job, slot, holders[0]["token"])
+        command = read_bound_command(root, holder)
+        expected = {"job": job, "slot": slot, "token": holder["token"],
+                    "pid": pid, "identity": list(now), "exe": exe}
+        records = [r for r in command["children"] if isinstance(r, dict) and r.get("pid") == pid]
+        if records != [expected] or any(type(records[0].get(k)) is not int for k in ("pid", "slot")) \
+                or (binding is not None and expected != binding):
+            raise ValueError("missing, malformed or stale child binding")
+        own_exit = (holder["pid"] == os.getpid()
+                    and identity(os.getpid()) == tuple(holder["identity"])
+                    and lanes._gone(command["pid"], command["identity"]))
+        if not own_exit and not lanes._run_gone(root, holder):
+            raise ValueError("wrapper or command is live, or its end is not proven")
+        if pid not in lease_holders(lock):
+            raise ValueError("child no longer holds its run lease")
+        if executable(pid) != exe or identity(pid) != now:
+            raise ValueError("child start or verified executable changed")
+        return expected
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise LaneTestError(f"external child binding refused: {error}") from None
+
+
+def _own_witness(job, lock, root):
+    """(pid, identity) of the session witness of the run this process holds the slot for, or None
+    when this process holds no such slot or no record names one. Only the run's own wrapper can
+    vouch for it: it started that witness, which holds the lease until the run is over. A slow `ps`
+    raises, since it says nothing either way."""
+    import lanes
+    match = re.fullmatch(r'\.hylla-run-slot-([0-9]+)\.lock', os.path.basename(lock))
+    if match is None:
+        return None
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            state = json.load(fh)
+        holders = [h for h in state['holders'] if h['job'] == job and h['slot'] == int(match[1])]
+        if len(holders) != 1 or holders[0]['pid'] != os.getpid():
+            return None
+        command = read_bound_command(root, holders[0])
+        witness = command['witness']
+        ours = identity(os.getpid()) == tuple(holders[0]['identity'])
+        return (witness['pid'], tuple(witness['identity'])) if ours else None
+    except PsTimeout:
+        raise
+    except (LaneTestError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def lease_leftovers(job, lock, root, report, bound=None):
+    """Targets holding the job's lease: its build binaries, or explicitly bound external children.
+
+    External holders need launch evidence from the recorded queued command. A lease
+    alone never adopts an external executable. Their fourth target field rechecks that
+    evidence before TERM; a closed descriptor excludes even a recorded child.
+    """
     builds = _lane_build_dirs(job, root)
     targets = []
     holders = lease_holders(lock)
+    own_witness = _own_witness(job, lock, root) if holders else None
     for i, pid in enumerate(holders):
         if bound is not None and bound.past(f"{len(holders) - i} holder(s) of "
                                             f"{os.path.basename(lock)} not judged"):
@@ -1027,14 +1142,146 @@ def lease_leftovers(job, lock, root, report, bound=None):
         now = identity(pid)
         if now is None:
             continue
+        if own_witness == (pid, now):
+            continue
         label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
         exe = _readable_exe(pid, label, report)
         if exe is None:
             continue
         if not any(exe.startswith(d + os.sep) for d in builds):
-            report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs"))
+            try:
+                binding = _external_guard(job, lock, root, pid, now, exe)
+            except LaneTestError as error:
+                report["kept"].append((label, f"runs from {exe}, outside {job}'s build dirs; {error}"))
+                continue
+            def guard(pid=pid, now=now, exe=exe, binding=binding):
+                return _external_guard(job, lock, root, pid, now, exe, binding)
+            targets.append((pid, now, label, guard))
             continue
         targets.append((pid, now, label))
+    return targets
+
+
+def _witness_valid(command):
+    witness = command.get('witness')
+    if not isinstance(witness, dict) or type(witness.get('pid')) is not int \
+            or witness['pid'] <= 1 or witness.get('session') != witness['pid'] \
+            or not isinstance(witness.get('identity'), list) or len(witness['identity']) != 2 \
+            or not all(isinstance(value, str) and value for value in witness['identity']) \
+            or not isinstance(witness.get('exe'), str) or not os.path.isabs(witness['exe']) \
+            or command.get('session') != witness['session']:
+        raise LaneTestError('missing or malformed live session witness; no signals permitted')
+    try:
+        if identity(witness['pid']) != tuple(witness['identity']) \
+                or executable(witness['pid']) != witness['exe'] \
+                or os.getsid(witness['pid']) != witness['session']:
+            raise LaneTestError('session witness start/program/session mismatch; no signals permitted')
+    except OSError as error:
+        raise LaneTestError(f'session witness unavailable; no signals permitted: {error}') from None
+    return witness
+
+
+def _run_stop_protected(exe):
+    # Desktop apps and their helpers have a separate release lifecycle, never this stop path.
+    parts = exe.split(os.sep)
+    return (any(part.endswith('.app') for part in parts)
+            or os.path.basename(exe).lower().startswith(('hylla', 'app.hylla', 'io.hylla')))
+
+
+def witnessed_leftovers(job, lock, root, report, bound, skip=()):
+    """Same-session candidates require a continuously live, exact session-leader witness."""
+    import lanes
+    match = re.fullmatch(r'\.hylla-run-slot-([0-9]+)\.lock', os.path.basename(lock))
+    if match is None:
+        return []
+    slot = int(match[1])
+    with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+        state = json.load(fh)
+    holders = [h for h in state['holders'] if h['job'] == job and h['slot'] == slot]
+    if len(holders) != 1:
+        raise LaneTestError('session scan: missing or ambiguous run holder')
+    holder = holders[0]
+    command = read_bound_command(root, holder)
+    own = holder['pid'] == os.getpid() and identity(os.getpid()) == tuple(holder['identity'])
+    if not own:
+        report['kept'].append((lock, 'session adoption is own-session only; no historical signals'))
+        return []
+    witness = command.get('witness', {})
+    if not lanes._gone(command['pid'], command['identity']):
+        # The sidecar still names the witness, which outlives its command, so the command's end can
+        # never be read here, and a quick command reaches this as well as a failed write. Without
+        # this line, a leftover in that session would pass with no scan and no word.
+        if command['pid'] == witness.get('pid'):
+            report['kept'].append((lock, 'session scan not done: the command pid was never '
+                                         'recorded, so its end cannot be proven'))
+        return []
+    session = command.get('session')
+    failure = None
+    try:
+        _witness_valid(command)
+    except LaneTestError as error:
+        failure = str(error)
+        report['failed'].append((f'run slot {slot}', failure))
+    if type(session) is not int or session <= 1:
+        return []
+    if bound.past('session process listing not done'):
+        return []
+    listed = _ps('-axo', 'pid=')
+    if listed.returncode or any(not line.strip().isdecimal() for line in listed.stdout.splitlines()):
+        raise LaneTestError('session scan: process listing failed or malformed')
+    targets = []
+    for line in listed.stdout.splitlines():
+        if bound.past('same-session candidates not fully judged'):
+            break
+        pid = int(line.strip())
+        if pid <= 1 or pid in (os.getpid(), witness.get('pid'), command['pid']) or pid in skip:
+            continue
+        try:
+            if os.getsid(pid) != session:
+                continue
+        except ProcessLookupError:
+            continue
+        except OSError as error:
+            raise LaneTestError(f'session scan pid {pid}: {error}') from None
+        now = identity(pid)
+        if now is None:
+            continue
+        label = f'pid {pid} (sameSID {session}, start {now[0]}, program {now[1]})'
+        if failure:
+            report['kept'].append((label, failure))
+            continue
+        exe = _readable_exe(pid, label, report)
+        if exe is None:
+            continue
+        if _run_stop_protected(exe):
+            report['kept'].append((label, 'protected app/helper: release only'))
+            continue
+        bindings = [child for child in command['children'] if isinstance(child, dict)
+                    and all(child.get(k) == holder[k] for k in ('job', 'slot', 'token'))
+                    and child.get('exe') == exe]
+        if not bindings:
+            report['kept'].append((label, 'no explicit launch binding for this program'))
+            continue
+
+        def guard(pid=pid, now=now, exe=exe):
+            try:
+                with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+                    current = json.load(fh)
+                fresh_holder = bound_run(current, job, slot, holder['token'])
+                fresh = read_bound_command(root, fresh_holder)
+                if fresh_holder != holder or fresh != command:
+                    raise LaneTestError('session command binding changed')
+                if identity(os.getpid()) != tuple(fresh_holder['identity']) \
+                        or fresh_holder['pid'] != os.getpid() \
+                        or not lanes._gone(fresh['pid'], fresh['identity']):
+                    raise LaneTestError('wrapper ownership or command end not proven')
+                if executable(pid) != exe or identity(pid) != now or os.getsid(pid) != session:
+                    raise LaneTestError('session candidate identity/program/session changed')
+                _witness_valid(fresh)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise LaneTestError(f'session signal binding refused: {error}') from None
+
+        targets.append((pid, now, label, guard))
     return targets
 
 
@@ -1511,6 +1758,153 @@ def _without_pid(text, pid):
 # watch, which still releases the whole job, device included, once the agent ends.
 SIM_ROLES = ("keeper", "viewer", "owner")
 
+# The machine's memory and load limits. Here because `lanes` and `focus` both read them and `lanes`
+# imports `focus`. A file of their own: older queue readers refuse any state key they do not know,
+# and a limit must change while jobs hold and wait. No value is compiled in: an absent guard refuses.
+GUARDS_FILE = ".hylla-run-guards.json"
+GUARD_FLAGS = {"load1_limit": "--load1-limit", "pressure_max": "--pressure-max",
+               "free_memory_min_pct": "--free-memory-min-pct",
+               "app_memory_limit_bytes": "--app-memory-limit-bytes"}
+GUARDS_COMMAND = "lanes.py queue " + " ".join(f"{flag} N" for flag in GUARD_FLAGS.values())
+# One file per stop, so a stop needs no lock: a machine out of memory must not wait on one to record
+# or end an app. Outside every test dir, since a release deletes the dir and the record is still
+# what a person reads hours later.
+STOPS_DIR = ".hylla-app-stops"
+
+
+def guard_problem(key, value):
+    """Why `value` cannot stand for guard `key`, or None. Only `pressure_max` may be 0: pressure
+    levels start at 0, and a limit of 0 on any other guard admits or keeps nothing."""
+    whole = key in ("pressure_max", "app_memory_limit_bytes")
+    if type(value) is not int and (whole or type(value) is not float or not math.isfinite(value)):
+        return f"{key} must be a {'whole' if whole else 'finite'} number, not {value!r}"
+    if value < 0 or (value == 0 and key != "pressure_max"):
+        return f"{key} must be {'0 or more' if key == 'pressure_max' else 'over 0'}, not {value!r}"
+    if key == "free_memory_min_pct" and value > 100:
+        return f"{key} is a percent, so at most 100, not {value!r}"
+    return None
+
+
+def read_guards(root):
+    """The guards declared at `root`, whole and valid; a LaneTestError says why not."""
+    path = os.path.join(root, GUARDS_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            guards = json.load(fh)
+    except FileNotFoundError:
+        raise LaneTestError(f"{path} is missing, so no guard is declared") from None
+    except (OSError, ValueError) as e:
+        raise LaneTestError(f"{path} cannot be read: {e}") from None
+    if not isinstance(guards, dict) or set(guards) != set(GUARD_FLAGS):
+        raise LaneTestError(f"{path} must declare exactly {', '.join(GUARD_FLAGS)}")
+    for key, value in guards.items():
+        problem = guard_problem(key, value)
+        if problem:
+            raise LaneTestError(f"{path}: {problem}")
+    return guards
+
+
+def run_guards(root=None):
+    """The guards every heavy run and test app needs; the refusal says how to declare them."""
+    root = reap._root(root)
+    try:
+        return read_guards(root)
+    except LaneTestError as e:
+        raise LaneTestError(f"{e}; declare them with: {GUARDS_COMMAND}") from None
+
+
+def check_guard_changes(changes):
+    for key, value in changes.items():
+        problem = guard_problem(key, value)
+        if problem:
+            raise LaneTestError(f"{GUARD_FLAGS[key]}: {problem}")
+
+
+def merged_guards(root, changes):
+    """The whole declaration `changes` leaves. All four replace whatever is there, so a malformed
+    file can be repaired by the command its refusal names; fewer need a good file to complete."""
+    if set(changes) == set(GUARD_FLAGS):
+        return dict(changes)
+    try:
+        return {**read_guards(root), **changes}
+    except LaneTestError:
+        missing = ", ".join(flag for key, flag in GUARD_FLAGS.items() if key not in changes)
+        raise LaneTestError(f"{GUARDS_FILE} is missing or malformed, so a first declaration needs "
+                            f"every value; still missing: {missing}") from None
+
+
+def dir_tie(path):
+    """Which minting of a test dir this is. Job names are reused all day, and a sweep may take a
+    dir with no release, so the name alone would hand an old stop to a new job."""
+    st = os.stat(path)
+    return [st.st_ino, getattr(st, "st_birthtime", None)]
+
+
+def write_stop(root, name, record):
+    folder = os.path.join(root, STOPS_DIR)
+    os.makedirs(folder, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, prefix=".stop-", delete=False) as fh:
+        json.dump(record, fh)
+        temporary = fh.name
+    os.replace(temporary, os.path.join(folder, name))
+
+
+def stop_told(root, name):
+    """Whether a release has already repeated the stop record `name`. One absent or unreadable has
+    not: a repeat said twice costs a line, and a stop never said costs the only word of it."""
+    try:
+        with open(os.path.join(root, STOPS_DIR, name), encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("told") is True
+
+
+def read_stops(root):
+    """([(file name, record)] oldest first, [a line for each file that cannot be read])."""
+    folder = os.path.join(root, STOPS_DIR)
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return [], []
+    stops, unread = [], []
+    for name in names:
+        if name.startswith("."):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                record = json.load(fh)
+            if not isinstance(record, dict):
+                raise ValueError("not an object")
+            stops.append((name, record))
+        except (OSError, ValueError) as e:
+            unread.append(f"{os.path.join(folder, name)}: {e}")
+    stops.sort(key=lambda item: str(item[1].get("at")))
+    return stops, unread
+
+
+def stop_line(record):
+    return (f"memory stop of pid {record.get('pid')} ({record.get('bundle')}), job "
+            f"{record.get('job') or 'none'}: footprint {record.get('footprint_bytes')} bytes over "
+            f"limit {record.get('limit_bytes')} bytes at {record.get('at')}: "
+            f"{record.get('outcome')}")
+
+
+def _repeat_stops(job, path, root, report, dry_run):
+    """Says each stop written for this very dir, once. A failure is a note: a release never refuses
+    over its report."""
+    try:
+        tie = dir_tie(path)
+        stops, _ = read_stops(root)
+        for name, record in stops:
+            if record.get("job") == job and record.get("testdir") == tie \
+                    and not record.get("told"):
+                report["notes"].append(stop_line(record))
+                if not dry_run:
+                    write_stop(root, name, {**record, "told": True})
+    except OSError as e:
+        report["notes"].append(f"memory stops of {job} not read: {e}")
+
 
 def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None, spare=None,
             keep_sims=False, leftovers=False, progress=None):
@@ -1547,6 +1941,7 @@ def release(job, root=None, dry_run=False, sim_runner=None, sims=True, lsof=None
             report["kept"].append((path, why))
         else:
             minted = True
+            _repeat_stops(job, path, root, report, dry_run)
             try:
                 for rec in records(path):
                     if spare is not None and rec.get("pid") == spare:

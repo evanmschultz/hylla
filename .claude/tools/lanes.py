@@ -8,12 +8,18 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
-    python3 -B lanes.py run <job> -- <command>       wait for load5 and a heavy-run slot; run
-                                                       with the lane's env and a declared budget
-    python3 -B lanes.py queue                        show holders, waiters and settings
-    python3 -B lanes.py queue --history [N]          also the last N runs: load, budget, peaks
+    python3 -B lanes.py run <job> -- <command>       wait for load1, load5, memory and a heavy-run
+                                                       slot; run with the lane's env and a declared
+                                                       budget
+    python3 -B lanes.py queue                        show holders, waiters, settings, guards, stops
+    python3 -B lanes.py queue --history [N]          also the last N runs: load, memory, block,
+                                                       budget, peaks
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
                              [--budget-capacity N]     wait/poll/capacity changes only while idle
+    python3 -B lanes.py queue [--load1-limit N] [--pressure-max N] [--free-memory-min-pct N]
+                             [--app-memory-limit-bytes N]
+                                                       the run guards, any time; a first
+                                                       declaration needs all four
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -58,6 +64,9 @@
                                   [--source native|web]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
+    python3 -B lanes.py memory-watch <job> --role R -- <argv>
+    python3 -B lanes.py memory-watch <job> --pid P     hold one process recorded under the job to the
+                                                       declared memory limit, by exact pid
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -67,6 +76,13 @@
                                                        a relative <batch.json> is read from
                                                        <root>/hylla-lanetest-<job>/, where it lives
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+HEAVY RUNS AND TEST APPS NEED DECLARED GUARDS (`.hylla-run-guards.json` at the scratch root). A run
+is admitted only with load1 under `load1_limit`, memory pressure at most `pressure_max` and free
+memory at least `free_memory_min_pct`, all read again on every look, beside load5 and the slots. A
+missing or bad file refuses `run` and `app` before anything starts; nothing is compiled in as a
+default. `release` and `queue` never refuse: they are how a person gets out of the pressure. A test
+app over `app_memory_limit_bytes` is stopped (`focus.quit_with_owner`), and the stop is recorded.
 
 A LANE APP NEVER GETS THE DEVELOPER'S HOME. `app` launches it with HOME, ZDOTDIR, HISTFILE and the
 XDG dirs inside `hylla-lanetest-<job>/home`, whose shell startup files source nothing of his, and
@@ -234,6 +250,19 @@ seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
 
+`memory-watch` HOLDS A PROCESS OF THE JOB TO `app_memory_limit_bytes`. `--role R -- <argv>` starts
+the command detached and recorded under the job (log `<testdir>/R.log`); `--pid P` takes one already
+recorded, with its start identity unchanged. Nothing else is accepted, so stable Hylla and other
+jobs' work cannot be named, a recorded `app` is refused since its owner watch holds it, and a role the
+tools read from the records is refused. Over the limit it writes the record, looks again, then sends
+TERM and KILL to that pid alone. The figure is that one pid's footprint, so its children are outside
+it. It runs until the process ends. Exit: the command's own in the `--role` form (a signal N is
+128 + N); 0 for a `--pid` that ended, whose real exit only its starter can read, and it says so; 90
+when stopped over the limit; 3 on a refusal, with nothing started or watched, or with a command that
+could not be recorded ended again and said so. If the watch itself is killed, the process runs on
+unwatched until `release` ends it by its record. Run it through `lanes.py run`, which holds the slot
+while it lives.
+
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
 `hylla serve` (the one `cli` builds) with a scrubbed env whose only HYLLA_DATA_DIR is that dir's
@@ -282,6 +311,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2570,6 +2600,7 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         raise LaneError(f"owner {owner!r} is not a single process: a lane app lives only as long "
                         "as its owner; refusing to launch")
     root = reap._root(root)
+    lanetest.run_guards(root)
     path, _ = lanetest.ensure(job, root)
     app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
     extra = {"inherit": inherit} if inherit else {}
@@ -3635,6 +3666,84 @@ def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     return {"udid": sim["udid"], "at": at, "element": got[0]}
 
 
+class MemoryWatchRefused(LaneError):
+    """Nothing was started or watched, or what was started is ended again, and the words say so."""
+
+
+# Roles a release, an owner watch or a simulator verb reads from a job's records: a child recorded
+# under one would change what they do.
+RESERVED_ROLES = ("app", "owner", "keeper", "parker", "frontend", "viewer")
+
+
+def _start_recorded(job, command, role, root):
+    """The started command's Popen, recorded unless it already ended. A child it cannot record is
+    ended by that Popen: a release finds what it ends by record, so it would outlive everyone."""
+    proc = lanetest.start(job, list(command), role, root)
+    try:
+        lanetest.record(job, proc.pid, role, root)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        if proc.poll() is not None:
+            return proc
+        proc.terminate()
+        try:
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        if code >= 0:
+            return proc  # It ended by itself, before that signal could reach it.
+        raise MemoryWatchRefused(f"its command started and was ended again, since it could not be "
+                                 f"recorded: {e}") from None
+    return proc
+
+
+def memory_watch(job, pid=None, role=None, command=(), root=None):
+    """Hold one process of `job` to the declared memory limit (module docstring). Returns its exit:
+    the command's own when this started it, 0 for a --pid that ended, focus.MEMORY_STOPPED_EXIT when
+    stopped."""
+    if pid is None and not (role and command):
+        raise MemoryWatchRefused("name a recorded --pid, or start one with --role R -- <argv>")
+    if pid is not None and (role or command):
+        raise MemoryWatchRefused("--pid watches what is recorded: it takes no --role or command")
+    if role and not lanetest.valid_job(role):
+        raise MemoryWatchRefused(f"--role {role!r} names its log file: lowercase [a-z0-9] words")
+    if role in RESERVED_ROLES:
+        raise MemoryWatchRefused(f"--role {role!r} is a name the lane tools read from a job's "
+                                 f"records; take another. Reserved: {', '.join(RESERVED_ROLES)}")
+    child = None
+    try:
+        lanetest.check_job(job)
+        root = reap._root(root)
+        # A limit that cannot be read refuses before anything starts: it would watch nothing.
+        lanetest.run_guards(root)
+        if role:
+            child = _start_recorded(job, command, role, root)
+            pid = child.pid
+        path = lanetest.testdir(job, root)
+        recs = [r for r in lanetest.records(path) if r.get("pid") == pid]
+        now = lanetest.identity(pid)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        raise MemoryWatchRefused(str(e)) from None
+    if child is not None and (now is None or child.poll() is not None):
+        code = focus.exit_as_a_shell_says(child.wait(timeout=lanetest.PS_TIMEOUT_S))
+        print(f"memory-watch {job}: pid {pid} ({role}) ended before any watch, exit {code}",
+              flush=True)
+        return code
+    if not recs:
+        raise MemoryWatchRefused(f"pid {pid} is not recorded under {job}; start it with "
+                                 f"`lanes.py memory-watch {job} --role R -- <argv>`")
+    rec = recs[-1]
+    if rec.get("role") == "app":
+        raise MemoryWatchRefused(f"pid {pid} is {job}'s app, which its owner watch already holds "
+                                 "to the limit")
+    if now != (rec.get("start"), rec.get("comm")):
+        raise MemoryWatchRefused(f"pid {pid} is not the process recorded under {job}: now {now}, "
+                                 f"recorded {(rec.get('start'), rec.get('comm'))}")
+    print(f"memory-watch {job}: holding pid {pid} ({rec.get('role')}) to the declared limit, by "
+          "that pid's footprint alone", flush=True)
+    return focus.watch_recorded(pid, now, rec.get("role"), job, root, child=child)
+
+
 class ClickRefused(LaneError):
     """Nothing was clicked: the desktop is not provably the job's own lane test app on the port
     its launch minted, or the selector names no one element a click there would reach."""
@@ -4216,6 +4325,102 @@ TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
 
 
 QUEUE_BUDGET = ".hylla-run-budget.json"
+SYSCTL = "/usr/sbin/sysctl"
+PRESSURE_SYSCTL = "kern.memorystatus_vm_pressure_level"
+FREE_SYSCTL = "kern.memorystatus_level"
+SWAP_SYSCTL = "vm.swapusage"
+SWAP_USAGE = re.compile(r"total = (?P<total>[0-9.]+)M\s+used = (?P<used>[0-9.]+)M")
+# A hung sysctl costs its look this long, then the look is said as failed.
+SYSCTL_TIMEOUT_S = 10.0
+# This domain is UNVERIFIED: no header in the macOS SDK declares this sysctl's values (no
+# kVMPressure, no NOTE_MEMORYSTATUS_PRESSURE, no sys/kern_memorystatus.h). The nearest is
+# dispatch/source.h, whose DISPATCH_MEMORYPRESSURE_NORMAL, _WARN and _CRITICAL are 1, 2 and 4, but
+# those name a dispatch source's flags, not this sysctl. The range holds them and 0; a value outside
+# it is taken as no reading, so a read that surprises us holds admission and says so.
+PRESSURE_LEVELS = range(0, 5)
+
+
+def read_memory_levels():
+    """(memory pressure level, free memory percent), or a raise: on a non-zero exit, a timeout, or
+    a value that is no reading. Never a healthy default, which would admit exactly when the machine
+    cannot answer.
+
+    "Free" is `kern.memorystatus_level`, not free RAM. Over 56 samples on normal load it tracked
+    100 - (wired + compressor) percent within about a point, from that fit and not a kernel source,
+    so anonymous pages count as free until they compress. A big app not yet compressed does not
+    lower it; the owner watch's footprint limit covers that."""
+    done = subprocess.run([SYSCTL, PRESSURE_SYSCTL, FREE_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    said = {key.strip(): value.strip() for key, _, value in
+            (line.partition(":") for line in done.stdout.splitlines())}
+    try:
+        pressure, free = int(said[PRESSURE_SYSCTL]), int(said[FREE_SYSCTL])
+    except (KeyError, ValueError) as e:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: {e}") from None
+    if pressure not in PRESSURE_LEVELS or not 0 <= free <= 100:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: out of range")
+    return pressure, free
+
+
+def read_swap_usage():
+    """(swap used, swap total) in MiB as `vm.swapusage` says them, or a raise. Never a zero for a
+    reading it could not make, which would read as a calm machine in a freeze's log."""
+    done = subprocess.run([SYSCTL, SWAP_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    found = SWAP_USAGE.search(done.stdout)
+    if found is None:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: no swap total and used")
+    return float(found.group("used")), float(found.group("total"))
+
+
+def swap_words():
+    """Swap for the queue's lines, decided on by nothing: normal load leaves it flat, so no limit
+    can be set from what has been measured, and this leaves the next freeze a reading to set one
+    from."""
+    try:
+        used, total = read_swap_usage()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"swap unread: {e!r}"
+    return f"swap used {used:g} of {total:g} M"
+
+
+def memory_look(root, load1, memory=None):
+    """One look's reading of the guards and the machine: (levels or None, every guard clear, the
+    words for it, whether something could not be read). Holds no queue lock, so a hung sysctl costs
+    this run a look and never stops every run on the machine."""
+    guards, levels, said, trouble = None, None, [], False
+    try:
+        guards = lanetest.run_guards(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        said.append(f"memory guards unreadable, so no admission: {e}")
+        trouble = True
+    try:
+        levels = (memory or read_memory_levels)()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        said.append(f"memory read failed, so no admission: {e!r}")
+        trouble = True
+    swap = swap_words()
+    if trouble:
+        return levels, False, "; ".join([*said, swap]), True
+    pressure, free = levels
+    clear = (load1 < guards["load1_limit"] and pressure <= guards["pressure_max"]
+             and free >= guards["free_memory_min_pct"])
+    return levels, clear, (f"load1 limit {guards['load1_limit']:g}, pressure {pressure:g} (maximum "
+                           f"{guards['pressure_max']:g}), free memory {free:g}% (minimum "
+                           f"{guards['free_memory_min_pct']:g}%), {swap}"), False
+
+
+def write_run_guards(root, guards):
+    # Legacy state and policy readers never see this file, so it changes while jobs hold and wait.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-guards-",
+                                     delete=False) as target:
+        json.dump(guards, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.GUARDS_FILE))
 
 
 def _positive_capacity(value):
@@ -4357,7 +4562,7 @@ def _environ(env):
         os.environ.update(saved)
 
 
-def cargo_refusal(command, cwd, env, root):
+def cargo_refusal(command, cwd, env, root, expected_baseline=None):
     """(why the command's cargo would build outside the scratch root or None, its cargo
     invocations), judged by cargo_target_guard's whole rule (the target dir and the job bound)
     against the child's env and the root this queue runs under.
@@ -4372,7 +4577,8 @@ def cargo_refusal(command, cwd, env, root):
     # evaluate.
     bounds = {name: env.get(name) or "1" for name in BUDGET_VARS}
     with _environ({**env, **bounds, reap.SCRATCH_VAR: root, guard.JOBS_VAR: "1"}):
-        why, invocations, found, assigned = guard._target_refusal(shlex.join(command), cwd)
+        why, invocations, found, assigned = guard._target_refusal(
+            shlex.join(command), cwd, expected_baseline=expected_baseline)
         if not why and invocations:
             why = guard.jobs_refusal(invocations, found, assigned)
     return why, invocations
@@ -4560,6 +4766,308 @@ def asks_over(asks, unreadable, limit, phrase):
     return None
 
 
+# Only these reviewed executable bytes have a known, literal filesystem policy.
+STRYKER_CONFIG_SHA256 = "c12398aa18dc3ccf92561fd5ffb7089735f3e113bcf455179f15eb7c16733408"
+STRYKER_CHANGED_SHA256 = "d98d25c0c663754710b2bf9c54492c21ca9d0e04ef8b4a3432683f90a133ea55"
+
+
+def _stryker_options(args, cwd):
+    fix = "use the reviewed app/stryker.config.mjs or JSON config plus supported CLI options"
+    overrides, config, i = {}, None, 0
+    values = {"--tempDirName": "tempDirName", "--mutate": "mutate",
+              "--concurrency": "concurrency", "-c": "concurrency",
+              "--htmlReporter.fileName": "htmlReporter.fileName",
+              "--jsonReporter.fileName": "jsonReporter.fileName",
+              "--incrementalFile": "incrementalFile"}
+    while i < len(args):
+        word = args[i]
+        flag, eq, value = word.partition("=")
+        if flag == "--inPlace" and not eq:
+            overrides["inPlace"] = True
+        elif flag in ("--incremental", "--no-incremental"):
+            # Stryker's switch has no off form, and it reads the next word as its config file.
+            raise LaneError(f"Stryker: {word} cannot turn incremental off and is not supported; "
+                            "for a full run, use --incrementalFile <new file>, "
+                            "which also keeps the existing baseline")
+        elif flag in values:
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if not value or value.startswith("--"):
+                raise LaneError(f"Stryker: missing CLI value for {flag}; {fix}")
+            overrides[values[flag]] = value
+        elif not word.startswith("-") and config is None:
+            config = word
+        else:
+            raise LaneError(f"Stryker: unsupported CLI argument {word!r}; {fix}")
+        i += 1
+    if config is None:
+        # Installed Stryker 10 config-file-formats.ts orders prefix, suffix, extension.
+        for prefix in ("", "."):
+            for suffix in (".conf", ".config"):
+                for extension in ("json", "js", "mjs", "cjs"):
+                    candidate = os.path.join(cwd, f"{prefix}stryker{suffix}.{extension}")
+                    try:
+                        os.stat(candidate)
+                    except FileNotFoundError:
+                        if os.path.lexists(candidate):
+                            raise LaneError(f"Stryker: dangling config {candidate}; {fix}")
+                    else:
+                        config = candidate
+                        break
+                if config is not None:
+                    break
+            if config is not None:
+                break
+    options = {"inPlace": False, "tempDirName": ".stryker-tmp"}
+    if config is not None:
+        path = os.path.join(cwd, config)
+        with open(path, "rb") as source:
+            content = source.read()
+        if path.lower().endswith(".json"):
+            declared = json.loads(content)
+            if not isinstance(declared, dict):
+                raise LaneError(f"Stryker: config {path} must be a JSON object")
+            options.update(declared)
+        elif os.path.basename(path) == "stryker.config.mjs" \
+                and hashlib.sha256(content).hexdigest() == STRYKER_CONFIG_SHA256:
+            # Concurrency reads the environment; inPlace and tempDirName are literals.
+            options.update(inPlace=True, tempDirName=".stryker/tmp")
+        else:
+            raise LaneError(f"Stryker: unreviewed executable config {path}; {fix}; "
+                            "the queue never evaluates JavaScript config")
+    options.update(overrides)
+    if type(options["inPlace"]) is not bool or not isinstance(options["tempDirName"], str) \
+            or not options["tempDirName"] or "\x00" in options["tempDirName"]:
+        raise LaneError("Stryker: unknown or invalid inPlace/tempDirName configuration")
+    return options
+
+
+def _stryker_device(cwd, temp):
+    path = os.path.join(cwd, temp)
+    try:
+        current = os.stat(cwd)
+        if not stat.S_ISDIR(current.st_mode):
+            raise LaneError(f"Stryker: process cwd is not a directory: {cwd}")
+        ancestor = path
+        while True:
+            try:
+                metadata = os.stat(ancestor)
+            except FileNotFoundError:
+                # lstat distinguishes a missing component from a dangling symlink.
+                try:
+                    os.lstat(ancestor)
+                except FileNotFoundError:
+                    parent = os.path.dirname(ancestor)
+                    if parent == ancestor:
+                        raise LaneError(f"Stryker: no known directory ancestor for temp {path}")
+                    ancestor = parent
+                    continue
+                raise LaneError(f"Stryker: dangling temp directory ancestor {ancestor} for {path}")
+            if not stat.S_ISDIR(metadata.st_mode):
+                raise LaneError(f"Stryker: temp {path} has a non-directory ancestor {ancestor}")
+            if metadata.st_dev != current.st_dev:
+                raise LaneError(f"Stryker: inPlace temp {path} (ancestor {ancestor}) and cwd "
+                                f"{cwd} are on different devices; rename would fail EXDEV; "
+                                "set --tempDirName to a directory on the cwd device")
+            return
+    except OSError as error:
+        raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
+
+
+def stryker_left_backup_refusal(cwd):
+    """Refuse a run in a checkout holding an in-place Stryker backup.
+
+    WHY EVERY COMMAND: while a backup exists, the checkout may hold instrumented files, so any
+    command there reads mutated code and a test run's result is simply wrong. An in-place run
+    removes its backup when it ends, and a new one never removes an old one's, so the backup marks
+    a run that is live or was stopped. Putting the files back is a person's call: a later edit may
+    sit on top of them, and no marker tells an instrumented file from an edited one on every type.
+
+    Sees `.stryker` and `.stryker-tmp`, here and under `app/`; a `tempDirName` declared elsewhere is
+    not seen."""
+    left = []
+
+    def unreadable(error):
+        raise LaneError(f"Stryker: cannot read {error.filename} to look for a left backup: "
+                        f"{error}")
+    for base in (cwd, os.path.join(cwd, "app")):
+        for name in (".stryker", ".stryker-tmp"):
+            top = os.path.join(base, name)
+            if not os.path.lexists(top):
+                continue
+            for folder, dirs, _files in os.walk(top, onerror=unreadable):
+                found = [d for d in dirs if d.startswith("backup-")
+                         and not os.path.islink(os.path.join(folder, d))]
+                left += [os.path.join(folder, d) for d in found]
+                # Below these lie a copy of the checkout, which holds nothing to find.
+                dirs[:] = [d for d in dirs if d not in found and not d.startswith("sandbox-")]
+    if left:
+        raise LaneError(f"Stryker: a backup is left at {', '.join(sorted(left))}, so an in-place "
+                        "run is live or was stopped and this checkout may hold instrumented "
+                        "files. Nothing runs here until a person decides: no restore is automatic, "
+                        "and the dir goes only by their hand")
+
+
+def stryker_refusal(command, cwd):
+    """Check effective launch policy without executing config, scripts or filesystem writes."""
+    guard = _hook("cargo_target_guard")
+    def names_launch(argv):
+        return any(_tool_of(word) == "stryker" or word in ("mutate", "mutate:changed")
+                   or os.path.basename(word) == "mutate-changed.mjs" for word in argv)
+
+    text = shlex.join(command)
+    launches = []
+    probe = guard.Analysis()
+    probe.visitor = lambda argv: launches.append(argv) or False
+    try:
+        guard._analyze(text, guard._assignments(text), probe, 0)
+    except guard.Undecidable:
+        # An unreadable launch must not become permission to run it.
+        if re.search(r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved") from None
+        return
+    if not any(names_launch(argv) for argv in launches):
+        if probe.undecidable and re.search(
+                r"(?<![\w-])(?:stryker|mutate)(?![\w-])", text, re.I):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+        return
+    if probe.undecidable or probe.defines or probe.stdin_shell:
+        raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    def analyze(text, directory, depth=0):
+        if depth > 12:
+            raise LaneError("Stryker: recursive command wrapper cannot be resolved")
+        tokens = guard.lex(text)
+        # Only a literal builtin false followed by one simple command is known not to launch.
+        # Budget inspection still reads the original command, including this dead branch.
+        if all(isinstance(t, str) and t in ("&&", ";")
+               or isinstance(t, guard.Word) and guard._plain(t) and not t.subs for t in tokens):
+            parts, operators, part = [], [], []
+            for token in tokens:
+                if isinstance(token, str):
+                    parts.append(part)
+                    operators.append(token)
+                    part = []
+                else:
+                    part.append(token)
+            parts.append(part)
+            for i in range(len(operators)):
+                if operators[i] == "&&" and len(parts[i]) == 1 \
+                        and guard._keyword(parts[i][0], "false") \
+                        and (i + 1 == len(operators) or operators[i + 1] == ";"):
+                    parts[i + 1] = []
+                    operators[i] = ";"
+            text = " ".join(shlex.join([word.text for word in part])
+                            + (" " + operators[i] if i < len(operators) else "")
+                            for i, part in enumerate(parts))
+        found = guard.Analysis()
+        location = directory
+        relevant = bool(re.search(
+            r"(?<![\w-])(?:stryker|mutate|mutate-changed\.mjs)(?![\w-])", text, re.I))
+        if not relevant:
+            return
+
+        def visit(argv):
+            nonlocal location, relevant
+            base, args = os.path.basename(argv[0]), argv[1:]
+            if guard.UNKNOWN in " ".join(argv):
+                raise LaneError("Stryker: dynamic command wrapper cannot be resolved")
+            if base == "cd":
+                # The existing lexer defines the shell grammar; only a linear && chain has
+                # one unambiguous cwd for every visited command.
+                if any(isinstance(t, str) and t != "&&" for t in guard.lex(text)) \
+                        or len(args) != 1 or args[0].startswith("-"):
+                    raise LaneError("Stryker: cannot resolve shell cd; use a plain cd path && command")
+                location = os.path.join(location, args[0])
+                return True
+            if base in guard.SHELLS:
+                if len(args) != 2 or args[0] != "-c":
+                    raise LaneError("Stryker: unreadable shell wrapper; use plain shell -c or CLI")
+                analyze(args[1], location, depth + 1)
+                return True
+            if base == "env":
+                rest, opts, unknown = guard._split_wrapper(base, args)
+                if unknown or any(f in ("-S", "--split-string") for f, _ in opts):
+                    raise LaneError("Stryker: unreadable env wrapper")
+                target = location
+                for flag, value in opts:
+                    if flag in ("-C", "--chdir"):
+                        target = os.path.join(target, value)
+                analyze(shlex.join(rest), target, depth + 1)
+                return True
+            if base == "pnpm":
+                target, words = location, list(args)
+                while words and (words[0] in ("--dir", "-C")
+                                 or words[0].startswith("--dir=")):
+                    option = words.pop(0)
+                    value = option.split("=", 1)[1] if "=" in option else words.pop(0)
+                    target = os.path.join(target, value)
+                if words[:1] in (["exec"], ["run"]):
+                    words.pop(0)
+                if words and words[0] in ("mutate", "mutate:changed"):
+                    relevant = True
+                    with open(os.path.join(target, "package.json"), encoding="utf-8") as source:
+                        package = json.load(source)
+                    name, extra = words[0], words[1:]
+                    scripts = package.get("scripts", {})
+                    if any(scripts.get(prefix + name) for prefix in ("pre", "post")):
+                        raise LaneError("Stryker: mutation lifecycle wrappers are not supported")
+                    script = scripts.get(name)
+                    if not isinstance(script, str):
+                        raise LaneError(f"Stryker: cannot resolve package script {name}")
+                    if extra[:1] == ["--"]:
+                        extra = extra[1:]
+                    analyze(script + " " + shlex.join(extra), target, depth + 1)
+                    return True
+                if words and _tool_of(words[0]) == "stryker":
+                    analyze(shlex.join(words), target, depth + 1)
+                    return True
+                if relevant:
+                    raise LaneError("Stryker: unknown pnpm wrapper; use repo config + CLI")
+            if base in ("npx", "pnpx") and args and _tool_of(args[0]) == "stryker":
+                analyze(shlex.join(args), location, depth + 1)
+                return True
+            if base == "node" and args and args[0].endswith("mutate-changed.mjs"):
+                relevant = True
+                path = os.path.join(location, args[0])
+                with open(path, "rb") as source:
+                    digest = hashlib.sha256(source.read()).hexdigest()
+                if digest != STRYKER_CHANGED_SHA256:
+                    raise LaneError("Stryker: unreviewed mutate:changed wrapper; use repo config + CLI")
+                extra = args[1:]
+                if extra[:1] == ["--"]:
+                    extra = extra[1:]
+                analyze(shlex.join(["stryker", "run", *extra]),
+                        os.path.dirname(os.path.dirname(path)), depth + 1)
+                return True
+            start = 1 if base == "node" and args and _tool_of(args[0]) == "stryker" else 0
+            tool = argv[start]
+            if _tool_of(tool) == "stryker":
+                relevant = True
+                words = argv[start + 1:]
+                if words[:1] != ["run"]:
+                    raise LaneError("Stryker: only the run command is supported by the launch guard")
+                options = _stryker_options(words[1:], location)
+                if options["inPlace"]:
+                    _stryker_device(location, options["tempDirName"])
+                return True
+            if relevant and base not in guard.WRAPPERS \
+                    and base not in ("export", "cd", "false", "unset"):
+                raise LaneError(f"Stryker: unknown command wrapper {base!r}; use repo config + CLI")
+            return False
+
+        found.visitor = visit
+        guard._analyze(text, guard._assignments(text), found, depth)
+        if relevant and (found.undecidable or found.defines or found.stdin_shell):
+            raise LaneError("Stryker: dynamic command wrapper cannot be resolved; use repo config + CLI")
+
+    try:
+        analyze(shlex.join(command), cwd)
+    except (OSError, ValueError, IndexError, guard.Undecidable) as error:
+        raise LaneError(f"Stryker: cannot resolve effective config/cwd/CLI: {error}") from None
+
+
 def boots_simulator(command):
     """Whether the command boots a simulator: `xcrun simctl boot`, or `simctl bootstatus -b`,
     found where cargo_target_guard's shell reader finds commands (`bash -c` included). A command it
@@ -4639,7 +5147,8 @@ def queue_history(root, write=True):
 
 
 HISTORY_FIELDS = ("token", "job", "program", "slot", "holders", "budget", "admitted_at",
-                  "load_at_admission", "peak_load1", "peak_load5", "peak_procs", "samples",
+                  "load_at_admission", "pressure_at_admission", "free_memory_at_admission",
+                  "blocked_s", "peak_load1", "peak_load5", "peak_procs", "samples",
                   "ended_at", "exit")
 
 
@@ -4681,12 +5190,29 @@ def show_history(root=None, count=20, out=_say):
         f"{dropped} older rows dropped; showing the last {len(shown)}")
     for r in shown:
         load = r.get("load_at_admission") or [None, None, None]
+        # A row an older wrapper wrote carries none of these.
+        memory = (f"; pressure {r['pressure_at_admission']} free memory "
+                  f"{r['free_memory_at_admission']}% blocked {r['blocked_s']}s"
+                  if "blocked_s" in r else "")
         out(f"{r['admitted_at']} job {r['job']} ({r['program']}) slot {r['slot']} "
             f"holders {r['holders']} budget {r['budget']}; at admission load1 {load[0]} "
-            f"load5 {load[1]}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
+            f"load5 {load[1]}{memory}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
             f"procs {r['peak_procs']} over {r['samples']} samples; ended "
             f"{r['ended_at'] or 'not recorded (running, or its wrapper was killed)'} "
             f"exit {r['exit']}")
+    for line in stop_lines(root):
+        out(line)
+
+
+def stop_lines(root):
+    """What `queue` and its history say of the memory stops. A record kept for a person to read,
+    so a bad one, or a folder that cannot be listed, is said and never fails the command."""
+    try:
+        stops, unread = lanetest.read_stops(root)
+    except OSError as e:
+        return [f"memory stop records not read: {e}"]
+    return [lanetest.stop_line(record) for _, record in stops] + [
+        f"memory stop record unreadable: {line}" for line in unread]
 
 
 def queue_policy(root):
@@ -4737,7 +5263,7 @@ def legacy_sim_owned(device, root):
 
 
 def simulator_schema(state, weight=1, root=None, runner=None):
-    # Strict old readers must refuse rather than admit against incomplete occupancy.
+    # Incompatible old readers intentionally refuse rather than misaccount simulator occupancy.
     if "schema" not in state:
         import devices
         listed = devices.list_devices(runner)
@@ -4802,9 +5328,6 @@ def sim_reserve(job, keeper, root, runner=None):
         if slots > state["settings"]["slots"]:
             raise LaneError(f"simulator {job}: no queue slot; retry through lanes.py run {job}")
         if "schema" not in state:
-            if state["holders"] or state["waiters"]:
-                raise LaneError("simulator accounting needs an idle queue schema upgrade; "
-                                "declare queue --simulator-weight before launching")
             simulator_schema(state, root=root, runner=runner)
         state["simulators"].append({"job": job, "pid": keeper,
                                     "identity": list(ident), "udid": None, "booting": True})
@@ -4819,6 +5342,9 @@ def sim_bind(job, keeper, udid, root, runner=None):
             raise LaneError(f"simulator ownership could not bind minted UDID {udid!r}")
         if found[0]["udid"] not in (None, udid):
             raise LaneError("simulator ownership already bound to another UDID")
+        if any(s is not found[0] and s["udid"] == udid
+               for s in state.get("simulators", [])):
+            raise LaneError(f"simulator ownership refuses duplicate UDID {udid!r}")
         # The returned identity must survive an unavailable external listing.
         found[0]["udid"] = udid
     listed = devices.list_devices(runner)
@@ -5162,8 +5688,10 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say):
-    """Apply `changes` to the queue's settings and policy, then print the queue.
+def show_queue(root=None, changes=None, out=_say, guards=None):
+    """Apply `changes` to the queue's settings and policy, and `guards` to the run guards, then
+    print the queue. Guards are checked before anything is touched and written last, so a refused
+    flag beside them leaves every file as it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5172,15 +5700,19 @@ def show_queue(root=None, changes=None, out=_say):
     never undoes a change."""
     root = reap._root(root)
     lines = []
+    lanetest.check_guard_changes(guards or {})
     with queue_state(root) as state:
         queue_prune(state, root)
+        declared = lanetest.merged_guards(root, guards) if guards else None
         changes = dict(changes or {})
         weight_change = "simulator_weight" in changes
         weight = changes.pop("simulator_weight", None)
         if weight_change:
             if type(weight) is not int or weight <= 0:
                 raise LaneError("simulator_weight must be a positive integer")
-            if state["holders"] or state["waiters"] or state.get("simulators"):
+            default_migration = "schema" not in state and weight == 1
+            if (state["holders"] or state["waiters"] or state.get("simulators")) \
+                    and not default_migration:
                 raise LaneError("simulator_weight can change only while the queue is idle")
             simulator_schema(state, weight, root=root)
             state["simulator_weight"] = weight
@@ -5206,6 +5738,8 @@ def show_queue(root=None, changes=None, out=_say):
                 json.dump({"budget_capacity": capacity}, target)
                 temporary = target.name
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
+        if declared:
+            write_run_guards(root, declared)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5216,6 +5750,12 @@ def show_queue(root=None, changes=None, out=_say):
         lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
         lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
         lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        try:
+            lines.append("queue guards: " + json.dumps(lanetest.read_guards(root), sort_keys=True))
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue guards: none in force: {e}; run and app refuse until "
+                         f"{lanetest.GUARDS_COMMAND}")
+        lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
@@ -5242,14 +5782,18 @@ def show_queue(root=None, changes=None, out=_say):
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                clock=time.monotonic, out=_say, main=False, cores=None, procs=None,
-               wall=time.time, sample_s=SAMPLE_S, environ=None):
-    """Wait for a slot and the 5-minute load, then run `command` with the lane's env and a
-    parallelism budget, recording the run in the history.
+               wall=time.time, sample_s=SAMPLE_S, environ=None, memory=None):
+    """Wait for a slot, the load and the declared memory guards, then run `command` with the lane's
+    env and a parallelism budget, recording the run in the history.
 
-    WHY LOAD5: a simulator boot pushes load1 into the hundreds for a minute with little CPU work
-    (measured: 652 / 288 / 146 from one iPad boot), so load1 refused admission on noise. load5 lags
-    a burst of admissions, and the per-run budget did not bound one, so admissions are spaced by
-    ADMIT_GAP_S.
+    WHY LOAD1 AND LOAD5: load 520 froze the Mac, so load1 counts again. A simulator boot does spike
+    load1 into the hundreds for a minute with little CPU work (measured: 652 / 288 / 146 from one
+    iPad boot), but that spike only delays an admission. load5 lags a burst of admissions, and the
+    per-run budget did not bound one, so admissions are spaced by ADMIT_GAP_S.
+
+    `memory` replaces the memory reader. A read that fails, or a guards file gone bad during the
+    wait, means no admission on that look and is said on it: only the run's own deadline ends a
+    wait.
     """
     lanetest.check_job(job)
     if not command:
@@ -5257,10 +5801,23 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     cwd = queue_cwd(job, main=main)
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
+    # Before any ticket or state write, so a refusal leaves the queue as it was.
+    lanetest.run_guards(root)
     env = run_env(job, cwd, root, main=main, environ=environ, out=out)
-    why, invocations = cargo_refusal(command, cwd, env, root)
+    why, invocations = cargo_refusal(
+        command, cwd, env, root, expected_baseline=lane_target(root, job, "workspace"))
     if why:
         raise LaneError(f"run {job}: refused before it starts, by cargo_target_guard's rule: {why}")
+    # Budget errors keep their precedence without touching queue state before Stryker safety.
+    all_cores = cores or os.cpu_count() or 1
+    asks, unreadable = budget_asks(command, invocations, all_cores)
+    capacity = budget_capacity(root, cores)
+    why = asks_over(asks, unreadable, capacity,
+                    f"the most any run's budget can be, {capacity} (budget capacity)")
+    if why:
+        raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_left_backup_refusal(cwd)
+    stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):
         capacity = budget_capacity(root, cores)
@@ -5286,6 +5843,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     ticket = {"pid": pid, "identity": list(identity), "job": job,
               "token": "priority-v1:" + os.urandom(16).hex()}
     slot = None
+    witness_owner = contextlib.ExitStack()
     began = clock()
     next_note = began
     try:
@@ -5308,6 +5866,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
+            levels, memory_clear, memory_said, memory_trouble = memory_look(root, loads[0], memory)
             with queue_state(root) as state:
                 policy = queue_policy(root)
                 unread = queue_prune(state, root, first=ticket["token"], policy=policy)
@@ -5338,7 +5897,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 same_job_running = any(h["job"] == job for h in state["holders"]) \
                     and any(s["job"] == job for s in state.get("simulators", []))
                 if not expired and position == 1 and not self_unread and not same_job_running \
-                        and occupied <= settings["slots"] \
+                        and occupied <= settings["slots"] and memory_clear \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
@@ -5356,6 +5915,9 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                            "holders": len(holder_rows), "budget": budget,
                            "admitted_at": _stamp(at),
                            "load_at_admission": [round(v, 2) for v in loads],
+                           "pressure_at_admission": levels[0],
+                           "free_memory_at_admission": levels[1],
+                           "blocked_s": round(now - began),
                            "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2),
                            "peak_procs": 0, "samples": 0, "ended_at": None, "exit": None}
                     history_write(root, row)
@@ -5374,8 +5936,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                         f"{', '.join(sorted({w['job'] for w in after}))})" if after else "")
                 out(f"run {job}: ps timed out reading {which}{rest}; they keep their places; "
                     f"slow look {slow_looks} in a row, still waiting")
-            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
-                    f"limit {settings['load_limit']:g}"
+            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f}, load5 limit "
+                    f"{settings['load_limit']:g}; {memory_said}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
                        f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
@@ -5386,10 +5948,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             if now >= next_note:
                 out(f"run {job}: waiting, queue place {position}; {seen}; holders: {holders}")
                 next_note = now + 60
+            elif memory_trouble:
+                # A failed read is said on every look: said once, it reads like a machine gone
+                # quiet. The holders stay at their minute: naming them runs lsof per holder, which
+                # a machine this short of memory can least afford on every look.
+                out(f"run {job}: waiting, queue place {position}; {seen}")
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
-        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; holder "
-            f"{len(holder_rows)} of {settings['slots']}; budget {budget} "
+        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; {memory_said}; "
+            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
@@ -5401,7 +5968,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             out(f"run {job}: {where} {raw} stands, the command's own (budget {budget})")
         try:
             result = _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep,
-                               clock, out, procs, sample_s, wall)
+                               clock, out, procs, sample_s, wall, witness_owner)
         except BaseException as e:
             # A refused boot, a failed start or an interrupt: the row says so, never "running".
             # An exit already written (not started; a child still running) is the truer one.
@@ -5416,6 +5983,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
         end_leftovers(job, slot.name, root, out)
         return result
     finally:
+        witness_owner.close()
         if slot is not None:
             slot.close()
         with queue_state(root) as state:
@@ -5447,19 +6015,74 @@ def slot_command_path(root, slot):
     return os.path.join(root, f".hylla-run-slot-{slot}.command")
 
 
-def record_slot_command(root, slot, pid, token):
+def record_slot_command(root, slot, pid, token, job=None, witness=None):
     """Write which process is the command `slot`'s run (queue `token`) started, by pid and
     identity. The token ties the record to that run: a slot outlives its runs, and a record a
     later run leaves unwritten must never stand for it."""
     now = lanetest.identity(pid)
     if now is None:
-        return
-    path = slot_command_path(root, slot)
+        raise lanetest.LaneTestError(f"cannot identify queued command pid {pid}")
+    record = {"pid": pid, "identity": list(now), "token": token,
+              "job": job, "slot": slot, "children": []}
+    if witness is not None:
+        record["witness"] = witness
+        record["session"] = witness['session']
+    _write_slot_command(root, slot, record)
+
+
+def _write_slot_command(root, slot, command):
     with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-command-",
                                      delete=False) as fh:
-        json.dump({"pid": pid, "identity": list(now), "token": token}, fh)
+        json.dump(command, fh)
         temporary = fh.name
-    os.replace(temporary, path)
+    os.replace(temporary, slot_command_path(root, slot))
+
+
+RUN_CHILD_ENV = "HYLLA_RUN_CHILD_CONTEXT"
+
+
+def launch_slot_child(argv, **kwargs):
+    """Launch an explicitly owned child from the queued command, not from a process scan.
+
+    A launch before its atomic record can survive a launcher crash. No handshake closes
+    that window; such an unbound external holder stays kept, never adopted later.
+    """
+    try:
+        context = json.loads(os.environ[RUN_CHILD_ENV])
+        root, job, slot, token, fd = (context[k] for k in
+                                      ("root", "job", "slot", "token", "fd"))
+    except (KeyError, ValueError, TypeError) as error:
+        raise LaneError(f"external child: missing or malformed run context: {error}") from None
+    if not isinstance(root, str) or not os.path.isabs(root) \
+            or not isinstance(job, str) or not lanetest.valid_job(job) \
+            or type(slot) is not int or slot < 0 or not isinstance(token, str) or not token:
+        raise LaneError("external child: malformed run binding")
+    lock = os.path.join(root, f".hylla-run-slot-{slot}.lock")
+    with _queue_held(root) as state:
+        holder = lanetest.bound_run(state, job, slot, token)
+        command = lanetest.read_bound_command(root, holder)
+        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+            raise LaneError("external child: only the recorded queued command may launch it")
+        if type(fd) is not int:
+            raise LaneError("external child: malformed slot descriptor")
+        opened, named = os.fstat(fd), os.stat(lock)
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+            raise LaneError("external child: slot descriptor does not name its lease")
+        if not argv or not os.path.isabs(argv[0]):
+            raise LaneError("external child: an absolute executable is required")
+        expected = os.path.realpath(argv[0])
+        if "pass_fds" in kwargs or kwargs.get("close_fds") is False:
+            raise LaneError("external child: lease inheritance is owned by this launch API")
+        child = subprocess.Popen(argv, pass_fds=(fd,), **kwargs)
+        now = lanetest.identity(child.pid)
+        exe = lanetest.executable(child.pid)
+        if now is None or exe != expected or lanetest.identity(child.pid) != now:
+            raise LaneError(f"external child pid {child.pid}: launch identity/executable not proven; "
+                            "not registered, child may remain running")
+        command["children"].append({"job": job, "slot": slot, "token": token,
+                                    "pid": child.pid, "identity": list(now), "exe": exe})
+        _write_slot_command(root, slot, command)
+        return child
 
 
 def _gone(pid, identity):
@@ -5592,8 +6215,106 @@ def end_dead_runs_leftovers(job, root, out, orphans=False):
     return report
 
 
+class WitnessCommand:
+    """Wait for the exact command through its session leader's private channel."""
+
+    def __init__(self, command, slot, cwd, env, owner, root, row, job, out):
+        import socket
+        self.channel, peer = socket.socketpair()
+        self.channel.settimeout(lanetest.PS_TIMEOUT_S)
+        self.buffer = b''
+        self.status = None
+        try:
+            self.keeper = subprocess.Popen(
+                [sys.executable, '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'queued_run_witness.py'),
+                 str(peer.fileno()), str(slot.fileno()), *command],
+                pass_fds=(peer.fileno(), slot.fileno()), start_new_session=True, cwd=cwd, env=env)
+        except BaseException:
+            self.channel.close()
+            raise
+        finally:
+            peer.close()
+        owner.callback(self.close)
+        if self.receive(lanetest.PS_TIMEOUT_S) != {'ready': self.keeper.pid}:
+            raise LaneError('queued run witness handshake failed')
+        # No command may launch until a complete live witness record is verified.
+        for attempt in range(RUN_IDENTITY_TRIES):
+            try:
+                now = lanetest.identity(self.keeper.pid)
+                exe = lanetest.executable(self.keeper.pid)
+                if now is None or os.getsid(self.keeper.pid) != self.keeper.pid:
+                    raise LaneError('queued run witness is not a live session leader')
+                self.witness = {'pid': self.keeper.pid, 'identity': list(now),
+                                'exe': exe, 'session': self.keeper.pid}
+                record_slot_command(root, row['slot'], self.keeper.pid, row['token'], job,
+                                    witness=self.witness)
+                with open(slot_command_path(root, row['slot'])) as fh:
+                    recorded = json.load(fh)
+                if recorded.get('witness') != self.witness or any(
+                        recorded.get(key) != value for key, value in
+                        (('job', job), ('slot', row['slot']), ('token', row['token']))):
+                    raise LaneError('queued run witness record proof failed')
+                lanetest._witness_valid(recorded)
+                break
+            except lanetest.PsTimeout as error:
+                out(f'run {job}: cannot record witness pid {self.keeper.pid}: {error}; '
+                    f'identity verification attempt {attempt + 1} of {RUN_IDENTITY_TRIES}')
+                if attempt == RUN_IDENTITY_TRIES - 1:
+                    raise
+        self.channel.sendall(b'launch\n')
+        launched = self.receive(lanetest.PS_TIMEOUT_S)
+        if type(launched.get('pid')) is not int or launched['pid'] <= 1:
+            raise LaneError(f'run {job}: cannot start command: {launched}')
+        self.pid = launched['pid']
+
+    def receive(self, timeout):
+        import select
+        deadline = time.monotonic() + timeout
+        while b'\n' not in self.buffer:
+            if not select.select([self.channel], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise subprocess.TimeoutExpired('queued command witness', timeout)
+            part = self.channel.recv(4096)
+            if not part:
+                raise LaneError('queued run witness ended without command status')
+            self.buffer += part
+        line, self.buffer = self.buffer.split(b'\n', 1)
+        try:
+            message = json.loads(line)
+        except ValueError as error:
+            raise LaneError(f'malformed queued witness response: {error}') from None
+        if not isinstance(message, dict):
+            raise LaneError('malformed queued witness response')
+        return message
+
+    def wait(self, timeout):
+        if self.status is None:
+            message = self.receive(timeout)
+            if type(message.get('exit')) is not int:
+                raise LaneError(f'queued witness returned no exit status: {message}')
+            self.status = message['exit']
+        return self.status
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def close(self):
+        try:
+            self.channel.shutdown(1)
+        except OSError:
+            pass  # The keeper may already have ended; it is never signalled here.
+        self.channel.close()
+        try:
+            self.keeper.wait(timeout=lanetest.PS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            # A live command still owns its keeper and lease. Never claim it was cleaned up.
+            _say(f'queued witness pid {self.keeper.pid} still owns a live command; kept')
+
+
 def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock, out, procs,
-              sample_s, wall):
+              sample_s, wall, witness_owner):
     """Start the command holding `slot` (and the boot slot when it boots a simulator), sampling
     load and process count into `row` until it ends; its raw wait status."""
     with contextlib.ExitStack() as boot:
@@ -5605,21 +6326,22 @@ def _held_run(job, command, cwd, env, root, slot, row, boots, load, sleep, clock
                                              poll_s=SIM_BOOT_POLL_S, sleep=sleep, clock=clock))
         # The child inherits the lease: killing this wrapper cannot free a running child's slot.
         try:
-            child = subprocess.Popen(command, pass_fds=(slot.fileno(),), cwd=cwd, env=env)
+            env = dict(env)
+            env[RUN_CHILD_ENV] = json.dumps({"root": root, "job": job, "slot": row["slot"],
+                                               "token": row["token"], "fd": slot.fileno()})
+            with _queue_held(root):
+                child = WitnessCommand(command, slot, cwd, env, witness_owner, root, row, job, out)
+                try:
+                    record_slot_command(root, row["slot"], child.pid, row["token"], job,
+                                        witness=child.witness)
+                except (lanetest.LaneTestError, OSError) as error:
+                    out(f"run {job}: cannot record command pid {child.pid}: {error}; "
+                        "external launch binding unavailable; release takes the run as live")
         except OSError as e:
             row.update(ended_at=_stamp(wall()), exit=f"not started: {e.strerror}")
             history_write(root, row)
             raise LaneError(f"run {job}: cannot start command ({e.strerror})") from None
         try:
-            # A release judges the run ended only once this command is gone too.
-            # WHY a failed read here is said and the wait goes on: the command already runs and
-            # holds the slot, so failing the run would lose its exit and leave the slot held. With
-            # no record, a release takes the run as live, the safe side.
-            try:
-                record_slot_command(root, row["slot"], child.pid, row["token"])
-            except lanetest.LaneTestError as e:
-                out(f"run {job}: could not record command pid {child.pid} for slot "
-                    f"{row['slot']} ({e}); a release takes this run as live until its slot is free")
             while True:
                 peaks = (row["peak_load1"], row["peak_load5"], row["peak_procs"])
                 now_load = tuple(round(v, 2) for v in load())
@@ -5674,9 +6396,18 @@ def main(argv):
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
     queue.add_argument("--poll-s", type=float)
+    queue.add_argument("--load1-limit", type=float,
+                       help="admit only with load1 under this; any time, read on every look")
+    queue.add_argument("--pressure-max", type=int,
+                       help="admit only with memory pressure at most this; 0 is valid")
+    queue.add_argument("--free-memory-min-pct", type=float,
+                       help="admit only with at least this percent of memory free; over 0, to 100")
+    queue.add_argument("--app-memory-limit-bytes", type=int,
+                       help="stop a test app whose footprint goes over this")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
-                            "admission load, budget, peak load and process count, end and exit")
+                            "admission load, memory pressure, free memory and block time, budget, "
+                            "peak load and process count, end and exit; then the memory stops")
     priority = sub.add_parser("priority", help="set a job's priority for the next admission")
     priority.add_argument("job")
     priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
@@ -5817,6 +6548,12 @@ def main(argv):
     t.add_argument("--source", choices=("native", "web"),
                    help="web: what only the walk meets, inside a web view; native: every "
                         "other element (a keyboard key, a system prompt, a Home-screen icon)")
+    w = sub.add_parser("memory-watch", help="hold one process recorded under the job to the "
+                                            "declared memory limit, by exact pid")
+    w.add_argument("job")
+    w.add_argument("--pid", type=int, help="a process already recorded under the job")
+    w.add_argument("--role", help="starts the command after -- under this name, recorded")
+    w.add_argument("command", nargs="*")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -5852,7 +6589,9 @@ def main(argv):
             if args.wait_s is not None:
                 queue.error("--no-deadline and --wait-s conflict")
             changes["wait_s"] = None
-        show_queue(changes=changes)
+        guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
+                  if getattr(args, key) is not None}
+        show_queue(changes=changes, guards=guards)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")
@@ -5882,6 +6621,13 @@ def main(argv):
     if args.cmd == "sim-recover":
         sim_recover_operator(args.job, args.udid)
         return 0
+    if args.cmd == "app":
+        # Before the settle and the build: a missing key or guard is known now, not after minutes
+        # of cargo. The key first, since only its owner's shell can fix it.
+        env = focus._kv(args.env)
+        inherit = env_from(args.env_from, given=env)
+        if not args.no_launch:
+            lanetest.run_guards()
     # The commands a lane's work starts from: none builds on a dir an earlier merge left owing.
     if not foreign and args.cmd in ("env", "cli", "app", "graph"):
         settle_owed(repo, args.job)
@@ -5990,9 +6736,6 @@ def main(argv):
         print(f"built in {secs:.0f}s\nHYLLA_DATA_DIR={data} {exe}")
         return 0
     if args.cmd == "app":
-        # Checked before the build: a missing key is known now, not after minutes of cargo.
-        env = focus._kv(args.env)
-        inherit = env_from(args.env_from, given=env)
         owner = None if args.no_launch else owner_pid(args.owner_pid)
         shared, why = app_backend(repo, args.job, args.backend)
         print(f"backend: {'main' if shared else 'lane'} ({why})")
@@ -6057,6 +6800,8 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
+    if args.cmd == "memory-watch":
+        return memory_watch(args.job, pid=args.pid, role=args.role, command=args.command)
     if args.cmd == "click":
         click(args.job, args.selector, words=args.words, port=args.port)
         return 0
@@ -6091,6 +6836,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except ClickRefused as e:
         print(f"lanes: click refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except MemoryWatchRefused as e:
+        print(f"lanes: memory-watch refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

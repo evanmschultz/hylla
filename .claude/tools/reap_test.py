@@ -126,6 +126,29 @@ check("REPO is the working tree holding reap.py, which holds the workspace manif
       reap.REPO)
 
 
+def mutation_build_dirs():
+    name = "hylla-gate-lane-mutfence-mutants"
+    dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+    check("mutation dirs: unowned -mutants target is enumerated and eligible",
+          why is None and name in dict(dirs) and dict(dirs)[name] is None, repr((dirs, why)))
+    sibling = os.path.join(_LANE_REPO_TMP, WT + "mutfence-mutants")
+    git(LANE_REPO, "worktree", "add", "--detach", sibling, "HEAD")
+    try:
+        dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+        reason = dict(dirs).get(name)
+        check("mutation dirs: registered sibling job owns the colliding -mutants target",
+              why is None and reason is not None and "registered lane" in reason,
+              repr((dirs, why)))
+        check("mutation dirs: sibling collision does not keep the parent's baseline",
+              "hylla-gate-lane-mutfence" in dict(dirs)
+              and dict(dirs)["hylla-gate-lane-mutfence"] is None, repr(dirs))
+    finally:
+        git(LANE_REPO, "worktree", "remove", sibling)
+
+
+mutation_build_dirs()
+
+
 def unit_world(root):
     """Scratch for U1 plus look-alikes that must survive a reap of U1."""
     c = root
@@ -472,12 +495,12 @@ def run_sweep(root, repo, registry, p, **kw):
 
 REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone", "hylla-gate-lane-gone-anything",
           "hylla-gate-mut-DEAD-tauri", "mut2-DEAD", "mut2-DEAD.clippy.log", "cas-old-target",
-          "bage-gate-lane-a", "mut8-LEGACYDEAD", OLD)
+          "bage-gate-lane-a", "mut8-LEGACYDEAD")
 KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-legacy-pfx", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
         "mut9-LIVE1",
         "hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", "hylla-busy", "hylla-gate-mut-HELD",
-        CUR, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
+        CUR, OLD, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
 
 
 def run_sweep_cases():
@@ -526,9 +549,33 @@ def run_sweep_cases():
             os.path.isdir(p[n]) for n in ("hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", NEW))
         res["a dir holding a process cwd is kept"] = os.path.isdir(p["hylla-busy"])
         res["a dir holding an open file is kept"] = os.path.isdir(p["hylla-gate-mut-HELD"])
-        res["idle hylla-/cas-/bage-gate- dirs and old sessions are reaped"] = all(
-            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a", OLD))
+        res["idle hylla-/cas-/bage-gate- dirs are reaped"] = all(
+            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a"))
         res["the current session is kept"] = os.path.isdir(p[CUR])
+        # A running session holds nothing open in its scratch between tool calls and may write
+        # nothing for days, so an idle dir of another session may be a live one.
+        res["a live session that wrote nothing lately keeps its dir, and the sweep says why"] = (
+            os.path.isdir(p[OLD])
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"]))
+        sized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: 3 * 1024 ** 3)
+        res["a session dir's line says its size, so a large one shows"] = any(
+            x == p[OLD] and "3.00 GiB" in why for x, why in sized["kept"])
+        unsized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: -1)
+        res["a size that could not be read says so, never a size"] = any(
+            x == p[OLD] and "size unknown" in why and "GiB" not in why for x, why in unsized["kept"])
+        asked, real_du = [], reap._du_bytes
+
+        def spying_du(path, timeout=None):
+            asked.append((path, timeout))
+            return 0
+        reap._du_bytes = spying_du
+        try:
+            run_sweep(root, repo, registry, p, dry_run=True)
+        finally:
+            reap._du_bytes = real_du
+        # A hung `du` on a session dir would hold an hourly sweep for ever.
+        res["a session dir's size is read under a bound"] = (
+            (p[OLD], reap.UNKNOWN_DU_TIMEOUT_S) in asked and (p[OLD], None) not in asked)
         res["names outside every pattern, and files at the root, are untouched"] = (
             os.path.isdir(p["other-dir"]) and os.path.isfile(p["hylla-file.log"]))
         res["symlinks are refused and their outside targets survive"] = (
@@ -593,7 +640,7 @@ def run_sweep_cases():
             rep = run_sweep(root, repo, registry, p, session_root=None, dry_run=True)
         planned = {x for x, _, _ in rep["deleted"]}
         res["a session-root marker file sweeps session scratch with no variable declared"] = (
-            p[OLD] in planned and p["mut8-LEGACYDEAD"] in planned and p[CUR] not in planned
+            p["mut8-LEGACYDEAD"] in planned and p[OLD] not in planned and p[CUR] not in planned
             and p[NEW] not in planned)
         with session_marker(session_root_of(root) + "\n"), \
                 declared(reap.SESSION_ROOT_VAR, os.path.join(root, "other-dir")):
@@ -658,9 +705,10 @@ def run_sweep_cases():
             reap.os.path.ismount = saved_ismount
         res["a declared root that is a mount point passes the required mount check"] = err is None
         rep = run_sweep(root, repo, registry, p, env={reap.IDLE_VAR: "6"})
-        res["no session id keeps every session dir and says so"] = (
+        res["with no session id every session dir stays, reported the same way"] = (
             all(os.path.isdir(p[s]) for s in (CUR, OLD, NEW))
-            and any("session undetermined" in n for n in rep["notes"]))
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"])
+            and not any("session undetermined" in n for n in rep["notes"]))
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
