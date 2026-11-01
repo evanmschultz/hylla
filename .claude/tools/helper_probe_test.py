@@ -8,7 +8,10 @@ identities of pids that do not exist, and the responsibility read, whose real fo
 """
 
 import os
+import shutil
+import signal
 import subprocess
+import time
 import unittest
 from unittest import mock
 
@@ -133,6 +136,150 @@ class HelperList(Confined):
         got = self.run_verb()
         self.assertEqual(exit_code(got), 0, got.text)
         self.assertEqual(self.forbidden, [])
+
+
+class HelperStop(HelperList):
+    """`lanes.py helper-stop <job> gpu|network --for S`: SIGSTOP one tied helper, wait, SIGCONT it.
+    One foreground command, so nothing outlives it that a record would have to find."""
+
+    def setUp(self):
+        super().setUp()
+        self.signals = []
+        self.waits = []
+        self.during_wait = None
+        self.enterContext(mock.patch.object(
+            os, "kill", side_effect=lambda pid, sig: self.signals.append((pid, sig))))
+
+    def wait(self, seconds):
+        self.waits.append((seconds, list(self.signals)))
+        if self.during_wait is not None:
+            self.during_wait()
+
+    def stop(self, *argv, reader=None):
+        with mock.patch.object(lanetest, "_ps", side_effect=self.fake_ps), \
+                mock.patch.object(focus, "responsible_pid", create=True,
+                                  side_effect=reader or self.read_responsible), \
+                mock.patch.object(time, "sleep", side_effect=self.wait):
+            return attempt(lambda: lanes.main(
+                ["helper-stop", self.job, *(argv or ("gpu", "--for", "5"))]))
+
+    def test_stops_that_helper_waits_then_resumes_it(self):
+        """Catches: a stop never undone; a resume before the wait; another helper signalled."""
+        got = self.stop()
+        self.assertEqual(exit_code(got), 0, got.text)
+        self.assertEqual(self.signals, [(GPU, signal.SIGSTOP), (GPU, signal.SIGCONT)], got.text)
+        self.assertEqual(self.waits, [(5.0, [(GPU, signal.SIGSTOP)])], got.text)
+
+    def test_network_is_its_own_helper(self):
+        """Catches: the kind ignored."""
+        got = self.stop("network", "--for", "5")
+        self.assertEqual(self.signals, [(NETWORK, signal.SIGSTOP), (NETWORK, signal.SIGCONT)],
+                         got.text)
+
+    def test_a_helper_of_another_app_is_refused_with_no_signal(self):
+        """The one thing this must never do. Catches: a match by name reaching stable's helper."""
+        self.responsible[GPU] = STABLE_APP
+        got = self.stop()
+        self.assertIsInstance(got.error, lanes.LaneError, got.text)
+        self.assertEqual(self.signals, [], got.text)
+
+    def test_a_tie_gone_by_the_time_of_the_signal_sends_none(self):
+        """Catches: the signal aimed by the listing alone, with no fresh look."""
+        reads = []
+
+        def reader(pid):
+            reads.append(pid)
+            return APP if pid != GPU or reads.count(GPU) == 1 else STABLE_APP
+        got = self.stop(reader=reader)
+        self.assertIsInstance(got.error, lanes.LaneError, got.text)
+        self.assertEqual(self.signals, [], got.text)
+
+    def test_a_pid_reused_by_the_time_of_the_signal_gets_none(self):
+        """Catches: a tie checked with no start identity."""
+        looks = []
+        real = self.identities.get
+
+        def identity(pid):
+            looks.append(pid)
+            if pid == GPU and looks.count(GPU) > 1:
+                return ("Sat Oct 31 23:00:00 2026", "/x/stranger")
+            return real(pid)
+        with mock.patch.object(lanetest, "identity", side_effect=identity):
+            got = self.stop()
+        self.assertIsInstance(got.error, lanes.LaneError, got.text)
+        self.assertEqual(self.signals, [], got.text)
+
+    def test_two_helpers_of_that_kind_are_refused(self):
+        """Catches: the first of several taken, so the probe says less than it seems to."""
+        self.listing.append((NAMESAKE, GPU_PATH))
+        self.responsible[NAMESAKE] = APP
+        self.identities[NAMESAKE] = ("Sat Oct 31 09:00:03 2026", GPU_PATH)
+        got = self.stop()
+        self.assertIsInstance(got.error, lanes.LaneError, got.text)
+        self.assertEqual(self.signals, [], got.text)
+
+    def test_an_interrupt_during_the_wait_still_resumes(self):
+        """A person who ends it wants the app back. Catches: a resume only at the normal end."""
+        def interrupted():
+            raise KeyboardInterrupt
+        self.during_wait = interrupted
+        got = self.stop()
+        self.assertEqual(self.signals, [(GPU, signal.SIGSTOP), (GPU, signal.SIGCONT)], got.text)
+
+    def test_a_pid_reused_during_the_wait_is_not_resumed(self):
+        """A CONT to a stranger is still a signal to a stranger. Catches: a resume with no look."""
+        def replaced():
+            self.identities[GPU] = ("Sat Oct 31 23:00:00 2026", "/x/stranger")
+        self.during_wait = replaced
+        got = self.stop()
+        self.assertEqual(self.signals, [(GPU, signal.SIGSTOP)], got.text)
+        self.assertRegex(got.text.lower(), "not resumed", got.text)
+
+    def test_a_kind_or_time_out_of_bounds_is_refused_with_no_signal(self):
+        """Every stop has an end. Catches: no bound, a zero bound and content, of which an app can
+        have many."""
+        for argv in (("gpu",), ("gpu", "--for", "0"), ("gpu", "--for", "-1"), ("gpu", "--for", "x"),
+                     ("content", "--for", "5"), ("other", "--for", "5")):
+            with self.subTest(argv=argv):
+                got = self.stop(*argv)
+                self.assertNotEqual(exit_code(got), 0, got.text)
+                self.assertEqual(self.signals, [], got.text)
+
+
+class RealHelperStop(Confined):
+    """Real signals on a real process carrying a helper's name, the real `ps` and real identities.
+    Only the tie is stood in for: no WebKit app runs here."""
+
+    def test_the_process_is_stopped_for_the_wait_then_runs_on(self):
+        """Catches: a route that passes only on stand-ins."""
+        job = "realhelper"
+        lanetest.ensure(job, self.root)
+        named = os.path.join(self.box, "com.apple.WebKit.GPU")
+        shutil.copy("/bin/sleep", named)
+        helper = subprocess.Popen([named, "60"])
+        self.addCleanup(helper.wait)
+        self.addCleanup(helper.kill)
+        app = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        for _ in range(100):
+            if lanetest.identity(helper.pid) and lanetest.identity(app.pid):
+                break
+            time.sleep(0.02)
+        lanetest.record(job, app.pid, "app", self.root)
+
+        def state():
+            return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(helper.pid)],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+        during = []
+        with mock.patch.object(focus, "responsible_pid", create=True,
+                               side_effect=lambda pid: app.pid if pid == helper.pid else 1), \
+                mock.patch.object(time, "sleep", side_effect=lambda _s: during.append(state())):
+            got = attempt(lambda: lanes.main(["helper-stop", job, "gpu", "--for", "1"]))
+        self.assertEqual(exit_code(got), 0, got.text)
+        self.assertTrue(during and during[0].startswith("T"), f"{during}: {got.text}")
+        self.assertFalse(state().startswith("T"), got.text)
+        self.assertIsNone(helper.poll(), got.text)
 
 
 class RealResponsibilityRead(unittest.TestCase):
