@@ -2,11 +2,17 @@
 
 stdin is an owned JSON-lines control pipe; stdout contains metadata only.
 Release: {"command":"release","id":1}. Stop: {"command":"close"}.
+Stall: {"command":"stall","id":N}. Resume: {"command":"resume","id":N}.
 Only the first accepted connection's first upstream chunk waits for release.
+A stall stops relaying from the client side of one live connection, so its reader and then the
+kernel buffers fill and the client's writes block. The upstream-to-client direction keeps flowing.
+Refused with CONTROL_REFUSED, relay up: an id never accepted, an ended id, or a stall or resume
+that changes nothing.
 All limits are required declarations. EOF on either socket closes that connection;
 control EOF closes the entire relay. No app, device or daemon lifecycle is owned here.
 Times are monotonic relay observations, not wire times. Upstream EOF timing is
-unknown while held because the upstream pump does not read until release.
+unknown while held because the upstream pump does not read until release. Client EOF
+timing is unknown while stalled for the same reason.
 """
 
 from __future__ import annotations
@@ -65,6 +71,8 @@ class Proxy:
         self.failure: str | None = None
         self.tasks: set[asyncio.Task[None]] = set()
         self.writers: set[asyncio.StreamWriter] = set()
+        # Live connections by id; an event that is clear means that connection is stalled.
+        self.flowing: dict[int, asyncio.Event] = {}
 
     async def emit(self, event: str, **fields: int | str) -> None:
         try:
@@ -91,6 +99,8 @@ class Proxy:
             writer.close()
             self.fail("connection_limit")
             return
+        self.flowing[self.accepted] = asyncio.Event()
+        self.flowing[self.accepted].set()
         task = asyncio.create_task(self.connection(self.accepted, reader, writer))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -99,9 +109,13 @@ class Proxy:
                    writer: asyncio.StreamWriter, upstream: bool) -> Completion:
         first = True
         side = "upstream" if upstream else "client"
+        flowing = None if upstream else self.flowing.get(ident)
         try:
             while True:
                 data = await reader.read(self.limits.chunk_bytes)
+                if flowing is not None:
+                    # After the read, so a read already waiting when the stall came stops too.
+                    await flowing.wait()
                 if not data:
                     return Completion(side, "eof_observed", time.monotonic_ns())
                 self.chunks += 1
@@ -171,6 +185,7 @@ class Proxy:
             side, reason = "relay", "relay_stopped"
             raise
         finally:
+            self.flowing.pop(ident, None)
             terminal = completion or Completion(side, reason, time.monotonic_ns())
             for task in pumps:
                 task.cancel()
@@ -187,6 +202,23 @@ class Proxy:
                 # emit records observer failure; cleanup must still finish.
                 pass
 
+    async def set_stall(self, command: str, ident: int) -> None:
+        flowing = self.flowing.get(ident)
+        if flowing is None:
+            refusal = "ended_id" if 1 <= ident <= self.accepted else "unknown_id"
+        elif command == "stall" and flowing.is_set():
+            flowing.clear()
+            await self.emit("STALLED", id=ident, side="client", reason="stall_command")
+            return
+        elif command == "resume" and not flowing.is_set():
+            flowing.set()
+            await self.emit("RESUMED", id=ident, side="client", reason="resume_command")
+            return
+        else:
+            refusal = "already_stalled" if command == "stall" else "not_stalled"
+        await self.emit("CONTROL_REFUSED", id=ident, side="control", command=command,
+                        reason=refusal)
+
     async def control(self, reader: asyncio.StreamReader) -> None:
         try:
             while line := await reader.readline():
@@ -201,6 +233,10 @@ class Proxy:
                     self.release.set()
                     await self.emit("RELEASED", id=1, side="control",
                                     reason="release_command")
+                elif (type(command) is dict and set(command) == {"command", "id"}
+                        and command["command"] in ("stall", "resume")
+                        and type(command["id"]) is int):
+                    await self.set_stall(command["command"], command["id"])
                 else:
                     raise ProxyError("invalid_control")
             self.stop.set()

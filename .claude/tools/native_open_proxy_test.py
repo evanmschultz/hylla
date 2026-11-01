@@ -19,6 +19,12 @@ import native_open_proxy
 
 PROXY = Path(__file__).with_name("native_open_proxy.py")
 PAYLOAD = b"\x00\xffsynthetic-handshake\r\n"
+FILL_CHUNK = b"\xa5synthetic-fill" * 4096
+# Over this host's largest kernel socket buffers (4 MiB per side, autorcvbufmax and autosndbufmax)
+# and the relay's own bounded read-ahead, so a writer can only send it all if the relay reads.
+FILL_BYTES = 32 * 1024 * 1024
+FILL_LIMITS = {"chunk-bytes": 65536, "max-chunks": 1 << 20, "max-bytes": 128 * 1024 * 1024,
+               "lifetime": 30}
 
 
 class ProxyTests(unittest.IsolatedAsyncioTestCase):
@@ -27,6 +33,9 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         self.peer_errors: list[Exception] = []
         self.close_upstream = False
         self.send_then_close = False
+        self.sink_upstream = False
+        self.sink_bytes = 0
+        self.upstream_writers: list[asyncio.StreamWriter] = []
         self.server = await asyncio.start_server(self.accept, "127.0.0.1", 0)
         self.children: list[asyncio.subprocess.Process] = []
         self.clients: list[asyncio.StreamWriter] = []
@@ -38,8 +47,14 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         task.add_done_callback(self.peers.discard)
 
     async def peer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.upstream_writers.append(writer)
         try:
             if self.close_upstream:
+                return
+            if self.sink_upstream:
+                async with asyncio.timeout(30):
+                    while data := await reader.read(65536):
+                        self.sink_bytes += len(data)
                 return
             if self.send_then_close:
                 writer.write(PAYLOAD)
@@ -61,7 +76,8 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         for writer in self.clients:
-            writer.close()
+            # A plain close waits to flush, forever when a failed stall test left unread bytes.
+            writer.transport.abort()
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
         for child in self.children:
@@ -145,6 +161,189 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         async with asyncio.timeout(2):
             self.assertEqual(await reader.readexactly(len(PAYLOAD)), PAYLOAD)
+
+    async def fill(self, writer: asyncio.StreamWriter, patience: float) -> tuple[int, bool]:
+        """Bytes handed to `writer` up to FILL_BYTES, and whether its drain stopped moving for
+        `patience` seconds: the kernel buffers are full and the writer is blocked."""
+        sent = 0
+        while sent < FILL_BYTES:
+            writer.write(FILL_CHUNK)
+            sent += len(FILL_CHUNK)
+            try:
+                async with asyncio.timeout(patience):
+                    await writer.drain()
+            except TimeoutError:
+                return sent, True
+        return sent, False
+
+    async def sink_reaches(self, count: int) -> None:
+        async with asyncio.timeout(20):
+            while self.sink_bytes < count:
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.sink_bytes, count)
+
+    async def live_released(self, **overrides: int | float
+                            ) -> tuple[asyncio.subprocess.Process, int,
+                                       asyncio.StreamReader, asyncio.StreamWriter]:
+        """A relay past its first-chunk hold, with connection 1 up through to upstream."""
+        child, port = await self.start(**overrides)
+        await self.command(child, {"command": "release", "id": 1})
+        await self.event(child, "RELEASED")
+        reader, writer = await self.connect(port)
+        await self.event(child, "CONNECTED")
+        return child, port, reader, writer
+
+    async def first_upstream(self) -> asyncio.StreamWriter:
+        """CONNECTED can arrive before this loop has run the upstream peer's accept."""
+        async with asyncio.timeout(2):
+            while not self.upstream_writers:
+                await asyncio.sleep(0.01)
+        return self.upstream_writers[0]
+
+    async def stall(self, child: asyncio.subprocess.Process, ident: int) -> None:
+        await self.command(child, {"command": "stall", "id": ident})
+        event = await self.event(child, "STALLED")
+        self.assertEqual((event["id"], event["side"], event["reason"]),
+                         (ident, "client", "stall_command"))
+
+    async def refused(self, child: asyncio.subprocess.Process, command: str, ident: int,
+                      reason: str) -> None:
+        await self.command(child, {"command": command, "id": ident})
+        event = await self.event(child, "CONTROL_REFUSED")
+        self.assertEqual((event["command"], event["id"], event["side"], event["reason"]),
+                         (command, ident, "control", reason))
+
+    async def test_unstalled_connection_carries_what_a_stall_blocks(self) -> None:
+        self.sink_upstream = True
+        child, port, _, writer = await self.live_released(**FILL_LIMITS)
+        sent, blocked = await self.fill(writer, 10)
+        self.assertFalse(blocked, f"an unstalled writer blocked after {sent} bytes")
+        await self.sink_reaches(sent)
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+
+    async def test_stalled_writer_blocks_and_resume_loses_nothing(self) -> None:
+        self.sink_upstream = True
+        child, port, _, writer = await self.live_released(**FILL_LIMITS)
+        writer.write(PAYLOAD)
+        await writer.drain()
+        await self.sink_reaches(len(PAYLOAD))
+        await self.stall(child, 1)
+        sent, blocked = await self.fill(writer, 1)
+        self.assertTrue(blocked, f"a stalled writer sent all {sent} bytes")
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sink_bytes, len(PAYLOAD), "a byte crossed the stall")
+        await self.command(child, {"command": "resume", "id": 1})
+        resumed = await self.event(child, "RESUMED")
+        self.assertEqual((resumed["id"], resumed["side"], resumed["reason"]),
+                         (1, "client", "resume_command"))
+        async with asyncio.timeout(20):
+            await writer.drain()
+        await self.sink_reaches(len(PAYLOAD) + sent)
+        more, blocked = await self.fill(writer, 10)
+        self.assertFalse(blocked, f"a resumed writer blocked again after {more} more bytes")
+        await self.sink_reaches(len(PAYLOAD) + sent + more)
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+        self.assertNotIn("synthetic", json.dumps(self.events))
+
+    async def test_stall_is_one_way_and_one_connection(self) -> None:
+        child, port, reader, writer = await self.live_released()
+        await self.stall(child, 1)
+        writer.write(PAYLOAD)
+        await writer.drain()
+        with self.assertRaises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await reader.read(1)
+        upstream = await self.first_upstream()
+        upstream.write(b"from-upstream")
+        await upstream.drain()
+        async with asyncio.timeout(2):
+            self.assertEqual(await reader.readexactly(13), b"from-upstream")
+        other_reader, other_writer = await self.connect(port)
+        await self.exchange(other_reader, other_writer)
+        await self.command(child, {"command": "resume", "id": 1})
+        async with asyncio.timeout(2):
+            self.assertEqual(await reader.readexactly(len(PAYLOAD)), PAYLOAD)
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+
+    async def test_stall_and_resume_refuse_without_ending_the_relay(self) -> None:
+        child, port = await self.start()
+        await self.refused(child, "stall", 99, "unknown_id")
+        await self.refused(child, "resume", 99, "unknown_id")
+        await self.refused(child, "stall", 0, "unknown_id")
+        await self.command(child, {"command": "release", "id": 1})
+        await self.event(child, "RELEASED")
+        reader, writer = await self.connect(port)
+        await self.event(child, "CONNECTED")
+        await self.refused(child, "resume", 1, "not_stalled")
+        await self.stall(child, 1)
+        await self.refused(child, "stall", 1, "already_stalled")
+        await self.command(child, {"command": "resume", "id": 1})
+        await self.event(child, "RESUMED")
+        await self.exchange(reader, writer)
+        writer.close()
+        await writer.wait_closed()
+        await self.event(child, "CONNECTION_END")
+        await self.refused(child, "stall", 1, "ended_id")
+        await self.refused(child, "resume", 1, "ended_id")
+        later_reader, later_writer = await self.connect(port)
+        await self.exchange(later_reader, later_writer)
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+
+    async def test_upstream_eof_ends_a_stalled_connection_and_its_id(self) -> None:
+        child, port, reader, _ = await self.live_released()
+        await self.stall(child, 1)
+        (await self.first_upstream()).close()
+        ended = await self.event(child, "CONNECTION_END")
+        self.assertEqual((ended["id"], ended["side"]), (1, "upstream"))
+        async with asyncio.timeout(2):
+            self.assertEqual(await reader.read(), b"")
+        await self.refused(child, "resume", 1, "ended_id")
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+
+    async def test_client_eof_is_observed_only_after_resume(self) -> None:
+        child, port, _, writer = await self.live_released()
+        await self.stall(child, 1)
+        writer.close()
+        await writer.wait_closed()
+        await asyncio.sleep(0.3)
+        before_resume = time.monotonic_ns()
+        await self.command(child, {"command": "resume", "id": 1})
+        ended = await self.event(child, "CONNECTION_END")
+        self.assertEqual((ended["side"], ended["reason"]), ("client", "eof_observed"))
+        self.assertLessEqual(before_resume, ended["observed_ns"])
+        await self.command(child, {"command": "close"})
+        await self.terminal(child, port, "CLOSED", 0)
+
+    async def test_byte_limit_holds_for_bytes_a_stall_kept(self) -> None:
+        child, _, _, writer = await self.live_released(**{"max-bytes": 1})
+        await self.stall(child, 1)
+        writer.write(PAYLOAD)
+        await writer.drain()
+        await asyncio.sleep(0.2)
+        await self.command(child, {"command": "resume", "id": 1})
+        error = await self.event(child, "ERROR")
+        self.assertEqual(error["reason"], "byte_limit")
+        self.assertEqual(await child.wait(), 2)
+
+    async def test_lifetime_cleans_a_stalled_connection(self) -> None:
+        child, port, reader, _ = await self.live_released(lifetime=2)
+        await self.stall(child, 1)
+        error = await self.terminal(child, port, "ERROR", 2)
+        self.assertEqual(error["reason"], "lifetime_limit")
+        self.assertEqual(await reader.read(), b"")
+
+    async def test_control_eof_cleans_a_stalled_connection(self) -> None:
+        child, port, reader, _ = await self.live_released()
+        await self.stall(child, 1)
+        stdin, _ = self.pipes(child)
+        stdin.close()
+        await self.terminal(child, port, "CLOSED", 0)
+        self.assertEqual(await reader.read(), b"")
 
     async def test_fixed_listen_port_accepted(self) -> None:
         reservation = socket.socket()
@@ -460,7 +659,11 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_malformed_and_oversized_control_refused(self) -> None:
         for raw in (b"not-json\n", b"x" * 512 + b"\n",
-                    b'{"command":"release","id":true}\n'):
+                    b'{"command":"release","id":true}\n',
+                    b'{"command":"stall","id":true}\n',
+                    b'{"command":"resume","id":"1"}\n',
+                    b'{"command":"stall"}\n',
+                    b'{"command":"stall","id":1,"bytes":1}\n'):
             with self.subTest(size=len(raw)):
                 child, _ = await self.start()
                 stdin, _ = self.pipes(child)
