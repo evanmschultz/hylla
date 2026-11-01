@@ -94,11 +94,36 @@ pub enum MissingObservation {
     PendingReceived,
 }
 
+/// Why a row is hidden from the reader yet still owes a close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiddenRowKind {
+    /// Its card is no longer on the board, and nothing left says the reader may
+    /// see the column that card last stood in.
+    CardGoneOutOfSight,
+}
+
+/// A row the reader may not see that nothing else could end. It carries no key,
+/// duty, assignee, note or title, because an assignment's id embeds its card's key,
+/// and only this type's fields can reach a reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HiddenRow {
+    pub kind: HiddenRowKind,
+    /// The row's current version: a random id that says nothing of the row, moves
+    /// with every write of it, and is what [`WorkGraph::close_hidden_row`] takes.
+    pub close_handle: uuid::Uuid,
+    pub observed_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QueueHoles {
     pub snapshot: Snapshot,
     pub rows: Vec<QueueHole>,
     pub unknown_evidence: Vec<UnknownEvidence>,
+    /// Each row on a gone card out of the reader's sight, by handle, so their order
+    /// says nothing of their keys. This is for the queue's holder: a surface shows it
+    /// to no one else.
+    pub hidden: Vec<HiddenRow>,
 }
 
 /// An observation must be performed for this read, not inferred from a lease.
@@ -351,26 +376,43 @@ pub fn fresh_signal(
 
 impl WorkGraph {
     /// Every version of every card a read pinned at `at` could know of.
-    pub(crate) async fn card_history(&self, at: Snapshot) -> Result<Vec<Node>, QueueHolesError> {
+    pub(crate) async fn card_history(&self, at: Snapshot) -> Result<Vec<Node>, WorkError> {
         Ok(self
             .storage
             .nodes(NodeQuery {
                 scope: Some(self.scope.clone()),
                 kinds: vec![WorkNodeKind::Card.as_str().into()],
-                snapshot: Some(SnapshotPredicate::AtOrAfter(
-                    Snapshot::committed(0).map_err(WorkError::from)?,
-                )),
+                snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
                 ..NodeQuery::default()
             })
             .try_filter(|row| std::future::ready(row.version.version_start <= at))
             .try_collect()
-            .await
-            .map_err(WorkError::from)?)
+            .await?)
+    }
+
+    /// Where the card `id` last stood, when it is no longer on the board. `None` for
+    /// a card still on it, or one never written.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure.
+    pub async fn gone_card_place(
+        &self,
+        id: &NodeId,
+    ) -> Result<Option<LastCardPlacement>, WorkError> {
+        let at = self.high_water().await?;
+        let history = self.card_history(at).await?;
+        let (_, latest) = first_and_latest(&history);
+        latest
+            .get(id)
+            .map(|stored| placement_from(stored, at))
+            .transpose()
+            .map(Option::flatten)
     }
 
     /// Every visible structural hole and observed escalation reason, without a
     /// cap. `last_placement` authorizes deleted cards against the CURRENT Sight,
-    /// where a column since removed proves nothing and its row is left out.
+    /// where a column since removed proves nothing and its row is left out of
+    /// `rows` and named in `hidden` by its handle alone.
     /// `evidence` must perform a new read-only holder observation and read actual
     /// write/ACK and Received facts; it is never called for hidden work.
     ///
@@ -525,6 +567,7 @@ fn holes_at(
         snapshot: head.at(),
         rows: Vec::new(),
         unknown_evidence: Vec::new(),
+        hidden: Vec::new(),
     };
     let mut assigned = BTreeSet::new();
     let mut visible = Vec::new();
@@ -579,6 +622,13 @@ fn holes_at(
             }
         };
         if !rules.sight.sees_place(place) {
+            if gone {
+                result.hidden.push(HiddenRow {
+                    kind: HiddenRowKind::CardGoneOutOfSight,
+                    close_handle: assignment.version,
+                    observed_at: at.clone(),
+                });
+            }
             continue;
         }
         assigned.insert(card.clone());
@@ -855,6 +905,7 @@ fn holes_at(
             });
         }
     }
+    result.hidden.sort_by_key(|row| row.close_handle);
     Ok(result)
 }
 

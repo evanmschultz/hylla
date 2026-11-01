@@ -65,7 +65,7 @@ impl QueueRules<'_> {
 
     /// Refuses a write going by a person's sight. Its lines are read by agents, so
     /// a sight that takes in the person's own cards could put one on such a card.
-    fn check_writes_for_agents(&self) -> Result<(), WorkError> {
+    pub(crate) fn check_writes_for_agents(&self) -> Result<(), WorkError> {
         if self.sight.reader() == Reader::Agent {
             return Ok(());
         }
@@ -1913,14 +1913,23 @@ mod look_tests {
     /// Every fact a queue rule reads answers alike on the narrow view and a whole head:
     /// each blocker's sight and finish, what each session does next and is owed, and
     /// what a settle stops. A question on a private card is seen only through a card no
-    /// row names, so this fails on a view that leaves that card out.
+    /// row names, so this fails on a view that leaves that card out. A session asked for
+    /// by an older name, and a row a newer line passed over, each have an answer of their
+    /// own that the two views must both reach, not only agree on.
     #[allow(clippy::too_many_lines)]
     #[tokio::test]
     async fn a_queue_view_reads_as_a_head_does_for_every_fact_a_rule_reads() {
         let l = Look::new().await;
         let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault".to_owned()]));
+        let names = BoardNames::new(
+            BoardAliases {
+                aliases: BTreeMap::from([("old-r10".to_owned(), "r10".to_owned())]),
+            },
+            Vec::new(),
+        );
         let rules = QueueRules {
             sight: &sight,
+            names: &names,
             ..l.rules()
         };
         let vault = l.card("vault-card", "vault").await;
@@ -1973,6 +1982,50 @@ mod look_tests {
             .expect("told");
         let gone_now = l.work.node(&gone_card.id).await.expect("card");
         l.work.delete_card(&gone_now).await.expect("deleted");
+        let aliased = l.ready_card("under-a-new-name").await;
+        let aliased_row = l.row(&aliased, "r10", Vec::new()).await;
+        // Told of the lesser row, then of the better, which finishes under a queue that
+        // says nothing: the lesser row's line is older than the last that session heard.
+        let lesser = l.ready_card("told-lesser").await;
+        let lesser_row = l
+            .work
+            .assignment_set(
+                AssignmentSet {
+                    rank: Some(5),
+                    ..l.set(
+                        &lesser.id,
+                        "r11",
+                        l.state(QueueStateMeans::Waiting),
+                        Vec::new(),
+                    )
+                },
+                None,
+                l.rules(),
+                &["r11".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("told first");
+        assert!(lesser_row.record.offer.is_some(), "{lesser_row:?}");
+        let better = l.ready_card("told-better").await;
+        let better_row = l
+            .work
+            .assignment_set(
+                l.set(
+                    &better.id,
+                    "r11",
+                    l.state(QueueStateMeans::Waiting),
+                    Vec::new(),
+                ),
+                None,
+                l.rules(),
+                &["r11".to_owned()],
+                &l.limits,
+            )
+            .await
+            .expect("told next");
+        let started = l.report("r11", &better_row, QueueStateMeans::Active).await;
+        l.report("r11", &started, QueueStateMeans::Finished).await;
 
         let view = l.work.queue_view(&[]).await.expect("view");
         let head = l.work.head().await.expect("head");
@@ -2050,8 +2103,16 @@ mod look_tests {
             "control: a settle stopped the moved and the deleted: {:?}",
             on_both.0
         );
+        assert!(
+            matches!(
+                next_among(&over_view, "old-r10").expect("view"),
+                NextWork::Next(row) if row.id == aliased_row.id
+            ),
+            "an older name means its session"
+        );
         for who in [
-            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "no-one",
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "old-r10", "r11",
+            "no-one",
         ] {
             assert_eq!(
                 next_among(&over_view, who).expect("view"),
@@ -2062,7 +2123,22 @@ mod look_tests {
                 let (write, _) = QueueWrite::of_readable_rows(&l.work, over, rules);
                 write.owed(who).expect("owed").map(|row| row.id)
             };
-            assert_eq!(owed(&view), owed(&head), "{who}");
+            let on_head = owed(&head);
+            assert_eq!(owed(&view), on_head, "{who}");
+            let (at, stored) = l.work.pinned_assignment_nodes().await.expect("rows");
+            let rows: Vec<Assignment> = stored
+                .iter()
+                .map(|node| crate::decode(node).and_then(assignment_of).expect("row"))
+                .collect();
+            let narrow = l
+                .work
+                .narrow_view(who, rules, stored, &rows, at)
+                .await
+                .expect("narrow");
+            assert_eq!(owed(&narrow), on_head, "{who}: the view a look reads");
+            if who == "r11" {
+                assert_eq!(on_head, Some(lesser_row.id.clone()), "told again");
+            }
         }
 
         let lone_card = l.card("lone-card", "vault").await;

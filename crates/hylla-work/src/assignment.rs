@@ -23,6 +23,7 @@ use crate::address::address;
 use crate::queue::{
     Cause, QueueEventSource, QueueOffer, QueueRules, QueueWait, QueueWrite, sees_blocker,
 };
+use crate::sight::Place;
 use crate::{
     Author, Rider, WorkError, WorkGraph, WorkLimits, WorkNode, WorkNodeKind, WriteRetry,
     check_recipients, decode, now_rfc3339,
@@ -397,7 +398,6 @@ impl WorkGraph {
                 ),
             })?
             .means;
-        limits.check_body("scope", &set.scope)?;
         let own = self.assignment_id(&set.card, set.duty.as_deref())?;
         let mut named = set.blocked_by.clone();
         named.push(set.card.clone());
@@ -407,6 +407,11 @@ impl WorkGraph {
         } else {
             None
         };
+        // A scope already stored passes whatever the limit became, or lowering the
+        // limit would leave a row no write could finish.
+        if read.as_ref().is_none_or(|row| row.body != set.scope) {
+            limits.check_body("scope", &set.scope)?;
+        }
         match self.read_node(&set.card).await {
             Ok(card) => {
                 if card.kind != WorkNodeKind::Card {
@@ -693,6 +698,93 @@ impl WorkGraph {
                 .assignment_stale(&set.card, set.duty.as_deref())
                 .await?),
             Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Finishes the row whose current version is `handle`, keeping everything else it
+    /// holds, when that row is one [`board_holes`](Self::board_holes) lists as hidden:
+    /// unfinished, on a card no longer on the board, whose last column `rules`'s sight
+    /// may not see. It releases what waits on that row as any finish does.
+    ///
+    /// `None` for every other `handle`: one naming nothing, a row in sight, a row on a
+    /// card still on the board, a finished row, and a row rewritten since, whose handle
+    /// has moved. A caller cannot tell these apart, so a handle cannot probe for a row.
+    ///
+    /// # Errors
+    /// [`WorkError::BadAssignment`] for a state that does not finish, a writer other
+    /// than the queue's `holds_by`, or a person's sight, each decided before any row
+    /// is read; a malformed row or storage failure.
+    pub async fn close_hidden_row(
+        &self,
+        handle: Uuid,
+        state: &str,
+        author: Author,
+        rules: QueueRules<'_>,
+        limits: &WorkLimits,
+    ) -> Result<Option<Assignment>, WorkError> {
+        rules.check_writes_for_agents()?;
+        let finishes = rules
+            .queue
+            .state(state)
+            .is_some_and(|declared| declared.means == QueueStateMeans::Finished);
+        if !finishes {
+            return Err(WorkError::BadAssignment {
+                reason: format!("state {state:?} is not one that finishes a row"),
+            });
+        }
+        let holder = rules.names.current(&rules.queue.holds_by);
+        if rules.names.current(author.as_str()) != holder {
+            return Err(WorkError::BadAssignment {
+                reason: format!("only {holder} closes a hidden row"),
+            });
+        }
+        let Some(row) = self
+            .assignment_rows()
+            .await?
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|row| row.version == handle)
+        else {
+            return Ok(None);
+        };
+        let open = rules
+            .queue
+            .state(&row.record.state)
+            .is_none_or(|declared| declared.means != QueueStateMeans::Finished);
+        let hidden = match self.gone_card_place(&row.record.card).await? {
+            Some(place) => {
+                place.column.is_some()
+                    && !rules.sight.sees_place(Place::GoneCard {
+                        column: place.column.as_deref(),
+                    })
+            }
+            None => false,
+        };
+        if !open || !hidden {
+            return Ok(None);
+        }
+        let closing = AssignmentSet {
+            card: row.record.card,
+            duty: row.record.duty,
+            owner: row.record.owner,
+            assignee: row.record.assignee,
+            rank: row.record.rank,
+            state: state.to_owned(),
+            blocked_by: row.record.blocked_by,
+            scope: row.scope,
+            author,
+        };
+        match self
+            .assignment_set(closing, Some(handle), rules, &[], limits)
+            .await
+        {
+            Ok(closed) => Ok(Some(closed)),
+            // Its handle moved, or rival writes outlasted the wait. Either way the reader
+            // reads the holes again, and a drift's text could name a row it may not see.
+            Err(AssignmentError::Stale { .. } | AssignmentError::Work(WorkError::Drift { .. })) => {
+                Ok(None)
+            }
+            Err(AssignmentError::Work(other)) => Err(other),
         }
     }
 

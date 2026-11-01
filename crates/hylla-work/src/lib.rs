@@ -61,9 +61,9 @@ pub use queue::{
     NextWork, QueueEvent, QueueEventSource, QueueOffer, QueueRules, QueueWait, sees_blocker,
 };
 pub use queue_holes::{
-    ActualSignal, HolderStatus, HoleEvidence, HoleSource, HoleState, LastCardPlacement,
-    MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError, UnknownEvidence,
-    UnreceivedItem,
+    ActualSignal, HiddenRow, HiddenRowKind, HolderStatus, HoleEvidence, HoleSource, HoleState,
+    LastCardPlacement, MissingObservation, Observed, QueueHole, QueueHoles, QueueHolesError,
+    UnknownEvidence, UnreceivedItem,
 };
 pub use queue_rows::{QueueCursor, QueueRow, QueueRows};
 pub use search::{

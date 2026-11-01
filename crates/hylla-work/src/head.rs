@@ -1022,6 +1022,64 @@ impl WorkGraph {
             .await
     }
 
+    /// Who has written on `card` at one pin: the card, the entries on it and the
+    /// answers to them, and nothing hanging off those. A bad receipt, file or link
+    /// target says nothing of who wrote, so it cannot fail a read of this. `None` when
+    /// no row holds `card` at the pin. An edge from a node with no open row stays in
+    /// the view, so whoever reads that node fails loud.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_writers_head_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<WorkHead>, WorkError> {
+        let mut rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(card), at)
+            .try_collect()
+            .await?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let entries: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::On.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        let mut ids: Vec<NodeId> = entries.iter().map(|edge| edge.from.clone()).collect();
+        let answers: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                &ids,
+                true,
+                &[WorkEdgeKind::Answers.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        ids.extend(answers.iter().map(|edge| edge.from.clone()));
+        let written: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        rows.extend(written);
+        Ok(Some(self.view_of(
+            rows.into_iter(),
+            entries.into_iter().chain(answers),
+            at,
+        )))
+    }
+
     /// Only addressed entries and their rendering context belong in a channel read.
     ///
     /// # Errors
@@ -1559,9 +1617,21 @@ impl WorkGraph {
             )
             .try_collect()
             .await?;
+        Ok(self.view_of(
+            rows.into_iter().chain(named),
+            outgoing.into_iter().chain(answers),
+            at,
+        ))
+    }
+
+    /// A view at `at` holding only these rows and edges.
+    fn view_of(
+        &self,
+        rows: impl Iterator<Item = Node>,
+        edges: impl Iterator<Item = Edge>,
+        at: Snapshot,
+    ) -> WorkHead {
         let rows: HashMap<NodeId, Arc<Node>> = rows
-            .into_iter()
-            .chain(named)
             .map(|row| (row.core.id.clone(), Arc::new(row)))
             .collect();
         let decoded = rows
@@ -1570,14 +1640,14 @@ impl WorkGraph {
             .collect();
         let mut from: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
         let mut into: HashMap<NodeId, Vec<Arc<Edge>>> = HashMap::new();
-        for edge in outgoing.into_iter().chain(answers) {
+        for edge in edges {
             let edge = Arc::new(edge);
             into.entry(edge.to.clone())
                 .or_default()
                 .push(Arc::clone(&edge));
             from.entry(edge.from.clone()).or_default().push(edge);
         }
-        Ok(WorkHead {
+        WorkHead {
             at,
             scope: self.scope.clone(),
             rows,
@@ -1586,7 +1656,7 @@ impl WorkGraph {
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        })
+        }
     }
 
     /// Every work row at an already captured write mark.

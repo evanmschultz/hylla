@@ -1474,12 +1474,25 @@ async fn queue_rows_place_a_deleted_card_by_its_last_version() {
     assert!(hidden.rows.is_empty(), "{:?}", hidden.rows);
 }
 
+/// The state a close names, from the queue under `f`.
+fn finishing_state(f: &Fixture) -> String {
+    f.queue
+        .states
+        .iter()
+        .find(|s| s.means == hylla_settings::QueueStateMeans::Finished)
+        .unwrap()
+        .name
+        .clone()
+}
+
 /// A row on a card deleted from a private column, once that column is removed: nothing
-/// is left to prove the column was public, so neither read shows the row. Its holder
-/// still closes it. A row deleted from a column declared now and public is the control.
+/// is left to prove the column was public, so neither read shows the row. The holes read
+/// lists it by handle alone, and the queue's holder closes it by that. A row deleted from
+/// a column declared now and public is the control.
 #[tokio::test]
 async fn a_row_deleted_from_a_removed_private_column_stays_hidden_and_closable() {
     use hylla_settings::{QueueStateMeans, SettingsDb};
+    use hylla_work::queue_holes::HiddenRowKind;
     let f = Fixture::new().await;
     let settings = SettingsDb::open_in_memory().await.unwrap();
     hylla_work::board_columns(&settings).await.unwrap();
@@ -1533,39 +1546,223 @@ async fn a_row_deleted_from_a_removed_private_column_stays_hidden_and_closable()
             assert!(!shown.contains(hidden), "{hidden}: {shown}");
         }
     }
+    assert_eq!(holes.hidden.len(), 1, "{holes:?}");
+    assert_eq!(holes.hidden[0].kind, HiddenRowKind::CardGoneOutOfSight);
+    assert_eq!(holes.hidden[0].close_handle, row.version);
 
     let closed = f
         .work
+        .close_hidden_row(
+            holes.hidden[0].close_handle,
+            &finishing_state(&f),
+            Author::new("orch").unwrap(),
+            rules,
+            &f.limits,
+        )
+        .await
+        .unwrap()
+        .expect("the row it lists");
+    assert_eq!(closed.id, row.id, "only this row");
+    assert_eq!(closed.record.assignee.as_deref(), Some("vault-worker"));
+    assert_eq!(closed.scope, row.scope, "it keeps what it holds");
+    assert_eq!(
+        f.queue.state(&closed.record.state).unwrap().means,
+        QueueStateMeans::Finished
+    );
+    let after = f
+        .work
+        .board_holes(
+            Some(rules),
+            &human,
+            time::OffsetDateTime::now_utc,
+            |_, _, _| panic!("a deleted card has no evidence"),
+        )
+        .await
+        .unwrap();
+    assert!(after.hidden.is_empty(), "{after:?}");
+}
+
+/// A handle gets one answer whatever else it names: nothing, a row in sight, a row on a
+/// card still on the board, one finished, and one rewritten since. Only the row a holes
+/// read lists closes. What does not depend on the row refuses before any row is read,
+/// so neither of those can tell a caller a row is there.
+#[tokio::test]
+async fn a_handle_gets_one_answer_whatever_it_names() {
+    let f = Fixture::new().await;
+    let eligible = f.queue.eligible_columns[0].clone();
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let rules = QueueRules {
+        sight: &sight,
+        ..f.rules()
+    };
+    let orch = || Author::new("orch").unwrap();
+    let done = finishing_state(&f);
+    let close = async |handle: uuid::Uuid| {
+        f.work
+            .close_hidden_row(handle, &done, orch(), rules, &f.limits)
+            .await
+            .unwrap()
+    };
+
+    let (hidden_card, hidden) = f
+        .assigned_in("hidden-key", "vault-column", "hidden-worker", false)
+        .await;
+    f.work.delete_card(&hidden_card).await.unwrap();
+    let (seen_card, seen) = f.assigned_in("seen-key", &eligible, "worker", false).await;
+    f.work.delete_card(&seen_card).await.unwrap();
+    let (_, on_board) = f.assigned_in("on-board", &eligible, "worker", false).await;
+    let (_, private_on_board) = f
+        .assigned_in("private-on-board", "vault-column", "worker", false)
+        .await;
+    let (finished_card, finished) = f
+        .assigned_in("finished-key", "vault-column", "worker", true)
+        .await;
+    f.work.delete_card(&finished_card).await.unwrap();
+
+    for (what, handle) in [
+        ("nothing", uuid::Uuid::new_v4()),
+        ("the nil id", uuid::Uuid::nil()),
+        ("a row in sight", seen.version),
+        ("a row on the board", on_board.version),
+        ("a private row on the board", private_on_board.version),
+        ("a finished row", finished.version),
+    ] {
+        assert_eq!(close(handle).await, None, "{what}");
+    }
+
+    let refused = f
+        .work
+        .close_hidden_row(
+            hidden.version,
+            &done,
+            Author::new("worker").unwrap(),
+            rules,
+            &f.limits,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(hylla_work::WorkError::BadAssignment { .. })),
+        "only the queue's holder: {refused:?}"
+    );
+    let not_finishing = f.queue.states[0].name.clone();
+    for handle in [hidden.version, uuid::Uuid::new_v4()] {
+        let refused = f
+            .work
+            .close_hidden_row(handle, &not_finishing, orch(), rules, &f.limits)
+            .await;
+        assert!(
+            matches!(&refused, Err(hylla_work::WorkError::BadAssignment { .. })),
+            "the same for a row there or not: {refused:?}"
+        );
+    }
+    let person = Sight::person();
+    let refused = f
+        .work
+        .close_hidden_row(
+            hidden.version,
+            &done,
+            orch(),
+            QueueRules {
+                sight: &person,
+                ..f.rules()
+            },
+            &f.limits,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(hylla_work::WorkError::BadAssignment { .. })),
+        "{refused:?}"
+    );
+
+    let closed = close(hidden.version).await.expect("the control");
+    assert_eq!(closed.id, hidden.id);
+    assert_eq!(close(hidden.version).await, None, "its handle moved");
+    assert_eq!(close(closed.version).await, None, "it is finished now");
+}
+
+/// A close releases what waits on the row as any finish does: the row stops waiting,
+/// and its assignee hears by the declared trigger, in a line naming nothing hidden.
+#[tokio::test]
+async fn closing_a_hidden_row_releases_what_waits_on_it() {
+    use hylla_work::{NextWork, QueueWait, WorkEdgeKind};
+    let f = Fixture::new().await;
+    let eligible = f.queue.eligible_columns[0].clone();
+    let (vaulted, row) = f
+        .assigned_in("vault-key", "vault-column", "vault-worker", false)
+        .await;
+    let (waiting, unblocked) = f.assigned_in("waits", &eligible, "waiter", false).await;
+    f.work
         .assignment_set(
             hylla_work::AssignmentSet {
-                card: vaulted.id.clone(),
+                card: waiting.id.clone(),
                 duty: None,
                 owner: Some("orch".into()),
-                assignee: Some("vault-worker".into()),
+                assignee: Some("waiter".into()),
                 rank: Some(1),
-                state: f
-                    .queue
-                    .states
-                    .iter()
-                    .find(|s| s.means == QueueStateMeans::Finished)
-                    .unwrap()
-                    .name
-                    .clone(),
-                blocked_by: vec![],
+                state: unblocked.record.state.clone(),
+                blocked_by: vec![row.id.clone()],
                 scope: "scope".into(),
                 author: Author::new("orch").unwrap(),
             },
-            Some(row.version),
-            rules,
+            Some(unblocked.version),
+            f.rules(),
             &[],
             &f.limits,
         )
         .await
         .unwrap();
-    assert_eq!(
-        f.queue.state(&closed.record.state).unwrap().means,
-        QueueStateMeans::Finished
+    f.work.delete_card(&vaulted).await.unwrap();
+
+    let sight = Sight::new(Reader::Agent, BTreeSet::from(["vault-column".to_owned()]));
+    let declared = shipped_board_queue().unwrap();
+    let rules = QueueRules {
+        queue: &declared,
+        sight: &sight,
+        names: &f.names,
+    };
+    let next = f.work.queue_next("waiter", rules).await.unwrap();
+    let NextWork::Waiting(waits) = &next else {
+        panic!("{next:?}");
+    };
+    assert!(
+        matches!(
+            waits[0].1,
+            QueueWait::Blocked {
+                out_of_sight: 1,
+                ..
+            }
+        ),
+        "control: {next:?}"
     );
+
+    f.work
+        .close_hidden_row(
+            row.version,
+            &finishing_state(&f),
+            Author::new("orch").unwrap(),
+            rules,
+            &f.limits,
+        )
+        .await
+        .unwrap()
+        .expect("closed");
+
+    let next = f.work.queue_next("waiter", rules).await.unwrap();
+    let NextWork::Next(freed) = &next else {
+        panic!("{next:?}");
+    };
+    assert_eq!(freed.record.card, waiting.id);
+    assert!(freed.record.offer.is_some(), "it was handed over: {next:?}");
+    let head = f.work.head().await.unwrap();
+    let lines: Vec<_> = head
+        .sources_into(&waiting.id, WorkEdgeKind::On)
+        .iter()
+        .map(|id| head.node(id).unwrap())
+        .filter(|line| line.author.as_str() == declared.writes_as)
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].to, vec!["waiter".to_owned()]);
+    assert!(!lines[0].body.contains("vault-key"), "{}", lines[0].body);
 }
 
 /// A session's reading or starting under an older name is that session's own act.

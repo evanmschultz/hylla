@@ -670,4 +670,68 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     let cost = since(start, &work);
     printed("assignment_report, a write", &cost);
     assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let event = row
+        .record
+        .offer
+        .as_ref()
+        .expect("handed over")
+        .event
+        .clone();
+    let start = before(&work);
+    let said = work.queue_event(&event, &sight).await.expect("event");
+    let cost = since(start, &work);
+    printed("queue_event, reading its source's sight", &cost);
+    assert!(said.source.is_some(), "it read the view: {said:?}");
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    // A look that really hands over: its first read, its pinned read and its write.
+    let mut quiet = queue.clone();
+    quiet.triggers.clear();
+    let owed_on = work
+        .create_card(
+            NewCard {
+                key: "owed".to_owned(),
+                author: by.clone(),
+                title: "owed".to_owned(),
+                column: queue.eligible_columns[0].clone(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("card");
+    work.assignment_set(
+        AssignmentSet {
+            card: owed_on.id.clone(),
+            duty: None,
+            owner: Some("orch".to_owned()),
+            assignee: Some("b-three".to_owned()),
+            rank: Some(1),
+            state: queue.states[0].name.clone(),
+            blocked_by: Vec::new(),
+            scope: "the scope".to_owned(),
+            author: by.clone(),
+        },
+        None,
+        QueueRules {
+            queue: &quiet,
+            ..rules
+        },
+        &["b-three".to_owned()],
+        &limits,
+    )
+    .await
+    .expect("set with no offer");
+    let start = before(&work);
+    let handed = work.queue_owed_check("b-three", rules).await.expect("look");
+    let cost = since(start, &work);
+    printed("queue_owed_check, handing over", &cost);
+    assert_eq!(
+        handed.expect("handed over").record.card,
+        owed_on.id,
+        "the look wrote"
+    );
+    assert!(cost.payload_rows <= most, "{cost:?}");
 }

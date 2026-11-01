@@ -198,13 +198,32 @@ an offer and a line on work that cannot be handed over.
 
 A row on a deleted card is shown by the column the card last stood in. A column since
 removed proves nothing, because it may have been private. So `hylla_board_queue` and
-`hylla_board_holes` do not show that row, for a column that was public too.
+the `rows` of `hylla_board_holes` do not show that row, for a column that was public too.
+A card deleted from a column still private goes the same way.
 
-- The queue's holder closes it by the card's key: `hylla_assignment_set` with a state
-  that finishes it. A write with no version is refused as drift, and names the version.
-- No read tells the holder that key. `hylla_board_next` and `hylla_board_available`
-  still show the row, its key and its note to its assignee.
-- A row waiting on this row counts it in `blocked_out_of_sight`, and waits until it closes.
+The queue's holder can still end such a row, and learns nothing of it:
+
+- `hidden_rows` in `hylla_board_holes` gives the queue's holder, on a serve holding that
+  name, one entry per unfinished row: `kind` (`card_gone_out_of_sight`), `close_handle`
+  and `observed_at`. It has no key, duty, assignee, note or title. Any other serve gets
+  an empty list and `hidden_rows_withheld: true`, so empty there never means none exist.
+- `hylla_assignment_set` with `close_handle`, `author` and a state that finishes the row
+  closes it. It takes no other argument, and refuses any other writer as
+  `holder-not-bound`. The row keeps everything else it holds.
+- The reply has only `state`, `version`, `author` and `at`.
+- The handle is the row's current version, a random id. Any write of the row changes it,
+  so a close over a stale handle changes nothing. Read `hylla_board_holes` again.
+- A handle naming nothing, a row in sight, a finished row or a row on a card still on the
+  board all get one refusal: `assignment-invalid`, with the same text. So does a stale one.
+- In `hylla_assignment_set`, the card's key does not reach this row. It gets the same
+  `card-not-found` as a key naming nothing, and a row id in `blocked_by` gets the same
+  `assignment-invalid`. Creating a card with a deleted key is still refused, because a
+  deleted key is never reused, so that write can tell the key was once used.
+- A close releases what waits on the row, as any finish does: its assignee hears by the
+  declared trigger. That row still counts it in `blocked_out_of_sight`, which counts each
+  blocker it cannot see, finished or not.
+- `hylla_board_next` and `hylla_board_available` still show the row, its key and its note
+  to its assignee.
 - Only the name is compared. A later column declared under that name shows the row.
 
 ## Receipts

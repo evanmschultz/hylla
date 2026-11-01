@@ -3547,13 +3547,18 @@ fn the_look_before_the_loop_is_what_tells_at_channel_start() {
 
 /// A private column, a card deleted from it, the column removed: nothing left proves
 /// the column was public, so neither read shows the row's key, duty, assignee or note.
-/// A row deleted from a column declared now and public still shows, the control. The
-/// holder closes the hidden row by its key, learning its version from the refusal.
+/// A row deleted from a column declared now and public still shows, the control.
+///
+/// The queue's holder is told of the hidden row by a handle alone, and closes it by
+/// that. A guessed key and every wrong handle get a reply that tells them apart from
+/// nothing. The close releases the row waiting on it, whose assignee hears by the
+/// declared trigger.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
     let env = env();
     let dir = env.data_dir.as_path();
-    bind(dir, &["b-vaulted", "b-x"]);
+    bind(dir, &["b-vaulted", "b-x", "b-waiter"]);
     let board_column = |args: &[&str]| {
         let output = settings_rows::hylla(dir)
             .args(["board", "column"])
@@ -3569,7 +3574,7 @@ fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
     board_column(&["add", "vault"]);
     create(dir, "vault-key", "vault");
     create(dir, "public-key", "backlog");
-    ok(dir, SET, assigned_to("public-key", "b-x", 2));
+    let public = ok(dir, SET, assigned_to("public-key", "b-x", 2));
     let mut duty = assigned_to("vault-key", "b-vaulted", 1);
     duty["duty"] = json!("vault-duty");
     let given = ok(dir, SET, duty.clone());
@@ -3580,6 +3585,11 @@ fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
         json!({"assignment_id": given["assignment_id"], "version": given["version"],
             "state": "blocked", "note": "vault-note"}),
     );
+    create(dir, "waits-key", "ready");
+    let mut waits = assigned_to("waits-key", "b-waiter", 1);
+    waits["blocked_by"] = json!([given["assignment_id"]]);
+    let waiting = ok(dir, SET, waits);
+    assert!(waiting.get("handed_over").is_none(), "{waiting}");
     delete_card(dir, "public-key");
 
     set_private(dir, "vault", true);
@@ -3602,16 +3612,104 @@ fn a_row_deleted_from_a_removed_private_column_is_hidden_and_closable() {
         }
     }
 
+    let plain = holes(dir);
+    assert_eq!(plain["hidden_rows"], json!([]), "{plain}");
+    let told = ok_as(dir, HOLDER, HOLES, json!({}));
+    let shown = told.to_string();
+    for hidden in ["vault-key", "vault-duty", "b-vaulted", "vault-note"] {
+        assert!(!shown.contains(hidden), "{hidden}: {shown}");
+    }
+    let hidden_rows = told["hidden_rows"].as_array().expect("hidden_rows");
+    assert_eq!(hidden_rows.len(), 1, "{told}");
+    let entry = hidden_rows[0].as_object().expect("an entry");
+    let mut fields: Vec<&str> = entry.keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["close_handle", "kind", "observed_at"], "{entry:?}");
+    assert_eq!(entry["kind"], "card_gone_out_of_sight", "{entry:?}");
+    let handle = entry["close_handle"].as_str().expect("handle").to_owned();
+    assert_eq!(handle, stopped["version"].as_str().expect("version"));
+
+    let next = ok_as(dir, "b-vaulted", NEXT, json!({}));
+    assert!(
+        next.to_string().contains("vault-note"),
+        "its assignee: {next}"
+    );
+    let held_up = ok_as(dir, "b-waiter", NEXT, json!({}));
+    assert_eq!(held_up["status"], "waiting", "{held_up}");
+    assert_eq!(
+        held_up["waiting"][0]["blocked_out_of_sight"], 1,
+        "{held_up}"
+    );
+
+    // A key on this row reads as a key naming nothing, whatever else the write says.
     duty["state"] = json!("done");
-    let refused = one(dir, SET, duty.clone());
-    assert_eq!(refusal_code(&refused), "drift", "{refused}");
-    let version = stopped["version"].as_str().expect("version");
-    assert!(refused.to_string().contains(version), "{refused}");
-    duty["version"] = json!(version);
-    let closed = ok(dir, SET, duty);
+    let mut guessed_at_its_version = duty.clone();
+    guessed_at_its_version["version"] = stopped["version"].clone();
+    let mut never_was = duty.clone();
+    never_was["card_key"] = json!("never-was");
+    let nothing = refusal_without(&one(dir, SET, never_was), "never-was");
+    for guess in [duty, guessed_at_its_version] {
+        let refused = one(dir, SET, guess);
+        assert_eq!(refusal_code(&refused), "card-not-found", "{refused}");
+        assert_eq!(refusal_without(&refused, "vault-key"), nothing);
+    }
+
+    // A handle reads as a handle naming nothing, whatever it does name.
+    let close = |handle: &str| json!({"close_handle": handle, "author": ORCH, "state": "done"});
+    let unknown = one(dir, SET, close(uuid_like()));
+    assert_eq!(refusal_code(&unknown), "assignment-invalid", "{unknown}");
+    for wrong in [
+        "not-a-handle",
+        public["version"].as_str().expect("a row deleted in sight"),
+        waiting["version"].as_str().expect("a row in sight"),
+    ] {
+        let refused = one(dir, SET, close(wrong));
+        assert_eq!(refused["error"], unknown["error"], "{wrong}");
+    }
+    let by_another = as_agent(
+        dir,
+        "b-x",
+        SET,
+        json!({"close_handle": handle, "author": "b-x", "state": "done"}),
+    );
+    assert_eq!(
+        refusal_code(&by_another),
+        "holder-not-bound",
+        "{by_another}"
+    );
+
+    let closed = ok(dir, SET, close(&handle));
     assert_eq!(closed["state"], "done", "{closed}");
+    let mut fields: Vec<&str> = closed
+        .as_object()
+        .expect("a reply")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["at", "author", "state", "version"], "{closed}");
+    let refused = one(dir, SET, close(&handle));
+    assert_eq!(
+        refused["error"], unknown["error"],
+        "a handle spent: {refused}"
+    );
+    let told = ok_as(dir, HOLDER, HOLES, json!({}));
+    assert_eq!(told["hidden_rows"], json!([]), "{told}");
+
     let after = ok_as(dir, "b-vaulted", NEXT, json!({}));
     assert!(!after.to_string().contains("card_gone"), "{after}");
+    let freed = ok_as(dir, "b-waiter", NEXT, json!({}));
+    assert_eq!(freed["status"], "next", "{freed}");
+    assert_eq!(freed["assignment"]["card_id"], "waits-key", "{freed}");
+    assert_eq!(
+        freed["assignment"]["handed_over"]["cause"], "released",
+        "{freed}"
+    );
+    let lines = queue_lines(dir, "waits-key");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let said = lines[0].to_string();
+    assert!(said.contains("Next work for b-waiter"), "{said}");
+    assert!(!said.contains("vault-key"), "{said}");
 }
 
 /// Nothing owed writes nothing: `work.db` does not move across several looks, and a
