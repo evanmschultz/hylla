@@ -574,8 +574,11 @@ export function sendFailure(err: unknown): SendFailure {
   if (err instanceof HyllaClientError) {
     const detail = err.body?.detail;
     const unsure =
-      err.timeoutMs !== undefined ||
-      (isLinkFailure(err.cause) && !neverSent(err.cause));
+      !neverSent(err.cause) &&
+      (err.timeoutMs !== undefined ||
+        err.kind === "network" ||
+        err.kind === "decode" ||
+        isLinkFailure(err.cause));
     const savedAs = alreadySavedAs(err);
     return {
       message: err.message,
