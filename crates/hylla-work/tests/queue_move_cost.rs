@@ -511,6 +511,14 @@ fn rows_a_queue_read_may_cost(assignment_rows: u64) -> u64 {
     assignment_rows * 3 + 32
 }
 
+/// That bound for the rows standing now, since the test's own writes add rows and a figure
+/// taken once would leave each later read less room than the bound means to give. Read
+/// before a step's counters start, so it costs that step nothing.
+async fn most_with_rows_standing(work: &WorkGraph) -> u64 {
+    let rows = work.assignments().await.expect("the rows standing");
+    rows_a_queue_read_may_cost(rows.len() as u64)
+}
+
 fn printed(read: &str, cost: &Cost) {
     eprintln!(
         "queue read={read} elapsed={:?} payload_rows={} marks={} logical_bytes_written={:?}",
@@ -551,7 +559,6 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     let by = Author::new("orch").expect("author");
     let assignment_rows = ASSIGNMENTS as u64 + 1;
     let whole_board = (CARDS + COMMENTS) as u64;
-    let most = rows_a_queue_read_may_cost(assignment_rows);
 
     let start = before(&work);
     work.head().await.expect("head");
@@ -560,6 +567,12 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     assert!(head.payload_rows >= whole_board, "{head:?}");
 
     let mark = work.high_water().await.expect("mark");
+    let most = most_with_rows_standing(&work).await;
+    assert_eq!(
+        most,
+        rows_a_queue_read_may_cost(assignment_rows),
+        "control: it counts the rows this board holds"
+    );
     let start = before(&work);
     let next = work.queue_next("b-one", rules).await.expect("next");
     let cost = since(start, &work);
@@ -625,6 +638,7 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
         )
         .await
         .expect("card");
+    let most = most_with_rows_standing(&work).await;
     let start = before(&work);
     let row = work
         .assignment_set(
@@ -655,6 +669,7 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
         .iter()
         .find(|state| state.means == QueueStateMeans::Active)
         .expect("declared");
+    let most = most_with_rows_standing(&work).await;
     let start = before(&work);
     work.assignment_report(
         "b-two",
@@ -678,6 +693,7 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
         .expect("handed over")
         .event
         .clone();
+    let most = most_with_rows_standing(&work).await;
     let start = before(&work);
     let said = work.queue_event(&event, &sight).await.expect("event");
     let cost = since(start, &work);
@@ -724,6 +740,7 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
     )
     .await
     .expect("set with no offer");
+    let most = most_with_rows_standing(&work).await;
     let start = before(&work);
     let handed = work.queue_owed_check("b-three", rules).await.expect("look");
     let cost = since(start, &work);
@@ -733,5 +750,78 @@ async fn each_queue_read_prints_its_cost_beside_a_whole_head() {
         owed_on.id,
         "the look wrote"
     );
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    // A row can stay waiting on a gone card until someone closes it, so each read of it
+    // must stay off the other cards' history. That history alone is over the bound.
+    let gone_on = work
+        .create_card(
+            NewCard {
+                key: "gone".to_owned(),
+                author: by.clone(),
+                title: "gone".to_owned(),
+                column: queue.eligible_columns[0].clone(),
+                body: "body".to_owned(),
+                to: Vec::new(),
+            },
+            &declared,
+        )
+        .await
+        .expect("card");
+    work.assignment_set(
+        AssignmentSet {
+            card: gone_on.id.clone(),
+            duty: None,
+            owner: Some("orch".to_owned()),
+            assignee: Some("b-four".to_owned()),
+            rank: Some(1),
+            state: queue.states[0].name.clone(),
+            blocked_by: Vec::new(),
+            scope: "the scope".to_owned(),
+            author: by.clone(),
+        },
+        None,
+        QueueRules {
+            queue: &quiet,
+            ..rules
+        },
+        &["b-four".to_owned()],
+        &limits,
+    )
+    .await
+    .expect("set with no offer");
+    work.delete_card(&gone_on).await.expect("deleted");
+
+    let most = most_with_rows_standing(&work).await;
+    assert!(CARDS as u64 > most, "the bound must be able to catch it");
+    let start = before(&work);
+    let next = work.queue_next("b-four", rules).await.expect("next");
+    let cost = since(start, &work);
+    printed("queue_next, its row waiting on a gone card", &cost);
+    assert!(
+        matches!(&next, hylla_work::NextWork::Waiting(rows)
+            if rows.iter().any(|(row, _)| row.record.card == gone_on.id)),
+        "control: it read the row on the gone card: {next:?}"
+    );
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    let page = work
+        .queue_rows(Some(rules), None, None)
+        .await
+        .expect("rows");
+    let cost = since(start, &work);
+    printed("queue_rows, one row on a gone card", &cost);
+    assert!(
+        page.rows.iter().any(|row| !row.card_on_board),
+        "control: a row on the gone card was read"
+    );
+    assert!(cost.payload_rows <= most, "{cost:?}");
+
+    let start = before(&work);
+    let place = work.gone_card_place(&gone_on.id).await.expect("place");
+    let cost = since(start, &work);
+    printed("gone_card_place", &cost);
+    assert!(place.is_some(), "control: it is gone");
     assert!(cost.payload_rows <= most, "{cost:?}");
 }

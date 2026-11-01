@@ -5906,18 +5906,48 @@ async fn a_look_racing_a_hold_sends_no_line_on_the_held_row() {
 }
 
 /// A session that began a row holds its key already. Hiding the row when its card goes out
-/// of sight would leave it no word to stop and no way to say it finished.
+/// of sight would leave it no word to stop and no way to say it finished. A row only
+/// waiting there is the control: the same steps leave its assignee nothing.
 #[tokio::test]
 async fn a_row_begun_stays_with_its_assignee_when_its_card_goes_out_of_sight() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = open(&dir).await;
-    let secret = card_in(&work, "secret-key", "secret").await;
-    let row = assign(&work, &secret, Some("b-an1"), Some(1), Vec::new()).await;
-    let started = report(&work, "b-an1", &row, active(), None)
+    // A row starts only where work is handed out, so its card stood in sight then.
+    let column = given().queue.eligible_columns[0].clone();
+    let begun_on = card_in(&work, "begun-key", &column).await;
+    let row = assign(&work, &begun_on, Some("b-an1"), Some(1), Vec::new()).await;
+    let started = start(&work, "b-an1", &row).await;
+    let unbegun_on = card_in(&work, "unbegun-key", &column).await;
+    let unbegun = assign(&work, &unbegun_on, Some("b-an2"), Some(1), Vec::new()).await;
+    work.delete_card(&begun_on).await.expect("deleted");
+    work.delete_card(&unbegun_on).await.expect("deleted");
+    let hidden = hiding(&column);
+
+    let control = work
+        .queue_next("b-an2", hidden.rules())
         .await
-        .expect("started");
-    work.delete_card(&secret).await.expect("deleted");
-    let hidden = hiding("secret");
+        .expect("next");
+    assert!(
+        matches!(&control, NextWork::Waiting(rows) if rows.is_empty()),
+        "control: a row not begun leaves: {control:?}"
+    );
+    let refused = work
+        .assignment_report(
+            "b-an2",
+            &unbegun.id,
+            unbegun.version,
+            &active(),
+            None,
+            hidden.rules(),
+            &limits(),
+        )
+        .await
+        .expect_err("control: a report on a row not begun is refused");
+    assert!(
+        matches!(&refused, WorkError::BadAssignment { reason }
+            if reason.contains("holds no such assignment")),
+        "{refused:?}"
+    );
 
     let read = work
         .queue_next("b-an1", hidden.rules())
@@ -6161,15 +6191,20 @@ async fn a_bad_row_is_finished_by_its_holder_and_keeps_its_old_bytes() {
     assert_eq!(repaired.scope, "");
     assert_eq!(repaired.author.as_str(), "orch");
     assert_ne!(open_bytes(&plain), bytes, "a new version stands");
-    let closed: i64 = plain
-        .query_row(
-            "SELECT COUNT(*) FROM nodes \
-             WHERE node_id = ?1 AND version_end IS NOT NULL AND content = ?2",
-            [bad.id.as_str(), bytes.as_str()],
-            |row| row.get(0),
-        )
-        .expect("the history");
-    assert_eq!(closed, 1, "the old bytes stay, closed");
+    let at_bad_write: serde_json::Value = serde_json::from_str(&bytes).expect("still JSON");
+    assert!(
+        at_bad_write["assignment"].get("at").is_none(),
+        "control: these are the bytes that could not be read: {bytes}"
+    );
+    let mut closed_read = plain
+        .prepare("SELECT content FROM nodes WHERE node_id = ?1 AND version_end IS NOT NULL")
+        .expect("the read");
+    let closed: Vec<String> = closed_read
+        .query_map([bad.id.as_str()], |row| row.get(0))
+        .expect("the history")
+        .collect::<Result<_, _>>()
+        .expect("each version");
+    assert_eq!(closed, [bytes], "the old bytes stay, closed");
 
     let read = work
         .assignment(&on.id, Some(duty))

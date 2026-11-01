@@ -4182,7 +4182,19 @@ fn a_bad_row_is_repaired_by_the_holder_and_the_queue_works_again() {
         .map(String::as_str)
         .collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["at", "author", "state", "version"], "{repaired}");
+    assert_eq!(
+        fields,
+        ["at", "author", "repair_warning", "state", "version"],
+        "{repaired}"
+    );
+    let warned = repaired["repair_warning"].as_str().expect("said");
+    for word in ["newer build", "old bytes stay closed", "no tool restores"] {
+        assert!(warned.contains(word), "{word}: {warned}");
+    }
+    assert!(
+        bad.get("repair_warning").is_none(),
+        "control: an ordinary write says nothing of it: {bad}"
+    );
     let again = one(dir, SET, repair(&bad_id, "done"));
     assert_eq!(again["error"], nothing["error"], "{again}");
 

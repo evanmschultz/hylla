@@ -1474,6 +1474,217 @@ async fn queue_rows_place_a_deleted_card_by_its_last_version() {
     assert!(hidden.rows.is_empty(), "{:?}", hidden.rows);
 }
 
+/// One row of an answer: its card's key and version, and whether that card is on the board.
+type RowJoin = (String, uuid::Uuid, bool);
+
+/// What a page gives, by reading every version of every card, to hold the read that
+/// gathers only the gone cards it reaches to the same answer. It walks as the read must:
+/// id order, from past `after`, stopping one row past `limit`, and a row or card that
+/// cannot be read refuses only when the walk reaches it. It keeps no sight, so its caller
+/// puts no row out of sight.
+async fn page_by_whole_history(
+    f: &Fixture,
+    at: hylla_model::Snapshot,
+    after: Option<&hylla_model::NodeId>,
+    limit: Option<usize>,
+) -> Result<Vec<RowJoin>, QueueHolesError> {
+    use futures::TryStreamExt;
+    use hylla_model::{Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
+    use hylla_work::WorkNodeKind;
+
+    let scope = Scope::Artifact(hylla_model::ArtifactRef::new("hylla.work", "main").unwrap());
+    let read = |kind: WorkNodeKind, snapshot| {
+        f.work.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![kind.as_str().into()],
+            snapshot: Some(snapshot),
+            ..NodeQuery::default()
+        })
+    };
+    let mut rows: Vec<Node> = read(WorkNodeKind::Assignment, SnapshotPredicate::At(at))
+        .try_collect()
+        .await
+        .unwrap();
+    rows.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+    let history: Vec<Node> = read(
+        WorkNodeKind::Card,
+        SnapshotPredicate::AtOrAfter(Snapshot::committed(0).unwrap()),
+    )
+    .try_collect()
+    .await
+    .unwrap();
+    let mut latest = BTreeMap::<NodeId, Node>::new();
+    for version in history {
+        if version.version.version_start <= at
+            && latest
+                .get(&version.core.id)
+                .is_none_or(|old| old.version.version_start < version.version.version_start)
+        {
+            latest.insert(version.core.id.clone(), version);
+        }
+    }
+
+    let mut page = Vec::new();
+    for row in &rows {
+        if after.is_some_and(|after| row.core.id.as_str() <= after.as_str()) {
+            continue;
+        }
+        let payload: serde_json::Value =
+            serde_json::from_str(row.core.content.as_deref().unwrap()).unwrap();
+        let card = payload["assignment"]["card"]
+            .as_str()
+            .ok_or(QueueHolesError::MalformedRow)?;
+        let stored = latest
+            .values()
+            .find(|stored| stored.core.id.as_str() == card)
+            .ok_or(QueueHolesError::LastPlacementUnknown)?;
+        let content: serde_json::Value =
+            serde_json::from_str(stored.core.content.as_deref().unwrap())
+                .map_err(|_| QueueHolesError::MalformedRow)?;
+        let version = content["uuid"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()
+            .unwrap();
+        let closed = stored.version.version_end.is_some_and(|end| end <= at);
+        if closed && content["column"].as_str().is_none() {
+            return Err(QueueHolesError::LastPlacementMismatch);
+        }
+        page.push((stored.core.name.as_str().to_owned(), version, !closed));
+        if limit.is_some_and(|limit| page.len() > limit) {
+            break;
+        }
+    }
+    if let Some(limit) = limit {
+        page.truncate(limit);
+    }
+    Ok(page)
+}
+
+/// The rows on a gone card are gathered once, at the first the walk reaches, past a bad row
+/// and a cursor, and neither changes what the walk answers: a row sorting after the walk's
+/// end refuses nothing, and a row it reaches refuses as it always did. Each answer is held
+/// to the one reading the whole history gives, and the controls say what that answer is.
+/// A gone card's own last row, broken, refuses only the walk that reaches it.
+#[allow(clippy::too_many_lines, clippy::used_underscore_binding)]
+#[tokio::test]
+async fn a_gone_cards_row_before_a_bad_row_answers_as_the_whole_history_does() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    use hylla_work::QueueCursor;
+
+    let f = Fixture::new().await;
+    let (first_gone, first) = f.assigned("a-gone", false).await;
+    let (live, live_row) = f.assigned("c-live", false).await;
+    let (_, bad) = f.assigned("m-bad", false).await;
+    let (last_gone, last) = f.assigned("z-gone", false).await;
+    assert!(
+        first.id.as_str() < live_row.id.as_str()
+            && live_row.id.as_str() < bad.id.as_str()
+            && bad.id.as_str() < last.id.as_str(),
+        "control: the rows sort as this test needs"
+    );
+    f.work.delete_card(&first_gone).await.unwrap();
+    f.work.delete_card(&last_gone).await.unwrap();
+
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut row = f.work.storage().get_node(&scope, &bad.id).await.unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().unwrap()).unwrap();
+    payload
+        .as_object_mut()
+        .unwrap()
+        .remove("assignment")
+        .unwrap();
+    row.core.content = Some(payload.to_string());
+    row.version = SnapshotWindow::open(
+        Snapshot::committed(f.work.high_water().await.unwrap().value() / Snapshot::SCALE + 1)
+            .unwrap(),
+    );
+    f.work
+        .storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .unwrap();
+    let at = f.work.high_water().await.unwrap();
+
+    let answers = async |after: Option<&hylla_model::NodeId>, limit: Option<usize>| {
+        let cursor = after.map(|after| {
+            QueueCursor::parse(&format!("{}:{after}", at.value())).expect("a cursor's form")
+        });
+        let narrow = f
+            .work
+            .queue_rows(Some(f.rules()), cursor.as_ref(), limit)
+            .await
+            .map(|page| {
+                page.rows
+                    .into_iter()
+                    .map(|row| (row.card_key, row.card_version, row.card_on_board))
+                    .collect::<Vec<RowJoin>>()
+            });
+        let whole = page_by_whole_history(&f, at, after, limit).await;
+        assert_eq!(
+            format!("{narrow:?}"),
+            format!("{whole:?}"),
+            "past {after:?}, limit {limit:?}"
+        );
+        narrow
+    };
+    let refused = |answer: Result<Vec<RowJoin>, QueueHolesError>, case: &str| {
+        assert!(
+            matches!(answer, Err(QueueHolesError::MalformedRow)),
+            "{case}: {answer:?}"
+        );
+    };
+    let first_join = ("a-gone".to_owned(), first_gone.uuid, false);
+    let live_join = ("c-live".to_owned(), live.uuid, true);
+    let last_join = ("z-gone".to_owned(), last_gone.uuid, false);
+
+    refused(answers(None, None).await, "the walk reaches the bad row");
+    assert_eq!(
+        answers(None, Some(1)).await.unwrap(),
+        [first_join],
+        "the gathering passed the bad row, and the walk stopped before it"
+    );
+    refused(answers(None, Some(2)).await, "one more row is the bad row");
+    refused(
+        answers(Some(&first.id), None).await,
+        "a cursor between the gone row and the bad row",
+    );
+    assert_eq!(
+        answers(Some(&first.id), Some(1)).await.unwrap(),
+        [live_join],
+        "a page that ends before the bad row"
+    );
+    assert_eq!(
+        answers(Some(&bad.id), None).await.unwrap(),
+        [last_join],
+        "past the bad row, a gone row gathers without it"
+    );
+
+    let plain = rusqlite::Connection::open(f._dir.path().join("work.db")).unwrap();
+    let broken = plain
+        .execute(
+            "UPDATE nodes SET content = 'not a card' WHERE node_id = ?1",
+            [last_gone.id.as_str()],
+        )
+        .unwrap();
+    assert!(broken >= 1, "a version to break");
+    refused(
+        answers(Some(&bad.id), None).await,
+        "the walk reaches the gone row whose card cannot be read",
+    );
+    assert_eq!(
+        answers(None, Some(1)).await.unwrap().len(),
+        1,
+        "a page that ends before it gathers that card's row and does not read it"
+    );
+}
+
 /// The state a close names, from the queue under `f`.
 fn finishing_state(f: &Fixture) -> String {
     f.queue

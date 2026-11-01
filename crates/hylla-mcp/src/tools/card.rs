@@ -1768,13 +1768,21 @@ pub struct AssignmentSetParams {
     pub version: Option<String>,
     /// A `close_handle` from `hidden_rows` in `hylla_board_holes`: finishes that row
     /// and keeps all it holds. It goes with `author` and `state` and no other argument,
-    /// and only the queue's holder may write it. The reply names no key, duty or note.
+    /// and only the queue's holder, on a serve holding that name, may write it. The reply
+    /// names no key, duty or note, and what waits on the row is released as by any finish.
+    /// A handle changes with every write of its row, and one gone stale, or naming
+    /// anything else, gets one refusal that says nothing of what it named.
     #[serde(default)]
     pub close_handle: Option<String>,
     /// The id of a row that cannot be read, as a failed push or the serve's log names
     /// it: writes a new version of that row, finished in `state` and carrying nothing
-    /// it cannot read, and keeps the old version as history. It goes with `author` and
-    /// `state` and no other argument, and only the queue's holder may write it.
+    /// it cannot read, keeps the old version as history and tells no one who held it.
+    /// It goes with `author` and `state` and no other argument, and only the queue's
+    /// holder, on a serve holding that name, may write it. The reply names nothing of the
+    /// row, what waits on it is released as by any finish, and `queue_push_failed` says
+    /// if that could not finish. An id naming a row that reads, or naming nothing, gets
+    /// one refusal that says nothing more. A row only a newer build can read may be
+    /// blanked by a repair: its old bytes stay closed, and no tool restores them.
     #[serde(default)]
     pub repair_row: Option<String>,
 }
@@ -1834,6 +1842,10 @@ pub struct AssignmentOutput {
     /// and the next write or look tells what this left out. Absent when all of it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_push_failed: Option<String>,
+    /// For `repair_row` alone: what a repair can cost, said with every repair, since
+    /// this build cannot tell a row it cannot read from one a newer build can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair_warning: Option<String>,
     /// Why its assignee stopped it, as they said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -1855,6 +1867,10 @@ pub struct AssignmentOutput {
     /// When, RFC 3339 in UTC.
     pub at: String,
 }
+
+/// What a reply to `repair_row` says of the risk it took.
+const REPAIR_WARNING: &str = "A row only a newer build can read may be blanked by a repair: its \
+                              old bytes stay closed, and no tool restores them.";
 
 /// What the reader of an assignment may be told. An assignment blocker's id
 /// embeds its card's key, so a private blocker's id alone would name that card.
@@ -1890,6 +1906,7 @@ impl AssignmentOutput {
             blocked_out_of_sight: (out_of_sight > 0).then_some(out_of_sight),
             gone_blockers_cleared: None,
             queue_push_failed: None,
+            repair_warning: None,
             note: read.record.note,
             held_by: read.record.held_by,
             handed_over: read.record.offer.map(|offer| QueueOfferDto {
@@ -1929,6 +1946,7 @@ impl AssignmentOutput {
             blocked_out_of_sight: None,
             gone_blockers_cleared: None,
             queue_push_failed: None,
+            repair_warning: None,
             note: None,
             held_by: None,
             handed_over: None,
@@ -6486,6 +6504,7 @@ impl HyllaServer {
             .map(|failed| failed.to_string());
         Ok(AssignmentOutput {
             queue_push_failed,
+            repair_warning: Some(REPAIR_WARNING.to_owned()),
             ..AssignmentOutput::closed(repaired)
         })
     }
@@ -6534,7 +6553,7 @@ impl HyllaServer {
             Ok(_) => return Ok(None),
             Err(source) => return Err(CardToolError::work(tool, source)),
         }
-        // Before the place, which reads every card's history: a mistyped key in another
+        // Before the place, which reads this card's history: a mistyped key in another
         // state need not pay for it.
         let finishes = self
             .board_queue(tool)
@@ -9440,7 +9459,7 @@ impl HyllaServer {
     /// Writes who owes and does one duty on a card, and its queue place.
     #[tool(
         name = "hylla_assignment_set",
-        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder, on a serve holding that name, closes the row instead: close_handle from hidden_rows in hylla_board_holes, with author and a state that finishes it and no other argument. The reply names no key, duty or note, and what waits on the row is released as by any finish. A handle changes with every write of its row, and one gone stale, or naming anything else, gets one refusal that says nothing of what it named. A row that cannot be read stops the queue tools until it is repaired. The queue's holder, on a serve holding that name, gives its id as repair_row, as a failed push or the serve's log names it, with author and a state that finishes it and no other argument. That writes a new version, finished and carrying nothing it cannot read, keeps the old version as history and tells no one who held it. The reply names nothing of the row, what waits on it is released as by any finish, and queue_push_failed says if that could not finish. An id naming a row that reads, or naming nothing, gets one refusal that says nothing more. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+        description = "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
     )]
     async fn hylla_assignment_set_tool(
         &self,

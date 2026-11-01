@@ -257,9 +257,12 @@ The queue's holder repairs it:
 - It writes a new version of that row: finished, with only the card and duty its id names.
   Its owner, assignee, rank, blockers, offer and scope are gone, since none could be read.
 - The old version stays as closed history, its bytes untouched.
-- The reply has only `state`, `version`, `author` and `at`, and `queue_push_failed` if
-  what waits on the row could not all be told. That repair stands. If another row is bad,
-  this names it, and the next write or look tells what was left out.
+- A row only a newer build can read may be blanked by a repair: its old bytes stay closed,
+  and no tool restores them. This build cannot tell such a row from a broken one, so every
+  repair's reply says so in `repair_warning`.
+- The reply has only `state`, `version`, `author`, `at` and `repair_warning`, and
+  `queue_push_failed` if what waits on the row could not all be told. That repair stands.
+  If another row is bad, this names it, and the next write or look tells what was left out.
 - No one who held the row is told. Nothing left says who that was.
 - What waits on the row is released, as by any finish.
 - An id naming a row that reads, or naming nothing, gets one refusal with one text. So does

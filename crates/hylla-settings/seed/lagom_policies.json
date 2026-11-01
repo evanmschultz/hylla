@@ -281,13 +281,13 @@
         "hylla_assignment_set": {
           "presence": "keep",
           "description": {
-            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only the queue's holds_by lifts it; a question blocker means only wait until answered. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped."
+            "override": "Writes who answers for and who does one duty on a card, its queue place, declared state and blockers. The row alone touches nothing of the card; a write that hands work over adds one addressed line, which raises the card in its column as any comment does. An unknown assignee or a stale version is refused. An approval is a hold, and only the queue's holds_by lifts it; a question blocker means only wait until answered. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped. The queue's holder alone also writes by close_handle, from hidden_rows in hylla_board_holes, to finish a row out of sight, and by repair_row to finish a row that cannot be read; each takes author and a state that finishes it and no other argument. A repair can blank a row only a newer build can read: its old bytes stay closed, and no tool restores them."
           }
         },
         "hylla_board_holes": {
           "presence": "keep",
           "description": {
-            "override": "Reads every queue defect, without a cap, and writes nothing to the board. Each row is one named state with its source and who to escalate to. What could not be observed goes in unknown_evidence, never assumed. A private card gives no row and no count."
+            "override": "Reads every queue defect, without a cap, and writes nothing to the board. Each row is one named state with its source and who to escalate to. What could not be observed goes in unknown_evidence, never assumed. A private card gives no row and no count. The one exception is hidden_rows, for the queue's holder on a serve holding that name: each unfinished row on a deleted card it may not see, by kind and close_handle, which hylla_assignment_set takes. Any other serve gets it empty, with hidden_rows_withheld true."
           }
         },
         "hylla_board_queue": {

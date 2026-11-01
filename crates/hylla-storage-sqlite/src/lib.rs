@@ -1923,6 +1923,18 @@ impl Storage for SqliteStorage {
         ))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            SqliteStorage::node_versions_by_ids_at(self, scope, ids, at),
+            |row| row.map_err(StorageError::from),
+        ))
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,

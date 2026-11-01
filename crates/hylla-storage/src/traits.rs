@@ -2821,6 +2821,21 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams every committed version of `ids` opened at or before `at`, closed or
+    /// open, in id then `version_start` order; absent identities are omitted. This is
+    /// the read for what became of a few named nodes, which never pays for the rest of
+    /// the history.
+    fn node_versions_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
     /// Validation-only work rows may omit valid body/title text, never other metadata.
     /// These rows must not enter rendering views or decoded caches.
     fn work_validation_nodes_at(

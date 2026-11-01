@@ -657,6 +657,18 @@ impl Storage for Faulty {
         )
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.node_versions_by_ids_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,

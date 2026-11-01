@@ -2203,6 +2203,10 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "node_versions_by_ids_at",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "work_validation_nodes_at",
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
@@ -2319,6 +2323,10 @@ mod tests {
             view.nodes_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
         .await;
+        let node_versions: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
+            view.node_versions_by_ids_at(&scope, std::slice::from_ref(&probe.core.id), band),
+        )
+        .await;
         let validation_nodes: Result<Vec<_>, _> = futures::TryStreamExt::try_collect(
             view.work_validation_nodes_at(&scope, std::slice::from_ref(&probe.core.id), band),
         )
@@ -2432,6 +2440,10 @@ mod tests {
             ),
             (
                 door("nodes_by_ids_at", bulk_nodes),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door("node_versions_by_ids_at", node_versions),
                 "node-identity-read-unsupported",
             ),
             (

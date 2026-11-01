@@ -6,6 +6,7 @@
 //! work. The pin is the board's write number, which moves with every write, seen
 //! or not: it says that something was written and nothing of what.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use hylla_model::{Node, NodeId, Snapshot};
@@ -120,8 +121,8 @@ impl WorkGraph {
         };
         let head = self.queue_view_of(stored, &[], at).await?;
         let after = cursor.map(|cursor| cursor.after.as_str());
-        // Every version of every card, so only a row whose card is gone pays for it.
-        let mut history: Option<Vec<Node>> = None;
+        // The gone cards' versions, read once, and only when a row reaches one.
+        let mut latest: Option<BTreeMap<NodeId, Node>> = None;
         let mut rows = Vec::new();
         for id in head.ids_of(WorkNodeKind::Assignment) {
             if after.is_some_and(|after| id.as_str() <= after) {
@@ -137,15 +138,22 @@ impl WorkGraph {
                     true,
                 )
             } else {
-                if history.is_none() {
-                    history = Some(self.card_history(head.at()).await?);
+                if latest.is_none() {
+                    // A row that cannot be read names no card here; the walk refuses it
+                    // when it gets there, as it does past any cursor or limit.
+                    let gone: Vec<NodeId> = head
+                        .ids_of(WorkNodeKind::Assignment)
+                        .iter()
+                        .filter(|id| after.is_none_or(|after| id.as_str() > after))
+                        .filter_map(|id| head.node(id).and_then(assignment_of).ok())
+                        .map(|row| row.record.card)
+                        .filter(|card| !head.ids_contains(card))
+                        .collect();
+                    latest = Some(self.latest_card_versions(&gone, head.at()).await?);
                 }
-                let stored = history
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|row| row.core.id == *card)
-                    .max_by_key(|row| row.version.version_start)
+                let stored = latest
+                    .as_ref()
+                    .and_then(|latest| latest.get(card))
                     .ok_or(QueueHolesError::LastPlacementUnknown)?;
                 let place = placement_from(stored, head.at())
                     .map_err(unnamed)?

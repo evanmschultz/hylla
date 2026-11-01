@@ -14,7 +14,9 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
+use hylla_work::{
+    Author, DeclaredColumns, NewCard, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind,
+};
 use serde_json::{Value, json};
 
 mod common;
@@ -620,6 +622,33 @@ impl Gated {
         assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
         msg["params"].clone()
     }
+}
+
+/// Whether `text` holds `word` with no word character on either side, so a name is not
+/// found inside a longer one: `hidden_rows_withheld` is another field.
+fn names_whole(text: &str, word: &str) -> bool {
+    let in_a_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(in_a_word)
+            && !text[at + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(in_a_word)
+    })
+}
+
+/// Every stored version of a row, as bytes, because a broken row reads as nothing else.
+fn stored_versions(plain: &rusqlite::Connection, id: &str) -> Vec<(i64, Option<i64>, Vec<u8>)> {
+    plain
+        .prepare(
+            "SELECT version_start, version_end, CAST(content AS BLOB) FROM nodes \
+             WHERE node_id = ?1 ORDER BY version_start",
+        )
+        .expect("a read")
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("a read")
+        .collect::<Result<_, _>>()
+        .expect("the row's versions")
 }
 
 fn is_lagom_refusal(answer: &Value, naming: &str) -> bool {
@@ -1382,6 +1411,238 @@ async fn a_board_agent_reaches_only_its_own_assignments() {
         reported["result"]["structuredContent"]["state"],
         json!("started"),
         "{reported}"
+    );
+}
+
+/// The holder's two routes through a minted orchestrator ceiling, bound to its name. A close of
+/// a handle naming nothing gets the row lookup's answer, past the seal and the holder check. A
+/// ceiling that drops the tool stops a real close and a real repair at the gate, with a row
+/// still hidden and a row still broken left byte for byte. The holder then does both, so those
+/// rows were there to be reached. Arguments the seal stripped would not reach either answer: a
+/// write naming no card is refused first.
+#[allow(clippy::too_many_lines)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_holders_close_and_repair_pass_the_orchestrator_seal_and_stop_where_it_drops_them() {
+    const SET: &str = "hylla_assignment_set";
+    const HOLES: &str = "hylla_board_holes";
+    let fixture = Fixture::new().await;
+    let work = fixture.work().await;
+    let board_column = |args: &[&str]| {
+        let output = settings_rows::hylla(&fixture.data_dir())
+            .args(["board", "column"])
+            .args(args)
+            .output()
+            .expect("hylla board column");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    board_column(&["add", "vault"]);
+    let hidden_card = work
+        .create_card(
+            NewCard {
+                key: "kr-hidden".to_owned(),
+                author: Author::new("orch").expect("author"),
+                title: "the hidden row".to_owned(),
+                column: "vault".to_owned(),
+                body: "scope".to_owned(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["vault"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    let card = work
+        .create_card(
+            NewCard {
+                key: "kr-row".to_owned(),
+                author: Author::new("orch").expect("author"),
+                title: "the row".to_owned(),
+                column: "ready".to_owned(),
+                body: "scope".to_owned(),
+                to: Vec::new(),
+            },
+            &DeclaredColumns::new(["ready"]).expect("columns"),
+        )
+        .await
+        .expect("card");
+    let session = |ceiling: &str, name: &str, session: &str| {
+        let entry = entry_of(&fixture.mint(&[
+            "--ceiling",
+            ceiling,
+            "--artifact-id",
+            ARTIFACT,
+            "--branch",
+            BRANCH,
+            "--version-pin",
+            "@LATEST",
+            "--serve",
+            "unbound",
+            "--board-channel",
+            name,
+            "--card-scope",
+            "free",
+            "--session",
+            session,
+        ]));
+        let mut gated = Gated::spawn(&entry);
+        gated.initialize();
+        gated
+    };
+    let close = json!({"close_handle": "00000000-0000-4000-8000-000000000001", "state": "done"});
+
+    let mut holder = session("orchestrator", "orch", "kr-orch");
+    let listed = holder.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let tool = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is kept: {listed}"))
+    };
+    let set = tool(SET);
+    for route in ["close_handle", "repair_row"] {
+        assert!(
+            set["inputSchema"]["properties"].get(route).is_some(),
+            "the seal keeps {route}: {set}"
+        );
+        assert!(
+            set["description"].to_string().contains(route),
+            "the text the session reads names {route}: {set}"
+        );
+    }
+    let holes_text = tool(HOLES)["description"].as_str().expect("its text");
+    assert!(
+        names_whole(holes_text, "hidden_rows"),
+        "the text names the field, not only hidden_rows_withheld: {holes_text}"
+    );
+
+    let written = holder.call(
+        SET,
+        json!({"card_key": "kr-row", "state": "queued", "scope": "the whole scope"}),
+    );
+    let row_id = written["result"]["structuredContent"]["assignment_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the row is written: {written}"))
+        .to_owned();
+
+    let hidden_written = holder.call(
+        SET,
+        json!({"card_key": "kr-hidden", "state": "queued", "scope": "the hidden scope"}),
+    );
+    let hidden_id = hidden_written["result"]["structuredContent"]["assignment_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the row is written: {hidden_written}"))
+        .to_owned();
+    board_column(&["private", "vault", "true"]);
+    work.delete_card(&hidden_card).await.expect("deleted");
+    board_column(&["remove", "vault"]);
+    // Read while every row still reads: a bad row refuses a holes read.
+    let holes = holder.call(HOLES, json!({}));
+    let listed_hidden = &holes["result"]["structuredContent"]["hidden_rows"];
+    assert_eq!(
+        listed_hidden.as_array().map(Vec::len),
+        Some(1),
+        "the holder reads the hidden row: {holes}"
+    );
+    let handle = listed_hidden[0]["close_handle"]
+        .as_str()
+        .expect("a handle")
+        .to_owned();
+    let close_hidden = json!({"close_handle": handle, "state": "done"});
+
+    let plain = rusqlite::Connection::open(fixture.data_dir().join("work.db")).expect("connection");
+    let broken = plain
+        .execute(
+            "UPDATE nodes SET content = json_remove(content, '$.assignment.at') \
+             WHERE node_id = ?1 AND version_end IS NULL",
+            [row_id.as_str()],
+        )
+        .expect("break the row");
+    assert_eq!(broken, 1, "{row_id}");
+    let repair = json!({"repair_row": row_id, "state": "done"});
+
+    let closed = holder.call(SET, close);
+    assert_ne!(closed["error"]["code"], json!(LAGOM_REFUSAL), "{closed}");
+    assert_eq!(
+        closed["error"]["data"]["hylla_error"],
+        json!("assignment-invalid"),
+        "{closed}"
+    );
+    assert!(
+        closed.to_string().contains("names no row you can close"),
+        "the close reached its own route: {closed}"
+    );
+
+    let mut narrowed = hylla_settings::shipped_lagom_policies()
+        .expect("the shipped ceilings")
+        .into_iter()
+        .find(|ceiling| ceiling.name == "orchestrator")
+        .map(|ceiling| serde_json::to_value(&ceiling.policy).expect("a policy serializes"))
+        .expect("the orchestrator ceiling ships");
+    narrowed["lagom_policy"] = json!(1);
+    assert_eq!(narrowed["tools"][SET]["presence"], json!("keep"));
+    narrowed["tools"][SET]["presence"] = json!("drop");
+    settings_rows::settings_set(
+        &fixture.data_dir(),
+        "lagom.policy.orchestrator-no-assignments",
+        &narrowed.to_string(),
+    );
+    let mut dropped = session("orchestrator-no-assignments", "orch-narrow", "kr-narrow");
+    let broken_bytes = stored_versions(&plain, &row_id);
+    let hidden_bytes = stored_versions(&plain, &hidden_id);
+    assert!(!broken_bytes.is_empty() && !hidden_bytes.is_empty());
+    for call in [close_hidden.clone(), repair.clone()] {
+        let refused = dropped.call(SET, call);
+        assert!(is_lagom_refusal(&refused, SET), "{refused}");
+    }
+    assert_eq!(
+        stored_versions(&plain, &row_id),
+        broken_bytes,
+        "nothing reached the server: the broken row"
+    );
+    assert_eq!(
+        stored_versions(&plain, &hidden_id),
+        hidden_bytes,
+        "nothing reached the server: the hidden row"
+    );
+
+    let repaired = holder.call(SET, repair);
+    let reply = &repaired["result"]["structuredContent"];
+    assert_eq!(reply["state"], json!("done"), "{repaired}");
+    assert!(reply["repair_warning"].is_string(), "{repaired}");
+    let row = work
+        .assignment(&card.id, None)
+        .await
+        .expect("it reads")
+        .expect("there");
+    assert_eq!(row.record.state, "done");
+    assert_ne!(
+        stored_versions(&plain, &row_id),
+        broken_bytes,
+        "control: this write reaches the bytes the refused one left"
+    );
+
+    let closed = holder.call(SET, close_hidden);
+    assert_eq!(
+        closed["result"]["structuredContent"]["state"],
+        json!("done"),
+        "{closed}"
+    );
+    let row = work
+        .assignment(&hidden_card.id, None)
+        .await
+        .expect("it reads")
+        .expect("there");
+    assert_eq!(row.record.state, "done");
+    assert_eq!(row.scope, "the hidden scope", "it keeps what it holds");
+    let holes = holder.call(HOLES, json!({}));
+    assert_eq!(
+        holes["result"]["structuredContent"]["hidden_rows"],
+        json!([]),
+        "{holes}"
     );
 }
 

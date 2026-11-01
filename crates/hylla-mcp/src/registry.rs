@@ -969,7 +969,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_assignment_set",
-        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder, on a serve holding that name, closes the row instead: close_handle from hidden_rows in hylla_board_holes, with author and a state that finishes it and no other argument. The reply names no key, duty or note, and what waits on the row is released as by any finish. A handle changes with every write of its row, and one gone stale, or naming anything else, gets one refusal that says nothing of what it named. A row that cannot be read stops the queue tools until it is repaired. The queue's holder, on a serve holding that name, gives its id as repair_row, as a failed push or the serve's log names it, with author and a state that finishes it and no other argument. That writes a new version, finished and carrying nothing it cannot read, keeps the old version as history and tells no one who held it. The reply names nothing of the row, what waits on it is released as by any finish, and queue_push_failed says if that could not finish. An id naming a row that reads, or naming nothing, gets one refusal that says nothing more. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
+        summary: "Orch-only: writes who answers for and who does one duty on a card, its place in the queue, its declared state and what must finish first. The row alone touches nothing of the card. If the write hands work over, it adds one addressed line, and that line raises the card in its column as any comment does. A new assignee must be a bound session, a person or a writer on the card, and any other name is refused; it is stored as its current name. A blocker still on the board that you cannot see stays, whatever you name; one no longer on the board clears when you leave it out, and the answer counts those. A write that names a stopping state makes the stop yours, so its assignee cannot clear it: an approval is such a hold, and only the queue's holds_by lifts it, by a later write, and any other writer is refused. A write as holds_by needs a serve started with --board-channel under that name, and any other serve is refused as holder-not-bound. A question blocker means only wait until answered: any answer ends that wait, approves nothing and lifts no hold. A duty on a card no longer on the board takes only a write that finishes it, by the card's key while you may see the column it last stood in. Where you may not, that key is refused as a key naming nothing, and the queue's holder closes the row by close_handle. A row that cannot be read stops the queue tools until the queue's holder repairs it by repair_row, which can blank a row only a newer build can read. A write over a version that is not the one there is refused as drift. Reassigning started work is your own explicit act: the old assignee's late report is refused and, when the queue declares the assigned event, a line tells them to stop, but nothing proves they stopped.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -2106,6 +2106,87 @@ mod tests {
             ceiling.contains("A write as holds_by needs a serve started with --board-channel"),
             "the shipped ceiling says who may write as the holder"
         );
+    }
+
+    /// What the description of `hylla_assignment_set` hands to its parameters still
+    /// reaches the agent, and the rules no session may miss stay in the description
+    /// itself, since a client can show one and not the other.
+    #[test]
+    fn assignment_set_keeps_its_ruled_words_and_hands_the_rest_to_its_parameters() {
+        let router = crate::HyllaServer::combined_tool_router();
+        let tool = router
+            .list_all()
+            .into_iter()
+            .find(|tool| tool.name == "hylla_assignment_set")
+            .expect("routed");
+        let description = tool.description.as_deref().unwrap_or_default();
+        let summary = find("hylla_assignment_set").expect("listed").summary;
+        for ruled in [
+            "refused as drift",
+            "the old assignee's late report is refused",
+            "nothing proves they stopped",
+            "close_handle",
+            "repair_row",
+            "can blank a row only a newer build can read",
+        ] {
+            assert!(description.contains(ruled), "description: {ruled}");
+            assert!(summary.contains(ruled), "summary: {ruled}");
+        }
+        let schema = serde_json::Value::Object((*tool.input_schema).clone());
+        let parameter = |name: &str| schema["properties"][name].to_string();
+        for moved in [
+            "hidden_rows",
+            "no other argument",
+            "released as by any finish",
+            "changes with every write",
+            "says nothing of what it named",
+        ] {
+            assert!(parameter("close_handle").contains(moved), "close: {moved}");
+        }
+        for moved in [
+            "keeps the old version as history",
+            "tells no one who held it",
+            "no other argument",
+            "queue_push_failed",
+            "no tool restores them",
+        ] {
+            assert!(parameter("repair_row").contains(moved), "repair: {moved}");
+        }
+    }
+
+    /// A client before Claude Code 2.1.296 cut a tool's description at this many
+    /// characters, so what lay past it reached no agent on that client.
+    const OLDER_CLIENT_DESCRIPTION_CHARS: usize = 2_048;
+
+    /// Every summary and routed description fits. An offender is named with its length,
+    /// and the fix is shorter text, never a higher limit.
+    #[test]
+    fn every_tool_text_fits_what_an_older_client_keeps() {
+        let too_long = |text: &str| text.chars().count() > OLDER_CLIENT_DESCRIPTION_CHARS;
+        assert!(
+            too_long(&"x".repeat(OLDER_CLIENT_DESCRIPTION_CHARS + 1))
+                && !too_long(&"x".repeat(OLDER_CLIENT_DESCRIPTION_CHARS)),
+            "control: the limit itself fits and one more does not"
+        );
+        let router = crate::HyllaServer::combined_tool_router();
+        let routed = router.list_all();
+        assert!(
+            !REGISTRY.is_empty() && !routed.is_empty(),
+            "the range must hold something"
+        );
+        let over: BTreeMap<String, usize> = REGISTRY
+            .iter()
+            .map(|spec| (spec.wire_name.to_owned(), spec.summary))
+            .chain(routed.iter().map(|tool| {
+                (
+                    tool.name.to_string(),
+                    tool.description.as_deref().unwrap_or_default(),
+                )
+            }))
+            .filter(|(_, text)| too_long(text))
+            .map(|(name, text)| (name, text.chars().count()))
+            .collect();
+        assert_eq!(over, BTreeMap::new(), "past what an older client keeps");
     }
 
     /// Card text is Markdown (DL-464), and agents write it so. An agent knows

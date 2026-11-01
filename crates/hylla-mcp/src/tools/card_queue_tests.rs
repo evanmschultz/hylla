@@ -963,8 +963,16 @@ async fn a_repair_is_the_queue_holders_alone_and_names_nothing() {
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["at", "author", "state", "version"], "{reply}");
+    assert_eq!(
+        keys,
+        ["at", "author", "repair_warning", "state", "version"],
+        "{reply}"
+    );
     assert!(!reply.to_string().contains("SECRET"), "{reply}");
+    let warned = reply["repair_warning"].as_str().expect("said");
+    for word in ["newer build", "old bytes stay closed", "no tool restores"] {
+        assert!(warned.contains(word), "{word}: {warned}");
+    }
 
     let refused = holder
         .run_assignment_set(repair(bad_id, "orch", "done"))
