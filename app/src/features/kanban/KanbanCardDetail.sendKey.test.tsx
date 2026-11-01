@@ -287,6 +287,26 @@ describe.each([
     if (mode !== undefined) vi.stubEnv("MODE", mode);
   });
 
+  it("shows a failed re-check read without losing the original send error", async () => {
+    const read = vi.fn(() => {
+      throw "The re-check read failed.";
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(boardCard(), 1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    const opener = within(form).queryByRole("button", { name: /more/i });
+    if (opener !== null) fireEvent.click(opener);
+    await waitFor(() =>
+      expect(form.textContent).toContain("The re-check read failed."),
+    );
+    expect(form.textContent).toContain("Can't reach the computer");
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(d.sent()).toHaveLength(1);
+  });
+
   it("rechecks an uncertain comment by exact identity after a board read", async () => {
     const read = vi.fn(() => ({
       card: null,
