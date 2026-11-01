@@ -3294,6 +3294,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn board_comment_timeout_upgrade_preserves_non_object_rows() {
+        for raw in ["[]", "[1,2]", "null", "42"] {
+            let conn = Connection::open_in_memory().await.expect("open");
+            for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+                advance(&conn, from).await.expect("earlier step");
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('board.sync', ?1, 'then')",
+                [Value::Text(raw.to_owned())],
+            )
+            .await
+            .expect("legacy invalid declaration");
+            migrate(&conn).await.expect("upgrade preserves invalid row");
+            migrate(&conn).await.expect("reopen");
+            let mut rows = conn
+                .query(
+                    "SELECT value, updated_at FROM settings WHERE key='board.sync'",
+                    (),
+                )
+                .await
+                .expect("read");
+            let row = rows.next().expect("row");
+            assert_eq!(row.get::<String>(0).expect("value"), raw);
+            assert_eq!(row.get::<String>(1).expect("timestamp"), "then");
+            assert!(
+                serde_json::from_str::<crate::BoardSync>(raw).is_err(),
+                "invalid declaration must not become valid: {raw}"
+            );
+            assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+            drop(rows);
+            let settings = crate::SettingsDb::over(conn);
+            assert!(
+                settings.board_sync().await.is_err(),
+                "the settings reader must refuse: {raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn command_schema_upgrade_is_atomic_and_preserves_legacy_rows() {
         let conn = Connection::open_in_memory().await.expect("open");
         for from in 0..COMMAND_CONTINUATION_STEP - 1 {

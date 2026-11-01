@@ -550,6 +550,69 @@ describe("retry outcomes retain only live uncertainty", () => {
 });
 
 describe("confirmation error ownership", () => {
+  it("a good read clears a separate notice even when it finds no saved comment", async () => {
+    let broken = true;
+    const read = vi.fn(() => {
+      if (broken) throw "Separate confirmation failed.";
+      return { card: null, free_card: boardCard() };
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    redraw(1);
+    await waitFor(() =>
+      expect(alerts(form).join()).toContain("Separate confirmation failed."),
+    );
+    broken = false;
+    redraw(2);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(alerts(form).join()).not.toContain(
+        "Separate confirmation failed.",
+      ),
+    );
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it("a confirmation read never replaces or clears the original send detail", async () => {
+    let broken = true;
+    const read = vi.fn(() => {
+      if (broken) throw "Read-only failure detail.";
+      return { card: null, free_card: boardCard() };
+    });
+    let calls = 0;
+    const d = commentDesk({
+      more: {
+        hylla_kanban_card: read,
+        hylla_card_comment: () => {
+          calls += 1;
+          if (calls === 1) throw new RemoteError("disconnected", "reply lost");
+          throw { error: "Retry refused.", detail: "Original send detail." };
+        },
+      },
+    });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    await send(form, d);
+    fireEvent.click(within(form).getByRole("button", { name: /more/i }));
+    expect(form.textContent).toContain("Original send detail.");
+    redraw(1);
+    await waitFor(() =>
+      expect(form.textContent).toContain("Read-only failure detail."),
+    );
+    expect(form.textContent).toContain("Original send detail.");
+    broken = false;
+    redraw(2);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(form.textContent).not.toContain("Read-only failure detail."),
+    );
+    expect(form.textContent).toContain("Original send detail.");
+  });
   it("shows one error for its own alert and clears it after a good read", async () => {
     let broken = true;
     const read = vi.fn(() => {

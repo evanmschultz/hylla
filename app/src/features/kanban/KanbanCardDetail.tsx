@@ -1935,14 +1935,6 @@ function CommentForm({
         }
         const done = new Set(confirmed.map(({ attempt }) => attempt.key));
         const checked = new Set(eligible.map((attempt) => attempt.key));
-        if (
-          failureAttempt.current !== null &&
-          checked.has(failureAttempt.current)
-        ) {
-          setFailure((previous) =>
-            previous === null ? null : { ...previous, detail: undefined },
-          );
-        }
         setRecheckFailure((previous) => {
           if (previous === null) return null;
           const keys = previous.keys.filter((key) => !checked.has(key));
@@ -1971,14 +1963,6 @@ function CommentForm({
       (error: unknown) => {
         if (!current || inFlight.current) return;
         const detail = error instanceof Error ? error.message : String(error);
-        const ownsAlert = eligible.some(
-          (attempt) => attempt.key === failureAttempt.current,
-        );
-        if (ownsAlert) {
-          setFailure((previous) =>
-            previous === null ? null : { ...previous, detail },
-          );
-        }
         setRecheckFailure({
           keys: eligible.map((attempt) => attempt.key),
           detail,
@@ -2108,7 +2092,17 @@ function CommentForm({
             {failure !== null && (
               <SendRefused
                 what="Comment"
-                failure={failure}
+                failure={
+                  recheckFailure !== null &&
+                  recheckFailure.keys.includes(failureAttempt.current ?? "")
+                    ? {
+                        ...failure,
+                        detail: [failure.detail, recheckFailure.detail]
+                          .filter(Boolean)
+                          .join("\n"),
+                      }
+                    : failure
+                }
                 onDismiss={() => setFailure(null)}
               />
             )}
