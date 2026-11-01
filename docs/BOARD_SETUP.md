@@ -111,6 +111,8 @@ claude mcp add --scope local hylla_board -e HYLLA_DATA_DIR="$HOME/Library/Applic
 
 - `--board-channel orchestrator` wakes this session with every card, comment and answer
   addressed to `orchestrator`.
+- The queue's holder must run bound like this. A write as `holds_by` from any other serve is
+  refused as `holder-not-bound`.
 - Claude calls `hylla_card_ack` after reading each one, so you see "Received" on the card.
 - The old `--config .hylla/board.toml` form is gone.
   A file or `HYLLA_BOARD__CHANNEL__*` variable that declares `enabled` or `author` is refused.

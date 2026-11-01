@@ -32,6 +32,8 @@ BOARD_TOOLS = {
     "hylla_board_columns": READ,
     "hylla_board_pending": READ,
     "hylla_board_next": READ,
+    "hylla_board_holes": READ,
+    "hylla_board_queue": READ,
     "hylla_settings_board_search_get": READ,
     "hylla_settings_board_sync_get": READ,
     "hylla_settings_board_sessions_get": READ,

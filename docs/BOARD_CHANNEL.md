@@ -101,9 +101,68 @@ One `kind` per item:
   - `not-addressed`: the item is not addressed to this serve's name;
   - `card-outside-pin`: a pinned serve, and another card.
 
-This call is how Hylla knows an agent saw an item (DL-439 item 6). It is open
-to a better mechanism, and it will change if MCP or Claude Code channels come
-to report it for us.
+`hylla_card_ack` is how Hylla knows an agent saw an item (DL-439 item 6). It is
+open to a better mechanism, and it will change if MCP or Claude Code channels
+come to report it for us.
+
+`holder-not-bound` is the refusal of a write as the queue's holder, the `holds_by`
+of `board.queue`, from a serve not holding that name's lock:
+`hylla_assignment_set` written as the holder, `hylla_assignment_report` from a
+serve whose name means the holder, and every `hylla_settings_board_queue_set`.
+The person's yes needs no channel.
+
+A holder and a writer that aliases make one name refuse every queue tool as
+`declaration-invalid`, however the row or the alias landed, and a push says so.
+`hylla settings set` on either row is the way back.
+
+An alias touching the name the queue writes as, its `writes_as`, is refused when
+it is set. One can still come to stand: stored before the queue was declared, or
+by a `writes_as` declared later. A row whose assignee then means that name stays
+that assignee's. No line can reach it, and it fails no other session's write.
+`hylla_board_holes` shows it as `queue_name`, and `hylla_board_queue` shows that
+name as the row's assignee with no flag. Fix the assignee or the alias.
+
+## Stop lines
+
+When a write stops work its session is running, the queue tells that session:
+`Stop work on <title>: <why>. Assignment <id>. …`
+
+- It goes under the declared `released` trigger, in the same write as the stop.
+- It covers a row whose state means active and that was started or handed over:
+  its card left the eligible columns, was archived or deleted, or gained a blocker.
+  It also covers another writer putting such a row in a state that stops, finishes
+  or waits.
+- A replay sends nothing. A real new stop sends again.
+- It hands over nothing. `hylla_board_next` says what comes next. A line about next
+  work can land in the same write, and nothing orders the two.
+- It names only what the session may see. A card now private or deleted gets no
+  line: a line needs a card, and this one cannot be named. That session learns from
+  its next read, or from its next report being refused.
+- A row only waiting gets none: its session has not begun, and a late start is
+  refused.
+- A session that moves or archives its own row's card gets none for that row: it
+  made the stop. The move's author is what says so, and any other route still sends
+  a line.
+
+A column turning public or private sends nothing and writes no row. The read shows
+the change at once. A row brought into sight gets its line at its assignee's next
+event, or at its serve's next look.
+
+## Owed work
+
+A channel serve hands its own session the work it is owed: as its channel starts,
+then every `owed_check_seconds` of `board.queue`. So a lost line or a failed push
+does not leave a session waiting, and a session need not ask.
+
+- It goes under the declared `owed_check` trigger, and its event names no node.
+  Leave that trigger out and a serve sends nothing.
+- It uses the rule every other event uses, so it sends no second line, nothing while
+  a hold stands, and nothing to the queue's own name.
+- A look with nothing owed reads the assignment rows and at most what those rows
+  point at, no whole board, and writes nothing.
+- A pinned serve, a serve with no channel and a board with no queue row do nothing.
+- A failure is logged to stderr and the serve goes on.
+- Only a live serve looks. A session that is gone gets its line when it next starts.
 
 ## Receipts
 
