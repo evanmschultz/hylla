@@ -2753,6 +2753,83 @@ mod tests {
         }
     }
 
+    /// A drain takes the connection per statement, so a writer can commit between two
+    /// of its windows, and only the pin keeps the later windows at the state the first
+    /// one read. The write touches identities the stream has yielded, holds buffered,
+    /// resumes on and has yet to reach, and adds one that did not exist at the pin.
+    ///
+    /// A row's window end stays out of the comparison: a row decoded before the write
+    /// reads open and one decoded after reads closed, and both are the row at the pin.
+    #[tokio::test]
+    async fn pinned_bulk_drain_ignores_a_write_between_its_windows() {
+        const IDENTITIES: usize = 2 * CHUNK + 88;
+        let keys: Vec<_> = (0..IDENTITIES).map(|i| format!("w-{i:05}")).collect();
+        let (storage, artifact, ids) = window_store(&keys).await;
+        assert_eq!(
+            sql_order(&ids),
+            ids,
+            "positions below must be positions in the drain"
+        );
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+
+        let mut write = Vec::new();
+        for position in [0, 100, CHUNK - 1, CHUNK + 44, 2 * CHUNK + 44] {
+            let mut revised = make_node(&artifact, &keys[position], later.value());
+            revised.core.content = Some(r#"{"body":"revised"}"#.into());
+            write.push(revised);
+        }
+        let mut born = make_node(
+            &artifact,
+            &format!("{}-born", keys[CHUNK + 44]),
+            later.value(),
+        );
+        born.core.content = Some(r#"{"body":"revised"}"#.into());
+        let mut requested = ids.clone();
+        requested.push(born.core.id.clone());
+        write.push(born);
+        let written: Vec<_> = write.iter().map(|node| node.core.id.clone()).collect();
+
+        // The recorder also holds what seeding read back, which is not this drain's.
+        let _ = take_issued_params();
+        let mut stream = storage.nodes_by_ids_at(&scope, &requested, at);
+        let first = stream.next().await.expect("first row").expect("decode");
+        assert_eq!(
+            take_issued_params().len(),
+            1,
+            "the write must land after the first statement and before the second"
+        );
+
+        apply(&storage, make_changeset(scope.clone(), write)).await;
+
+        // Holds only the drain's own statements from here on.
+        let _ = take_issued_params();
+        let rest = drain(stream).await;
+        assert!(
+            take_issued_params().len() >= 2,
+            "the drain must cross more than one window after the write"
+        );
+        let seen: Vec<_> = std::iter::once(first)
+            .chain(rest)
+            .map(|node| (node.core.id, node.version.version_start, node.core.content))
+            .collect();
+        let expected: Vec<_> = ids
+            .iter()
+            .map(|id| (id.clone(), at, Some(r#"{"body":"payload"}"#.to_owned())))
+            .collect();
+        assert_eq!(seen, expected);
+
+        // A write that never landed would pass everything above.
+        let moved: Vec<_> = drain(storage.nodes_by_ids_at(&scope, &requested, later))
+            .await
+            .into_iter()
+            .filter(|node| node.version.version_start == later)
+            .map(|node| node.core.id)
+            .collect();
+        assert_eq!(moved, sql_order(&written));
+    }
+
     #[tokio::test]
     async fn bulk_reads_are_exact_at_chunk_boundaries() {
         for count in [CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 1] {
@@ -3306,6 +3383,38 @@ mod tests {
         );
         assert!(matches!(
             read.chunk_sql(Some(&[Value::Integer(1)]), 8),
+            Err(SqliteError::CorruptRow(_))
+        ));
+    }
+
+    /// SQLite reads a negative `LIMIT` as no limit, so a negative chunk would have no
+    /// bound on its rows and no meaningful window of identities to bind.
+    #[test]
+    fn bulk_chunk_refuses_a_negative_limit() {
+        let artifact = artifact();
+        let id = NodeIdBuilder::new(&artifact).segment("target").build();
+        let read = bulk_edge_keyset_read(
+            &Scope::Artifact(artifact),
+            &[id],
+            true,
+            &[],
+            Snapshot::committed(1).expect("pin"),
+        );
+        assert!(
+            read.chunk_sql(None, 1).is_ok(),
+            "the read itself must be sound, so only the limit is refused"
+        );
+        assert!(
+            read.chunk_sql(Some(&[Value::Text("target".into())]), 1)
+                .is_ok(),
+            "a text cursor must be sound too, so only the limit is refused"
+        );
+        assert!(matches!(
+            read.chunk_sql(None, -1),
+            Err(SqliteError::CorruptRow(_))
+        ));
+        assert!(matches!(
+            read.chunk_sql(Some(&[Value::Text("target".into())]), -1),
             Err(SqliteError::CorruptRow(_))
         ));
     }

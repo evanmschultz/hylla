@@ -2374,6 +2374,51 @@ async fn corrupt_item_already_received_by_the_reader_fails_loud() {
     }
 }
 
+/// Valid JSON is served from the settled route, so only the decoder can refuse it,
+/// and a Received filter that ran first would hide the row for good. The accepted
+/// arm proves this fixture really is a Received item under ready projections: there
+/// the receipt takes the item out, and the rejected arm differs in its edit: it
+/// writes a value the decoder refuses.
+#[tokio::test]
+async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
+    use hylla_work::ReceiptStage;
+
+    for rejected in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mut input = card("received-settled");
+        input.to = vec!["reader".into()];
+        let item = work.create_card(input, &columns()).await.expect("card");
+        let receipt = work
+            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+            .await
+            .expect("received");
+        let content = edited_payload(&work, &item.id, |payload| {
+            if rejected {
+                payload["sent_at"] = serde_json::json!("not a time");
+            } else {
+                payload["body"] = serde_json::json!("edited, still valid");
+            }
+        })
+        .await;
+        let pin = overwrite_row(&work, &item.id, content).await;
+        let route = addressed_route(&work, &item.id).await;
+        force_addressed_ready(&work, &[route]).await;
+        let route = receipt_route(&work, &receipt.node.id, "reader").await;
+        force_receipt_ready(&work, &[route]).await;
+
+        let selected = work.recipient_ids_at(&["reader".into()], pin).await;
+        if rejected {
+            assert_corrupt(selected, &item.id, "routed, received, send time invalid");
+        } else {
+            assert!(
+                selected.expect("the row decodes").is_empty(),
+                "the reader's own receipt must take the item out"
+            );
+        }
+    }
+}
+
 /// The reader's own valid Received decides the item, but another reader's broken
 /// receipt on it must still be read. `recipient_ids_validate_foreign_receipts_before_filtering`
 /// holds the same for an item the reader has not received.

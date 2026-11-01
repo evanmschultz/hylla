@@ -7899,6 +7899,73 @@ mod tests {
         );
     }
 
+    /// A page that holds the last item has nothing after it: reporting it as cut would
+    /// send the caller to a cursor with nothing behind it, and a shorter last page
+    /// could never show that. Both a first page and a resumed page reach this edge.
+    #[tokio::test]
+    async fn pending_page_of_exactly_limit_items_is_not_truncated() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let work = work_graph(&dir).await;
+        let card = work.id_for(WorkNodeKind::Card, CARD).expect("card");
+        let mut ids = Vec::new();
+        for index in 0..3 {
+            let node = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: format!("exact-{index}"),
+                        author: Author::new("developer").expect("author"),
+                        body: "pending".into(),
+                        to: vec!["orchestrator".into()],
+                    },
+                    &[(WorkEdgeKind::On, card.clone())],
+                )
+                .await
+                .expect("comment");
+            ids.push(node.id.to_string());
+        }
+        ids.sort();
+        let bound = server(Some(work), None).await.with_board_channel(
+            crate::board_channel::BoardChannel::new(
+                std::time::Duration::from_millis(1),
+                Author::new("orchestrator").expect("author"),
+                None,
+            ),
+        );
+
+        let whole = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(3),
+                cursor: None,
+            })
+            .await
+            .expect("first page");
+        let seen: Vec<_> = whole
+            .items
+            .iter()
+            .map(|item| item.item_id.clone())
+            .collect();
+        assert_eq!(seen, ids);
+        assert!(!whole.truncated, "every pending item is on this page");
+        assert_eq!(whole.next_cursor, None);
+        assert_eq!(whole.total, Some(3));
+
+        let rest = bound
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: Some(ids[0].clone()),
+            })
+            .await
+            .expect("resumed page");
+        let seen: Vec<_> = rest.items.iter().map(|item| item.item_id.clone()).collect();
+        assert_eq!(seen, ids[1..]);
+        assert!(
+            !rest.truncated,
+            "every item after the cursor is on this page"
+        );
+        assert_eq!(rest.next_cursor, None);
+    }
+
     #[tokio::test]
     async fn unpinned_alias_ack_refuses_private_and_unaddressed_items_without_receipts() {
         let dir = tempfile::tempdir().expect("fixture");
