@@ -2962,7 +2962,10 @@ type Shows<'a> = &'a dyn Fn(Subject<'_>) -> Result<bool, WorkError>;
 /// caller cannot see is left out, and `hidden` names which end it was, so no
 /// private card's id reaches an agent. Who was picked or dropped while the
 /// card was the person's alone was never sent, so a line in those words names
-/// no one, here and on every route that reads a line through this.
+/// no one, here and on every route that reads a line through this. Where the card
+/// went inside the person's columns stays theirs too: a move there holds no column
+/// or place here, the line sending it or a decision settling it keeps only where it
+/// went, and the line taking it in keeps its two ends and no place.
 fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::Value>, WorkError> {
     let Some(change) = &node.change else {
         return Ok(None);
@@ -2991,6 +2994,13 @@ fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::V
         id: node.id.clone(),
         reason: format!("board change: {e}"),
     })?;
+    let private_place = node.private_place_fields();
+    if let Some(object) = value.as_object_mut() {
+        for field in private_place {
+            object.remove(*field);
+        }
+    }
+    hidden.extend_from_slice(private_place);
     if !hidden.is_empty()
         && let Some(object) = value.as_object_mut()
     {
@@ -3441,6 +3451,83 @@ impl HyllaServer {
         ))
     }
 
+    /// Which of `ids` this serve's caller may not see, by the one access check.
+    /// A write naming no id reads nothing for it.
+    async fn unseen_of(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        ids: &[NodeId],
+    ) -> Result<BTreeSet<NodeId>, CardToolError> {
+        let mut unseen = BTreeSet::new();
+        if ids.is_empty() {
+            return Ok(unseen);
+        }
+        let work_err = |source| CardToolError::work(tool, source);
+        let at = work.high_water().await.map_err(work_err)?;
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(work_err)?;
+        let ahead = self.decisions_ahead(tool, work, &pin).await?;
+        let sight = self.sight(tool).await?;
+        for id in ids {
+            if !sight
+                .sees_stored(work, &ahead, id, at)
+                .await
+                .map_err(work_err)?
+            {
+                unseen.insert(id.clone());
+            }
+        }
+        Ok(unseen)
+    }
+
+    /// Refuses `related` work refs as [`WorkGraph::check_related`] does, and one
+    /// this serve's caller may not see as one that never existed, so a guess at a
+    /// private id says nothing and no edge lands on a row the caller cannot read.
+    async fn check_refs(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        related: &[NodeId],
+        pending: &[NodeId],
+    ) -> Result<(), CardToolError> {
+        let unseen = self.unseen_of(work, tool, related).await?;
+        work.check_related_unseen(related, pending, &unseen)
+            .await
+            .map_err(|source| CardToolError::refused_or_work(tool, source))
+    }
+
+    /// The one card `named` means among those this serve's caller sees at the pin,
+    /// by the column rule the whole-board read uses: a card it may not see neither
+    /// matches a start nor crowds one.
+    async fn seen_card_facts(
+        &self,
+        work: &WorkGraph,
+        tool: &'static str,
+        named: &str,
+        at: Snapshot,
+    ) -> Result<hylla_storage::WorkCardFacts, CardToolError> {
+        // Reading the decisions asks only the pin.
+        let pin = work
+            .recipient_items_head_at(Vec::new(), at)
+            .await
+            .map_err(|source| CardToolError::work(tool, source))?;
+        let ahead = self.decisions_ahead(tool, work, &pin).await?;
+        let sight = self.sight(tool).await?;
+        named_card_facts(work, tool, named, at, |fact| {
+            sight.sees_place(Place::Card {
+                column: ahead.column_of(
+                    &fact.id,
+                    fact.column.as_deref().or(fact.step_column.as_deref()),
+                ),
+            })
+        })
+        .await
+    }
+
     /// One card with its thread. An agent reads the card it is pinned to, by
     /// its whole key; the orchestrator reads any card, by its key or the
     /// start of exactly one key, and the card is then [`reach`]'s answer.
@@ -3487,7 +3574,9 @@ impl HyllaServer {
                 (params.card_id, fact)
             }
             BoardCaller::Orchestrator => {
-                let fact = named_card_facts(work, TOOL, &params.card_id, at, |_| true).await?;
+                let fact = self
+                    .seen_card_facts(work, TOOL, &params.card_id, at)
+                    .await?;
                 let key = reach(TOOL, BoardCaller::Orchestrator, Some(&fact.key))?.to_owned();
                 (key, Some(fact))
             }
@@ -3580,7 +3669,7 @@ impl HyllaServer {
                 Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
             }
             BoardCaller::Orchestrator => {
-                let fact = named_card_facts(work, tool, named, at, |_| true).await?;
+                let fact = self.seen_card_facts(work, tool, named, at).await?;
                 if fact.id != work.card_id_named(&fact.key) {
                     return Err(CardToolError::CardNotFound {
                         tool,
@@ -4482,9 +4571,7 @@ impl HyllaServer {
         limits.check_body("body", &body).map_err(refuse)?;
         admitted.map_err(refuse)?;
         hylla_work::check_corpus_refs(&refs).map_err(refuse)?;
-        work.check_related(&related, &plan.created)
-            .await
-            .map_err(refuse)?;
+        self.check_refs(work, TOOL, &related, &plan.created).await?;
         if let Some((parent_key, parent_id)) = &parent {
             let parent_card = match self.plan_card(work, plan, TOOL, parent_key).await {
                 Ok(card) => card,
@@ -4678,9 +4765,7 @@ impl HyllaServer {
         limits.check_title(&title).map_err(refuse)?;
         limits.check_body("body", &body).map_err(refuse)?;
         hylla_work::check_corpus_refs(&refs).map_err(refuse)?;
-        work.check_related(&related, &plan.created)
-            .await
-            .map_err(refuse)?;
+        self.check_refs(work, TOOL, &related, &plan.created).await?;
         Ok(AskStep {
             card_key,
             question: NewQuestion {
@@ -6054,7 +6139,19 @@ impl HyllaServer {
                 }));
             }
         }
-        let deleted = work.delete_card_seen(&card, &shown).await.map_err(refuse)?;
+        let deleted = match work.delete_card_seen(&card, &shown).await {
+            Ok(deleted) => deleted,
+            // The refusal stands, as a delete must not break a private link, but
+            // it names only what the caller may see.
+            Err(WorkError::StillReferenced { node, by }) => {
+                let unseen = self.unseen_of(work, TOOL, &by).await?;
+                return Err(refuse(WorkError::StillReferenced {
+                    node,
+                    by: by.into_iter().filter(|id| !unseen.contains(id)).collect(),
+                }));
+            }
+            Err(other) => return Err(refuse(other)),
+        };
         Ok(CardDeleteOutput {
             card_id: card_key,
             node_id: deleted.card.to_string(),
@@ -6576,6 +6673,7 @@ impl HyllaServer {
                 let notify = self.notify_for(TOOL)?;
                 let refs = parse_refs(follow_up.refs).map_err(refuse)?;
                 let related = parse_work_refs(follow_up.work_refs);
+                self.check_refs(work, TOOL, &related, &[]).await?;
                 let links = self
                     .question_links(TOOL, work, &card_key, params.links)
                     .await?;

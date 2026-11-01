@@ -667,8 +667,9 @@ fn text_piece(card: usize, field: MatchField, node: &WorkNode) -> Piece {
         fields: vec![(field, joined(node.title.as_deref(), &node.body))],
         embed: Some(joined(node.title.as_deref(), &node.body)),
         vector_field: field,
-        hides_names: node.body == crate::PRIVATE_RECIPIENTS_WORDS
-            && matches!(node.change, Some(crate::BoardChange::Recipients { .. })),
+        hides_names: (node.body == crate::PRIVATE_RECIPIENTS_WORDS
+            && matches!(node.change, Some(crate::BoardChange::Recipients { .. })))
+            || !node.private_place_fields().is_empty(),
     }
 }
 

@@ -541,6 +541,7 @@ async fn write_answer(
                 },
                 settle.columns.shown(settle.done)
             ),
+            private: settle.columns.private(),
             body: outcome_words(recorded, shown),
         }),
         crate::ItemLinks::none(),

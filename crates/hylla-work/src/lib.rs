@@ -494,6 +494,19 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     }
 }
 
+/// What a refused delete says points at the node. A delete must not break a link
+/// the reader cannot see, so the refusal stands with nothing it may name. Named
+/// limit: an agent can so learn that something unseen refers to the node, as a
+/// node nothing refers to would have gone. With any referrer it may see, the
+/// words are the same whether or not a hidden one sits beside it.
+fn pointed_at_by(by: &[NodeId]) -> String {
+    if by.is_empty() {
+        "something the caller cannot see".to_owned()
+    } else {
+        format!("{by:?}")
+    }
+}
+
 impl WorkError {
     /// Another writer held `work.db`'s lock past the declared wait: nothing
     /// is wrong with the write, and a later try may land.
@@ -717,7 +730,64 @@ impl WorkNode {
             .and_then(|c| c.reparent_words(name))
             .unwrap_or_else(|| Ok(self.body.clone()))
     }
+
+    /// The fields of this line's recorded change that an agent's read leaves
+    /// out, as they name a column or a place from while the card was the
+    /// person's alone. Empty for any other line. A line that entered such a
+    /// column marks itself by its stored flag, since its words name its two ends
+    /// and so cannot equal one fixed string.
+    #[must_use]
+    pub fn private_place_fields(&self) -> &'static [&'static str] {
+        let in_the_words = self.body == PRIVATE_MOVE_WORDS;
+        let settled_there = self.body.starts_with(PRIVATE_SETTLE_WORDS);
+        match &self.change {
+            Some(BoardChange::Moved { .. }) if in_the_words => &["from", "to", "position"],
+            Some(BoardChange::Reordered { .. }) if in_the_words => &["column", "position"],
+            Some(BoardChange::Moved { .. }) if settled_there => &["from"],
+            Some(BoardChange::Moved { revealed: true, .. }) => &["from"],
+            Some(BoardChange::Moved {
+                concealed: true,
+                position: Some(_),
+                ..
+            }) => &["position"],
+            _ => &[],
+        }
+    }
 }
+
+/// What a [`BoardChange::Moved`] or [`BoardChange::Reordered`] line says while
+/// both of its ends are the person's alone, and the only mark such a line
+/// carries. Where a card went before it was sent stays the person's after it is
+/// sent. The line sending it says only where it went now.
+///
+/// The words are the stored text, so every reader gets them, the person too.
+/// The change keeps its columns and place for the person's own routes, and an
+/// agent's read leaves them out by [`WorkNode::private_place_fields`]. A stored
+/// field would stop an older serve reading the line, since [`BoardChange`]
+/// refuses unknown fields. A line already stored keeps these words, so
+/// rewording them shows its places.
+///
+/// Named limits: these words are stored bodies, so the person's thread shows them
+/// too, and the app renders no `from`, `to`, `column` or `position`, so on screen
+/// the person cannot read where their card went inside their own columns. A line
+/// stored before these words keeps the column names and place in its text and its
+/// change, as no read can tell which columns were private then; only what such a
+/// line records itself is left out, a sending line's `from` and a going-in line's
+/// `position`, whose words still say the place. An old serve shows these
+/// fields to agents until it restarts. The line a card leaves a public column on
+/// keeps its two ends, as agents are told that move when it happens; its place
+/// inside the person's column stays out of its words and out of an agent's read,
+/// and `hidden` then says a place was set, never which.
+pub const PRIVATE_MOVE_WORDS: &str = "Moved while private.";
+
+/// How the line starts when a settings decision moves a card out of a column
+/// that is the person's alone, and the only mark such a line carries. The rest
+/// says what was decided and where the card went, which agents may read, so the
+/// line cannot equal one fixed string; the column it left stays stored for the
+/// person and an agent's read leaves it out. Lines a decision moves from a public
+/// column never start this way. A line already stored keeps these words, so
+/// rewording them shows its column.
+pub const PRIVATE_SETTLE_WORDS: &str = "Decided while private.";
 
 /// The words of a [`BoardChange::Recipients`] line written while the card's
 /// column was the person's alone, and the only mark such a line carries. Its
@@ -1642,11 +1712,15 @@ pub enum WorkError {
     },
     /// A delete would leave `by` pointing at a closed node. Nothing was closed;
     /// delete or re-point them first.
-    #[error("{node} is still pointed at by {by:?}; nothing was deleted")]
+    #[error(
+        "{node} is still pointed at by {}; nothing was deleted",
+        pointed_at_by(by)
+    )]
     StillReferenced {
         /// The node the delete would close.
         node: NodeId,
-        /// The open nodes outside the delete that point at it.
+        /// The open nodes outside the delete that point at it, as far as the
+        /// reader may see them. Empty when the reader may see none.
         by: Vec<NodeId>,
     },
     /// A card already on one branch was linked to another.
@@ -2155,6 +2229,9 @@ pub(crate) struct Settle<'a> {
     pub(crate) columns: &'a DeclaredColumns,
     /// The thread line's words for the move.
     pub(crate) line: String,
+    /// The columns whose cards are the person's alone, which decide what the
+    /// line may keep of those words.
+    pub(crate) private: BTreeSet<String>,
     /// The card's body from now on: what was decided, never the ask, which
     /// the question still holds.
     pub(crate) body: String,
@@ -3974,6 +4051,22 @@ impl WorkGraph {
         related: &[NodeId],
         pending: &[NodeId],
     ) -> Result<(), WorkError> {
+        self.check_related_unseen(related, pending, &BTreeSet::new())
+            .await
+    }
+
+    /// [`check_related`](Self::check_related), with each id in `unseen` refused
+    /// as one that does not exist, in its own turn: a caller comparing lists of
+    /// ids cannot tell a row it may not see from no row at all.
+    ///
+    /// # Errors
+    /// As [`check_related`](Self::check_related).
+    pub async fn check_related_unseen(
+        &self,
+        related: &[NodeId],
+        pending: &[NodeId],
+        unseen: &BTreeSet<NodeId>,
+    ) -> Result<(), WorkError> {
         for (i, id) in related.iter().enumerate() {
             if related[..i].contains(id) {
                 return Err(WorkError::DuplicateRef {
@@ -3988,6 +4081,9 @@ impl WorkGraph {
             }
             if pending.contains(id) {
                 continue;
+            }
+            if unseen.contains(id) {
+                return Err(WorkError::UnknownRef { id: id.clone() });
             }
             match self.storage.get_node(&self.scope, id).await {
                 Ok(_) => {}
@@ -4232,11 +4328,21 @@ impl WorkGraph {
         }];
         riders.extend(files);
         if moving {
+            // A decision can land on a card the person has taken into their own
+            // columns, and these words outlive that column's privacy.
+            let body = match (
+                settle.private.contains(&from),
+                settle.private.contains(settle.column),
+            ) {
+                (true, true) => PRIVATE_MOVE_WORDS.to_owned(),
+                (true, false) => format!("{PRIVATE_SETTLE_WORDS} {}", settle.line),
+                (false, _) => settle.line,
+            };
             riders.push(self.change_rider(
                 &card.id,
                 ChangeLine {
                     author: author.clone(),
-                    body: settle.line,
+                    body,
                     change: BoardChange::Moved {
                         from,
                         to: settle.column.to_owned(),

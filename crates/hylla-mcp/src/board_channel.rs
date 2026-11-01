@@ -390,7 +390,9 @@ pub(crate) fn due_events(
             if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
                 continue;
             }
-            let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
+            let hidden = head
+                .column_of(&card_id)?
+                .is_some_and(|c| private.contains(&c));
             let went_in = matches!(
                 item.change,
                 Some(BoardChange::Moved {
@@ -2314,7 +2316,7 @@ mod tests {
         assert_eq!(events[0].meta["action"], "moved");
         assert_eq!(
             events[0].content,
-            "developer changed c1 \"Title c1\":\nMoved from Drafts to Ready.\n\nTitle c1\nthe draft text"
+            "developer changed c1 \"Title c1\":\nMoved to Ready.\n\nTitle c1\nthe draft text"
         );
     }
 

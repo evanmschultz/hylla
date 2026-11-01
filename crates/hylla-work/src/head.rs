@@ -982,6 +982,32 @@ impl WorkGraph {
         }
     }
 
+    /// The card whose column decides who sees node `id` at a pin, from edges
+    /// alone: the card itself, the card an entry hangs on, or the card of what a
+    /// file or receipt hangs on. `None` for a node on no card.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn holding_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let through = match WorkNodeKind::of_id(id) {
+            Some(WorkNodeKind::Card) => return Ok(Some(id.clone())),
+            Some(WorkNodeKind::Attachment) => WorkEdgeKind::AttachedTo,
+            Some(WorkNodeKind::Receipt) => WorkEdgeKind::ReceiptOf,
+            _ => return self.entry_card_at(id, at).await,
+        };
+        let Some(on) = self.edge_target_at(id, through, at).await? else {
+            return Ok(None);
+        };
+        if WorkNodeKind::of_id(&on) == Some(WorkNodeKind::Card) {
+            return Ok(Some(on));
+        }
+        self.entry_card_at(&on, at).await
+    }
+
     async fn edge_target_at(
         &self,
         from: &NodeId,
