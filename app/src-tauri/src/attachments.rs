@@ -587,6 +587,7 @@ pub(crate) async fn attachment_save_impl(
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -611,6 +612,7 @@ pub async fn hylla_attachment_save(
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     let part = request
         .headers()
@@ -834,6 +836,7 @@ pub async fn hylla_markup_open_elsewhere(
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         });
     }
     app.opener()
@@ -844,6 +847,7 @@ pub async fn hylla_markup_open_elsewhere(
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         })
 }
 

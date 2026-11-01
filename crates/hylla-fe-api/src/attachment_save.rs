@@ -271,7 +271,7 @@ impl From<&AttachmentFile> for SavedAttachment {
 
 /// Why a file was not saved or attached, for the person adding it. A client
 /// branches on `choose_folder_for`, never on the words.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentSaveRefusal {
     /// What went wrong and what to do, in one or two short sentences.
     pub error: String,
@@ -291,6 +291,14 @@ pub struct AttachmentSaveRefusal {
     /// person is asked to choose a project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub choose_project: bool,
+    /// True when the key was used before, so the write was refused because a
+    /// card or comment is already saved under it. A composer that sent the same
+    /// words reads them as saved; any other words were not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_saved: bool,
+    /// With `already_saved`: the node saved under the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
 }
 
 /// `e` in words the person adding a file can act on.
@@ -303,6 +311,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     let with_detail = |error: String| AttachmentSaveRefusal {
         error,
@@ -310,6 +319,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     match e {
         E::NoFolder { project } => AttachmentSaveRefusal {
@@ -319,6 +329,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: Some(project.clone()),
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         },
         E::OutsideOwnFolder { project } => AttachmentSaveRefusal {
             error: "Files go in this project's .hylla folder. Choose a folder there.".to_owned(),
@@ -326,6 +337,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: Some(project.clone()),
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         },
         E::NotAProjectFolder { .. } => AttachmentSaveRefusal {
             error: "That folder is not a project Hylla saves files in. Choose a project."
@@ -334,6 +346,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: None,
             open_folder: None,
             choose_project: true,
+            ..Default::default()
         },
         E::NotWritable { .. } => AttachmentSaveRefusal {
             error: "Hylla cannot write in that folder, so it cannot be a project. Choose a folder of your own."
@@ -342,6 +355,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: None,
             open_folder: None,
             choose_project: true,
+            ..Default::default()
         },
         E::NotInRepository { .. } => AttachmentSaveRefusal {
             error: "That folder is not in a git repository. To use it as the project, choose it in the project picker."
@@ -350,6 +364,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: None,
             open_folder: None,
             choose_project: true,
+            ..Default::default()
         },
         E::TooLarge {
             name,
@@ -392,6 +407,7 @@ pub fn attachment_save_refusal(e: &AttachmentSaveError) -> AttachmentSaveRefusal
             choose_folder_for: None,
             open_folder: None,
             choose_project: true,
+            ..Default::default()
         },
         E::NotAProject { .. } => with_detail("Hylla cannot tell which project this is.".to_owned()),
         E::NotACard { .. } | E::TargetNotOnCard { .. } => {
@@ -452,6 +468,7 @@ pub fn inside_open_folders(
             choose_folder_for: None,
             open_folder: Some(path.to_owned()),
             choose_project: false,
+            ..Default::default()
         }),
     }
 }

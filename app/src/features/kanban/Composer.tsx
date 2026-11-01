@@ -32,6 +32,7 @@ import { RemovableChip } from "@/components/ui/removable-chip";
 import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
+  alreadySavedAs,
   type HyllaClient,
   HyllaClientError,
   type KanbanLink,
@@ -562,6 +563,11 @@ export interface SendFailure {
   detail?: string;
   /** No reply came, so it may have been saved. */
   unsure: boolean;
+  /**
+   * The desktop refused the key because it already holds this node. Whether
+   * that means this content was saved only the sender can tell.
+   */
+  savedAs?: string;
 }
 
 export function sendFailure(err: unknown): SendFailure {
@@ -570,10 +576,12 @@ export function sendFailure(err: unknown): SendFailure {
     const unsure =
       err.timeoutMs !== undefined ||
       (isLinkFailure(err.cause) && !neverSent(err.cause));
+    const savedAs = alreadySavedAs(err);
     return {
       message: err.message,
       ...(typeof detail === "string" ? { detail } : {}),
       unsure,
+      ...(savedAs !== null ? { savedAs } : {}),
     };
   }
   return {
@@ -633,7 +641,8 @@ export function SendRefused({
             <>
               Hylla cannot tell if it was saved.
               <br />
-              {kept} Sending again never saves it twice.
+              {kept} Send it again as it is and it is saved once. Change it
+              first and both may be saved.
             </>
           ) : (
             <>
@@ -1593,9 +1602,9 @@ export interface ComposerProps {
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
   /**
-   * The key the comment or card is sent under: its files are saved for it,
-   * so one taken out before sending is removed from the project once it
-   * lands.
+   * The key this box's files are saved for, which its first send goes under:
+   * one taken out before sending is removed from the project once that send
+   * lands, or once its keep has passed. Stays the same while the person types.
    */
   sendKey?: string;
   /**

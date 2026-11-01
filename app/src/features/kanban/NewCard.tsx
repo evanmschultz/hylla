@@ -28,7 +28,6 @@ import { columnLabel } from "./board";
 import {
   COMPOSER_MAX_LINES,
   Composer,
-  newKey,
   type SendFailure,
   SendRefused,
   sendFailure,
@@ -43,6 +42,7 @@ import {
   defaultRecipients,
   recipientChoices,
 } from "./recipients";
+import { useSendKeys } from "./sendKeys";
 
 /** The surface a new card's kept text is named under. */
 const NEW_CARD_SURFACE = "board-new-card";
@@ -118,8 +118,7 @@ export function NewCardPanel({
     keepRecipients(NEW_CARD_TO, names);
     setToShown(names);
   };
-  // Kept until the card is saved, so sending again never makes two.
-  const [key] = useState(newKey);
+  const keys = useSendKeys();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
@@ -148,21 +147,37 @@ export function NewCardPanel({
     inFlight.current = true;
     setSending(true);
     setFailure(null);
+    const sentTitle = title.trim();
+    const attachments = files.map((f) => f.path);
+    const sentLinks = linksInText(details, links);
     try {
-      const made = await client.kanbanCardCreate({
-        key,
-        title: title.trim(),
-        body: details,
-        column: into,
-        to,
-        attachments: files.map((f) => f.path),
-        links: linksInText(details, links),
-      });
+      const cardId = await keys.send(
+        {
+          title: sentTitle,
+          column: into,
+          text: details,
+          to,
+          files: attachments,
+          links: sentLinks,
+        },
+        async (key) =>
+          (
+            await client.kanbanCardCreate({
+              key,
+              title: sentTitle,
+              body: details,
+              column: into,
+              to,
+              attachments,
+              links: sentLinks,
+            })
+          ).card_id,
+      );
       titleSent();
       detailsSent();
       setLinks([]);
       keepRecipients(NEW_CARD_TO, null);
-      onCreated(title.trim(), made.card_id);
+      onCreated(sentTitle, cardId);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {
@@ -244,7 +259,7 @@ export function NewCardPanel({
         <Composer
           client={client}
           testId="kanban-new-card-form"
-          sendKey={key}
+          sendKey={keys.filesKey}
           fields={fields}
           recipients={{ picked: to, choices, onChange: setTo }}
           label="Details"
