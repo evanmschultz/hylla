@@ -20,13 +20,17 @@
 //!
 //! A test named `*_limit*` pins a stated limit: what a read does, so that a
 //! change to it is seen. It does not say the behaviour is wanted. Its comment
-//! names the ruling, the open question or the card it rests on.
+//! says why the read does this.
 //!
 //! Not covered: the person's own history, and the CLI and devserver history
 //! routes, which carry no reader. Nor `hylla_fe_api`'s comment and answer routes:
 //! that crate reaches `hylla-runtime`, which this crate must not reach even as a
 //! dev-dependency, because `no_dependency_path_reaches_the_minting_crate` reads the
-//! lockfile. The `*_taken_off_*` tests make the two calls those routes make instead.
+//! lockfile. So `*_taken_off_*` here pins only the two calls those routes make, and
+//! never a route; the routes are pinned by `hylla_fe_api`'s
+//! `an_unpicked_comment_leaves_out_a_default_unticked_in_a_private_column` and
+//! `an_unpicked_reply_leaves_out_a_default_unticked_in_a_private_column`. The
+//! reply box's tick is pinned in `recipients.test.ts`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -634,7 +638,35 @@ impl<'a> Person<'a> {
             .expect("the person changes who it goes to");
     }
 
-    /// A links-only edit, the write the person's file link and its removal make.
+    async fn put_under(&self, key: &str, parent: &NodeId) {
+        let card = self.card(key).await;
+        self.board
+            .reparent(&card, &Self::me(), Some(parent))
+            .await
+            .expect("the person puts the card under another");
+    }
+
+    /// A comment on `key` that records no change, whatever its words say.
+    async fn comment(&self, key: &str, line: &str, body: &str, to: &[&str]) -> NodeId {
+        let card = self.card(key).await;
+        self.work
+            .create(
+                hylla_work::NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: line.into(),
+                    author: Self::me(),
+                    body: body.into(),
+                    to: to.iter().map(|name| (*name).to_owned()).collect(),
+                },
+                &[(WorkEdgeKind::On, card.id)],
+            )
+            .await
+            .expect("comment")
+            .id
+    }
+
+    /// A links-only edit. The app sends no link edits, so "Changed its files."
+    /// is reachable only through the raw `links` field of the person's edit route.
     async fn set_links(&self, key: &str, links: hylla_work::ItemLinks) {
         let card = self.card(key).await;
         self.board
@@ -667,6 +699,16 @@ impl<'a> Person<'a> {
     /// while the link lives, and the path it pins. The project lies apart from
     /// the rig's data folder, from which nothing is ever attached.
     async fn file_link(&self, rig: &Rig) -> (tempfile::TempDir, String, hylla_work::NewLink) {
+        self.named_file_link(rig, CUT_FILE, CUT_FILE_BYTES).await
+    }
+
+    /// As [`Self::file_link`], for a file of this name and these bytes.
+    async fn named_file_link(
+        &self,
+        rig: &Rig,
+        name: &str,
+        bytes: &[u8],
+    ) -> (tempfile::TempDir, String, hylla_work::NewLink) {
         let settings = &rig.witness_settings;
         settings
             .seed_default_attachment_limits()
@@ -678,8 +720,8 @@ impl<'a> Person<'a> {
             .expect("folder");
         let project = tempfile::tempdir().expect("project");
         let folder = std::fs::canonicalize(project.path()).expect("real");
-        let file = folder.join(CUT_FILE);
-        std::fs::write(&file, CUT_FILE_BYTES).expect("file");
+        let file = folder.join(name);
+        std::fs::write(&file, bytes).expect("file");
         let path = file.to_str().expect("utf8").to_owned();
         let pinned = hylla_work::pin_file(
             self.work,
@@ -951,8 +993,7 @@ async fn sent_from_private_secret(rig: &Rig, key: &str) {
     person.move_to(key, "ready").await;
 }
 
-/// Accepted limit (p-an1 on the card, pending the developer's answer to its open
-/// question): privacy is the flag read now, so making a column public shows the
+/// Limit: privacy is the flag read now, so making a column public shows the
 /// versions written while it was private.
 #[tokio::test]
 async fn history_limit_private_column_made_public_shows_its_old_versions() {
@@ -979,7 +1020,7 @@ async fn history_limit_private_column_made_public_shows_its_old_versions() {
     assert_eq!(reply.withheld, 0);
 }
 
-/// Accepted limit (p-an1 on the card): the flag read now also reaches back, so a
+/// Limit: the flag read now also reaches back, so a
 /// column made private after a card left it hides versions agents could read.
 #[tokio::test]
 async fn history_limit_public_column_made_private_after_the_card_left_hides_its_old_versions() {
@@ -1000,9 +1041,8 @@ async fn history_limit_public_column_made_private_after_the_card_left_hides_its_
     assert_eq!(reply.withheld, 2);
 }
 
-/// Not ruled, and awaiting the developer's answer on the card's open question:
-/// removing a private column leaves no flag to read, so its old versions pass and
-/// the reply says none was withheld, with no re-add needed.
+/// Limit: removing a private column leaves no flag to read, so its old versions pass
+/// and the reply says none was withheld, with no re-add needed.
 #[tokio::test]
 async fn history_limit_awaiting_answer_removed_private_column_shows_its_old_versions() {
     let mut rig = Rig::new().await;
@@ -1287,6 +1327,23 @@ async fn search(server: &HyllaServer, word: &str) -> crate::tools::board_search:
         .expect("an agent searches")
 }
 
+/// What the search report says of `word` with `withheld` columns unread. The person's
+/// read leaves out no column, and an agent's reply does not carry the metadata count.
+async fn report_of(rig: &Rig, word: &str, withheld: &[&str]) -> hylla_work::BoardSearchReport {
+    rig.witness
+        .search_board(
+            &hylla_work::BoardSearch {
+                query: Some(hylla_work::BoardQuery::Keyword(word.into())),
+                withheld: withheld.iter().map(|column| (*column).to_owned()).collect(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("the report")
+        .report
+}
+
 /// The nodes on `key` a search for `word` matched, with the field each matched in.
 async fn search_hits(server: &HyllaServer, key: &str, word: &str) -> Vec<(String, String)> {
     search(server, word)
@@ -1297,6 +1354,17 @@ async fn search_hits(server: &HyllaServer, key: &str, word: &str) -> Vec<(String
         .flat_map(|card| card.reasons)
         .map(|reason| (reason.node_id, reason.field))
         .collect()
+}
+
+/// The score `reply` gives `node`, which it must have reached.
+fn score_of(reply: &crate::tools::board_search::BoardSearchOutput, node: &NodeId) -> f64 {
+    reply
+        .cards
+        .iter()
+        .flat_map(|card| &card.reasons)
+        .find(|reason| reason.node_id == node.as_str())
+        .unwrap_or_else(|| panic!("search did not reach {node}: {reply:?}"))
+        .score
 }
 
 /// Fixture check: a red below means the write kept what a private column hid,
@@ -1344,8 +1412,7 @@ async fn private_era_rename_lines_hold_no_title() {
 }
 
 /// Renaming and editing in one write takes the same care, for the title it
-/// replaces and for a title it set and a later write replaced. p-an1 ruled this
-/// line's fixed words.
+/// replaces and for a title it set and a later write replaced.
 #[tokio::test]
 async fn private_era_rename_with_text_line_holds_no_title() {
     let mut rig = Rig::new().await;
@@ -1579,14 +1646,20 @@ async fn private_era_recipient_line_follows_the_policy_read_at_that_write() {
     rig.make_private("secret", false).await;
     person.send_to("flip", &[KEPT]).await;
     let lines = lines_of(&rig, "flip", recipients_edit).await;
-    let mut bodies = Vec::new();
+    let mut read = Vec::new();
     for line in &lines {
-        bodies.push(line_read(&server, "flip", line).await.0);
+        let (body, change) = line_read(&server, "flip", line).await;
+        read.push((body, change.expect("a change").to_string()));
     }
-    bodies.sort();
+    read.sort();
+    let public = serde_json::json!({"action": "recipients", "removed": [BRIEFLY_ADDED]});
+    let marked = serde_json::json!({"action": "recipients"});
     assert_eq!(
-        bodies,
-        [CHANGED_WHO.to_owned(), format!("Removed {BRIEFLY_ADDED}.")]
+        read,
+        [
+            (CHANGED_WHO.to_owned(), marked.to_string()),
+            (format!("Removed {BRIEFLY_ADDED}."), public.to_string()),
+        ]
     );
 }
 
@@ -1623,7 +1696,18 @@ async fn private_era_search_finds_no_dropped_recipient() {
     person.send_to("picked", &[KEPT]).await;
     person.move_to("picked", "ready").await;
     let lines = lines_of(&rig, "picked", recipients_edit).await;
-    assert_eq!(lines.len(), 1, "the route under test wrote one line");
+    let [line] = lines.as_slice() else {
+        panic!("the route under test wrote one line: {lines:?}");
+    };
+    // The index holds this row's stored change, name included, so an empty result
+    // below says the match check reads only the words.
+    assert!(
+        matches!(
+            rig.witness.node(line).await.expect("the line").change,
+            Some(BoardChange::Recipients { removed, .. }) if removed == [DROPPED]
+        ),
+        "the line must hold the name search is asked for"
+    );
     let sent = search_hits(&server, "picked", "Picked").await;
     assert!(
         sent.iter().any(|(_, field)| field == "title"),
@@ -1631,6 +1715,275 @@ async fn private_era_search_finds_no_dropped_recipient() {
     );
     let dropped = search_hits(&server, "picked", DROPPED).await;
     assert!(dropped.is_empty(), "{dropped:?}");
+}
+
+/// A word no row on the board holds, so a reply to it is what a search looks like
+/// when nothing hides the word asked for.
+const NEVER_USED: &str = "neverusedwalrus";
+const PRIVATE_BODY_WORD: &str = "privatebodymarmot";
+/// The key of a private parent, and so one word of its id: the index's default
+/// tokenizer splits the stored id at its `.`, `@` and `/`. Letters only, as a `-`
+/// would split it too.
+const HIDDEN_PARENT_WORD: &str = "hiddenparentlynx";
+
+/// A count, score or filter built from text the reader cannot see is that text, so a
+/// search for a hidden word with no visible hit must return what a search for a word
+/// that exists nowhere returns, in every field. A hidden word that also has a visible
+/// hit is not covered: counts and hits stay clean, and the score does not, as the
+/// limit below pins. Both searches read one board at one write, so nothing else can
+/// differ. Keyword mode only: vector and mixed need embeddings, and neither embeds a
+/// line's change. The hidden words sit in a marked line's names, a closed title, a
+/// private card's text, and a stored re-parent line's private parent id.
+#[tokio::test]
+async fn private_era_search_for_hidden_text_replies_as_for_a_word_never_used() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("picked", OLD_TITLE, "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.rename("picked", SENT_TITLE).await;
+    person.send_to("picked", &[KEPT, BRIEFLY_ADDED]).await;
+    person.send_to("picked", &[KEPT]).await;
+    person
+        .made(HIDDEN_PARENT_WORD, "Parent", "drafts", "text", &[KEPT])
+        .await;
+    let parent = person.card(HIDDEN_PARENT_WORD).await.id;
+    person.put_under("picked", &parent).await;
+    person.move_to("picked", "ready").await;
+    person
+        .made("hidden", "Hidden", "drafts", PRIVATE_BODY_WORD, &[KEPT])
+        .await;
+
+    // The stored line holds the parent's id, and the agent's read of it does not.
+    let reparented = lines_of(&rig, "picked", |change| {
+        matches!(change, BoardChange::Reparented { .. })
+    })
+    .await;
+    let [reparented] = reparented.as_slice() else {
+        panic!("one re-parent line: {reparented:?}");
+    };
+    assert_eq!(
+        rig.witness.node(reparented).await.expect("the line").change,
+        Some(BoardChange::Reparented {
+            from: None,
+            to: Some(parent.clone()),
+        })
+    );
+    assert!(
+        parent.as_str().ends_with(&format!("/{HIDDEN_PARENT_WORD}")),
+        "{parent}"
+    );
+    let read = serde_json::to_string(&entry_read(&server, reparented).await).expect("json");
+    assert!(!read.contains(HIDDEN_PARENT_WORD), "{read}");
+
+    let lines = lines_of(&rig, "picked", recipients_edit).await;
+    assert_eq!(lines.len(), 2, "the route under test wrote two lines");
+    let mut stored = String::new();
+    for line in &lines {
+        let node = rig.witness.node(line).await.expect("the stored line");
+        assert_eq!(node.body, CHANGED_WHO);
+        stored.push_str(&format!("{:?}", node.change));
+    }
+    for name in MARKED_NAMES {
+        assert!(stored.contains(name), "the fixture stores {name}: {stored}");
+    }
+    let hidden = person.card("hidden").await;
+    assert_eq!(
+        hidden.body, PRIVATE_BODY_WORD,
+        "the fixture stores the word"
+    );
+
+    // The word truly reaches the line's index row, so an equal reply below is not a
+    // word the index never held. Drafts is withheld as for an agent, which leaves the
+    // parent's own row out, and this line is what remains.
+    assert_eq!(
+        report_of(&rig, HIDDEN_PARENT_WORD, &["drafts"])
+            .await
+            .metadata_only_hits,
+        1,
+        "the index holds the parent's id on the stored line"
+    );
+
+    let reply = async |query: &str, every_word: bool| {
+        let output = server
+            .run_board_search(crate::tools::board_search::BoardSearchParams {
+                query: Some(query.into()),
+                every_word: Some(every_word),
+                ..Default::default()
+            })
+            .await
+            .expect("an agent searches");
+        serde_json::to_value(&output).expect("json")
+    };
+    let never = reply(NEVER_USED, false).await;
+    assert_eq!(never["matched"], 0, "{never}");
+    assert!(
+        never["filtered"].get("metadata_only_hits").is_none(),
+        "{never}"
+    );
+    for word in [
+        DROPPED,
+        BRIEFLY_ADDED,
+        OLD_TITLE,
+        PRIVATE_BODY_WORD,
+        HIDDEN_PARENT_WORD,
+    ] {
+        assert_eq!(reply(word, false).await, never, "{word}");
+    }
+
+    // Beside a word the line does say, a hidden word must not raise its score, and
+    // must not meet an every-word filter.
+    let beside = |word: &str| format!("{word} changed");
+    let shown = reply(&beside(NEVER_USED), false).await;
+    let found = shown["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .filter(|card| card["card_id"] == "picked")
+        .flat_map(|card| card["reasons"].as_array().expect("reasons"))
+        .filter(|reason| lines.iter().any(|line| reason["node_id"] == line.as_str()))
+        .count();
+    assert_eq!(
+        found, 2,
+        "search reaches both lines by their words: {shown}"
+    );
+    for word in MARKED_NAMES {
+        assert_eq!(reply(&beside(word), false).await, shown, "{word}");
+        assert_eq!(
+            reply(&beside(word), true).await,
+            reply(&beside(NEVER_USED), true).await,
+            "{word}, every word"
+        );
+    }
+}
+
+/// The person may see a marked line's names, so the report the person reads counts the
+/// line's row like any other metadata hit, and an agent's reply has no such count.
+#[tokio::test]
+async fn private_era_search_person_report_counts_a_marked_line_and_an_agents_reply_has_no_count() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("marked", "Marked", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("marked", &[KEPT]).await;
+    person.move_to("marked", "ready").await;
+    let lines = lines_of(&rig, "marked", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    assert_eq!(
+        rig.witness.node(line).await.expect("the line").body,
+        CHANGED_WHO
+    );
+
+    assert_eq!(report_of(&rig, DROPPED, &[]).await.metadata_only_hits, 1);
+    let reply = serde_json::to_value(search(&server, DROPPED).await).expect("json");
+    assert_eq!(reply["matched"], 0, "{reply}");
+    assert!(
+        reply["filtered"].get("metadata_only_hits").is_none(),
+        "{reply}"
+    );
+}
+
+/// Only a recipients line is a mark. A plain comment in the same words hides no name,
+/// so it keeps a real score and its index row counts on the person's report. The marked
+/// line beside it shows the two are told apart on one board, by score.
+#[tokio::test]
+async fn private_era_search_control_plain_comment_in_the_fixed_words_keeps_score_and_count() {
+    const ADDRESSEE: &str = "plainaddresseeheron";
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("plain", "Plain", "ready", "text", &[KEPT])
+        .await;
+    let plain = person
+        .comment("plain", "same-words", CHANGED_WHO, &[ADDRESSEE])
+        .await;
+    assert_eq!(
+        rig.witness.node(&plain).await.expect("the comment").change,
+        None,
+        "the fixture is a plain comment"
+    );
+    person
+        .made("marked", "Marked", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("marked", &[KEPT]).await;
+    person.move_to("marked", "ready").await;
+    let lines = lines_of(&rig, "marked", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    assert_eq!(
+        rig.witness.node(line).await.expect("the line").body,
+        CHANGED_WHO
+    );
+
+    let reply = search(&server, "changed").await;
+    assert!(score_of(&reply, &plain) > 0.0, "{reply:?}");
+    assert_eq!(score_of(&reply, line), 0.0, "{reply:?}");
+
+    // The name is in the comment's stored `to` and not in its words.
+    let counted = search(&server, ADDRESSEE).await;
+    assert_eq!(counted.matched, 0, "{counted:?}");
+    assert_eq!(report_of(&rig, ADDRESSEE, &[]).await.metadata_only_hits, 1);
+}
+
+/// Limit: bm25 reads the whole index, so hidden rows holding a word move the score of
+/// a visible row holding that word. Counts and hits stay clean, and this score does
+/// not. Card reply-fields-built-from-hidden-rows-2026-11-01 holds that question. The
+/// two comments are the same length and score alike until the card naming `DROPPED`
+/// exists. Its marked line and its closed version then both hold the word, so the
+/// hidden rows move the score, and this test does not tell which of them.
+#[tokio::test]
+async fn private_era_search_limit_score_on_a_visible_hit_moves_with_a_hidden_row() {
+    /// As long as `DROPPED`, and on no hidden row.
+    const VISIBLE_ONLY: &str = "visibleheron";
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person.made("open", "Open", "ready", "text", &[KEPT]).await;
+    let shared = person
+        .comment("open", "first", &format!("{DROPPED} note"), &[KEPT])
+        .await;
+    let alone = person
+        .comment("open", "other", &format!("{VISIBLE_ONLY} note"), &[KEPT])
+        .await;
+    assert_eq!(
+        score_of(&search(&server, DROPPED).await, &shared),
+        score_of(&search(&server, VISIBLE_ONLY).await, &alone),
+        "no hidden row yet, so the two rows must score alike"
+    );
+
+    person
+        .made("picked", "Picked", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("picked", &[KEPT]).await;
+    person.move_to("picked", "ready").await;
+    let lines = lines_of(&rig, "picked", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    let stored = rig.witness.node(line).await.expect("the line");
+    assert_eq!(stored.body, CHANGED_WHO);
+    assert!(
+        matches!(&stored.change, Some(BoardChange::Recipients { removed, .. }) if removed == &[DROPPED]),
+        "the marked line holds the word: {:?}",
+        stored.change
+    );
+
+    assert_ne!(
+        score_of(&search(&server, DROPPED).await, &shared),
+        score_of(&search(&server, VISIBLE_ONLY).await, &alone),
+        "the hidden rows move the visible row's score"
+    );
 }
 
 #[tokio::test]
@@ -1652,7 +2005,7 @@ async fn private_era_control_public_search_finds_the_dropped_recipient_on_its_li
     );
 }
 
-/// The lines a file's link and its cut write, whose words are ruled.
+/// The lines a file's link and its cut write.
 #[tokio::test]
 async fn private_era_file_lines_say_only_that_files_changed() {
     let mut rig = Rig::new().await;
@@ -1863,6 +2216,69 @@ async fn private_era_adding_a_card_and_a_file_together_says_files_changed() {
     );
 }
 
+/// One file swapped for another in one write leaves as many file links as it found,
+/// so a fix that counts them says the wrong words here.
+#[tokio::test]
+async fn private_era_swapping_one_file_for_another_says_files_changed() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person.made("swap", "Swap", "drafts", "text", &[KEPT]).await;
+    let (_first_project, _first, first) = person.file_link(&rig).await;
+    let (_second_project, _second, second) = person
+        .named_file_link(&rig, "swappedinquokka.md", b"another file\n")
+        .await;
+    person.link_all(&rig, "swap", vec![first]).await;
+    let before = lines_of(&rig, "swap", links_edit).await;
+    let id = person.card("swap").await.id;
+    let old = rig.witness.attachments_of(&id).await.expect("files");
+    let [old] = old.as_slice() else {
+        panic!("one file before the swap: {old:?}");
+    };
+    person.link_all(&rig, "swap", vec![second]).await;
+    let line = new_links_line(&rig, "swap", &before).await;
+    person.move_to("swap", "ready").await;
+    assert_eq!(line_read(&server, "swap", &line).await.0, CHANGED_FILES);
+    let files = rig.witness.attachments_of(&id).await.expect("files");
+    let new = files
+        .iter()
+        .find(|file| file.id != old.id)
+        .expect("the swap attached the new file");
+    assert_eq!(
+        links_by_key(&server, "swap").await,
+        [file_link_dto(&new.id)],
+        "one file link before, one after, and it is another file"
+    );
+}
+
+/// Linking again a file the card still holds attaches nothing, so a fix asking only
+/// whether the write attached a file says the wrong words here.
+#[tokio::test]
+async fn private_era_linking_a_cut_file_again_says_files_changed() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("again", "Again", "drafts", "text", &[KEPT])
+        .await;
+    let (_project, _path, file) = person.file_link(&rig).await;
+    person.link_all(&rig, "again", vec![file.clone()]).await;
+    person.cut_the_links("again").await;
+    let id = person.card("again").await.id;
+    let before = lines_of(&rig, "again", links_edit).await;
+    person.link_all(&rig, "again", vec![file]).await;
+    assert_eq!(
+        rig.witness.attachments_of(&id).await.expect("files").len(),
+        1,
+        "the write reused the attachment"
+    );
+    let line = new_links_line(&rig, "again", &before).await;
+    person.move_to("again", "ready").await;
+    assert_eq!(line_read(&server, "again", &line).await.0, CHANGED_FILES);
+}
+
 /// The one file link, alone on its card, apart from the link-then-cut pair above.
 #[tokio::test]
 async fn private_era_file_link_line_says_only_that_files_changed() {
@@ -1922,11 +2338,11 @@ async fn the_one_file(rig: &Rig, server: &HyllaServer, key: &str) -> (NodeId, At
     (row.id.clone(), file.clone())
 }
 
-/// Pins a real leak, as p-an1 ruled on card
-/// attachment-cut-in-drafts-reaches-agents-2026-10-31: pinning it is not the fix.
-/// The fixed line words do not reach the attachment row, and cutting a link leaves
-/// that row, so a file cut in Drafts reaches an agent on the sent card's read with
-/// every field below. Only the link goes. This fails loud when that card's fix lands.
+/// A file cut in Drafts reaches an agent on the sent card's read with every field
+/// below, and only the link goes: the fixed line words do not reach the attachment
+/// row, and cutting a link leaves that row. This pins a real leak and is not its fix,
+/// which card attachment-cut-in-drafts-reaches-agents-2026-10-31 holds. It fails loud
+/// when that fix lands.
 #[tokio::test]
 async fn attachment_cut_in_drafts_reaches_agents_card_read_limit() {
     let mut rig = Rig::new().await;
@@ -1953,11 +2369,10 @@ async fn attachment_cut_in_drafts_reaches_agents_card_read_limit() {
     assert!(card.links.is_empty(), "the link was cut: {:?}", card.links);
 }
 
-/// Pins the same real leak on search, as p-an1 ruled on card
-/// attachment-cut-in-drafts-reaches-agents-2026-10-31: pinning it is not the fix.
-/// A file cut in Drafts is found by its name, on the attachment's own node, while
-/// the sent card stays searchable by title. This fails loud when that card's fix
-/// lands.
+/// A file cut in Drafts is found by its name, on the attachment's own node, while the
+/// sent card stays searchable by title. This pins the same real leak on search and is
+/// not its fix, which card attachment-cut-in-drafts-reaches-agents-2026-10-31 holds. It
+/// fails loud when that fix lands.
 #[tokio::test]
 async fn attachment_cut_in_drafts_reaches_agents_search_limit() {
     let mut rig = Rig::new().await;
@@ -2007,7 +2422,7 @@ async fn private_era_control_public_cut_file_stays_named() {
     );
 }
 
-/// Accepted limit (p-an1 on the card, "Accept both"): an agent learns when a card
+/// Limit: an agent learns when a card
 /// was born, not what it said. `created_seq` on a card born in Drafts is the write
 /// of a version the history reply withholds, so the two reads differ by exactly
 /// that write. On a card born public they agree, which is what makes this a limit
@@ -2045,30 +2460,25 @@ async fn history_limit_created_seq_is_a_withheld_versions_write() {
     );
 }
 
-/// Accepted limit (p-an1 on the card, "Accept both"): the fixed words hide what a
+/// Limit: the fixed words hide what a
 /// private edit changed, not who made it or when. The line keeps the author and the
 /// time it was written with, and sending never restamps either.
 #[tokio::test]
 async fn private_era_limit_line_keeps_its_author_and_sent_at() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
     let person = Person::of(&rig);
-    person.born_in("kept", "drafts", "text A").await;
-    person.edit("kept", "text B").await;
-    let edits = lines_of(&rig, "kept", |change| {
-        matches!(
-            change,
-            BoardChange::Edited {
-                title: false,
-                body: true
-            }
-        )
-    })
-    .await;
+    person
+        .made("kept", OLD_TITLE, "drafts", "text A", &[KEPT])
+        .await;
+    person.rename("kept", SENT_TITLE).await;
+    let edits = lines_of(&rig, "kept", title_edit).await;
     let [line] = edits.as_slice() else {
-        panic!("one edit line: {edits:?}");
+        panic!("one rename line: {edits:?}");
     };
     let written = rig.witness.node(line).await.expect("the stored line");
+    assert_eq!(written.body, EDITED_THE_TITLE, "a fixed-words line");
     let written_at = written.sent_at.clone().expect("the line has its time");
     person.move_to("kept", "ready").await;
     let sends = lines_of(&rig, "kept", |change| {
@@ -2098,6 +2508,308 @@ async fn private_era_limit_line_keeps_its_author_and_sent_at() {
     assert_eq!(on_card.sent_at.as_deref(), Some(written_at.as_str()));
 }
 
+/// As the limit above, for a recipients line as well as a rename: a fix that
+/// restamped only one kind of fixed-words line would pass above and fail here.
+#[tokio::test]
+async fn private_era_limit_fixed_words_lines_keep_their_author_and_sent_at() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("stamped", OLD_TITLE, "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.rename("stamped", SENT_TITLE).await;
+    person.send_to("stamped", &[KEPT]).await;
+    let mut lines = lines_of(&rig, "stamped", title_edit).await;
+    lines.extend(lines_of(&rig, "stamped", recipients_edit).await);
+    assert_eq!(lines.len(), 2, "one line of each");
+    let mut written = Vec::new();
+    for line in &lines {
+        let stored = rig.witness.node(line).await.expect("the stored line");
+        written.push(stored.sent_at.expect("the line has its time"));
+    }
+    person.move_to("stamped", "ready").await;
+    for (line, at) in lines.iter().zip(&written) {
+        let by_id = entry_read(&server, line).await.entry.entry;
+        assert_eq!(by_id.author, "developer");
+        assert_eq!(by_id.sent_at.as_deref(), Some(at.as_str()));
+    }
+}
+
+/// The fixed words are the mark `change_wire` reads, and a line already stored keeps
+/// them. Rewording the writer alone would store lines the reader never strips, and
+/// rewording both would strip no line stored before, so the words are pinned here as
+/// a literal, on the writer's stored line and on the reader's stripping.
+#[tokio::test]
+async fn private_era_recipient_words_are_the_mark_for_writer_and_reader() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    assert_eq!(
+        hylla_work::PRIVATE_RECIPIENTS_WORDS,
+        "Changed who it goes to."
+    );
+    let person = Person::of(&rig);
+    person
+        .made("worded", "Worded", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("worded", &[KEPT]).await;
+    let lines = lines_of(&rig, "worded", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    let stored = rig.witness.node(line).await.expect("the stored line");
+    assert_eq!(
+        stored.body,
+        hylla_work::PRIVATE_RECIPIENTS_WORDS,
+        "the writer"
+    );
+    assert!(
+        matches!(&stored.change, Some(BoardChange::Recipients { removed, .. }) if removed == &[DROPPED]),
+        "the names stay stored: {:?}",
+        stored.change
+    );
+    person.move_to("worded", "ready").await;
+    assert_eq!(
+        line_read(&server, "worded", line).await.1,
+        Some(serde_json::json!({"action": "recipients"})),
+        "the reader"
+    );
+}
+
+/// Limit: a comment written in Drafts with an explicit pick keeps that pick, and its
+/// readers see it after sending, as the comment itself was on screen when the card
+/// was sent. A dropped recipient named only on the comment is therefore read through
+/// its `to`. This holds the agent's read; `hylla_fe_api`'s
+/// `a_comment_with_a_pick_in_a_private_column_keeps_it_after_sending_limit` holds the
+/// write.
+#[tokio::test]
+async fn private_era_comment_with_a_pick_keeps_it_after_sending_limit() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("noted", "Noted", "drafts", "text", &[KEPT])
+        .await;
+    let card = person.card("noted").await;
+    let comment = person
+        .work
+        .create(
+            hylla_work::NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "picked-in-drafts".into(),
+                author: Person::me(),
+                body: "comment with a pick".into(),
+                to: vec![DROPPED.to_owned()],
+            },
+            &[(WorkEdgeKind::On, card.id)],
+        )
+        .await
+        .expect("comment");
+    person.move_to("noted", "ready").await;
+    let read = card_read(&server, "noted").await;
+    let wanted = comment.id.to_string();
+    let on_card = read
+        .comments
+        .iter()
+        .find(|entry| entry.node_id == wanted)
+        .expect("the comment on the card read");
+    assert_eq!(on_card.to, [DROPPED]);
+    assert_eq!(
+        entry_read(&server, &comment.id).await.entry.entry.to,
+        [DROPPED]
+    );
+}
+
+/// One page of `reader`'s pending items, as their own channel reads it.
+async fn pending_page(rig: &Rig, reader: &str, limit: Option<u32>) -> BoardPendingOutput {
+    rig.rival()
+        .await
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            Duration::from_millis(1),
+            Author::new(reader).expect("reader"),
+            None,
+        ))
+        .run_board_pending(BoardPendingParams {
+            limit,
+            cursor: None,
+        })
+        .await
+        .expect("pending")
+}
+
+/// Limit: a marked line naming the reader as added is a candidate that is never
+/// eligible, so left unread at the limit it turns `total` to null. It tells the reader
+/// only about their own name, and any other row never eligible gives the same null, as
+/// the card held in Drafts shows. Without a limit the reader's total is a number.
+#[tokio::test]
+async fn private_era_pending_total_turns_null_on_a_marked_line_naming_the_reader_limit() {
+    const NO_LINE: &str = "nolineheron";
+    const HELD_CARD: &str = "heldcardheron";
+    let rig = Rig::new().await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    for key in ["pendingone", "pendingtwo"] {
+        person
+            .made(
+                key,
+                key,
+                "ready",
+                "text",
+                &[BRIEFLY_ADDED, NO_LINE, HELD_CARD],
+            )
+            .await;
+    }
+    person
+        .made("zheld", "Held", "drafts", "text", &[HELD_CARD])
+        .await;
+    person
+        .made("picked", "Picked", "drafts", "text", &[KEPT])
+        .await;
+    person.send_to("picked", &[KEPT, BRIEFLY_ADDED]).await;
+    person.send_to("picked", &[KEPT]).await;
+    person.move_to("picked", "ready").await;
+
+    let adding = lines_of(&rig, "picked", |change| {
+        matches!(change, BoardChange::Recipients { added, .. } if added == &[BRIEFLY_ADDED])
+    })
+    .await;
+    let [adding] = adding.as_slice() else {
+        panic!("one line adding the reader: {adding:?}");
+    };
+    let stored = rig.witness.node(adding).await.expect("the line");
+    assert_eq!(stored.body, CHANGED_WHO);
+    assert!(
+        stored.to.is_empty(),
+        "the line goes to no one: {:?}",
+        stored.to
+    );
+    let last_due = person.card("pendingtwo").await.id;
+    assert!(
+        last_due.as_str() < adding.as_str(),
+        "candidates are read in id order, so the line is left unread at the limit"
+    );
+
+    let page = pending_page(&rig, BRIEFLY_ADDED, Some(1)).await;
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert!(page.truncated, "{page:?}");
+    assert_eq!(page.total, None, "{page:?}");
+
+    let whole = pending_page(&rig, BRIEFLY_ADDED, None).await;
+    assert_eq!(whole.total, Some(2), "the line is never an item: {whole:?}");
+
+    // The same two due items, with nothing after them to leave unread.
+    let control = pending_page(&rig, NO_LINE, Some(1)).await;
+    assert_eq!(control.items.len(), 1, "{control:?}");
+    assert!(control.truncated, "{control:?}");
+    assert_eq!(control.total, Some(2), "{control:?}");
+
+    // The same null from a row that holds no marked line.
+    let held = pending_page(&rig, HELD_CARD, Some(1)).await;
+    assert!(held.truncated, "{held:?}");
+    assert_eq!(held.total, None, "{held:?}");
+    let held_whole = pending_page(&rig, HELD_CARD, None).await;
+    assert_eq!(held_whole.total, Some(2), "{held_whole:?}");
+}
+
+/// Limit: a title or text edit that also changes a file says only the title
+/// or text words, so the line understates the write. It names no file.
+#[tokio::test]
+async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit() {
+    let rig = Rig::new().await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    let cases = [
+        ("title", Some(SENT_TITLE), None, EDITED_THE_TITLE),
+        ("text", None, Some("new text"), "Edited the text."),
+        (
+            "both",
+            Some(SENT_TITLE),
+            Some("new text"),
+            EDITED_TITLE_AND_TEXT,
+        ),
+    ];
+    for (key, title, body, words) in cases {
+        person.made(key, OLD_TITLE, "drafts", "text", &[KEPT]).await;
+        let card = person.card(key).await;
+        let (_project, _path, link) = person
+            .named_file_link(&rig, &format!("{key}.md"), key.as_bytes())
+            .await;
+        person
+            .board
+            .edit_with_links(
+                &card,
+                &Person::me(),
+                title.map(str::to_owned),
+                body.map(str::to_owned),
+                Some(hylla_work::ItemLinks {
+                    links: vec![link],
+                    names: rig.witness_settings.board_names().await.expect("names"),
+                }),
+                &person.limits,
+            )
+            .await
+            .expect("the person edits and links a file");
+        assert_eq!(
+            person
+                .work
+                .attachments_of(&card.id)
+                .await
+                .expect("files")
+                .len(),
+            1,
+            "{key}: the write attached the file"
+        );
+        let lines = lines_of(&rig, key, |change| {
+            matches!(change, BoardChange::Edited { .. })
+        })
+        .await;
+        let [line] = lines.as_slice() else {
+            panic!("{key}: one edit line: {lines:?}");
+        };
+        let stored = rig.witness.node(line).await.expect("the stored line");
+        assert_eq!(stored.body, words, "{key}");
+    }
+}
+
+/// Limit: the mark hides the names on an
+/// agent's read and does not remove them. They stay in the stored row, because
+/// DL-694 reads what a card took off from there. An agent's route is what hides
+/// them, so a route reading the change past `change_wire` would show them.
+#[tokio::test]
+async fn private_era_limit_marked_line_keeps_its_names_in_storage() {
+    let mut rig = Rig::new().await;
+    let server = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made("held", "Held", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("held", &[KEPT, BRIEFLY_ADDED]).await;
+    person.move_to("held", "ready").await;
+    let lines = lines_of(&rig, "held", recipients_edit).await;
+    let [line] = lines.as_slice() else {
+        panic!("one recipients line: {lines:?}");
+    };
+    assert_eq!(
+        rig.witness
+            .node(line)
+            .await
+            .expect("the stored line")
+            .change,
+        Some(BoardChange::Recipients {
+            added: vec![BRIEFLY_ADDED.to_owned()],
+            removed: vec![DROPPED.to_owned()],
+        })
+    );
+    assert_eq!(
+        line_read(&server, "held", line).await.1,
+        Some(serde_json::json!({"action": "recipients"}))
+    );
+}
+
 /// A declared default the `*_taken_off_*` fixtures take off a card.
 const TAKEN_OFF: &str = "builder";
 /// A declared default no fixture takes off.
@@ -2117,6 +2829,7 @@ async fn declare_the_defaults(rig: &Rig) {
 /// sending. Only a private-era line can record the taking off, so its words must
 /// not be what the later routes rely on.
 async fn sent_with_a_default_taken_off(rig: &Rig, key: &str, to: &str) {
+    assert_drafts_private(rig).await;
     let person = Person::of(rig);
     person.made(key, key, "drafts", "text", &[TAKEN_OFF]).await;
     person.send_to(key, &[KEPT]).await;
@@ -2161,20 +2874,8 @@ async fn pin_line_to(rig: &Rig, key: &str) -> Vec<String> {
     rig.witness.node(line).await.expect("the pin line").to
 }
 
-/// `Board::recipients` is private, so a later line's `to` is how it reads. A card
-/// sent from a private column goes to whom it names, so this holds through the
-/// sending route. The turned-public test below reaches its default-list branch.
-#[tokio::test]
-async fn private_era_taken_off_default_stays_off_a_sent_cards_lines() {
-    let rig = Rig::new().await;
-    declare_the_defaults(&rig).await;
-    sent_with_a_default_taken_off(&rig, "off", "ready").await;
-    sent_with_no_default_taken_off(&rig, "control", "ready").await;
-    assert_eq!(pin_line_to(&rig, "off").await, [KEPT]);
-    assert_eq!(pin_line_to(&rig, "control").await, [KEPT]);
-}
-
-/// A column made public sends no card, so `Board::recipients` falls back on the
+/// `Board::recipients` is private, so a later line's `to` is how it reads. A column
+/// made public sends no card, so `Board::recipients` falls back on the
 /// declared defaults, and only the record of the private-era removal keeps the
 /// default off.
 #[tokio::test]
@@ -2362,4 +3063,313 @@ async fn private_era_taken_off_default_line_holds_no_name() {
         assert!(!change.contains(name), "{name} in the change: {change}");
     }
     assert_eq!(body, CHANGED_WHO);
+}
+
+/// The agent tools that return a thread line or anything made from one, listed by
+/// reading each tool's output type: `WorkEntryDto` sits in `CardDto`, in
+/// `BoardEntryOutput` and in `BoardOutput` through `CardDto`. Search matches on a
+/// line's text, pending lists the lines due, and history is the one read of a
+/// card's versions. Channel delivery is no tool and is walked below too.
+const LINE_ROUTES: [&str; 6] = [
+    "hylla_board_entry_get",
+    "hylla_board_get",
+    "hylla_board_pending",
+    "hylla_board_search",
+    "hylla_card_get",
+    "hylla_card_history",
+];
+
+/// The other board tools. None of their output types holds a thread line.
+const NO_LINE_ROUTES: [&str; 22] = [
+    "hylla_board_batch",
+    "hylla_board_column_change",
+    "hylla_board_columns",
+    "hylla_card_ack",
+    "hylla_card_ack_batch",
+    "hylla_card_archive",
+    "hylla_card_ask",
+    "hylla_card_attach",
+    "hylla_card_batch",
+    "hylla_card_children",
+    "hylla_card_comment",
+    "hylla_card_create",
+    "hylla_card_delete",
+    "hylla_card_edit",
+    "hylla_card_move",
+    "hylla_card_outcome",
+    "hylla_card_pin",
+    "hylla_card_reparent",
+    "hylla_card_style",
+    "hylla_card_unarchive",
+    "hylla_question_answer",
+    "hylla_question_ask",
+];
+
+/// A board tool nobody has sorted is a route the walk below may be missing.
+#[test]
+fn private_era_every_board_tool_is_sorted_for_the_route_walk() {
+    let mut registered: Vec<&str> = crate::registry::wire_names()
+        .filter(|name| {
+            ["hylla_board_", "hylla_card_", "hylla_question_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+        .collect();
+    registered.sort_unstable();
+    let mut sorted: Vec<&str> = LINE_ROUTES.into_iter().chain(NO_LINE_ROUTES).collect();
+    sorted.sort_unstable();
+    assert_eq!(registered, sorted);
+}
+
+/// A sorted name says nothing of a tool's output later on, so every routed tool of
+/// any name is read: one whose output type holds a thread line must be a line route.
+/// A line copied into another type is out of this guard's sight.
+#[test]
+fn private_era_every_tool_returning_a_thread_line_is_a_line_route() {
+    let holding: Vec<String> = HyllaServer::combined_tool_router()
+        .list_all()
+        .iter()
+        .filter(|tool| {
+            // `BoardEntryDto` flattens the line, so the schema names only the outer type.
+            let schema = serde_json::to_string(tool).expect("json");
+            schema.contains("WorkEntryDto") || schema.contains("BoardEntryDto")
+        })
+        .map(|tool| tool.name.to_string())
+        .collect();
+    for route in ["hylla_board_entry_get", "hylla_board_get", "hylla_card_get"] {
+        assert!(
+            holding.iter().any(|name| name == route),
+            "the guard must see {route}'s line in its schema: {holding:?}"
+        );
+    }
+    for name in &holding {
+        assert!(
+            LINE_ROUTES.contains(&name.as_str()),
+            "{name} returns a thread line and the walk does not read it"
+        );
+    }
+}
+
+const WALKED: &str = "walked";
+/// The names only `WALKED`'s marked lines hold once it is sent.
+const MARKED_NAMES: [&str; 2] = [DROPPED, BRIEFLY_ADDED];
+
+fn assert_no_marked_name(route: &str, read: &str) {
+    for name in MARKED_NAMES {
+        assert!(!read.contains(name), "{route} returned {name}: {read}");
+    }
+}
+
+/// `read` returned every marked line, so its lack of a name is about those lines.
+fn assert_reads_marked_lines_without_names(route: &str, read: &str, lines: &[NodeId]) {
+    for line in lines {
+        assert!(
+            read.contains(line.as_str()),
+            "{route} never returned {line}: {read}"
+        );
+    }
+    assert!(read.contains(CHANGED_WHO), "{route}: {read}");
+    assert_no_marked_name(route, read);
+}
+
+/// What each route gives a reader of a sent card with two marked lines. Every route
+/// that returns a line must be seen returning it, and only then without a name.
+#[tokio::test]
+async fn private_era_no_agent_route_returns_a_marked_lines_names() {
+    let mut rig = Rig::new().await;
+    let orch = rig.server(None).await;
+    assert_drafts_private(&rig).await;
+    let person = Person::of(&rig);
+    person
+        .made(WALKED, "Walked", "drafts", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to(WALKED, &[KEPT, BRIEFLY_ADDED]).await;
+    person.send_to(WALKED, &[KEPT]).await;
+    person.move_to(WALKED, "ready").await;
+    let lines = lines_of(&rig, WALKED, recipients_edit).await;
+    assert_eq!(lines.len(), 2, "the route under test wrote two lines");
+    let mut stored = String::new();
+    for line in &lines {
+        let node = rig.witness.node(line).await.expect("the stored line");
+        assert_eq!(
+            node.body,
+            hylla_work::PRIVATE_RECIPIENTS_WORDS,
+            "{line} is marked"
+        );
+        assert!(node.to.is_empty(), "{line} is addressed to no one");
+        assert_eq!(node.notify, Some(false), "{line} notifies no one");
+        stored.push_str(&format!("{:?}", node.change));
+    }
+    for name in MARKED_NAMES {
+        assert!(stored.contains(name), "the fixture stores {name}: {stored}");
+    }
+
+    let pinned = rig.rival().await.with_card_pin(
+        CardPin::from_optional_parts(Some(WALKED.into()), Some(AGENT.into()))
+            .expect("pin")
+            .expect("bound"),
+    );
+    for (reader, server) in [("orch", &orch), ("a card-pinned agent", &pinned)] {
+        let card = serde_json::to_string(&card_read(server, WALKED).await).expect("json");
+        assert_reads_marked_lines_without_names(
+            &format!("hylla_card_get for {reader}"),
+            &card,
+            &lines,
+        );
+        for line in &lines {
+            let entry = serde_json::to_string(&entry_read(server, line).await).expect("json");
+            assert_reads_marked_lines_without_names(
+                &format!("hylla_board_entry_get for {reader}"),
+                &entry,
+                std::slice::from_ref(line),
+            );
+        }
+    }
+
+    // The whole board and a named card take two paths through this tool.
+    let whole = orch
+        .run_board_get(BoardGetParams::default())
+        .await
+        .expect("the whole board");
+    assert_reads_marked_lines_without_names(
+        "hylla_board_get",
+        &serde_json::to_string(&whole).expect("json"),
+        &lines,
+    );
+    let named = orch
+        .run_board_get(BoardGetParams {
+            card_ids: Some(vec![WALKED.to_owned()]),
+            ..Default::default()
+        })
+        .await
+        .expect("one card by key");
+    assert_reads_marked_lines_without_names(
+        "hylla_board_get with card_ids",
+        &serde_json::to_string(&named).expect("json"),
+        &lines,
+    );
+
+    let history = read_history(&orch, WALKED).await;
+    assert!(
+        !history.versions.is_empty(),
+        "history reaches the sent card"
+    );
+    assert!(history.withheld > 0, "the fixture has private versions");
+    assert_no_marked_name(
+        "hylla_card_history",
+        &serde_json::to_string(&history).expect("json"),
+    );
+
+    let found = search_hits(&orch, WALKED, "Changed").await;
+    assert!(
+        found
+            .iter()
+            .any(|(node, _)| lines.iter().any(|line| line.as_str() == node)),
+        "search reaches a marked line by its words: {found:?}"
+    );
+    assert_no_marked_name(
+        "hylla_board_search",
+        &serde_json::to_string(&search(&orch, "Changed").await).expect("json"),
+    );
+    for name in MARKED_NAMES {
+        let hits = search_hits(&orch, WALKED, name).await;
+        assert!(hits.is_empty(), "search matched {name}: {hits:?}");
+    }
+
+    // A marked line goes to no one, so it is delivered to no one. Each reader is
+    // still walked, the two its names mean included, for what else the card sends.
+    for reader in [KEPT, DROPPED, BRIEFLY_ADDED] {
+        let channel = || {
+            crate::board_channel::BoardChannel::new(
+                Duration::from_millis(1),
+                Author::new(reader).expect("reader"),
+                None,
+            )
+        };
+        let pending = rig
+            .rival()
+            .await
+            .with_board_channel(channel())
+            .run_board_pending(BoardPendingParams::default())
+            .await
+            .expect("pending");
+        let mut watcher = crate::board_channel::Watcher::start(
+            channel(),
+            Arc::new(
+                WorkGraph::open_at(&rig.db_path, &rig.cascade)
+                    .await
+                    .expect("the channel's connection"),
+            ),
+            Some(
+                SettingsDb::open(&rig.settings_path)
+                    .await
+                    .expect("the channel's settings"),
+            ),
+        );
+        let events = watcher.poll().await.expect("poll");
+        let on_walked = |card_id: &str| card_id == WALKED;
+        assert_eq!(
+            pending.items.iter().any(|i| on_walked(&i.card_id)),
+            reader == KEPT,
+            "pending for {reader}: {pending:?}"
+        );
+        assert_eq!(
+            events.iter().any(|e| on_walked(&e.meta["card_id"])),
+            reader == KEPT,
+            "the channel for {reader}: {events:?}"
+        );
+        let pending = serde_json::to_string(&pending).expect("json");
+        let events = format!("{events:?}");
+        assert_no_marked_name("hylla_board_pending", &pending);
+        assert_no_marked_name("channel delivery", &events);
+        for line in &lines {
+            assert!(
+                !pending.contains(line.as_str()),
+                "pending lists {line} for {reader}"
+            );
+            assert!(
+                !events.contains(line.as_str()),
+                "the channel delivers {line} to {reader}"
+            );
+        }
+    }
+
+    // A column turned public sends no card, so a line reaches agents with no move,
+    // and both of the board read's paths must still read it without a name. Written
+    // last, as this card's lines would add to what the routes above read.
+    rig.make_private("secret", true).await;
+    person
+        .made("nomove", "No move", "secret", "text", &[DROPPED, KEPT])
+        .await;
+    person.send_to("nomove", &[KEPT, BRIEFLY_ADDED]).await;
+    person.send_to("nomove", &[KEPT]).await;
+    rig.make_private("secret", false).await;
+    let unmoved = lines_of(&rig, "nomove", recipients_edit).await;
+    assert_eq!(unmoved.len(), 2, "the route under test wrote two lines");
+    assert_eq!(
+        person.card("nomove").await.column.as_deref(),
+        Some("secret"),
+        "the card never moved"
+    );
+    let whole = orch
+        .run_board_get(BoardGetParams::default())
+        .await
+        .expect("the whole board");
+    assert_reads_marked_lines_without_names(
+        "hylla_board_get, no move",
+        &serde_json::to_string(&whole).expect("json"),
+        &unmoved,
+    );
+    let named = orch
+        .run_board_get(BoardGetParams {
+            card_ids: Some(vec!["nomove".to_owned()]),
+            ..Default::default()
+        })
+        .await
+        .expect("one card by key");
+    assert_reads_marked_lines_without_names(
+        "hylla_board_get with card_ids, no move",
+        &serde_json::to_string(&named).expect("json"),
+        &unmoved,
+    );
 }

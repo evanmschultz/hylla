@@ -162,7 +162,10 @@ pub struct BoardSearchCardDto {
     pub reasons: Vec<MatchReasonDto>,
 }
 
-/// What the search left out, and why.
+/// What the search left out, and why. A keyword hit only on a row's stored
+/// metadata (such as its author, recipients or ids) is neither returned nor counted here: that
+/// metadata can hold what this reader may not see, so a count of it would answer
+/// whether a hidden word is on the board.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BoardSearchReportDto {
     /// Cards on the board an agent may read, archived ones included; the
@@ -174,9 +177,6 @@ pub struct BoardSearchReportDto {
     pub not_in_states: usize,
     /// Kept by the filters and matched by no part of the query.
     pub not_matched: usize,
-    /// Keyword index hits whose words were only in stored metadata (author,
-    /// ids), never returned.
-    pub metadata_only_hits: usize,
     /// Pieces of text this search embedded before ranking.
     pub embedded_now: usize,
     /// Node ids of text the embedding model's input cap refuses; vector
@@ -457,7 +457,6 @@ fn output(page: BoardSearchAnswer) -> BoardSearchOutput {
             not_in_columns: page.filtered.not_in_columns,
             not_in_states: page.filtered.not_in_states,
             not_matched: page.filtered.not_matched,
-            metadata_only_hits: page.filtered.metadata_only_hits,
             embedded_now: page.filtered.embedded_now,
             not_embedded: page
                 .filtered
@@ -483,7 +482,7 @@ impl HyllaServer {
     /// One search over the board (orch-only).
     #[tool(
         name = "hylla_board_search",
-        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out."
+        description = "Orch-only: searches the board in one call. Filters keep cards in any of the given columns and any of the given states (active, archived, waiting); omit both for every card. A query matches by keyword (any word in a card's title, text, comments, questions, answers, outcomes or file names, ranked by relevance; the last word, with nothing after it, also matches words it begins), vector (nearest meaning, only cards at or above the model's declared similarity threshold) or mixed (both, fused by the declared keyword and vector weights). Each card says why it matched. Every match is returned unless limit pages them; filtered counts what was left out, except a keyword hit only on a row's stored metadata (such as its author, recipients or ids), which is neither returned nor counted."
     )]
     async fn hylla_board_search_tool(
         &self,

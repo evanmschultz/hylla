@@ -264,6 +264,256 @@ async fn an_unpicked_reply_leaves_out_a_default_taken_off_its_card() {
     s.runner.caught_up().await;
 }
 
+impl Scene {
+    /// For each of `keys`, two cards drafted in a column that is the person's
+    /// alone: `<key>-off` with builder unticked, and `<key>-control`, which
+    /// never held builder. With `sent` each leaves by a move; without it the
+    /// column turns public and no card moves, so no sending line exists to read
+    /// a removal from. Returns each `(off, control)` card id.
+    async fn drafted_with_builder_unticked(
+        &self,
+        keys: &[&str],
+        sent: bool,
+    ) -> Vec<(String, String)> {
+        let developer = self.runner.developer();
+        self.settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned(), "builder".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        self.settings
+            .board_column_add("ideas", Some("Ideas"))
+            .await
+            .expect("add");
+        self.settings
+            .board_column_set_private("ideas", true)
+            .await
+            .expect("private");
+        let board = hylla_work::Board::new(&self.work, &self.settings);
+        let mut pairs = Vec::new();
+        for key in keys {
+            let mut cards = Vec::new();
+            for (suffix, first_to, untick) in [
+                (
+                    "off",
+                    vec!["planner".to_owned(), "builder".to_owned()],
+                    true,
+                ),
+                ("control", vec!["planner".to_owned()], false),
+            ] {
+                let card = crate::card_write::card_create(
+                    &self.work,
+                    &self.settings,
+                    developer,
+                    CardCreateRequest {
+                        key: format!("{key}-{suffix}"),
+                        title: "Drafted".to_owned(),
+                        body: String::new(),
+                        column: "ideas".to_owned(),
+                        to: Some(first_to),
+                        attachments: Vec::new(),
+                        links: Vec::new(),
+                    },
+                )
+                .await
+                .expect("a private card");
+                let card_id = crate::parse_node_id(&card.card_id).expect("card id");
+                let mut node = self.work.node(&card_id).await.expect("the card");
+                if untick {
+                    node = board
+                        .set_recipients(&node, developer, vec!["planner".to_owned()])
+                        .await
+                        .expect("builder unticked");
+                }
+                if sent {
+                    board
+                        .place(&node, developer, "todo", None)
+                        .await
+                        .expect("sent");
+                }
+                cards.push(card.card_id);
+            }
+            let control = cards.pop().expect("the control");
+            let off = cards.pop().expect("the card that took builder off");
+            pairs.push((off, control));
+        }
+        if !sent {
+            self.settings
+                .board_column_set_private("ideas", false)
+                .await
+                .expect("public");
+        }
+        pairs
+    }
+
+    /// Whom a reply naming no one to a question on `card` goes to.
+    async fn unpicked_reply(&self, card: &str, key: &str) -> Vec<String> {
+        let card_id = crate::parse_node_id(card).expect("card id");
+        let question = self.question_on(&card_id, key).await;
+        let answered = self
+            .runner
+            .answer(card, &question, "Yes.")
+            .await
+            .expect("an unpicked reply");
+        let answers = self.answers(card).await;
+        answers
+            .iter()
+            .find(|a| a.id == answered.answer_id)
+            .expect("the answer")
+            .to
+            .clone()
+    }
+
+    /// A settings request from orch on `card`, by a question key of its own.
+    async fn settings_request_on(&self, card: &str, key: &str) -> hylla_model::NodeId {
+        let copy = self.settings.scratch_copy().await.expect("copy");
+        copy.db()
+            .setting_set(&format!("probe.{key}"), &serde_json::json!(true))
+            .await
+            .expect("write the copy");
+        let changes = copy.changes().await.expect("compare");
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = Cascade::new();
+            cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+            cascade
+        })
+        .expect("limits");
+        self.work
+            .ask_settings(
+                &crate::parse_node_id(card).expect("card id"),
+                hylla_work::NewQuestion {
+                    key: key.to_owned(),
+                    author: Author::new("orch").expect("author"),
+                    title: "Approve changing Probe?".to_owned(),
+                    body: "One setting.".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                hylla_work::AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes,
+                },
+                &limits,
+            )
+            .await
+            .expect("asked")
+            .id
+    }
+}
+
+/// Each reply on a card that took builder off leaves builder out, and only
+/// there.
+async fn assert_unpicked_replies_leave_builder_out(sent: bool) {
+    let s = scene().await;
+    let pairs = s.drafted_with_builder_unticked(&["reply"], sent).await;
+    let (off, control) = &pairs[0];
+    assert_eq!(
+        s.unpicked_reply(off, "off").await,
+        vec!["planner".to_owned()],
+        "builder hears nothing more here"
+    );
+    assert_eq!(
+        s.unpicked_reply(control, "control").await,
+        vec!["planner".to_owned(), "builder".to_owned()],
+        "no default was taken off this card"
+    );
+    s.runner.caught_up().await;
+}
+
+/// A default unticked in a column that is the person's alone stays off a reply
+/// that names no one once the card is sent (DL-694 item 1), though the line's
+/// words name no one. The control sends the same way with no default taken off.
+#[tokio::test]
+async fn an_unpicked_reply_leaves_out_a_default_unticked_in_a_private_column() {
+    assert_unpicked_replies_leave_builder_out(true).await;
+}
+
+/// The same when the column turns public and the card never moves: the line is
+/// all that records the removal, and its words do not.
+#[tokio::test]
+async fn an_unpicked_reply_leaves_out_a_default_unticked_in_a_column_turned_public() {
+    assert_unpicked_replies_leave_builder_out(false).await;
+}
+
+/// A decision naming no one on a card whose column turned public, with no move.
+/// It reads the removal two ways, and a fix to one alone fails here: the person's
+/// route fills in whom it goes to as it records; a row recorded with no pick is
+/// read by the decision laid ahead of the board and by the answer the catch-up
+/// writes from it.
+#[tokio::test]
+async fn an_unpicked_settings_decision_leaves_out_a_default_unticked_in_a_column_turned_public() {
+    let s = scene().await;
+    let pairs = s
+        .drafted_with_builder_unticked(&["route", "row"], false)
+        .await;
+    let (left_out, kept) = (
+        vec!["orch".to_owned(), "planner".to_owned()],
+        vec![
+            "orch".to_owned(),
+            "planner".to_owned(),
+            "builder".to_owned(),
+        ],
+    );
+
+    let mut recorded = Vec::new();
+    let row = &pairs[1];
+    for (card, key, wanted) in [
+        (&row.0, "q-row-off", &left_out),
+        (&row.1, "q-row-control", &kept),
+    ] {
+        let question = s.settings_request_on(card, key).await;
+        let decided = hylla_work::settings_request::record(
+            &s.work,
+            &s.settings,
+            &question,
+            s.runner.developer(),
+            hylla_settings::SettingsDecision::Deny { comment: None },
+            None,
+        )
+        .await
+        .expect("recorded with no pick");
+        let head = s.work.head().await.expect("head");
+        let ahead = hylla_work::settings_request::DecisionsAhead::read(&s.work, &head, &s.settings)
+            .await
+            .expect("ahead");
+        assert_eq!(
+            &ahead.on_question(&question).expect("decided").to,
+            wanted,
+            "{key}: the decision ahead"
+        );
+        recorded.push((decided.answer_id, wanted));
+    }
+
+    let route = &pairs[0];
+    for (card, key, wanted) in [
+        (&route.0, "q-route-off", &left_out),
+        (&route.1, "q-route-control", &kept),
+    ] {
+        let question = s.settings_request_on(card, key).await;
+        let outcome = s
+            .runner
+            .decide(card, question.as_str(), CardDecision::Deny, "", None)
+            .await
+            .expect("the person's route, naming no one");
+        recorded.push((
+            crate::parse_node_id(&outcome.answer_id).expect("answer id"),
+            wanted,
+        ));
+    }
+
+    s.runner.caught_up().await;
+    for (answer, wanted) in recorded {
+        assert_eq!(
+            &s.work.node(&answer).await.expect("the answer").to,
+            wanted,
+            "{answer}: the answer as written"
+        );
+    }
+}
+
 /// An answer's file link attaches the file to the answer, pinned, and
 /// records it trusted: the person picked it. The board shows
 /// the answer's link.

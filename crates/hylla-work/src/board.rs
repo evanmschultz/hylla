@@ -788,7 +788,9 @@ impl<'a> Board<'a> {
 
     /// Changes `card`'s title, its text, or both. Only who made the card may.
     /// The card's earlier text stays in its history, and the thread line says
-    /// what changed. Giving what the card already holds writes nothing.
+    /// what changed: while the card's column is the person's alone, only what
+    /// kind of thing changed. Giving what the card already holds writes
+    /// nothing.
     ///
     /// # Errors
     /// [`BoardControlError::NotTheAuthor`] for anyone but the card's maker,
@@ -836,20 +838,36 @@ impl<'a> Board<'a> {
                 limits.check_body("body", body)?;
             }
         }
-        let line_text = match (&title, &body) {
-            (None, None) if links.is_none() => return Ok(self.work.node(&card.id).await?),
-            (None, None) => "Edited the links.".to_owned(),
-            (Some(title), None) => format!(
+        if title.is_none() && body.is_none() && links.is_none() {
+            return Ok(self.work.node(&card.id).await?);
+        }
+        // Read apart from the write, in another file: a column turning private
+        // between the two stores public words, and no re-read follows.
+        let columns = board_columns(self.settings).await?;
+        let private = columns.is_private(&column);
+        // A line outlives the column's privacy and the card's sending, so one
+        // written while private says what kind of thing changed, never what
+        // it was. A title or text edit that also changes a file says only the
+        // title or text words.
+        let line_text = match (&title, &body, &links) {
+            (None, None, Some(links))
+                if private && self.work.links_change_files(card, links).await? =>
+            {
+                "Changed its files.".to_owned()
+            }
+            (None, None, _) => "Edited the links.".to_owned(),
+            (Some(_), None, _) if private => "Edited the title.".to_owned(),
+            (Some(title), None, _) => format!(
                 "Renamed from “{}” to “{title}”.",
                 card.title.as_deref().unwrap_or_default()
             ),
-            (None, Some(_)) => "Edited the text.".to_owned(),
-            (Some(title), Some(_)) => format!(
+            (None, Some(_), _) => "Edited the text.".to_owned(),
+            (Some(_), Some(_), _) if private => "Edited the title and the text.".to_owned(),
+            (Some(title), Some(_), _) => format!(
                 "Renamed from “{}” to “{title}” and edited the text.",
                 card.title.as_deref().unwrap_or_default()
             ),
         };
-        let columns = board_columns(self.settings).await?;
         let line = ChangeLine {
             author: by.clone(),
             body: line_text,
@@ -857,9 +875,7 @@ impl<'a> Board<'a> {
                 title: title.is_some(),
                 body: body.is_some(),
             },
-            to: self
-                .recipients(by, !columns.is_private(&column), card)
-                .await?,
+            to: self.recipients(by, !private, card).await?,
         };
         let change = CardChange {
             title,
@@ -877,7 +893,10 @@ impl<'a> Board<'a> {
 
     /// Changes who `card` itself goes to, to `to`, each a current name the
     /// caller has checked (DL-681 item 6). A thread line names who made the
-    /// change and each name added and removed (DL-688 item 3).
+    /// change and each name added and removed (DL-688 item 3); while the
+    /// card's column is the person's alone its words are
+    /// [`PRIVATE_RECIPIENTS_WORDS`](crate::PRIVATE_RECIPIENTS_WORDS), and name
+    /// no one.
     ///
     /// The line never goes to whom it adds: the card itself, now addressed to
     /// them, is their one notice (DL-688 item 1). One added back who already
@@ -939,16 +958,23 @@ impl<'a> Board<'a> {
                 }
             }
         }
-        let mut said = Vec::new();
-        if !added.is_empty() {
-            said.push(format!("Added {}.", spoken_list(&added)));
-        }
-        if !removed.is_empty() {
-            said.push(format!("Removed {}.", spoken_list(&removed)));
-        }
+        // The words outlive the column's privacy, so while private they name
+        // no one. The change keeps the names, for what the card took off.
+        let body = if private {
+            crate::PRIVATE_RECIPIENTS_WORDS.to_owned()
+        } else {
+            let mut said = Vec::new();
+            if !added.is_empty() {
+                said.push(format!("Added {}.", spoken_list(&added)));
+            }
+            if !removed.is_empty() {
+                said.push(format!("Removed {}.", spoken_list(&removed)));
+            }
+            said.join(" ")
+        };
         let line = ChangeLine {
             author: by.clone(),
-            body: said.join(" "),
+            body,
             change: BoardChange::Recipients { added, removed },
             to: line_to,
         };

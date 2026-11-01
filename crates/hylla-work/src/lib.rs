@@ -719,6 +719,25 @@ impl WorkNode {
     }
 }
 
+/// The words of a [`BoardChange::Recipients`] line written while the card's
+/// column was the person's alone, and the only mark such a line carries. Its
+/// names stay stored, because what a card took off is read back from them
+/// (DL-694), and an agent's read and search leave them out of a line in these
+/// words. A stored field would stop an older serve reading the line, since
+/// [`BoardChange`] refuses unknown fields.
+///
+/// A line already stored keeps these words, so rewording them shows its names.
+///
+/// Named limits: an old serve shows these names to agents until it restarts.
+/// The channel's notice to a reader such a line added tells them only that
+/// they were added, and by whom. A line naming a reader as added also turns
+/// that reader's `hylla_board_pending` `total` to null when it is left unread
+/// at the limit: this tells them only about their own name, and other rows
+/// give the same null. Search leaves the line's names out of its hits, but
+/// bm25 reads the whole index, so the score on a visible row holding one of
+/// those words moves with the hidden rows holding it, this one among them.
+pub const PRIVATE_RECIPIENTS_WORDS: &str = "Changed who it goes to.";
+
 /// One board change, as the thread line that records it carries it
 /// (DL-574 item 4). Column names are the ids cards store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6484,6 +6503,45 @@ impl WorkGraph {
     pub async fn card_files(&self, card: &NodeId) -> Result<Vec<WorkNode>, WorkError> {
         let thread = self.card_thread(card).await?;
         self.files_on(&thread).await
+    }
+
+    /// Whether replacing `card`'s links with `links` adds, cuts or swaps a
+    /// file link. Files are compared by the attachment each link resolves to,
+    /// as the write resolves them, so a kept file with other links beside it
+    /// changes no file, and another line range of one kept file changes none.
+    ///
+    /// # Errors
+    /// Malformed row or storage failure.
+    pub async fn links_change_files(
+        &self,
+        card: &WorkNode,
+        links: &ItemLinks,
+    ) -> Result<bool, WorkError> {
+        let on_card = self.card_files(&card.id).await?;
+        let mut wanted: BTreeSet<&NodeId> = BTreeSet::new();
+        for link in &links.links {
+            let NewLinkTarget::File { pinned, .. } = &link.target else {
+                continue;
+            };
+            let found = on_card.iter().find(|node| {
+                node.attachment
+                    .as_ref()
+                    .is_some_and(|file| file.same_pin(&pinned.file))
+            });
+            let Some(found) = found else {
+                return Ok(true);
+            };
+            wanted.insert(&found.id);
+        }
+        let linked: BTreeSet<&NodeId> = card
+            .links
+            .iter()
+            .filter_map(|link| match &link.target {
+                LinkTarget::File { attachment, .. } => Some(attachment),
+                _ => None,
+            })
+            .collect();
+        Ok(wanted != linked)
     }
 
     /// The attachments on each of `thread`'s nodes, in order.

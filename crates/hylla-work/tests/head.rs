@@ -835,8 +835,24 @@ async fn receipt_backfill_ignores_foreign_scope_but_rejects_local_misplaced_reco
     );
 }
 
+/// The gate's size: a tenth of the measured board, with every row kind on it.
 #[tokio::test]
+async fn receipt_projection_backfill_scans_a_sized_board_once() {
+    receipt_backfill_over(290).await;
+}
+
+/// The measure behind that size. It prints the cost of a realistic board and takes
+/// a third of the test limit alone, so it runs only when asked for by name.
+#[tokio::test]
+#[ignore = "a measure of a realistic board, too slow for the gate under load"]
 async fn receipt_projection_backfill_reports_realistic_board_cost() {
+    receipt_backfill_over(2900).await;
+}
+
+/// A board of `cards` cards, each with two old versions, its own receipt and ten
+/// comments of three receipts each, on top of the template card: a first refresh
+/// reads every row's payload once, and a second reads none.
+async fn receipt_backfill_over(cards: usize) {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
         SnapshotWindow,
@@ -890,7 +906,7 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     };
     let mut history = [Vec::new(), Vec::new()];
     let mut serial = 10000_u64;
-    for index in 0..2900 {
+    for index in 0..cards {
         for (kind, template) in [("card", &card_row), ("receipt", &receipt_row)] {
             let mut row = template.clone();
             row.core.id = NodeIdBuilder::new(&artifact)
@@ -1013,7 +1029,9 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
         phases_started.elapsed()
     );
     let scanned = work.reader_payload_row_count().expect("counter") - before;
-    assert_eq!(scanned, 127603);
+    // 44 rows per card: itself, its receipt, two old versions, ten comments, and
+    // thirty receipts on them.
+    assert_eq!(scanned, u64::try_from(cards * 44 + 3).expect("fits"));
     let before = work.reader_payload_row_count().expect("counter");
     eprintln!(
         "receipt backfill phase=repeat_refresh event=start elapsed={:?}",
@@ -1026,7 +1044,12 @@ async fn receipt_projection_backfill_reports_realistic_board_cost() {
     );
     assert_eq!(work.reader_payload_row_count().expect("counter"), before);
     eprintln!(
-        "receipt backfill cards=2901 card_history_versions=5800 comments=29000 receipts=89901 generated_receipt_edges=87000 card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0"
+        "receipt backfill cards={} card_history_versions={} comments={} receipts={} generated_receipt_edges={} card_body_bytes=2048 payload_rows={scanned} elapsed={elapsed:?}; repeat_payload_rows=0",
+        cards + 1,
+        cards * 2,
+        cards * 10,
+        cards * 31 + 1,
+        cards * 30,
     );
 }
 

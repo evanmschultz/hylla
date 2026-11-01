@@ -2609,7 +2609,8 @@ pub struct WorkEntryDto {
     /// parent it left (`from`) and the one it went under (`to`), each a card
     /// node id and absent for none; a parent the caller cannot see is left
     /// out and `hidden` names which end it was. A `recipients` line names who
-    /// the card's own recipients `added` and `removed`.
+    /// the card's own recipients `added` and `removed`; one written while the
+    /// card was the person's alone names no one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change: Option<serde_json::Value>,
     /// Who wrote it.
@@ -2959,12 +2960,20 @@ type Shows<'a> = &'a dyn Fn(Subject<'_>) -> Result<bool, WorkError>;
 
 /// The board change `node` records, as an agent reads it. A parent the
 /// caller cannot see is left out, and `hidden` names which end it was, so no
-/// private card's id reaches an agent.
+/// private card's id reaches an agent. Who was picked or dropped while the
+/// card was the person's alone was never sent, so a line in those words names
+/// no one, here and on every route that reads a line through this.
 fn change_wire(node: &WorkNode, shows: Shows<'_>) -> Result<Option<serde_json::Value>, WorkError> {
     let Some(change) = &node.change else {
         return Ok(None);
     };
     let mut change = change.clone();
+    if node.body == hylla_work::PRIVATE_RECIPIENTS_WORDS
+        && let BoardChange::Recipients { added, removed } = &mut change
+    {
+        added.clear();
+        removed.clear();
+    }
     let mut hidden = Vec::new();
     if let BoardChange::Reparented { from, to } = &mut change {
         for (end, id) in [("from", from), ("to", to)] {
