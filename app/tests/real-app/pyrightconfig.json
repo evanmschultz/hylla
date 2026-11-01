@@ -1,0 +1,4 @@
+{
+  "include": ["simulator-recipient.py", "simulator-recipient_test.py"],
+  "extraPaths": ["../../../.claude/tools"]
+}

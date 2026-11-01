@@ -385,8 +385,11 @@ describe.skipIf(!declared)(
     }, 120_000);
 
     afterAll(async () => {
-      peer?.stop();
-      await wd?.close();
+      try {
+        await peer?.stop();
+      } finally {
+        await wd?.close();
+      }
     });
 
     it("a new card's picked person joins To and receives the created card", async () => {
@@ -494,8 +497,12 @@ describe.skipIf(!declared)(
       );
       const delivered = await wd.until(
         "the recipient receives the new card",
-        async () =>
-          peer.events.find((event) => event.content.includes(title)) ?? null,
+        async () => {
+          peer.assertRunning();
+          return (
+            peer.events.find((event) => event.content.includes(title)) ?? null
+          );
+        },
       );
       expect(delivered.meta.card_id).toBeTruthy();
       const read = await cardRead(
