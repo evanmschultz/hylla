@@ -20,6 +20,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;

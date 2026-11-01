@@ -293,7 +293,10 @@ pub(crate) struct Faulty {
     /// A second writer's call, run once when `high_water` is next read: a write
     /// landing after what the caller read so far and before its pin.
     pub(crate) at_high_water: OneShot,
-    /// A second writer's call, run once when `work_card_facts` next returns: a
+    /// A second writer's call, run once when `high_water` next returns: a write
+    /// landing above the pin the caller just took, before it reads anything at it.
+    pub(crate) after_high_water: OneShot,
+    /// A second writer's call, run once when a card facts read next returns: a
     /// write landing after the caller took its pin and read its facts.
     pub(crate) after_card_facts: OneShot,
     /// Reads that take the whole work graph or every card's body. Their cost
@@ -323,6 +326,7 @@ impl Faulty {
             nodes: None,
             rival_at_high_water: std::sync::Mutex::new(None),
             at_high_water: std::sync::Mutex::new(None),
+            after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -613,12 +617,13 @@ impl Storage for Faulty {
         self.inner.work_recipient_removals(scope, card, at).await
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        let facts = self.inner.work_card_facts(scope, at).await;
+        let facts = self.inner.work_card_facts_of(scope, cards, at).await;
         run_one_shot(&self.after_card_facts).await;
         facts
     }
@@ -801,7 +806,9 @@ impl Storage for Faulty {
             self.inner.apply(rival).await.expect("the rival lands");
         }
         run_one_shot(&self.at_high_water).await;
-        self.inner.high_water(scope).await
+        let pin = self.inner.high_water(scope).await;
+        run_one_shot(&self.after_high_water).await;
+        pin
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {

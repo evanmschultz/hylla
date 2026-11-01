@@ -1,15 +1,18 @@
-//! A board read or move that names one card costs what that card holds, not
-//! what the whole board holds: every session's server pays these reads, and
-//! each one builds and frees a copy of the graph.
+//! A board read or move that names one card takes no read of the whole graph and
+//! fails only on the rows it read.
 //!
-//! The store is real; [`Faulty`] only counts, and lands a second writer's call
-//! at a chosen moment. Each answer is also compared with what the whole-board
-//! read says, so a narrow read cannot pass by saying less.
+//! The store is real; [`Faulty`] only counts, and lands a second writer's call at a
+//! chosen moment. Its `bulk_reads` counts `Storage::nodes` over every kind or over
+//! cards, and `Storage::edges` with neither end named, and nothing else: it says
+//! nothing of a facts read, of an id read, or of bytes written, which
+//! `selection_writes` in `hylla-work` measures. Each answer is also compared with what
+//! the whole-board read says, so a narrow read cannot pass by saying less.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
 use camino::Utf8PathBuf;
+use futures::TryStreamExt;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_work::WorkGraph;
 
@@ -139,7 +142,7 @@ fn card_in<'a>(board: &'a serde_json::Value, key: &str) -> &'a serde_json::Value
         .unwrap_or_else(|| panic!("{key} on the board: {board}"))
 }
 
-/// The instrument sees a whole-graph read, so a zero below means something.
+/// Control: the instrument sees a whole-graph read, so a zero below means something.
 #[tokio::test]
 async fn the_unfiltered_board_read_counts_as_bulk() {
     let rig = Rig::new().await;
@@ -433,8 +436,16 @@ async fn named_cards_take_no_bulk_read_and_read_as_the_whole_board_does() {
         "{named}"
     );
     assert_eq!(&named["cards"][0], card_in(&board, "parent"));
-    assert_eq!(named["filtered"]["on_board"], 3);
-    assert_eq!(named["filtered"]["not_named"], 2);
+    // It read no other card, so the wire holds no count of the board.
+    assert_no_board_counts(&named);
+}
+
+/// Absent, never a number that means something else: a count of one read is not the
+/// board's.
+fn assert_no_board_counts(read: &serde_json::Value) {
+    for absent in ["on_board", "archived", "not_named"] {
+        assert!(read["filtered"].get(absent).is_none(), "{absent}: {read}");
+    }
 }
 
 #[tokio::test]
@@ -591,6 +602,32 @@ pub(super) fn assert_logged(lines: &[String], id: &str) {
 fn assert_sealed_and_logged(err: CardToolError, lines: &[String], id: &str) {
     assert_sealed(err, &[id]);
     assert_logged(lines, id);
+}
+
+/// As [`assert_sealed_and_logged`] for a row that is there and cannot decode: the
+/// person fixes that row, so the log must say it is bad and never that it is gone.
+/// `secrets` must stay out of the reply too.
+fn assert_sealed_and_logged_as_bad(
+    err: CardToolError,
+    lines: &[String],
+    id: &str,
+    secrets: &[&str],
+) {
+    let mut sealed = vec![id];
+    sealed.extend_from_slice(secrets);
+    assert_sealed(err, &sealed);
+    assert!(
+        lines.iter().any(|line| line.starts_with("level=ERROR ")
+            && line.contains(id)
+            && (line.contains("not a well-formed work row") || line.contains("corrupt content"))),
+        "the log must call {id} a bad row: {lines:?}"
+    );
+    for gone in ["no row holds it", "has no card row", "node not found"] {
+        assert!(
+            !lines.iter().any(|line| line.contains(gone)),
+            "a decode failure logged as a row that is gone: {lines:?}"
+        );
+    }
 }
 
 fn assert_no_row_text(wire: &serde_json::Value, secrets: &[&str]) {
@@ -922,7 +959,7 @@ impl Rig {
 
 // ---------------------------------------------------------------- one rule
 
-/// Every read route answers a malformed row the same way.
+/// Every read route answers a malformed row the same way, and logs it as bad.
 #[tokio::test]
 async fn a_bad_card_row_fails_an_entry_read_with_no_trace_for_any_caller() {
     let rig = Rig::new().await;
@@ -931,11 +968,14 @@ async fn a_bad_card_row_fails_an_entry_read_with_no_trace_for_any_caller() {
     let outside = rig.pinned_to("other").await;
     let own = rig.pinned_to("parent").await;
     for server in [&rig.server, &outside, &own] {
-        let err = server
-            .run_board_entry_get(read_entry(&rig.comment))
-            .await
-            .expect_err("a bad card row must fail the read");
-        assert_sealed(err, &[&bad, "parent"]);
+        let (read, lines) =
+            logged_while(server.run_board_entry_get(read_entry(&rig.comment))).await;
+        assert_sealed_and_logged_as_bad(
+            read.expect_err("a bad card row must fail the read"),
+            &lines,
+            &bad,
+            &["parent"],
+        );
     }
 }
 
@@ -947,11 +987,13 @@ async fn a_bad_child_row_fails_a_children_read_with_no_trace_for_any_caller() {
     rig.corrupt(&bad).await;
     let own = rig.pinned_to("parent").await;
     for server in [&rig.server, &own] {
-        let err = server
-            .run_card_children(children_of("parent"))
-            .await
-            .expect_err("a bad child row must fail the read");
-        assert_sealed(err, &[&bad, "sealed"]);
+        let (read, lines) = logged_while(server.run_card_children(children_of("parent"))).await;
+        assert_sealed_and_logged_as_bad(
+            read.expect_err("a bad child row must fail the read"),
+            &lines,
+            &bad,
+            &["sealed"],
+        );
     }
 }
 
@@ -964,36 +1006,102 @@ async fn a_bad_private_child_row_fails_the_read_with_no_trace() {
     rig.set_private("ready", true).await;
     let bad = rig.id_of("sealed");
     rig.corrupt(&bad).await;
-    let err = rig
-        .server
-        .run_card_children(children_of("parent"))
-        .await
-        .expect_err("a bad child row must fail the read");
-    assert_sealed(err, &[&bad, "sealed"]);
+    let (read, lines) = logged_while(rig.server.run_card_children(children_of("parent"))).await;
+    assert_sealed_and_logged_as_bad(
+        read.expect_err("a bad child row must fail the read"),
+        &lines,
+        &bad,
+        &["sealed"],
+    );
 }
 
-/// The facts read covers every card, so one bad card stops every read and move
-/// that needs them, and names it to no one.
+/// A read costs what it names and fails on what it read, so a bad card in another
+/// column stops neither a read of this card nor a move that takes no place. Every
+/// read that does read the row fails, seals it and logs it, and the unnamed read,
+/// which reads every row, always does.
 #[tokio::test]
-async fn a_bad_card_elsewhere_fails_a_named_read_and_a_move_with_no_trace() {
+async fn a_bad_card_in_another_column_stops_only_the_reads_that_read_it() {
     let rig = Rig::new().await;
-    let bad = rig.id_of("child");
-    rig.corrupt(&bad).await;
-    let read = rig.server.run_board_get(named(&["other"])).await;
-    assert_sealed(read.expect_err("the facts read"), &[&bad, "child"]);
-    let whole = rig.server.run_board_get(BoardGetParams::default()).await;
-    assert_sealed(whole.expect_err("the whole board"), &[&bad, "child"]);
-    let moved = rig
-        .server
+    rig.card("elsewhere", "ready", None).await;
+    let bad = rig.id_of("elsewhere");
+    rig.rewrite(&bad, r#"{"column":"ready","pinned":1}"#).await;
+    let shown = rig.board_json(named(&["other"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
+
+    rig.server
         .run_card_move(move_to("other", "ready", None))
-        .await;
-    assert_sealed(moved.expect_err("the move's facts read"), &[&bad, "child"]);
+        .await
+        .expect("a move that takes no place reads no column");
     let work = rig.work();
     let other = work.id_for(WorkNodeKind::Card, "other").expect("id");
     assert_eq!(
         work.node(&other).await.expect("row").column.as_deref(),
+        Some("ready")
+    );
+
+    let (named_it, lines) = logged_while(rig.server.run_board_get(named(&["elsewhere"]))).await;
+    assert_sealed_and_logged_as_bad(
+        named_it.expect_err("a read naming the bad row"),
+        &lines,
+        &bad,
+        &["elsewhere"],
+    );
+    let (beside, lines) = logged_while(rig.server.run_board_get(named(&["other"]))).await;
+    assert_sealed_and_logged_as_bad(
+        beside.expect_err("a read of a card in its column"),
+        &lines,
+        &bad,
+        &["elsewhere"],
+    );
+    let (moved, lines) = logged_while(rig.server.run_card_move(move_to(
+        "parent",
+        "ready",
+        Some(0),
+    )))
+    .await;
+    assert_sealed_and_logged_as_bad(
+        moved.expect_err("a place in its column"),
+        &lines,
+        &bad,
+        &["elsewhere"],
+    );
+    let parent = work.id_for(WorkNodeKind::Card, "parent").expect("id");
+    assert_eq!(
+        work.node(&parent).await.expect("row").column.as_deref(),
         Some("backlog"),
         "a move that could not read must not land"
+    );
+    let (whole, lines) = logged_while(rig.server.run_board_get(BoardGetParams::default())).await;
+    assert_sealed_and_logged_as_bad(
+        whole.expect_err("the whole board"),
+        &lines,
+        &bad,
+        &["elsewhere"],
+    );
+}
+
+/// A row of bad JSON holds no column, so a read of the card beside it does not find
+/// it. A read naming it does, and the unnamed read does.
+#[tokio::test]
+async fn a_row_of_bad_json_is_found_by_naming_it_and_by_the_whole_read() {
+    let rig = Rig::new().await;
+    let bad = rig.id_of("child");
+    rig.corrupt(&bad).await;
+    let shown = rig.board_json(named(&["other"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
+    let (named_it, lines) = logged_while(rig.server.run_board_get(named(&["child"]))).await;
+    assert_sealed_and_logged_as_bad(
+        named_it.expect_err("a read naming the bad row"),
+        &lines,
+        &bad,
+        &["child"],
+    );
+    let (whole, lines) = logged_while(rig.server.run_board_get(BoardGetParams::default())).await;
+    assert_sealed_and_logged_as_bad(
+        whole.expect_err("the whole board"),
+        &lines,
+        &bad,
+        &["child"],
     );
 }
 
@@ -1006,11 +1114,13 @@ async fn an_agent_reading_its_own_comment_learns_nothing_of_a_bad_parent() {
     let bad = rig.id_of("parent");
     rig.corrupt(&bad).await;
     let agent = rig.pinned_to("child").await;
-    let err = agent
-        .run_board_entry_get(read_entry(&own))
-        .await
-        .expect_err("the thread read decodes the parent");
-    assert_sealed(err, &[&bad, "parent"]);
+    let (read, lines) = logged_while(agent.run_board_entry_get(read_entry(&own))).await;
+    assert_sealed_and_logged_as_bad(
+        read.expect_err("the thread read decodes the parent"),
+        &lines,
+        &bad,
+        &["parent"],
+    );
 }
 
 #[tokio::test]
@@ -1036,11 +1146,13 @@ async fn an_agent_reading_its_own_comment_learns_nothing_of_a_bad_linked_private
         .pinned_to("child")
         .await
         .with_settings(rig.settings().clone());
-    let err = agent
-        .run_board_entry_get(read_entry(&own))
-        .await
-        .expect_err("the thread read decodes the link target");
-    assert_sealed(err, &[&bad, "sealed"]);
+    let (read, lines) = logged_while(agent.run_board_entry_get(read_entry(&own))).await;
+    assert_sealed_and_logged_as_bad(
+        read.expect_err("the thread read decodes the link target"),
+        &lines,
+        &bad,
+        &["sealed"],
+    );
 }
 
 /// Batch failures become text before they leave the tool, so the rule must hold
@@ -1048,21 +1160,25 @@ async fn an_agent_reading_its_own_comment_learns_nothing_of_a_bad_linked_private
 #[tokio::test]
 async fn a_batch_item_fails_on_a_bad_row_with_no_trace_when_applied_and_when_planned() {
     let rig = Rig::new().await;
+    rig.card("sealed", "ready", None).await;
+    let beside = rig.id_of("sealed");
+    rig.rewrite(&beside, r#"{"column":"ready","pinned":1}"#)
+        .await;
     let bad = rig.id_of("child");
     rig.corrupt(&bad).await;
-    let batch = |card_key: &str| BoardBatchParams {
+    let batch = |card_key: &str, position| BoardBatchParams {
         author: ORCH.into(),
         items: vec![BoardBatchItem::Move {
             card_key: card_key.into(),
             column: "ready".into(),
-            position: None,
+            position,
         }],
     };
     let applied = rig
         .server
-        .run_board_batch(batch("other"))
+        .run_board_batch(batch("other", Some(0)))
         .await
-        .expect_err("the apply stage reads the facts");
+        .expect_err("the apply stage reads the column it places the card in");
     let wire = serde_json::to_value(rmcp::ErrorData::from(applied)).expect("wire json");
     assert_eq!(wire["code"], -32603, "{wire}");
     assert_eq!(wire["data"]["hylla_error"], "batch-incomplete", "{wire}");
@@ -1070,11 +1186,11 @@ async fn a_batch_item_fails_on_a_bad_row_with_no_trace_when_applied_and_when_pla
         wire["data"]["items"][0]["error"]["hylla_error"], "read-cannot-complete",
         "{wire}"
     );
-    assert_no_row_text(&wire, &[&bad]);
+    assert_no_row_text(&wire, &[&beside]);
 
     let planned = rig
         .server
-        .run_board_batch(batch("child"))
+        .run_board_batch(batch("child", None))
         .await
         .expect_err("the plan stage reads the card");
     let wire = serde_json::to_value(rmcp::ErrorData::from(planned)).expect("wire json");
@@ -1141,6 +1257,13 @@ async fn a_batch_move_whose_question_hits_a_bad_row_is_partial_and_drops_the_row
     assert_eq!(
         wire["data"]["items"][0]["error"]["hylla_error"], "needs-you-not-raised",
         "{wire}"
+    );
+    let text = wire["data"]["items"][0]["error"]["message"]
+        .as_str()
+        .expect("the item's text");
+    assert!(
+        text.contains("`other`") && text.contains(&format!("`{waiting}`")),
+        "the item's text must name the card and the column: {wire}"
     );
     assert_no_row_text(&wire, &[&question, &rig.id_of("other")]);
     let work = rig.work();
@@ -1332,10 +1455,7 @@ async fn the_id_a_reply_leaves_out_stays_in_the_log_and_in_the_work_error() {
         .expect_err("a bad card row");
     assert_sealed(err, &[&bad]);
     let lines = logged.0.lock().expect("log").clone();
-    assert!(
-        lines.iter().any(|line| line.contains(&bad)),
-        "the log must name the row: {lines:?}"
-    );
+    assert_logged(&lines, &bad);
 
     let work = rig.work();
     let at = work.high_water().await.expect("pin");
@@ -1344,37 +1464,35 @@ async fn the_id_a_reply_leaves_out_stays_in_the_log_and_in_the_work_error() {
     assert!(held.to_string().contains(&bad), "{held}");
 }
 
-/// The facts read covers every card, so the person finds the row from the log
-/// alone, whichever field of it is wrong.
+/// The person finds the row from the log alone, whichever field of it is wrong. A
+/// wrong flag leaves the card in its column, so a read of a card beside it reads the
+/// row. A column that is not text is no column, so only a read naming the card does.
 #[tokio::test]
 async fn a_card_field_of_the_wrong_type_is_named_in_the_log_and_the_error_and_not_the_reply() {
     let rig = Rig::new().await;
     let bad = rig.id_of("other");
     let work = rig.work();
-    for content in [
-        r#"{"column":"backlog","archived":"x"}"#,
-        r#"{"column":"backlog","pinned":1}"#,
-        r#"{"column":3}"#,
+    for (content, reading) in [
+        (r#"{"column":"backlog","archived":"x"}"#, "parent"),
+        (r#"{"column":"backlog","pinned":1}"#, "parent"),
+        (r#"{"column":3}"#, "other"),
     ] {
         rig.rewrite(&bad, content).await;
         let at = work.high_water().await.expect("pin");
-        let facts = work.card_facts_at(at).await.expect_err(content);
+        let facts = work
+            .card_facts_starting_at("", at)
+            .await
+            .expect_err(content);
         assert!(
             matches!(&facts, WorkError::Corrupt { id, .. } if id.as_str() == bad),
             "{content}: {facts:?}"
         );
-        let logged = Logged::default();
-        let _in_this_read = tracing::subscriber::set_default(logged.clone());
-        let read = rig.server.run_board_get(named(&["parent"])).await;
+        let (read, lines) = logged_while(rig.server.run_board_get(named(&[reading]))).await;
         assert_sealed(
             read.expect_err(content),
             &[&bad, "board flag", "board column"],
         );
-        let lines = logged.0.lock().expect("log").clone();
-        assert!(
-            lines.iter().any(|line| line.contains(&bad)),
-            "{content}: the log must name the row: {lines:?}"
-        );
+        assert_logged(&lines, &bad);
     }
 }
 
@@ -1404,10 +1522,7 @@ async fn a_card_gone_under_a_decisions_edge_tells_an_agent_elsewhere_nothing() {
         .expect_err("the decisions read names a row that is gone");
     assert_sealed(children, &[&bad, "parent"]);
     let lines = logged.0.lock().expect("log").clone();
-    assert!(
-        lines.iter().any(|line| line.contains(&bad)),
-        "the log must name the row: {lines:?}"
-    );
+    assert_logged(&lines, &bad);
 }
 
 /// A thread row gone under an open edge is sealed at the tool, for an agent and
@@ -1419,11 +1534,12 @@ async fn a_thread_row_gone_under_an_open_edge_seals_the_entry_read_and_a_named_i
     rig.close_row(&rig.comment).await;
     let own = rig.pinned_to("parent").await;
     for server in [&rig.server, &own] {
-        let err = server
-            .run_board_entry_get(read_entry(&second))
-            .await
-            .expect_err("the thread read names a row that is gone");
-        assert_sealed(err, &[&rig.comment]);
+        let (read, lines) = logged_while(server.run_board_entry_get(read_entry(&second))).await;
+        assert_sealed_and_logged(
+            read.expect_err("the thread read names a row that is gone"),
+            &lines,
+            &rig.comment,
+        );
     }
 
     let work = rig.work();
@@ -1607,11 +1723,11 @@ async fn a_thread_row_closed_under_on_seals_the_whole_board_read() {
     assert_sealed_and_logged(read.expect_err("the comment's row"), &lines, &rig.comment);
 }
 
-/// An accepted limit: every move and named read pays for this one card, archived
-/// or not, because the facts read covers every card. It takes damage no write
-/// makes, and the log names the card, so the person can find and fix it.
+/// An archived card takes no place in its column, so a read or a placed move beside
+/// it does not read its thread and damage there stops neither. A read naming it reads
+/// that thread, and so does a facts read of it.
 #[tokio::test]
-async fn an_archived_card_with_a_thread_row_closed_stops_every_move_and_named_read_limit() {
+async fn an_archived_card_with_a_thread_row_closed_stops_only_the_reads_of_it() {
     let rig = Rig::new().await;
     rig.server
         .run_card_archive(
@@ -1627,11 +1743,28 @@ async fn an_archived_card_with_a_thread_row_closed_stops_every_move_and_named_re
         .expect("archive");
     rig.close_row(&rig.comment).await;
     let parent = rig.id_of("parent");
-    let (moved, lines) =
-        logged_while(rig.server.run_card_move(move_to("other", "ready", None))).await;
-    assert_sealed_and_logged(moved.expect_err("the facts read"), &lines, &parent);
-    let (read, lines) = logged_while(rig.server.run_board_get(named(&["other"]))).await;
-    assert_sealed_and_logged(read.expect_err("the facts read"), &lines, &parent);
+    let shown = rig.board_json(named(&["other"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
+    rig.server
+        .run_card_move(move_to("other", "backlog", Some(0)))
+        .await
+        .expect("a place in the column it sits in");
+    let (read, lines) = logged_while(rig.server.run_board_get(BoardGetParams {
+        include_archived: true,
+        ..named(&["parent"])
+    }))
+    .await;
+    assert_sealed_and_logged(read.expect_err("its own thread"), &lines, &parent);
+    let work = rig.work();
+    let at = work.high_water().await.expect("pin");
+    let facts = work
+        .card_facts_starting_at("", at)
+        .await
+        .expect_err("a facts read of it");
+    assert!(
+        matches!(&facts, WorkError::Corrupt { id, .. } if id.as_str() == parent),
+        "{facts:?}"
+    );
 }
 
 // ------------------------------------------------------------- a name the store holds
@@ -2483,16 +2616,20 @@ async fn a_bad_question_with_a_decision_ahead_tells_an_agent_elsewhere_nothing()
     let (question, _) = rig.decided_question("parent").await;
     rig.corrupt(&question).await;
     let agent = rig.pinned_with_settings("other").await;
-    let entry = agent
-        .run_board_entry_get(read_entry(&elsewhere))
-        .await
-        .expect_err("the decisions read decodes the question");
-    assert_sealed(entry, &[&question, "parent"]);
-    let children = agent
-        .run_card_children(children_of("other"))
-        .await
-        .expect_err("the decisions read decodes the question");
-    assert_sealed(children, &[&question, "parent"]);
+    let (entry, lines) = logged_while(agent.run_board_entry_get(read_entry(&elsewhere))).await;
+    assert_sealed_and_logged_as_bad(
+        entry.expect_err("the decisions read decodes the question"),
+        &lines,
+        &question,
+        &["parent"],
+    );
+    let (children, lines) = logged_while(agent.run_card_children(children_of("other"))).await;
+    assert_sealed_and_logged_as_bad(
+        children.expect_err("the decisions read decodes the question"),
+        &lines,
+        &question,
+        &["parent"],
+    );
 }
 
 /// A decision's row in `settings.db` quotes what it holds when it cannot be read,
@@ -2511,11 +2648,36 @@ async fn a_bad_decision_row_tells_an_agent_elsewhere_nothing() {
         "one decision to damage"
     );
     let agent = rig.pinned_with_settings("other").await;
-    let entry = agent
-        .run_board_entry_get(read_entry(&elsewhere))
-        .await
-        .expect_err("the decisions read reads the decision");
-    assert_sealed(entry, &["settings_decisions", "invalid type"]);
+    let (entry, lines) = logged_while(agent.run_board_entry_get(read_entry(&elsewhere))).await;
+    assert_sealed(
+        entry.expect_err("the decisions read reads the decision"),
+        &["settings_decisions", "invalid type"],
+    );
+    assert_logged(&lines, "invalid type");
+}
+
+/// A work id says its kind, so a card's id is refused before anything is read: the same
+/// damage that stops the read of a real entry cannot change this answer.
+#[tokio::test]
+async fn an_id_of_no_entry_kind_is_refused_before_a_bad_decision_row_is_read() {
+    let rig = Rig::new().await;
+    rig.decided_ahead("parent").await;
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            rig.settings_path.as_std_path(),
+            "UPDATE settings_decisions SET recipients = '[1]'",
+        ),
+        1,
+        "one decision to damage"
+    );
+    let agent = rig.pinned_with_settings("other").await;
+    let card = rig.id_of("other");
+    let refused = agent.run_board_entry_get(read_entry(&card)).await;
+    assert_eq!(
+        code_of(refused),
+        "entry-not-found",
+        "a card's id names no entry"
+    );
 }
 
 // ------------------------------------------------------- children, row states
@@ -2529,15 +2691,16 @@ async fn a_child_row_closed_under_an_open_edge_fails_the_read_for_a_caller_allow
     rig.close_row(&child).await;
     let own = rig.pinned_to("parent").await;
     for server in [&rig.server, &own] {
-        let err = server
-            .run_card_children(children_of("parent"))
-            .await
-            .expect_err("a dangling child must fail the read");
-        assert_sealed(err, &[&child]);
+        let (read, lines) = logged_while(server.run_card_children(children_of("parent"))).await;
+        assert_sealed_and_logged(
+            read.expect_err("a dangling child must fail the read"),
+            &lines,
+            &child,
+        );
     }
 }
 
-/// The control: a real delete closes the edge too, so it is no failure.
+/// A real delete closes the edge too, so it is no failure.
 #[tokio::test]
 async fn a_deleted_child_leaves_the_list_with_no_failure() {
     let rig = Rig::new().await;
@@ -2562,7 +2725,9 @@ async fn a_deleted_child_leaves_the_list_with_no_failure() {
     assert_eq!(children.total, 0);
 }
 
-/// One pin means the delete is either all there or not there.
+/// One pin means the delete is either all there or not there. This delete lands before
+/// the pin; [`a_children_read_holds_one_pin_against_a_write_landing_during_it`] is the
+/// write above it.
 #[tokio::test]
 async fn a_parent_deleted_during_the_children_call_reads_as_not_found() {
     let rig = Rig::new().await;
@@ -2592,6 +2757,81 @@ async fn a_parent_deleted_during_the_children_call_reads_as_not_found() {
         Err(err) => assert_eq!(err.code(), "card-not-found", "{err:?}"),
         Ok(children) => panic!("a deleted card has no empty list: {children:?}"),
     }
+}
+
+/// An agent's name reaches no read before the card's own row does, so a parent with no
+/// row at the pin is no card, never a card with no children.
+#[tokio::test]
+async fn an_agent_naming_a_card_with_no_row_at_the_pin_reads_as_not_found() {
+    let rig = Rig::new().await;
+    let agent = rig.pinned_to("not-made-yet").await;
+    match agent.run_card_children(children_of("not-made-yet")).await {
+        Err(err) => assert_eq!(err.code(), "card-not-found", "{err:?}"),
+        Ok(children) => panic!("a card with no row has no empty list: {children:?}"),
+    }
+}
+
+/// A child added above the pin is not in this read, and is in the next.
+#[tokio::test]
+async fn a_children_read_holds_one_pin_against_a_write_landing_during_it() {
+    let rig = Rig::new().await;
+    let rival = rig.server.clone();
+    arm(&rig.faulty.after_high_water, async move {
+        rival
+            .run_card_create(create("late-child", "backlog", Some("parent")))
+            .await
+            .expect("the rival lands");
+    });
+    let first = rig
+        .server
+        .run_card_children(children_of("parent"))
+        .await
+        .expect("children");
+    assert!(
+        rig.faulty.after_high_water.lock().expect("hook").is_none(),
+        "the rival never ran"
+    );
+    assert_eq!(first.total, 1, "{first:?}");
+    let later = rig
+        .server
+        .run_card_children(children_of("parent"))
+        .await
+        .expect("children");
+    assert_eq!(later.total, 2, "{later:?}");
+}
+
+/// An answer landing above the pin is not in this read of its question, which still
+/// reads open, and is in the next.
+#[tokio::test]
+async fn an_entry_read_holds_one_pin_against_a_write_landing_during_it() {
+    let rig = Rig::new().await;
+    let question = rig.question_on("parent").await;
+    let rival = rig.server.clone();
+    let asked = question.clone();
+    arm(&rig.faulty.after_high_water, async move {
+        rival
+            .run_question_answer(answer_to(&asked))
+            .await
+            .expect("the rival lands");
+    });
+    let first = rig
+        .server
+        .run_board_entry_get(read_entry(&question))
+        .await
+        .expect("the question");
+    assert!(
+        rig.faulty.after_high_water.lock().expect("hook").is_none(),
+        "the rival never ran"
+    );
+    assert_eq!(first.entry.open, Some(true), "{first:?}");
+    assert!(first.entry.answer_ids.is_empty(), "{first:?}");
+    let later = rig
+        .server
+        .run_board_entry_get(read_entry(&question))
+        .await
+        .expect("the question");
+    assert_eq!(later.entry.open, Some(false), "{later:?}");
+    assert_eq!(later.entry.answer_ids.len(), 1, "{later:?}");
 }
 
 #[tokio::test]
@@ -2706,7 +2946,8 @@ async fn a_named_read_places_a_run_card_in_the_column_its_body_holds() {
 
 // ----------------------------------------------------------- the named board read
 
-/// Sight runs before naming: a private card cannot be named or counted.
+/// Sight runs before naming: a private card cannot be named. Only the unnamed read
+/// counts the board, and it counts no private card: the rig holds three in `backlog`.
 #[tokio::test]
 async fn a_named_read_neither_finds_nor_counts_a_card_in_a_private_column() {
     let rig = Rig::new().await;
@@ -2719,9 +2960,11 @@ async fn a_named_read_neither_finds_nor_counts_a_card_in_a_private_column() {
         .expect_err("a private card cannot be named");
     assert_eq!(hidden.code(), "card-not-found", "{hidden:?}");
     let shown = rig.board_json(named(&["public"])).await;
+    assert_eq!(shown["cards"][0]["card_id"], "public", "{shown}");
+    assert_no_board_counts(&shown);
     let whole = rig.whole_board().await;
-    assert_eq!(shown["filtered"]["on_board"], 1, "{shown}");
-    assert_eq!(shown["filtered"]["on_board"], whole["filtered"]["on_board"]);
+    assert_eq!(whole["filtered"]["on_board"], 1, "{whole}");
+    assert_eq!(whole["filtered"]["archived"], 0, "{whole}");
 }
 
 #[tokio::test]
@@ -2853,8 +3096,75 @@ async fn a_named_read_reads_a_changed_card_and_an_archived_card_as_the_whole_boa
         .expect("archive");
     let board = rig.whole_board().await;
     for key in ["parent", "other"] {
-        let shown = rig.board_json(named(&[key])).await;
+        let shown = rig
+            .board_json(BoardGetParams {
+                include_archived: true,
+                ..named(&[key])
+            })
+            .await;
         assert_eq!(&shown["cards"][0], card_in(&board, key), "{key}");
+    }
+}
+
+/// A card the caller named is never left out with no word: this read holds no count of
+/// the archived to say so, and an empty reply reads as a success. A read not naming it
+/// is untouched, and neither is a read asking for archived cards.
+#[tokio::test]
+async fn naming_an_archived_card_without_asking_for_archived_cards_is_refused() {
+    let rig = Rig::new().await;
+    rig.server
+        .run_card_archive(
+            "hylla_card_archive",
+            true,
+            CardArchiveParams {
+                card_key: "other".into(),
+                author: ORCH.into(),
+                archive_reach: None,
+            },
+        )
+        .await
+        .expect("archive");
+    for names in [&["other"][..], &["parent", "other"][..], &["oth"][..]] {
+        let refused = rig
+            .server
+            .run_board_get(BoardGetParams {
+                include_archived: false,
+                ..named(names)
+            })
+            .await
+            .expect_err("a named archived card");
+        assert_eq!(refused.code(), "card-archived", "{names:?}: {refused:?}");
+        assert_eq!(refused.data()["card_id"], "other", "{names:?}: {refused:?}");
+    }
+    let shown = rig
+        .board_json(BoardGetParams {
+            include_archived: true,
+            ..named(&["other"])
+        })
+        .await;
+    assert_eq!(shown["cards"][0]["card_id"], "other", "{shown}");
+    assert_eq!(shown["cards"][0]["archived"], true, "{shown}");
+    let beside = rig
+        .board_json(BoardGetParams {
+            include_archived: false,
+            ..named(&["parent"])
+        })
+        .await;
+    assert_eq!(beside["cards"][0]["card_id"], "parent", "{beside}");
+}
+
+/// A row whose name makes another card's id names no card. Reading on by that name
+/// would answer with the other card's children.
+#[tokio::test]
+async fn a_children_read_refuses_a_row_named_for_another_card() {
+    let rig = Rig::new().await;
+    let other = rig.id_of("other");
+    rig.damage(&format!(
+        "UPDATE nodes SET name = 'parent' WHERE node_id = '{other}'"
+    ));
+    match rig.server.run_card_children(children_of("other")).await {
+        Err(err) => assert_eq!(err.code(), "card-not-found", "{err:?}"),
+        Ok(children) => panic!("the read answered with another card: {children:?}"),
     }
 }
 
@@ -2971,6 +3281,10 @@ async fn a_placed_move_refuses_an_order_another_write_changed_after_its_pin() {
         .server
         .run_card_move(move_to("other", "ready", Some(0)))
         .await;
+    assert!(
+        rig.faulty.after_card_facts.lock().expect("hook").is_none(),
+        "the rival never ran"
+    );
     match moved {
         Err(err) => assert_eq!(err.code(), "drift", "{err:?}"),
         Ok(_) => panic!("the write passed on an order it did not read"),
@@ -3032,12 +3346,14 @@ async fn an_archived_card_moved_at_a_position_takes_no_place_in_the_column() {
     );
 }
 
-/// A thread row gone under an open edge is damage on the board, whichever edge
-/// points at it, so the facts read refuses and a move writes nothing.
+/// A thread row gone under an open edge is damage on its card, whichever edge points
+/// at it, so a read of that card or a place in its column refuses and writes nothing.
+/// A read of another column reads none of it and stops at nothing.
 #[tokio::test]
-async fn a_thread_row_gone_under_an_open_edge_stops_the_facts_read_and_every_move() {
+async fn a_thread_row_gone_under_an_open_edge_stops_every_read_of_its_card_and_column() {
     for answers in [false, true] {
         let rig = Rig::new().await;
+        rig.card("far", "ready", None).await;
         let gone = if answers {
             let question = rig
                 .server
@@ -3074,7 +3390,7 @@ async fn a_thread_row_gone_under_an_open_edge_stops_the_facts_read_and_every_mov
         let work = rig.work();
         let before = work.high_water().await.expect("pin");
         let facts = work
-            .card_facts_at(before)
+            .card_facts_starting_at("", before)
             .await
             .expect_err("the facts read must refuse");
         assert!(facts.is_row_failure(), "{facts:?}");
@@ -3082,30 +3398,35 @@ async fn a_thread_row_gone_under_an_open_edge_stops_the_facts_read_and_every_mov
             matches!(&facts, WorkError::Corrupt { id, .. } if id.as_str() == parent),
             "the failure must name the card: {facts:?}"
         );
-        let logged = Logged::default();
-        let _in_this_read = tracing::subscriber::set_default(logged.clone());
-        let moved = rig
-            .server
-            .run_card_move(move_to("other", "ready", None))
-            .await;
+        let (moved, lines) = logged_while(rig.server.run_card_move(move_to(
+            "other",
+            "backlog",
+            Some(0),
+        )))
+        .await;
         assert_sealed(
-            moved.expect_err("the move reads the facts"),
+            moved.expect_err("a place in the card's column reads it"),
             &[&gone, &parent],
         );
-        let lines = logged.0.lock().expect("log").clone();
-        assert!(
-            lines.iter().any(|line| line.contains(&parent)),
-            "the log must name the card: {lines:?}"
-        );
-        let read = rig.server.run_board_get(named(&["other"])).await;
-        assert_sealed(
-            read.expect_err("the named read reads the facts"),
-            &[&gone, &parent],
-        );
+        assert_logged(&lines, &parent);
+        for key in ["parent", "other"] {
+            let (read, lines) = logged_while(rig.server.run_board_get(named(&[key]))).await;
+            assert_sealed(
+                read.expect_err("a read of the card or its column"),
+                &[&gone, &parent],
+            );
+            assert_logged(&lines, &parent);
+        }
         assert_eq!(
             work.high_water().await.expect("pin"),
             before,
             "a move that could not read wrote"
         );
+        let far = rig.board_json(named(&["far"])).await;
+        assert_eq!(far["cards"][0]["card_id"], "far", "{far}");
+        rig.server
+            .run_card_move(move_to("other", "ready", None))
+            .await
+            .expect("a move that takes no place reads no column");
     }
 }

@@ -56,8 +56,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use futures::TryStreamExt;
-use hylla_model::{NodeId, NodeQuery, Snapshot};
+use hylla_model::{NodeId, Snapshot};
 use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, Board, BoardChange, BoardControlError, CorpusRef, CorpusTarget, EntryMeta, NewCard,
@@ -422,6 +421,9 @@ pub(crate) enum CardToolError {
         "`{tool}` refused: cursor `{cursor}` is not one of this card's children now; start again without a cursor"
     )]
     ChildCursorStale { tool: &'static str, cursor: String },
+    /// A read naming a card that is archived, without asking for archived cards.
+    #[error("`{tool}` refused: card `{card_id}` is archived; set `include_archived` to read it")]
+    NamedCardArchived { tool: &'static str, card_id: String },
     /// A page of no items could never move a cursor forward.
     #[error("`{tool}` refused: limit must be at least 1; omit it for every child")]
     ZeroLimit { tool: &'static str },
@@ -935,6 +937,7 @@ impl CardToolError {
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::EntryNotFound { .. } => "entry-not-found",
             Self::ChildCursorStale { .. } => "cursor-stale",
+            Self::NamedCardArchived { .. } => "card-archived",
             Self::ZeroLimit { .. } => "limit-invalid",
             Self::SettingsNotConfigured { .. } => "settings-not-configured",
             Self::Settings { .. } => "settings-failed",
@@ -1030,6 +1033,7 @@ impl CardToolError {
     fn refused_value(&self) -> Option<(&'static str, String)> {
         match self {
             Self::CardNotFound { card_id, .. }
+            | Self::NamedCardArchived { card_id, .. }
             | Self::NeedsYouNotRaised { card_id, .. }
             | Self::NeedsYouRowUnreadable { card_id, .. }
             | Self::CardKeyAmbiguous {
@@ -1296,6 +1300,8 @@ pub struct BoardGetParams {
     pub columns: Option<Vec<String>>,
     /// Only these cards: each a whole key, or the start of exactly one key.
     /// One that matches no card, or the start of several, refuses the read.
+    /// `filtered.on_board` and `filtered.archived` are then absent, because no other
+    /// card is read. Naming an archived card without `include_archived` refuses the read.
     /// Omitted: every card.
     pub card_ids: Option<Vec<String>>,
     /// Only cards whose `updated_seq` is greater than this: pass the highest
@@ -2859,16 +2865,19 @@ pub struct ThreadCounts {
 }
 
 /// What a board read left out, filter by filter. A card is counted once,
-/// under the first of these that left it out, in this order.
+/// under the first of these that left it out, in this order. A read that names
+/// `card_ids` reads no other card, so it cannot say what the whole board holds:
+/// `on_board` and `archived` are absent, never a number that means something else.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct BoardFilterReport {
     /// Cards on the board an agent may read, archived ones included; the
-    /// person's own columns are not counted.
-    pub on_board: usize,
-    /// Left out because archived and `include_archived` was not set.
-    pub archived: usize,
-    /// Left out by `card_ids`.
-    pub not_named: usize,
+    /// person's own columns are not counted. Absent under `card_ids`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_board: Option<usize>,
+    /// Left out because archived and `include_archived` was not set. Absent under
+    /// `card_ids`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<usize>,
     /// Left out by `columns`.
     pub not_in_columns: usize,
     /// Left out by `changed_since`.
@@ -3050,26 +3059,6 @@ fn card_read_timing_delta(before: (u64, u64, u64), after: (u64, u64, u64)) -> (u
     (after.0 - before.0, after.1 - before.1, after.2 - before.2)
 }
 
-/// Every card key at HEAD, archived ones included.
-///
-/// Read from ids alone: resolving a name reads no card's payload, so no other
-/// card's bad row can fail it.
-async fn card_keys(work: &WorkGraph) -> Result<Vec<String>, WorkError> {
-    let ids: Vec<NodeId> = work
-        .storage()
-        .node_ids(NodeQuery {
-            kinds: vec![WorkNodeKind::Card.as_str().into()],
-            ..NodeQuery::default()
-        })
-        .try_collect()
-        .await?;
-    // `id_for` refuses a key holding `/`, so the last step of an id is its key.
-    Ok(ids
-        .iter()
-        .filter_map(|id| id.as_str().rsplit('/').next().map(str::to_owned))
-        .collect())
-}
-
 /// The one key `named` means among `keys`: itself when a card has it, else
 /// the only key that starts with it. A blank name means no card.
 ///
@@ -3081,24 +3070,11 @@ fn resolve_key<'k>(
     keys: impl IntoIterator<Item = &'k str>,
     named: &str,
 ) -> Result<String, CardToolError> {
-    check_card_key(
-        tool,
-        if tool == "hylla_board_get" {
-            "card_ids[]"
-        } else if tool == "hylla_card_children" {
-            "card_key"
-        } else {
-            "card_id"
-        },
-        named,
-    )?;
+    check_named_key(tool, named)?;
     let not_found = || CardToolError::CardNotFound {
         tool,
         card_id: named.to_owned(),
     };
-    if named.trim().is_empty() {
-        return Err(not_found());
-    }
     let mut matches = Vec::new();
     for key in keys {
         if key == named {
@@ -3118,6 +3094,66 @@ fn resolve_key<'k>(
             matches,
         }),
     }
+}
+
+/// Refuses before any read what names no card: a node id, or a blank name.
+fn check_named_key(tool: &'static str, named: &str) -> Result<(), CardToolError> {
+    check_card_key(
+        tool,
+        if tool == "hylla_board_get" {
+            "card_ids[]"
+        } else if tool == "hylla_card_children" {
+            "card_key"
+        } else {
+            "card_id"
+        },
+        named,
+    )?;
+    if named.trim().is_empty() {
+        return Err(CardToolError::CardNotFound {
+            tool,
+            card_id: named.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The one card `named` means among those `admitted`, at the pin: the card with that
+/// key, else the only one whose key starts with it. It reads that card, or the cards
+/// sharing that start, and no other, so it fails loud on what it read and costs what
+/// that holds.
+///
+/// # Errors
+/// As [`resolve_key`], and a row it read that is bad.
+async fn named_card_facts(
+    work: &WorkGraph,
+    tool: &'static str,
+    named: &str,
+    at: Snapshot,
+    admitted: impl Fn(&hylla_storage::WorkCardFacts) -> bool,
+) -> Result<hylla_storage::WorkCardFacts, CardToolError> {
+    let work_err = |source| CardToolError::work(tool, source);
+    check_named_key(tool, named)?;
+    let exact = work
+        .card_facts_of_at(std::slice::from_ref(&work.card_id_named(named)), at)
+        .await
+        .map_err(work_err)?;
+    if let Some(fact) = exact.into_iter().find(|fact| admitted(fact)) {
+        return Ok(fact);
+    }
+    let mut starting = work
+        .card_facts_starting_at(named, at)
+        .await
+        .map_err(work_err)?;
+    starting.retain(|fact| admitted(fact));
+    let key = resolve_key(tool, starting.iter().map(|fact| fact.key.as_str()), named)?;
+    starting
+        .into_iter()
+        .find(|fact| fact.key == key)
+        .ok_or_else(|| CardToolError::CardNotFound {
+            tool,
+            card_id: named.to_owned(),
+        })
 }
 
 /// `view`, card `id`, as it reads with the decisions in `ahead`: each decided
@@ -3424,19 +3460,22 @@ impl HyllaServer {
         #[cfg(test)]
         let before = work.reader_timing();
         let at = work.high_water().await.map_err(work_err)?;
-        let facts = work.card_facts_at(at).await.map_err(work_err)?;
-        let key = match self.board_caller(TOOL)? {
+        let (key, fact) = match self.board_caller(TOOL)? {
             BoardCaller::Agent(_) => {
                 self.check_card_pin(TOOL, &params.card_id, None)?;
-                params.card_id
+                let id = work.card_id_named(&params.card_id);
+                let fact = work
+                    .card_facts_of_at(std::slice::from_ref(&id), at)
+                    .await
+                    .map_err(work_err)?
+                    .into_iter()
+                    .next();
+                (params.card_id, fact)
             }
             BoardCaller::Orchestrator => {
-                let key = resolve_key(
-                    TOOL,
-                    facts.iter().map(|fact| fact.key.as_str()),
-                    &params.card_id,
-                )?;
-                reach(TOOL, BoardCaller::Orchestrator, Some(&key))?.to_owned()
+                let fact = named_card_facts(work, TOOL, &params.card_id, at, |_| true).await?;
+                let key = reach(TOOL, BoardCaller::Orchestrator, Some(&fact.key))?.to_owned();
+                (key, Some(fact))
             }
         };
         let card = self.existing_card(work, TOOL, &key).await?;
@@ -3446,16 +3485,13 @@ impl HyllaServer {
         let origin_started = std::time::Instant::now();
         // `existing_card` reads now and the facts read at the pin, so a card made
         // in between has no row at the pin. To this read it is not there yet.
-        let Some(first) = facts
-            .iter()
-            .find(|fact| fact.id == card.id)
-            .map(|fact| fact.first_start)
-        else {
+        let Some(fact) = fact.filter(|fact| fact.id == card.id) else {
             return Err(CardToolError::CardNotFound {
                 tool: TOOL,
                 card_id: key,
             });
         };
+        let first = fact.first_start;
         #[cfg(test)]
         let origin_us = origin_started.elapsed().as_micros();
         #[cfg(test)]
@@ -3473,12 +3509,9 @@ impl HyllaServer {
         between().await;
         let card = head.node(&card.id).map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &head).await?;
-        let mut order = work
-            .board_order_from_facts_at(&facts, at)
+        let order = work
+            .board_order_around_at(std::slice::from_ref(&fact), &ahead, at)
             .await
-            .map_err(work_err)?;
-        ahead
-            .reorder_from_facts(&facts, &mut order)
             .map_err(work_err)?;
         let position = card
             .column
@@ -3517,25 +3550,30 @@ impl HyllaServer {
         Ok(view)
     }
 
-    /// The parent card's key `named` means to this serve's caller: an agent
-    /// names its own card whole; the orchestrator a whole key or the start of
-    /// exactly one, which [`reach`] then answers.
+    /// The parent card's key `named` means to this serve's caller at the pin: an agent
+    /// names its own card whole; the orchestrator a whole key or the start of exactly
+    /// one, which [`reach`] then answers. A row whose name makes another card's id names
+    /// no card: reading on by that name would answer with the other card.
     async fn reached_card_key(
         &self,
         work: &WorkGraph,
         tool: &'static str,
         named: &str,
+        at: Snapshot,
     ) -> Result<String, CardToolError> {
         match self.board_caller(tool)? {
             BoardCaller::Agent(pin) => {
                 Ok(reach(tool, BoardCaller::Agent(pin), Some(named))?.to_owned())
             }
             BoardCaller::Orchestrator => {
-                let keys = card_keys(work)
-                    .await
-                    .map_err(|source| CardToolError::work(tool, source))?;
-                let key = resolve_key(tool, keys.iter().map(String::as_str), named)?;
-                Ok(reach(tool, BoardCaller::Orchestrator, Some(&key))?.to_owned())
+                let fact = named_card_facts(work, tool, named, at, |_| true).await?;
+                if fact.id != work.card_id_named(&fact.key) {
+                    return Err(CardToolError::CardNotFound {
+                        tool,
+                        card_id: named.to_owned(),
+                    });
+                }
+                Ok(reach(tool, BoardCaller::Orchestrator, Some(&fact.key))?.to_owned())
             }
         }
     }
@@ -3737,21 +3775,30 @@ impl HyllaServer {
         if let Some(cursor) = &params.cursor {
             check_card_key(TOOL, "cursor", cursor)?;
         }
-        let key = self.reached_card_key(work, TOOL, &params.card_key).await?;
-        let parent = self.existing_card(work, TOOL, &key).await?;
+        // One pin from the name to the last child, so a write landing during this call
+        // is all there or not there. A parent with no row at the pin is no card with no
+        // children.
         let at = work.high_water().await.map_err(work_err)?;
-        // A card deleted after the read above has no open child edges, so
-        // without this it would read as a card with no children.
-        if work
-            .card_at(&parent.id, at)
+        let key = self
+            .reached_card_key(work, TOOL, &params.card_key, at)
+            .await?;
+        let sight = self.sight(TOOL).await?;
+        let not_found = || CardToolError::CardNotFound {
+            tool: TOOL,
+            card_id: key.clone(),
+        };
+        let parent_id = work
+            .id_for(WorkNodeKind::Card, &key)
+            .map_err(|_| not_found())?;
+        let parent = work
+            .card_at(&parent_id, at)
             .await
             .map_err(work_err)?
-            .is_none()
-        {
-            return Err(CardToolError::CardNotFound {
-                tool: TOOL,
-                card_id: key,
-            });
+            .ok_or_else(not_found)?;
+        if !sight.sees_place(Place::Card {
+            column: parent.node.column.as_deref(),
+        }) {
+            return Err(not_found());
         }
         // Reading the decisions asks only the pin.
         let pin = work
@@ -3759,12 +3806,11 @@ impl HyllaServer {
             .await
             .map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
-        let sight = self.sight(TOOL).await?;
         // A `child_of` edge opens when the child is made or put under this
         // card, so their order is the order the children came under it.
         let mut readable = Vec::new();
         for id in work
-            .card_children_at(&parent.id, at)
+            .card_children_at(&parent_id, at)
             .await
             .map_err(work_err)?
         {
@@ -4085,14 +4131,15 @@ impl HyllaServer {
             visible.push((key, card));
         }
         let mut filtered = BoardFilterReport {
-            on_board: visible.len(),
+            on_board: Some(visible.len()),
             threads_omitted: params.include_threads == Some(false),
             ..BoardFilterReport::default()
         };
+        let mut archived = 0;
         let mut shown = Vec::with_capacity(visible.len());
         for (key, card) in visible {
             if card.archived && !params.include_archived {
-                filtered.archived += 1;
+                archived += 1;
             } else if let Some(columns) = &params.columns
                 && !ahead
                     .column_of(
@@ -4106,6 +4153,7 @@ impl HyllaServer {
                 shown.push((key, card));
             }
         }
+        filtered.archived = Some(archived);
         let names = self.names_for_links(TOOL).await?;
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
@@ -4164,9 +4212,9 @@ impl HyllaServer {
     }
 
     /// [`run_board_get`](Self::run_board_get) for cards named by key: the same
-    /// answer at one write, costing the threads of those cards alone. The
-    /// counts come from compact facts, so every card on the board is counted
-    /// and only the named ones are read.
+    /// cards at one write, costing what those cards and their columns hold. No
+    /// other card is read, so its report holds no count of the board and a damaged card
+    /// elsewhere costs it nothing.
     async fn board_get_named(
         &self,
         work: &WorkGraph,
@@ -4176,21 +4224,12 @@ impl HyllaServer {
         const TOOL: &str = "hylla_board_get";
         let work_err = |source| CardToolError::work(TOOL, source);
         let at = work.high_water().await.map_err(work_err)?;
-        let mut facts = work.card_facts_at(at).await.map_err(work_err)?;
-        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         // Reading the decisions asks only the pin.
         let pin = work
             .recipient_items_head_at(Vec::new(), at)
             .await
             .map_err(work_err)?;
         let ahead = self.decisions_ahead(TOOL, work, &pin).await?;
-        let mut order = work
-            .board_order_from_facts_at(&facts, at)
-            .await
-            .map_err(work_err)?;
-        ahead
-            .reorder_from_facts(&facts, &mut order)
-            .map_err(work_err)?;
         let sight = self.sight(TOOL).await?;
         let column_of = |fact: &hylla_storage::WorkCardFacts| {
             ahead
@@ -4200,30 +4239,40 @@ impl HyllaServer {
                 )
                 .map(str::to_owned)
         };
-        let visible: Vec<&hylla_storage::WorkCardFacts> = facts
-            .iter()
-            .filter(|fact| {
-                sight.sees_place(Place::Card {
-                    column: column_of(fact).as_deref(),
+        let mut read = Vec::with_capacity(card_ids.len());
+        for id in card_ids {
+            read.push(
+                named_card_facts(work, TOOL, id, at, |fact| {
+                    sight.sees_place(Place::Card {
+                        column: column_of(fact).as_deref(),
+                    })
                 })
-            })
-            .collect();
-        let named: BTreeSet<String> = card_ids
-            .iter()
-            .map(|id| resolve_key(TOOL, visible.iter().map(|fact| fact.key.as_str()), id))
-            .collect::<Result<_, _>>()?;
+                .await?,
+            );
+        }
+        read.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        read.dedup_by(|a, b| a.id == b.id);
+        // Left out with no word, a card the caller named would read as a success with
+        // nothing to show, and this read holds no count of the archived to say so.
+        if !params.include_archived
+            && let Some(fact) = read.iter().find(|fact| fact.archived)
+        {
+            return Err(CardToolError::NamedCardArchived {
+                tool: TOOL,
+                card_id: fact.key.clone(),
+            });
+        }
+        let order = work
+            .board_order_around_at(&read, &ahead, at)
+            .await
+            .map_err(work_err)?;
         let mut filtered = BoardFilterReport {
-            on_board: visible.len(),
             threads_omitted: params.include_threads == Some(false),
             ..BoardFilterReport::default()
         };
         let mut shown = Vec::new();
-        for fact in visible {
-            if fact.archived && !params.include_archived {
-                filtered.archived += 1;
-            } else if !named.contains(&fact.key) {
-                filtered.not_named += 1;
-            } else if let Some(columns) = &params.columns
+        for fact in &read {
+            if let Some(columns) = &params.columns
                 && !column_of(fact).is_some_and(|column| columns.contains(&column))
             {
                 filtered.not_in_columns += 1;
@@ -7605,7 +7654,7 @@ impl HyllaServer {
     /// Lists the cards on the board with their comments and questions.
     #[tool(
         name = "hylla_board_get",
-        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out."
+        description = "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read."
     )]
     async fn hylla_board_get_tool(
         &self,
@@ -7876,6 +7925,10 @@ impl HyllaServer {
 #[cfg(test)]
 #[path = "card_links_tests.rs"]
 mod links_tests;
+
+#[cfg(test)]
+#[path = "card_read_cost_tests.rs"]
+mod read_cost_tests;
 
 #[cfg(test)]
 #[path = "card_bulk_read_tests.rs"]
@@ -8701,7 +8754,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn card_keys_exclude_noncard_prefix_collisions() {
+    async fn a_name_resolves_among_cards_and_no_other_kind() {
         let dir = tempfile::tempdir().expect("directory");
         let work = work_graph(&dir).await;
         work.create(
@@ -8716,13 +8769,11 @@ mod tests {
         )
         .await
         .expect("noncard");
-        let keys = card_keys(&work).await.expect("card keys");
-        assert_eq!(keys, vec![CARD.to_owned()]);
-        assert_eq!(
-            resolve_key("guard", keys.iter().map(String::as_str), "card-")
-                .expect("unique card prefix"),
-            CARD
-        );
+        let at = work.high_water().await.expect("pin");
+        let fact = named_card_facts(&work, "guard", "card-", at, |_| true)
+            .await
+            .expect("unique card prefix");
+        assert_eq!(fact.key, CARD);
     }
 
     async fn server(work: Option<WorkGraph>, pin: Option<CardPin>) -> HyllaServer {
@@ -11972,8 +12023,8 @@ mod tests {
         assert_eq!(
             all.filtered,
             BoardFilterReport {
-                on_board: 5,
-                archived: 1,
+                on_board: Some(5),
+                archived: Some(1),
                 ..BoardFilterReport::default()
             }
         );
@@ -12013,7 +12064,7 @@ mod tests {
         .await
         .expect("doing");
         assert_eq!(keys(&doing), ["d1"]);
-        assert_eq!(doing.filtered.archived, 1);
+        assert_eq!(doing.filtered.archived, Some(1));
         assert_eq!(doing.filtered.not_in_columns, 3, "{:?}", doing.filtered);
 
         let none = read(BoardGetParams {
@@ -12032,7 +12083,8 @@ mod tests {
         .await
         .expect("named");
         assert_eq!(keys(&named), ["d1", "t1"]);
-        assert_eq!(named.filtered.not_named, 2);
+        assert_eq!(named.filtered.on_board, None);
+        assert_eq!(named.filtered.archived, None);
 
         let archived_named = read(BoardGetParams {
             card_ids: Some(vec!["arc".into()]),

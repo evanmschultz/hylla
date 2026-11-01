@@ -5,12 +5,14 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
-use hylla_storage::StorageError;
+use hylla_model::{
+    Edge, EdgeQuery, Node, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+};
+use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
     Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
@@ -628,6 +630,14 @@ pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
     from.into_iter().map(|e| e.from.clone()).collect()
 }
 
+/// A bad row a facts read names is a row failure, whichever read met it.
+fn facts_error(error: StorageError) -> WorkError {
+    match error {
+        StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+        error => WorkError::Storage(error),
+    }
+}
+
 impl WorkGraph {
     /// A file-change token comparable only on this graph's persistent reader.
     ///
@@ -696,21 +706,70 @@ impl WorkGraph {
         self.head_at(self.high_water().await?).await
     }
 
-    /// Compact board identities and ordering facts at the caller's pin.
+    /// Facts of the cards with these ids at the caller's pin, in id order; an id
+    /// with no card there is left out.
     ///
     /// # Errors
-    /// Invalid stored facts or storage failure.
-    pub async fn card_facts_at(
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_of_at(
         &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Ids(ids.to_vec()), at)
+            .await
+    }
+
+    /// Facts of the cards whose key starts with `start`, at the caller's pin.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_starting_at(
+        &self,
+        start: &str,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(
+            WorkCardSelection::IdsStarting(self.card_id_named(start).to_string()),
+            at,
+        )
+        .await
+    }
+
+    /// Facts of the open cards these columns hold at the caller's pin: every card a
+    /// column's order is made of, and no archived one, which takes no place in it.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_in_columns_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Columns(columns.to_vec()), at)
+            .await
+    }
+
+    async fn selected_card_facts(
+        &self,
+        cards: WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
         self.storage
-            .work_card_facts(&self.scope, at)
+            .work_card_facts_of(&self.scope, &cards, at)
             .await
-            .map_err(|error| match error {
-                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
-                error => WorkError::Storage(error),
-            })
+            .map_err(facts_error)
+    }
+
+    /// The id a card with the key `named` has, or the start of the ids of every card
+    /// whose key starts with it. A name [`id_for`](Self::id_for) refuses, which no
+    /// card can hold, is still a name to look for: it finds nothing.
+    #[must_use]
+    pub fn card_id_named(&self, named: &str) -> NodeId {
+        NodeIdBuilder::new(&self.artifact)
+            .segment(WorkNodeKind::Card.segment())
+            .segment(named)
+            .build()
     }
 
     /// Recipient removal history at the caller's pin without discussion bodies.
@@ -729,15 +788,6 @@ impl WorkGraph {
                 StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
                 error => WorkError::Storage(error),
             })
-    }
-
-    /// Board order at a pin, using only card facts and manual order payloads.
-    ///
-    /// # Errors
-    /// Invalid order rows or storage failure.
-    pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
-        let facts = self.card_facts_at(at).await?;
-        self.board_order_from_facts_at(&facts, at).await
     }
 
     /// Orders already-read card facts at their shared pin without reading them again.
@@ -770,11 +820,76 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// The manual order rows of these columns alone, at a pin. A column name that
+    /// makes no order key has no order row: the write that makes one refuses it.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn column_orders_head_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let ids: Vec<NodeId> = columns
+            .iter()
+            .filter_map(|column| {
+                self.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .ok()
+            })
+            .collect();
+        let nodes: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// "Your order" as far as `cards` need it, with `ahead` laid over it: the columns
+    /// they sit in, the column a decision ahead sends a card to, and the cards it
+    /// sends. No other column is read, so the answer names only these columns and
+    /// says nothing of the rest.
+    ///
+    /// # Errors
+    /// Invalid stored facts of a card read, a malformed order row, a card a decision
+    /// names with no row at the pin, or storage failure.
+    pub async fn board_order_around_at(
+        &self,
+        cards: &[hylla_storage::WorkCardFacts],
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
+        let mut columns: BTreeSet<String> = cards
+            .iter()
+            .filter(|fact| !fact.archived)
+            .filter_map(|fact| fact.column.as_ref().or(fact.step_column.as_ref()))
+            .cloned()
+            .collect();
+        columns.extend(ahead.column.iter().cloned());
+        let columns: Vec<String> = columns.into_iter().collect();
+        let mut facts = self.card_facts_in_columns_at(&columns, at).await?;
+        let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
+        facts.extend(self.card_facts_of_at(&moved, at).await?);
+        // A card a decision sends can sit in a column read above.
+        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        facts.dedup_by(|a, b| a.id == b.id);
+        let mut order = self
+            .column_orders_head_at(&columns, at)
+            .await?
+            .board_order_from_facts(&facts)?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        Ok(order)
+    }
+
+    fn orders_head(&self, nodes: Vec<Node>, at: Snapshot) -> WorkHead {
         let decoded = nodes
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        Ok(WorkHead {
+        WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -786,7 +901,7 @@ impl WorkGraph {
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        })
+        }
     }
 
     /// The cards under `card` at one pin, in the order they came under it. Only
