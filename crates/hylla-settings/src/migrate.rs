@@ -121,7 +121,10 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = BOARD_SEARCH_DEADLINE_STEP;
+pub const SCHEMA_VERSION: i64 = BOARD_COMMENT_TIMEOUT_STEP;
+
+/// Existing board sync declarations need an editable comment confirmation wait.
+pub(crate) const BOARD_COMMENT_TIMEOUT_STEP: i64 = BOARD_SEARCH_DEADLINE_STEP + 1;
 
 /// Existing board search declarations need an explicit, editable deadline.
 pub(crate) const BOARD_SEARCH_DEADLINE_STEP: i64 = COMMAND_CONTINUATION_STEP + 1;
@@ -2967,6 +2970,28 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == BOARD_COMMENT_TIMEOUT_STEP - 1 => {
+            if !fresh && table_exists(tx, "settings")? {
+                let timeout = i64::try_from(crate::shipped_board_sync()?.comment_timeout_ms.get())
+                    .map_err(|_| {
+                        SettingsError::CorruptRow(
+                            "shipped board.sync comment_timeout_ms exceeds SQLite integer range"
+                                .to_owned(),
+                        )
+                    })?;
+                tx.execute(
+                    "UPDATE settings
+                     SET value = json_set(value, '$.comment_timeout_ms', ?1), updated_at = ?2
+                     WHERE key = 'board.sync'
+                       AND CASE WHEN json_valid(value) THEN
+                           json_type(value) = 'object'
+                           AND json_type(value, '$.comment_timeout_ms') IS NULL
+                       ELSE 0 END",
+                    [Value::Integer(timeout), Value::Text(util::now_rfc3339()?)],
+                )
+                .seal()?;
+            }
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -3211,6 +3236,61 @@ mod tests {
             commit_migration_tx(tx)
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn board_comment_timeout_upgrade_preserves_edits_and_invalid_values() {
+        for (before, expected) in [
+            (
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678}),
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 60000}),
+            ),
+            (
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 73000}),
+                serde_json::json!({"mark_poll_ms": 1234, "archived_page_bytes": 5678, "comment_timeout_ms": 73000}),
+            ),
+            (
+                serde_json::json!({"comment_timeout_ms": null}),
+                serde_json::json!({"comment_timeout_ms": null}),
+            ),
+            (
+                serde_json::json!({"comment_timeout_ms": 0}),
+                serde_json::json!({"comment_timeout_ms": 0}),
+            ),
+        ] {
+            let conn = Connection::open_in_memory().await.expect("open");
+            for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+                advance(&conn, from).await.expect("earlier step");
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('board.sync', ?1, 'then')",
+                [Value::Text(serde_json::to_string(&before).expect("JSON"))],
+            )
+            .await
+            .expect("legacy declaration");
+            migrate(&conn).await.expect("upgrade");
+            migrate(&conn).await.expect("reopen");
+            let mut rows = conn
+                .query("SELECT value FROM settings WHERE key='board.sync'", ())
+                .await
+                .expect("read");
+            let actual: String = rows.next().expect("row").get(0).expect("value");
+            assert_eq!(
+                serde_json::from_str::<JsonValue>(&actual).expect("JSON"),
+                expected
+            );
+            assert_eq!(user_version(&conn).await.expect("version"), SCHEMA_VERSION);
+        }
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..BOARD_COMMENT_TIMEOUT_STEP - 1 {
+            advance(&conn, from).await.expect("earlier step");
+        }
+        migrate(&conn).await.expect("absent stays absent");
+        let mut rows = conn
+            .query("SELECT key FROM settings WHERE key='board.sync'", ())
+            .await
+            .expect("read");
+        assert!(rows.next().is_none());
     }
 
     #[tokio::test]
@@ -6827,10 +6907,11 @@ mod tests {
                 TERMINAL_LIVENESS_STEP,
                 COMMAND_CONTINUATION_STEP,
                 BOARD_SEARCH_DEADLINE_STEP,
+                BOARD_COMMENT_TIMEOUT_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62, 63, 64
+                56, 57, 58, 59, 60, 61, 62, 63, 64, 65
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -7074,7 +7155,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, BOARD_SEARCH_DEADLINE_STEP);
+        assert_eq!(SCHEMA_VERSION, BOARD_COMMENT_TIMEOUT_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

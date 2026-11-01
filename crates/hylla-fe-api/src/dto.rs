@@ -1673,6 +1673,8 @@ pub struct BoardSyncDecl {
     pub mark_poll_ms: u64,
     /// How many bytes of cards one Archived lane page carries at most.
     pub archived_page_bytes: u64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: u64,
 }
 
 /// One page of the Archived lane, most recently archived first, each card

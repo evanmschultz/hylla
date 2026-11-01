@@ -107,6 +107,7 @@ function backend() {
     hylla_board_sync_settings: once("hylla_board_sync_settings", () => ({
       mark_poll_ms: world.poll,
       archived_page_bytes: 262144,
+      comment_timeout_ms: 60_000,
     })),
     hylla_kanban_card: once("hylla_kanban_card", (args) => {
       const card = world.cards.get(String(args.cardId));

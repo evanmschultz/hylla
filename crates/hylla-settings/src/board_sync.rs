@@ -29,6 +29,8 @@ pub struct BoardSync {
     /// How many bytes of cards one page of the Archived lane carries at most.
     /// A page always holds at least one card, so no card is too large to read.
     pub archived_page_bytes: NonZeroU64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: NonZeroU64,
 }
 
 /// The shipped declaration, parsed; a malformed seed is a build defect
@@ -155,6 +157,7 @@ mod tests {
         let edited = BoardSync {
             mark_poll_ms: NonZeroU64::new(2500).expect("nonzero"),
             archived_page_bytes: NonZeroU64::new(4096).expect("nonzero"),
+            comment_timeout_ms: NonZeroU64::new(73_000).expect("nonzero"),
         };
         db.board_sync_set(&edited).await.expect("edit");
         assert_eq!(db.seed_default_board_sync().await.expect("reseed"), 0);

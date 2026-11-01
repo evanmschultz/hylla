@@ -190,10 +190,15 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
 function parseBoardSyncDecl(raw: unknown): BoardSyncDecl {
   const decl = raw as Partial<BoardSyncDecl> | null;
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
-  if (!count(decl?.mark_poll_ms) || !count(decl?.archived_page_bytes)) {
+  if (
+    !count(decl?.mark_poll_ms) ||
+    !count(decl?.archived_page_bytes) ||
+    !count(decl?.comment_timeout_ms) ||
+    (decl?.comment_timeout_ms as number) > 2_147_483_647
+  ) {
     throw new HyllaClientError(
       "decode",
-      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not {mark_poll_ms, archived_page_bytes} above 0`,
+      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not positive {mark_poll_ms, archived_page_bytes, comment_timeout_ms} with comment_timeout_ms in the timer range`,
     );
   }
   return raw as BoardSyncDecl;
@@ -2368,6 +2373,20 @@ class HyllaTransportClient implements HyllaClient {
     markups: MarkupCopySend[] = [],
     links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
+    let timeoutMs: number;
+    try {
+      timeoutMs = (await this.boardSyncSettings()).comment_timeout_ms;
+    } catch (error) {
+      if (error instanceof HyllaClientError) {
+        throw new HyllaClientError(error.kind, error.message, {
+          status: error.status,
+          cause: error,
+          body: error.body,
+          beforeSend: true,
+        });
+      }
+      throw error;
+    }
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
     const request = {
@@ -2381,9 +2400,14 @@ class HyllaTransportClient implements HyllaClient {
     };
     return refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        ? tauriInvoke<CardWriteOutcome>(
+            "hylla_card_comment",
+            { request },
+            timeoutMs,
+          )
         : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
             body: request,
+            timeoutMs,
           }),
     );
   }

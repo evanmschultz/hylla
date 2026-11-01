@@ -1266,6 +1266,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
         .board_sync_set(&hylla_settings::BoardSync {
             mark_poll_ms: std::num::NonZeroU64::new(1000).unwrap(),
             archived_page_bytes: std::num::NonZeroU64::new(u64::try_from(budget).unwrap()).unwrap(),
+            comment_timeout_ms: std::num::NonZeroU64::new(60_000).unwrap(),
         })
         .await
         .unwrap();

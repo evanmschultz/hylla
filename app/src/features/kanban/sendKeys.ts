@@ -66,7 +66,16 @@ function identity(c: SendContent): string {
   ]);
 }
 
+export function sameSendContent(
+  left: SendContent,
+  right: SendContent,
+): boolean {
+  return identity(left) === identity(right);
+}
+
 export interface SendKeys {
+  /** Forget only a confirmed uncertain attempt; keep the current upload key alive. */
+  confirm: (content: SendContent, key: string) => boolean;
   /**
    * The key files are saved under. It moves only once a send lands, so typing
    * never mints a key no send uses. A file saved under it still goes with a
@@ -129,5 +138,15 @@ export function useSendKeys(first?: string): SendKeys {
       throw err;
     }
   };
-  return { filesKey: start, send };
+  const confirm: SendKeys["confirm"] = (content, key) => {
+    const held = identity(content);
+    const entry = tried.current.get(held);
+    if (entry?.key !== key || entry.standing !== "no reply") return false;
+    // A newer editor may already have uploaded under start. Keep that upload
+    // lifetime and reserve start so the next attempt cannot reuse the saved key.
+    tried.current.delete(held);
+    startUsed.current = true;
+    return true;
+  };
+  return { filesKey: start, send, confirm };
 }

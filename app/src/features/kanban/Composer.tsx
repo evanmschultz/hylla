@@ -574,6 +574,7 @@ export function sendFailure(err: unknown): SendFailure {
   if (err instanceof HyllaClientError) {
     const detail = err.body?.detail;
     const unsure =
+      err.beforeSend !== true &&
       !neverSent(err.cause) &&
       (err.timeoutMs !== undefined ||
         err.kind === "network" ||

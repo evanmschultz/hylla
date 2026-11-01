@@ -239,7 +239,7 @@ import {
   SettingsRequestView,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
-import { useSendKeys } from "./sendKeys";
+import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 
@@ -1802,6 +1802,8 @@ const CARD_DELETED_HELD =
 function CommentForm({
   cardId,
   cardTitle,
+  reads,
+  misses,
   threadReady,
   client,
   onSaved,
@@ -1816,9 +1818,15 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  reads: number;
+  misses: number;
   threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
-  onSaved: (nodeId: string, sentTo: readonly string[]) => void;
+  onSaved: (
+    nodeId: string,
+    sentTo: readonly string[],
+    keepEditor?: boolean,
+  ) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
@@ -1852,10 +1860,76 @@ function CommentForm({
     setLinks,
   });
   const keys = useSendKeys();
+  const [uncertain, setUncertain] = useState<{
+    key: string;
+    content: SendContent;
+    reads: number;
+    misses: number;
+  } | null>(null);
+  const latest = useRef({
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  });
+  latest.current = {
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  };
+  const counts = useRef({ reads, misses });
+  counts.current = { reads, misses };
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
   const sendable = threadReady && text.trim() !== "" && !sending;
+  useEffect(() => {
+    if (uncertain === null || sending) return;
+    if (reads === uncertain.reads && misses === uncertain.misses) return;
+    let current = true;
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current || inFlight.current) return;
+        const card = read.free_card ?? read.card;
+        const nodeId = `hylla.work@main/comment/${uncertain.key}`;
+        const found = card?.comments.find(
+          (comment) =>
+            comment.id === nodeId && comment.body === uncertain.content.text,
+        );
+        if (
+          found === undefined ||
+          !keys.confirm(uncertain.content, uncertain.key)
+        )
+          return;
+        const unchanged = sameSendContent(latest.current, uncertain.content);
+        if (unchanged) {
+          draftSent();
+          void board.sent();
+          setText("");
+          setFiles([]);
+          setLinks([]);
+        }
+        setUncertain(null);
+        setFailure(null);
+        onSaved(found.id, uncertain.content.to, !unchanged);
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setFailure((previous) =>
+          previous === null
+            ? null
+            : {
+                ...previous,
+                detail: error instanceof Error ? error.message : String(error),
+              },
+        );
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [uncertain, reads, misses, sending, client, cardId]);
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
@@ -1866,22 +1940,24 @@ function CommentForm({
     const sentTo = [...to];
     const paths = files.map((f) => f.path);
     const sentLinks = linksInText(text, links);
+    const content = { text, to: sentTo, files: paths, links: sentLinks };
+    let attemptedKey: string | null = null;
     try {
-      const nodeId = await keys.send(
-        { text, to: sentTo, files: paths, links: sentLinks },
-        async (key) =>
-          (
-            await client.kanbanCardComment(
-              cardId,
-              key,
-              text,
-              sentTo,
-              paths,
-              [],
-              sentLinks,
-            )
-          ).node_id,
-      );
+      const nodeId = await keys.send(content, async (key) => {
+        attemptedKey = key;
+        return (
+          await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            sentTo,
+            paths,
+            [],
+            sentLinks,
+          )
+        ).node_id;
+      });
+      setUncertain(null);
       draftSent();
       void board.sent();
       setText("");
@@ -1889,7 +1965,11 @@ function CommentForm({
       setLinks([]);
       onSaved(nodeId, sentTo);
     } catch (err) {
-      setFailure(sendFailure(err));
+      const failed = sendFailure(err);
+      setFailure(failed);
+      if (failed.unsure && attemptedKey !== null) {
+        setUncertain({ key: attemptedKey, content, ...counts.current });
+      }
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -4548,6 +4628,8 @@ export function KanbanCardDetail({
                   cardId={card.id}
                   cardTitle={title}
                   threadReady={threadHeld && card.thread_stale !== true}
+                  reads={reads}
+                  misses={misses}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
@@ -4555,10 +4637,10 @@ export function KanbanCardDetail({
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
-                  onSaved={(nodeId, sentTo) => {
-                    // The next comment starts where a reply starts again, in
-                    // the order the person put them in.
-                    setCommentTo(card, nextAfterSend(startTo, sentTo));
+                  onSaved={(nodeId, sentTo, keepEditor) => {
+                    // A late confirmation must not change the newer editor's recipients.
+                    if (!keepEditor)
+                      setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.
