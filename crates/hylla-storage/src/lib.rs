@@ -33,8 +33,9 @@ pub use traits::{
     IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState, IngestDigest, IngestFinalize,
     IngestFinalizeOutcome, PromoteReport, PromoteWorking, ReconcileReport, RetainedCandidateNode,
     RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
-    Storage, SummarySnapshotSource, VectorIndex, VeracityAnchor, VersionedRowKind,
-    WorkAddressedRoute, WorkCardFacts, WorkReceiptProjectionState, WorkReceiptRoute,
-    WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose, WorkingEdgeClose,
-    WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity, edge_content_fingerprint,
+    Storage, SummaryChildAnchor, SummaryContentAnchor, SummarySnapshotSource, VectorIndex,
+    VeracityAnchor, VersionedRowKind, WorkAddressedRoute, WorkCardFacts,
+    WorkReceiptProjectionState, WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport,
+    WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
+    WorkingSetOpIdentity, edge_content_fingerprint,
 };

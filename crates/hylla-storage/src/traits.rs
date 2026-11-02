@@ -474,6 +474,13 @@ pub enum CasIntent {
         /// own [`EnrichmentChildAnchor`].
         children: BTreeMap<NodeId, EnrichmentChildAnchor>,
     },
+    /// Summary-specific intent with explicit own-content anchors.
+    /// The adapter currently retains the strict locator-sensitive gate.
+    OwnContentEnrichmentSubmit {
+        expected_content: SummaryContentAnchor,
+        expected_prior_enrichment: Option<Enrichment>,
+        children: BTreeMap<NodeId, SummaryChildAnchor>,
+    },
     /// Closes a set of nodes together with every edge touching them, leaving
     /// no open edge that names a closed node. The dangling-edge check runs in
     /// the write transaction, AFTER the batch lands, so an edge a concurrent
@@ -485,6 +492,88 @@ pub enum CasIntent {
         /// exactly these ids, each closed at its anchored `version_start`.
         anchors: BTreeMap<NodeId, RetireAnchor>,
     },
+}
+
+/// Summary content evidence, separate from structural and edit anchors.
+/// A known own key alone cannot guard a caller that reapplies changed bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryContentAnchor {
+    own_content: hylla_model::OwnContentFingerprint,
+    kind: String,
+    name: String,
+    content: Option<String>,
+    strict_fingerprint: HashHex,
+}
+
+impl SummaryContentAnchor {
+    /// Unknown ownership cannot establish unchanged summary input.
+    pub fn from_core(core: &hylla_model::NodeCore) -> Result<Self, StorageError> {
+        let own_content =
+            core.own_content_fingerprint
+                .clone()
+                .ok_or_else(|| StorageError::CasDrift {
+                    id: core.id.clone(),
+                    cause: crate::CasDriftCause::MalformedIntent,
+                    detail: "summary anchor requires a known own-content key".into(),
+                })?;
+        Ok(Self {
+            own_content,
+            kind: core.kind.to_string(),
+            name: core.name.to_string(),
+            content: core.content.clone(),
+            strict_fingerprint: core.content_fingerprint(),
+        })
+    }
+
+    /// The strict gate remains authoritative until the own-content gate is proven.
+    #[must_use]
+    pub fn strict_fingerprint(&self) -> &HashHex {
+        &self.strict_fingerprint
+    }
+}
+
+/// Child evidence carries the same content semantics as the target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryChildAnchor {
+    pub expected_version_start: Snapshot,
+    pub expected_content: SummaryContentAnchor,
+    pub expected_prior_enrichment: Option<Enrichment>,
+}
+
+impl CasExpectation {
+    /// Explicit compatibility lowering retains all existing summary gates.
+    /// This does not yet grant placement-independent mutation authority.
+    #[must_use]
+    pub fn with_strict_summary_gate(mut self) -> Self {
+        if let CasIntent::OwnContentEnrichmentSubmit {
+            expected_content,
+            expected_prior_enrichment,
+            children,
+        } = &self.intent
+        {
+            self.intent = CasIntent::EnrichmentSubmit {
+                expected_content_fingerprint: expected_content.strict_fingerprint().clone(),
+                expected_prior_enrichment: expected_prior_enrichment.clone(),
+                children: children
+                    .iter()
+                    .map(|(id, child)| {
+                        (
+                            id.clone(),
+                            EnrichmentChildAnchor {
+                                expected_version_start: child.expected_version_start,
+                                expected_content_hash: child
+                                    .expected_content
+                                    .strict_fingerprint()
+                                    .clone(),
+                                expected_prior_enrichment: child.expected_prior_enrichment.clone(),
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+        }
+        self
+    }
 }
 
 /// One node's pre-write state for [`CasIntent::Retire`]: the open row the

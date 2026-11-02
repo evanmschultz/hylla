@@ -325,6 +325,7 @@ impl SqliteStorage {
         expect: CasExpectation,
         summary_embedding: Vec<f32>,
     ) -> Result<ApplyReport, SqliteError> {
+        let expect = expect.with_strict_summary_gate();
         let CasIntent::EnrichmentSubmit {
             expected_content_fingerprint,
             ..
@@ -616,6 +617,7 @@ impl SqliteStorage {
         receipt_routes: Option<Vec<hylla_storage::WorkReceiptRoute>>,
         addressed_routes: Option<Vec<hylla_storage::WorkAddressedRoute>>,
     ) -> Result<ApplyReport, SqliteError> {
+        let expect = expect.with_strict_summary_gate();
         let batch_version = validate_batch(&cs)?;
 
         // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
@@ -3374,6 +3376,7 @@ fn graft_open_carryforward(
             | CasIntent::Structural { .. }
             | CasIntent::ConceptMutation { .. }
             | CasIntent::EnrichmentSubmit { .. }
+            | CasIntent::OwnContentEnrichmentSubmit { .. }
             | CasIntent::Retire { .. } => false,
         };
 
@@ -3838,6 +3841,15 @@ fn cas_gate(
     batch_edges: &[Edge],
 ) -> Result<(), SqliteError> {
     match &expect.intent {
+        CasIntent::OwnContentEnrichmentSubmit { .. } => cas_gate(
+            tx,
+            scope_kind,
+            artifact_id,
+            branch,
+            &expect.clone().with_strict_summary_gate(),
+            batch_nodes,
+            batch_edges,
+        ),
         CasIntent::InitializeContent { expected } => gate_initialize_content(
             tx,
             scope_kind,

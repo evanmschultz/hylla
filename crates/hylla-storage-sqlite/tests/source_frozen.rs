@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 use futures::TryStreamExt;
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Node, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Node, OwnContentFingerprint,
+    Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{
     CasExpectation, CasIntent, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestDigest,
-    IngestFinalize, Storage, StorageError,
+    IngestFinalize, Storage, StorageError, SummaryContentAnchor,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_test_support::fixtures::make_located_node;
@@ -34,6 +34,8 @@ fn snapshot(n: u32) -> Snapshot {
 fn node_b() -> Node {
     let mut node = make_located_node(&artifact(), "b", snapshot(1).value(), REGION_B);
     node.core.content = Some(BODY_B.into());
+    node.core.own_content_fingerprint =
+        Some(OwnContentFingerprint::from_unit_bytes(BODY_B.as_bytes()));
     let locator = node.core.locator.as_mut().expect("locator");
     locator.end_byte = BODY_B.len() as u64;
     locator.end_col = BODY_B.len() as u32;
@@ -91,8 +93,8 @@ async fn submit_from_read(
         CasExpectation {
             node_id: read.core.id.clone(),
             expected_version_start: read.version.version_start,
-            intent: CasIntent::EnrichmentSubmit {
-                expected_content_fingerprint: read.core.content_fingerprint(),
+            intent: CasIntent::OwnContentEnrichmentSubmit {
+                expected_content: SummaryContentAnchor::from_core(&read.core)?,
                 expected_prior_enrichment: read.enrichment.clone(),
                 children: BTreeMap::new(),
             },
@@ -113,8 +115,8 @@ fn own_content_fingerprint_ignores_placement_and_file_hash_only_drift() {
     );
     assert_ne!(original.core.locator, moved.core.locator);
     assert_eq!(
-        original.core.content_fingerprint(),
-        moved.core.content_fingerprint(),
+        SummaryContentAnchor::from_core(&original.core).expect("known original own content"),
+        SummaryContentAnchor::from_core(&moved.core).expect("known moved own content"),
         "own-content identity must not change when literal B is unchanged",
     );
 }
@@ -165,6 +167,10 @@ async fn own_content_cas_rejects_actual_b_change_without_mutation() {
     let original = published_b(&storage).await;
     let mut changed = original.clone();
     changed.core.content = Some("fn b() { 3 }".into());
+    assert_eq!(
+        changed.core.own_content_fingerprint, original.core.own_content_fingerprint,
+        "changed stored bytes deliberately retain the stale declared key",
+    );
     Storage::apply(&storage, changes(vec![changed.clone()]))
         .await
         .expect("typed own-content drift");
@@ -188,6 +194,45 @@ async fn own_content_cas_rejects_actual_b_change_without_mutation() {
             .unwrap(),
         before,
         "a refused stale summary must change no node fields",
+    );
+}
+
+#[test]
+fn summary_anchor_refuses_unknown_and_malformed_own_keys() {
+    let mut unknown = node_b();
+    unknown.core.own_content_fingerprint = None;
+    assert!(matches!(
+        SummaryContentAnchor::from_core(&unknown.core),
+        Err(StorageError::CasDrift {
+            cause: hylla_storage::CasDriftCause::MalformedIntent,
+            ..
+        })
+    ));
+    assert!(serde_json::from_str::<OwnContentFingerprint>("\"not-a-hash\"").is_err());
+}
+
+#[tokio::test]
+async fn own_content_cas_rejects_repeated_grounding_without_mutation() {
+    let storage = store().await;
+    let original = published_b(&storage).await;
+    submit_from_read(&storage, &original)
+        .await
+        .expect("first summary accepts");
+    let before = Storage::get_node(&storage, &scope(), &original.core.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit_from_read(&storage, &original).await,
+        Err(StorageError::CasDrift {
+            cause: hylla_storage::CasDriftCause::AnchorDrift,
+            ..
+        })
+    ));
+    assert_eq!(
+        Storage::get_node(&storage, &scope(), &original.core.id)
+            .await
+            .unwrap(),
+        before,
     );
 }
 
