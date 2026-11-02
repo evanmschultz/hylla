@@ -150,6 +150,18 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         refuses the run's own launch, and reads a live command as ended."""
         self.descendant_run(stale_name=True)
 
+    def test_a_marker_seen_before_its_words_are_written_is_waited_for(self):
+        """The same gap as the external suite's row, on this suite's own ready files."""
+        written = "(root / 'launched').write_text(json.dumps([parent.pid, detached.pid]))"
+        self.assertIn(written, COMMAND)
+        slow = COMMAND.replace(written, (
+            "marker = open(root / 'launched', 'w')\n"
+            "time.sleep(.5)\n"
+            "marker.write(json.dumps([parent.pid, detached.pid]))\n"
+            "marker.close()"))
+        with mock.patch.object(sys.modules[__name__], 'COMMAND', slow):
+            self.descendant_run()
+
     def test_a_live_command_under_another_name_is_not_gone(self):
         """A real live process. Catches: `_gone` comparing the name, which lets a release take a live
         run as ended."""
@@ -202,7 +214,7 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             wrapper = self.start_wrapper(
                 [sys.executable, '-B', '-c', runner, str(Path(__file__).parent),
                  str(self.root), str(exe), str(sleeper), COMMAND])
-            self.wait_for(lambda: all((self.root / name).exists() for name in
+            self.wait_for(lambda: all(external_fixture.written(self.root / name) for name in
                                      ('launched', 'parent', 'grandchild', 'detached')),
                           'bound parent, closed-fd grandchild and detached control ready',
                           wrapper=wrapper)
@@ -266,7 +278,7 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             # Read ready files even when a setup assertion fails before the launch list is read.
             for name in ('parent', 'grandchild', 'detached'):
                 path = self.root / name
-                if path.exists():
+                if external_fixture.written(path):
                     pids.append(int(path.read_text()))
             for pid in set(pids):
                 self.wait_for(lambda pid=pid: lanetest.identity(pid) is None,

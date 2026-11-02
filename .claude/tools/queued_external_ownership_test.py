@@ -100,6 +100,14 @@ sys.exit({code})
 EARLY_EXIT_MOST_PASSES = 250
 
 
+def written(path):
+    """Whether a ready file holds its words. It exists from its open, before its one write lands."""
+    try:
+        return path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
 def assert_early_exit_is_named(case, module, run, code):
     """A wrapper gone before readiness can never make the files appear, so its waiter must say so at
     once, with the reason only the wrapper holds. Otherwise it reads as a slow start."""
@@ -191,7 +199,7 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                 [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
                  str(self.root), 'external-owner', str(exe), COMMAND,
                  'bound' if desired_cleanup else 'unbound'])
-            self.wait_for(lambda: all((self.root / name).exists()
+            self.wait_for(lambda: all(written(self.root / name)
                                      for name in ('children', 'inherited', 'closed')),
                           'both executable children ready', wrapper=wrapper)
             children = json.loads((self.root / 'children').read_text())
@@ -313,6 +321,19 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                 with self.assertRaises(lanes.LaneError):
                     lanes.launch_slot_child(['/external/sleeper'])
             launch.assert_not_called()
+
+    def test_a_marker_seen_before_its_words_are_written_is_waited_for(self):
+        """A file exists from its open, before its write lands, so a reader that sees only that it
+        exists can read nothing. The gap is widened here. Catches: a readiness wait on existence."""
+        written = "(folder / 'children').write_text(json.dumps([p.pid for p in children]))"
+        self.assertIn(written, COMMAND)
+        slow = COMMAND.replace(written, (
+            "marker = open(folder / 'children', 'w')\n"
+            "time.sleep(.5)\n"
+            "marker.write(json.dumps([p.pid for p in children]))\n"
+            "marker.close()"))
+        with mock.patch.object(sys.modules[__name__], 'COMMAND', slow):
+            self.external_run()
 
     def test_launch_api_refuses_this_pid_under_another_start(self):
         """A reused pid: the record names an earlier process that held this number. Catches: the
