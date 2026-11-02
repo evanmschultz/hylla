@@ -4,12 +4,20 @@ import { fileURLToPath } from "node:url";
 
 const STDERR_BYTES = 16_384;
 
-export function supervise({ command, args, ownerPid, failureFile }) {
+export function supervise({
+  command,
+  args,
+  ownerPid,
+  failureFile,
+  spawnChild = spawn,
+}) {
   const runtime = { executable: process.execPath, version: process.version };
   console.log(
     `[page-server] Node ${runtime.version}: ${runtime.executable}; stderr tail ${STDERR_BYTES} bytes`,
   );
-  const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawnChild(command, args, {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let stopping = false;
   let finished = false;
   let abort;

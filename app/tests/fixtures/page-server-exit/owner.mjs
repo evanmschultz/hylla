@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { supervise } from "../../page-server.mjs";
 
 const [mode, failureFile] = process.argv.slice(2);
@@ -15,19 +16,41 @@ const interruption = new Promise((resolve, reject) => {
 });
 const result = await supervise({
   command: mode === "spawn-error" ? "/hylla-owned-missing-node" : process.execPath,
+  // Node reports a child's failure and its exit as separate events, and a child
+  // can give both; this real child gets a real `error` ahead of its real exit.
+  spawnChild:
+    mode === "error-then-exit"
+      ? (...how) => {
+          const child = spawn(...how);
+          setImmediate(() => child.emit("error", new Error("first cause")));
+          return child;
+        }
+      : undefined,
   args: [
+    ...(mode === "flag" ? ["--no-turbo-fast-api-calls"] : []),
     "-e",
-    mode === "graceful" || mode === "graceful-int"
-      ? `process.kill(process.ppid, "${mode === "graceful" ? "SIGTERM" : "SIGINT"}"); setTimeout(() => process.exit(91), 1000)`
-      : mode === "diagnostics"
-        ? 'process.stderr.write("PREFIX\\nabort: split "); setTimeout(() => process.stderr.write("cause\\n" + "x".repeat(20000) + "FINAL_MARKER\\n", () => process.exit(23)), 10)'
-        : "process.exit(23)",
+    mode === "flag"
+      ? 'console.log("CHILD_NODE_FLAGS=" + process.execArgv.join(" ")); process.exit(23)'
+      : mode === "error-then-exit"
+        ? "setTimeout(() => process.exit(23), 100)"
+        : mode === "graceful" || mode === "graceful-int"
+          ? `process.kill(process.ppid, "${mode === "graceful" ? "SIGTERM" : "SIGINT"}"); setTimeout(() => process.exit(91), 1000)`
+          : mode === "diagnostics"
+            ? 'process.stderr.write("PREFIX\\nabort: split "); setTimeout(() => process.stderr.write("cause\\n" + "x".repeat(20000) + "FINAL_MARKER\\n", () => process.exit(23)), 10)'
+            : "process.exit(23)",
   ],
-  ownerPid: process.pid,
+  // No real process: a number no process can hold, then a value `kill` refuses.
+  ownerPid:
+    mode === "owner-gone"
+      ? 2147483646
+      : mode === "owner-unreachable"
+        ? "not a pid"
+        : process.pid,
   failureFile,
 });
 try {
-  if (mode !== "graceful" && mode !== "graceful-int") await interruption;
+  if (!["graceful", "graceful-int", "owner-gone", "owner-unreachable"].includes(mode))
+    await interruption;
 } finally {
   clearTimeout(timer);
 }

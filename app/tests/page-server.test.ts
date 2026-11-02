@@ -91,6 +91,78 @@ it.each([
   expect(failure.code).toBe(mode === "exit" ? 23 : null);
 });
 
+it("keeps the first cause and interrupts once when a child errors and then exits", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-once-"));
+  const cause = path.join(dir, "failure.json");
+  const result = spawnSync(
+    process.execPath,
+    ["tests/fixtures/page-server-exit/owner.mjs", "error-then-exit", cause],
+    {
+      cwd: path.resolve(import.meta.dirname, ".."),
+      env: nestedEnv(process.env),
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stdout.match(/OWNED_RUNNER_INTERRUPTED/g)).toHaveLength(1);
+  const failure = JSON.parse(readFileSync(cause, "utf8"));
+  expect(failure.message).toBe("page server aborted: first cause");
+  expect(failure.code).toBeNull();
+});
+
+it.each([
+  ["owner-gone", false],
+  ["owner-unreachable", true],
+])("%s: says so only when the interrupt fails for another reason than the runner having gone", (mode, said) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-owner-"));
+  const result = spawnSync(
+    process.execPath,
+    [
+      "tests/fixtures/page-server-exit/owner.mjs",
+      mode as string,
+      path.join(dir, "failure.json"),
+    ],
+    {
+      cwd: path.resolve(import.meta.dirname, ".."),
+      env: nestedEnv(process.env),
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr.includes("runner interrupt failed")).toBe(said);
+});
+
+it("hands the fast-API flag to the page server's own Node, and the tier's command names it", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-flag-"));
+  const result = spawnSync(
+    process.execPath,
+    [
+      "tests/fixtures/page-server-exit/owner.mjs",
+      "flag",
+      path.join(dir, "failure.json"),
+    ],
+    {
+      cwd: path.resolve(import.meta.dirname, ".."),
+      env: nestedEnv(process.env),
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.stdout).toMatch(/CHILD_NODE_FLAGS=.*--no-turbo-fast-api-calls/);
+  const config = readFileSync(
+    path.resolve(import.meta.dirname, "../playwright.config.ts"),
+    "utf8",
+  );
+  expect(config).toMatch(
+    /tests\/page-server\.mjs \$\{JSON\.stringify\(process\.execPath\)\} --no-turbo-fast-api-calls node_modules\/vite\/bin\/vite\.js/,
+  );
+});
+
 it("still interrupts its owner when saving the cause fails", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-write-"));
   const result = spawnSync(
