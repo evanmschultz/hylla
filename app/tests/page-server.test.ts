@@ -154,6 +154,9 @@ it("hands the fast-API flag to the page server's own Node, and the tier's comman
   );
   expect(result.error, result.stderr).toBeUndefined();
   expect(result.stdout).toMatch(/CHILD_NODE_FLAGS=.*--no-turbo-fast-api-calls/);
+  expect(result.stdout).toMatch(
+    /\[page-server\] runs: \S+ --no-turbo-fast-api-calls -e /,
+  );
   const config = readFileSync(
     path.resolve(import.meta.dirname, "../playwright.config.ts"),
     "utf8",

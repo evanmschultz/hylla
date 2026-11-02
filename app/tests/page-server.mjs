@@ -15,6 +15,8 @@ export function supervise({
   console.log(
     `[page-server] Node ${runtime.version}: ${runtime.executable}; stderr tail ${STDERR_BYTES} bytes`,
   );
+  // The run's own log is where a reader checks which flags a page server had.
+  console.log(`[page-server] runs: ${[command, ...args].join(" ")}`);
   const child = spawnChild(command, args, {
     stdio: ["ignore", "pipe", "pipe"],
   });
