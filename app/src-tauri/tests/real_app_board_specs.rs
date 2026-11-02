@@ -181,7 +181,19 @@ async fn real_app_failed_held_thread_recovers() {
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers",
         "tests/real-app/board-send.test.ts",
-        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_with_channel() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_with_channel",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=false",
         Writer::Orchestrator,
     )
     .await;

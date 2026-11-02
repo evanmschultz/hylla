@@ -747,11 +747,16 @@ describe.skipIf(!declared)(
       );
     }, 180_000);
 
-    it("recovers a failed held-thread read without another write or reopening", async () => {
-      const card = mint("failed-thread");
+    it.each([
+      true,
+      false,
+    ])("recovers a failed held-thread read without another write or reopening; isolated=%s", async (isolated) => {
+      const card = mint(`failed-thread-${isolated}`);
       await openCard(card.id, "kanban-comment-form");
-      const armed = await wd.runAsync<{ ok?: boolean; error?: string }>(
-        `
+      if (isolated) await channel.ended();
+      try {
+        const armed = await wd.runAsync<{ ok?: boolean; error?: string }>(
+          `
         const card = arguments[0], done = arguments[arguments.length - 1];
         const core = window.__TAURI_INTERNALS__;
         window.__failedThreadRead = null;
@@ -775,46 +780,66 @@ describe.skipIf(!declared)(
             await core.invoke('plugin:event|emit', { event: 'wdio-fail-next-card-read', payload: card });
           }).catch(error => { clearTimeout(timer); done({ error: String(error) }); });
       `,
-        card.id,
-      );
-      expect(armed).toEqual({ ok: true });
-      const text = `Held thread retry ${stamp}`;
-      try {
-        workWrites(
-          [
+          card.id,
+        );
+        expect(armed).toEqual({ ok: true });
+        const text = `Held thread retry ${stamp}`;
+        try {
+          workWrites(
             [
-              "hylla_card_comment",
-              { card_id: card.key, agent_id: BUILDER, body: text },
+              [
+                "hylla_card_comment",
+                { card_id: card.key, agent_id: BUILDER, body: text },
+              ],
             ],
-          ],
-          { cardKey: card.key, agentId: BUILDER },
-        );
-        await wd.until("native card-read rejection observed", async () =>
-          (await wd.run<string | null>("return window.__failedThreadRead")) ===
-          card.id
-            ? true
-            : null,
-        );
-        await wd.until("held thread recovers without a new write", async () =>
-          wd
-            .run<boolean>(
-              `
+            { cardKey: card.key, agentId: BUILDER },
+          );
+          await wd.until("native card-read rejection observed", async () =>
+            (await wd.run<string | null>(
+              "return window.__failedThreadRead",
+            )) === card.id
+              ? true
+              : null,
+          );
+          const markAtFailure = await wd.invoke("hylla_kanban_board_mark");
+          if (!("ok" in markAtFailure))
+            throw new Error(JSON.stringify(markAtFailure));
+          console.log("failed-thread mark after rejection", markAtFailure.ok);
+          await wd.until("held thread recovers without a new write", async () =>
+            wd
+              .run<boolean>(
+                `
             return !document.querySelector('[data-testid="kanban-thread-stale"]') &&
               document.body.textContent.includes(arguments[0]);
           `,
-              text,
-            )
-            .then((ok) => (ok ? true : null)),
-        );
-        await shot("send-failed-thread-recovered");
-      } finally {
-        const cleanup = await wd.runAsync(`
+                text,
+              )
+              .then((ok) => (ok ? true : null)),
+          );
+          const markAtRecovery = await wd.invoke("hylla_kanban_board_mark");
+          if (!("ok" in markAtRecovery))
+            throw new Error(JSON.stringify(markAtRecovery));
+          console.log("failed-thread mark at recovery", {
+            isolated,
+            mark: markAtRecovery.ok,
+          });
+          if (isolated) expect(markAtRecovery.ok).toEqual(markAtFailure.ok);
+          await shot(`send-failed-thread-recovered-${isolated}`);
+        } finally {
+          const cleanup = await wd.runAsync(`
           const done = arguments[arguments.length - 1];
           window.__TAURI_INTERNALS__.invoke('plugin:event|unlisten', {
             event: 'wdio-card-read-failed', eventId: window.__failedThreadListener
           }).then(() => done(true), error => done({ error: String(error) }));
         `);
-        expect(cleanup).toBe(true);
+          expect(cleanup).toBe(true);
+        }
+      } finally {
+        if (isolated) {
+          channel = await Channel.start();
+          const live = await channel.call("tools/list", {});
+          expect(live).toHaveProperty("tools");
+        }
       }
     }, 180_000);
 
