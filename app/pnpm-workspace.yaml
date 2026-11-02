@@ -82,3 +82,11 @@ allowBuilds:
   esbuild: true
   msgpackr-extract: false
   msw: true
+patchedDependencies:
+  # WHY: cmdk 1.1.1 names the input's aria-activedescendant from a DOM query
+  # that runs before the rows re-render, so it is missing at mount and can name
+  # a row other than the selected one after filtering (dip/cmdk#413, #373).
+  # The patch is the change of upstream PR dip/cmdk#411 by wanxiankai (MIT),
+  # carried into cmdk's built dist/index.js and dist/index.mjs. Drop this
+  # entry and the patch file once a cmdk release carries that fix.
+  cmdk@1.1.1: patches/cmdk@1.1.1.patch

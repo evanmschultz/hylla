@@ -797,15 +797,74 @@ describe.skipIf(!declared)(
       const query = '[data-link-picker] [role="combobox"]';
       /** Return on the row named `words`, once the query has chosen it. */
       const returnOn = async (words: string) => {
-        await wd.until(`${words}, chosen`, () =>
-          wd.run<boolean | null>(
-            `const q = document.querySelector(arguments[0]);
-             const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
-             return (o && o.textContent.includes(arguments[1])) || null;`,
-            query,
-            words,
-          ),
-        );
+        try {
+          await wd.until(`${words}, chosen`, () =>
+            wd.run<boolean | null>(
+              `const q = document.querySelector(arguments[0]);
+               const o = q && document.getElementById(q.getAttribute("aria-activedescendant") ?? "");
+               return (o && o.textContent.includes(arguments[1])) || null;`,
+              query,
+              words,
+            ),
+          );
+        } catch (error) {
+          // What the combobox names against the row cmdk marks chosen: a
+          // stale id with a chosen row present is a naming fault, no chosen
+          // row is a list fault, and a busy list is a page still landing.
+          let state: string;
+          try {
+            state = JSON.stringify(
+              await wd.run(
+                `const q = document.querySelector(arguments[0]);
+                 const active = q?.getAttribute("aria-activedescendant") ?? null;
+                 const named = active === null ? null : document.getElementById(active);
+                 const list = document.getElementById(q?.getAttribute("aria-controls") ?? "");
+                 const cmdkList = document.querySelector('[data-link-picker] [cmdk-list]');
+                 return {
+                   query: q?.value ?? null,
+                   activeDescendant: active,
+                   activeFound: named !== null,
+                   activeInList: named !== null && list?.contains(named) === true,
+                   activeText: named?.textContent ?? null,
+                   selected: [...document.querySelectorAll('[data-link-picker] [cmdk-item][aria-selected="true"]')]
+                     .map((r) => ({ id: r.id, text: r.textContent })),
+                   rows: [...document.querySelectorAll('[data-link-picker] [cmdk-item]')]
+                     .map((r) => ({ id: r.id, text: r.textContent })),
+                   listId: list?.id ?? null,
+                   listBusy: list?.getAttribute("aria-busy") ?? null,
+                   cmdkListBusy: cmdkList?.getAttribute("aria-busy") ?? null,
+                 };`,
+                query,
+              ),
+            );
+          } catch (diagnosticError) {
+            throw new AggregateError(
+              [error, diagnosticError],
+              `${words}, chosen: failed and the picker state could not be read`,
+            );
+          }
+          if (SHOTS) {
+            // A failed write must not hide the timeout it was saving.
+            try {
+              mkdirSync(SHOTS, { recursive: true });
+              writeFileSync(
+                path.join(
+                  SHOTS,
+                  `modes-chosen-${words.replace(/[^a-z0-9]+/gi, "-")}.json`,
+                ),
+                state,
+              );
+            } catch (writeError) {
+              throw new AggregateError(
+                [error, writeError],
+                `${words}, chosen: failed, picker state ${state}, not saved`,
+              );
+            }
+          }
+          throw new Error(`${String(error)}; picker state: ${state}`, {
+            cause: error,
+          });
+        }
         await key("\r", KVK_RETURN);
       };
       await wd.type(
@@ -1106,6 +1165,42 @@ describe.skipIf(!declared)(
         ).toEqual([ORCH, PEER]);
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         await typeKeys("in my order.");
+        // Where the keys went, before Send: an empty box with focus off it
+        // and the To list still open says the click on the box only shut
+        // the list, so the text was never typed; never a send that failed.
+        const typedInto = await wd.run<{
+          box: string | null;
+          boxFocused: boolean;
+          menuOpen: boolean;
+          active: {
+            tag: string | null;
+            testid: string | null;
+            role: string | null;
+            label: string | null;
+            text: string | null;
+          };
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           const a = document.activeElement;
+           return {
+             box: box?.value ?? null,
+             boxFocused: a === box,
+             menuOpen: document.querySelector('[role="menu"]') !== null,
+             active: {
+               tag: a?.tagName ?? null,
+               testid: a?.getAttribute("data-testid") ?? null,
+               role: a?.getAttribute("role") ?? null,
+               label: a?.getAttribute("aria-label") ?? null,
+               text: (a?.textContent ?? "").slice(0, 80) || null,
+             },
+           };`,
+          BOX,
+        );
+        console.log(`comment box before Send: ${JSON.stringify(typedInto)}`);
+        expect(
+          typedInto.box,
+          `"in my order." must be in the comment box before Send: ${JSON.stringify(typedInto)}`,
+        ).toBe("in my order.");
         await send();
         const afterSend = await wd.run<{
           draft: string | null;
