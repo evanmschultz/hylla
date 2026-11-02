@@ -13,6 +13,11 @@ import { useBoardNames } from "./boardNames";
 import { CopyText } from "./CopyText";
 import { type Detailed, detailRows } from "./itemDetails";
 
+// The thread's top and sides keep the header clear without limiting note height.
+function detailsBoundary(trigger: HTMLButtonElement): Element | null {
+  return trigger.closest('[data-testid="kanban-card-body"]');
+}
+
 /**
  * @param what what the item is and who wrote it, "comment by planner": the
  *   button and its popover are named by it
@@ -27,7 +32,11 @@ export function EntryDetails({
   const phone = isPhoneBuild();
   const { aliases } = useBoardNames();
   return (
-    <InfoTip label={`Details of ${what}`} touch={phone}>
+    <InfoTip
+      label={`Details of ${what}`}
+      touch={phone}
+      getCollisionBoundary={detailsBoundary}
+    >
       <dl
         data-entry-details={item.id}
         // Drawn outside the card, so it says for itself that it selects.

@@ -2493,7 +2493,12 @@ export function Composer({
     const observer = new ResizeObserver(fitList);
     observer.observe(shown);
     observer.observe(area);
-    return () => observer.disconnect();
+    // A scroll can move the picker under the keyboard without resizing it.
+    area.addEventListener("scroll", fitList);
+    return () => {
+      area.removeEventListener("scroll", fitList);
+      observer.disconnect();
+    };
   }, [pinned, linkOpen, mentionOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again

@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setKeyboardBarHeight, trackVisualViewport } from "./viewport";
+import {
+  revealField,
+  setKeyboardBarHeight,
+  trackVisualViewport,
+} from "./viewport";
 
 type Listener = () => void;
 
@@ -285,6 +289,7 @@ function pane(
   fieldTop: number,
   make: () => HTMLElement = () => textarea(),
   contentHeight = 1000,
+  clientHeight = 874,
 ) {
   const scroller = document.createElement("div");
   scroller.style.overflowY = "auto";
@@ -297,7 +302,7 @@ function pane(
     configurable: true,
   });
   Object.defineProperty(scroller, "scrollHeight", { value: contentHeight });
-  Object.defineProperty(scroller, "clientHeight", { value: 874 });
+  Object.defineProperty(scroller, "clientHeight", { value: clientHeight });
   scroller.getBoundingClientRect = () => new DOMRect(0, 0, 390, 874);
   const field = make();
   field.getBoundingClientRect = () =>
@@ -1217,6 +1222,252 @@ describe("a box pinned under lines its pane holds over its top", () => {
     runFrames();
     expect(p.said.getBoundingClientRect().top).toBeGreaterThanOrEqual(44);
     expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(520);
+  });
+});
+
+describe("revealing a composer in a scrolled dock", () => {
+  function composer(withMention: boolean) {
+    const p = pane(
+      144,
+      () => {
+        const form = document.createElement("form");
+        form.setAttribute("data-composer", "");
+        form.append(document.createElement("textarea"));
+        const send = document.createElement("button");
+        send.type = "submit";
+        send.textContent = "Send";
+        form.append(send);
+        return form;
+      },
+      1000,
+      322,
+    );
+    p.scroller.setAttribute("data-card-dock", "");
+    p.scroller.getBoundingClientRect = () => new DOMRect(0, 45, 390, 322);
+    p.scroller.scrollTop = 113;
+    const field = p.field.querySelector("textarea") as HTMLTextAreaElement;
+    const send = p.field.querySelector("button") as HTMLButtonElement;
+    // jsdom has no layout: content moves by the dock's actual scroll delta.
+    const at = (el: HTMLElement, top: number, height: number) => {
+      el.getBoundingClientRect = () =>
+        new DOMRect(0, top + 113 - p.scroller.scrollTop, 390, height);
+    };
+    at(field, 31, 44);
+    at(send, withMention ? 380 : 90, 44);
+    const picker = document.createElement("section");
+    picker.setAttribute("data-mention-picker", "");
+    const list = document.createElement("div");
+    list.id = "dock-mention-list";
+    list.setAttribute("role", "listbox");
+    const selected = document.createElement("div");
+    selected.id = "dock-mention-selected";
+    selected.setAttribute("role", "option");
+    selected.setAttribute("aria-selected", "true");
+    selected.textContent = "orch";
+    list.append(selected);
+    picker.append(list);
+    if (withMention) {
+      field.value = "@";
+      field.setAttribute("aria-controls", list.id);
+      field.setAttribute("aria-activedescendant", selected.id);
+      send.before(picker);
+    }
+    at(picker, 77, 290);
+    at(selected, 330, 36);
+    return { ...p, field, send, picker, selected };
+  }
+
+  it("still reveals an ordinary textarea and Send inside the dock", () => {
+    const p = composer(false);
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      const dock = p.scroller.getBoundingClientRect();
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        dock.top,
+      );
+      expect(p.send.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        Math.min(dock.bottom, 367),
+      );
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    "hidden",
+    "unrelated",
+  ])("still reveals the field when its picker is %s", (state) => {
+    const p = composer(true);
+    if (state === "hidden") p.picker.hidden = true;
+    else p.field.setAttribute("aria-controls", "another-list");
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        p.scroller.getBoundingClientRect().top,
+      );
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    "unrelated-first",
+    "unrelated-last",
+  ])("reveals the choice when one of several controlled IDs owns it: %s", (order) => {
+    const p = composer(true);
+    const unrelated = document.createElement("div");
+    unrelated.id = "dock-unrelated-list";
+    p.scroller.append(unrelated);
+    const listId = p.field.getAttribute("aria-controls");
+    p.field.setAttribute(
+      "aria-controls",
+      order === "unrelated-first"
+        ? `${unrelated.id} ${listId}`
+        : `${listId} ${unrelated.id}`,
+    );
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(p.scroller.scrollTop).toBe(113);
+      expect(p.selected.getBoundingClientRect().top).toBe(330);
+      expect(p.selected.getBoundingClientRect().bottom).toBe(366);
+      expect(p.field.getBoundingClientRect().top).toBe(31);
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    "Stryker",
+    "was",
+    "here!",
+  ])("reveals the field when aria-controls is absent despite list ID %s", (id) => {
+    const p = composer(true);
+    const list = p.selected.parentElement!;
+    list.id = id;
+    p.field.removeAttribute("aria-controls");
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBe(57);
+      expect(p.selected.getBoundingClientRect().bottom).toBe(392);
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    "wrong-role",
+    "missing-picker-marker",
+  ])("reveals the field rather than a controlled active row with %s", (state) => {
+    const p = composer(true);
+    if (state === "wrong-role") p.selected.setAttribute("role", "button");
+    else p.picker.removeAttribute("data-mention-picker");
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBe(57);
+      expect(p.selected.getBoundingClientRect().bottom).toBe(392);
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    330, 400,
+  ])("reveals the field rather than a zero-height choice at %s", (top) => {
+    const p = composer(true);
+    p.selected.getBoundingClientRect = () =>
+      new DOMRect(0, top + 113 - p.scroller.scrollTop, 390, 0);
+    try {
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBe(57);
+      expect(p.selected.getBoundingClientRect().top).toBe(top + 26);
+      expect(p.selected.getBoundingClientRect().height).toBe(0);
+    } finally {
+      p.remove();
+    }
+  });
+
+  it("reveals the field in its pane when its valid controlled choice is outside that pane", () => {
+    const p = composer(true);
+    document.body.append(p.picker);
+    p.picker.getBoundingClientRect = () => new DOMRect(0, 77, 390, 290);
+    p.selected.getBoundingClientRect = () => new DOMRect(0, 330, 390, 36);
+    try {
+      expect(p.scroller.contains(p.field)).toBe(true);
+      expect(p.scroller.contains(p.selected)).toBe(false);
+
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(p.scroller.scrollTop).toBe(87);
+      expect(p.field.getBoundingClientRect().top).toBe(57);
+      expect(p.selected.getBoundingClientRect().top).toBe(330);
+      expect(p.selected.getBoundingClientRect().bottom).toBe(366);
+    } finally {
+      p.picker.remove();
+      p.remove();
+    }
+  });
+
+  it.each([
+    89, 450,
+  ])("brings an obscured picker choice back from scrollTop %s", (scrollTop) => {
+    const p = composer(true);
+    p.scroller.scrollTop = scrollTop;
+    try {
+      const before = p.selected.getBoundingClientRect();
+      const dock = p.scroller.getBoundingClientRect();
+      expect(before.bottom > dock.bottom || before.top < dock.top).toBe(true);
+      revealField(p.field, { top: 0, bottom: 367 });
+      const after = p.selected.getBoundingClientRect();
+      expect(after.top).toBeGreaterThanOrEqual(dock.top);
+      expect(after.bottom).toBeLessThanOrEqual(dock.bottom);
+      expect(Math.sign(p.scroller.scrollTop - scrollTop)).toBe(
+        scrollTop === 89 ? 1 : -1,
+      );
+    } finally {
+      p.remove();
+    }
+  });
+
+  it.each([
+    "mention",
+    "link",
+  ])("keeps an open %s picker's selected row inside the dock during whole-field reveal", (kind) => {
+    const p = composer(true);
+    if (kind === "link") {
+      p.picker.removeAttribute("data-mention-picker");
+      p.picker.setAttribute("data-link-picker", "");
+    }
+    try {
+      expect(p.scroller.scrollTop).toBe(113);
+      expect(p.field.getBoundingClientRect().top).toBe(31);
+      expect(p.picker.getBoundingClientRect().bottom).toBe(367);
+      expect(p.selected.getBoundingClientRect().bottom).toBe(366);
+      expect(p.field.getAttribute("aria-activedescendant")).toBe(p.selected.id);
+      p.field.focus();
+      p.field.setSelectionRange(1, 1);
+
+      revealField(p.field, { top: 0, bottom: 367 });
+
+      expect(document.activeElement).toBe(p.field);
+      expect([p.field.selectionStart, p.field.selectionEnd]).toEqual([1, 1]);
+
+      const dock = p.scroller.getBoundingClientRect();
+      const selected = p.selected.getBoundingClientRect();
+      expect(selected.top).toBeGreaterThanOrEqual(Math.max(dock.top, 0));
+      expect(selected.bottom).toBeLessThanOrEqual(Math.min(dock.bottom, 367));
+    } finally {
+      p.remove();
+    }
   });
 });
 

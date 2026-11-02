@@ -463,6 +463,7 @@ function Entry({
 
 /** What an entry's Respond and Respond all do. */
 interface Respond {
+  unavailable: boolean;
   one: () => void;
   /** Who Respond all addresses, and what it does; absent when it says nothing more. */
   all?: { names: string[]; run: () => void };
@@ -491,6 +492,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
+        aria-disabled={respond.unavailable || undefined}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -504,6 +506,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          aria-disabled={respond.unavailable || undefined}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -627,9 +630,9 @@ export function refusalReason(message: string): string {
 /**
  * Each state belongs to one attempt. `checking` is a send that got no reply:
  * it timed out, or the link dropped after it left. The desktop may still have
- * recorded it, so the board is read again before anything turns red, and
- * `reads` and `misses` are the board's counts then. `boardError` is set when
- * the wait ended on a board read failing rather than landing.
+ * recorded it, so its question is read before anything turns red. The board's
+ * counts wake that check after a link recovers. `boardError` says why an
+ * authoritative read failed.
  */
 type AnswerState =
   | { kind: "idle" }
@@ -733,13 +736,14 @@ function AnswerForm({
   cardId,
   cardTitle,
   question,
+  threadHeld,
+  threadStale,
   headingId,
   client,
   onAnswered,
   onStale,
   reads,
   misses,
-  boardError,
   boxRef,
   dock,
   defaultTo,
@@ -751,6 +755,8 @@ function AnswerForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  threadHeld: boolean;
+  threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
   /** Who a pick kept on the device goes to on the card as it is now. */
@@ -787,7 +793,7 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
-  const closed = question.answers.length > 0;
+  const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -832,22 +838,37 @@ function AnswerForm({
   // Which of the two is on its way, for its button's words.
   const [deciding, setDeciding] = useState<CardDecision | null>(null);
   // The server refuses a blank answer too; refusing here spares the round trip.
-  const sendable = (asks || text.trim() !== "") && !sending;
+  const sendable =
+    threadHeld && !threadStale && (asks || text.trim() !== "") && !sending;
 
-  // A read after the timeout that leaves this box on screen is the answer: the
-  // board does not hold it. One that holds it unmounts this form instead.
-  // A read that failed with the link up ends the wait too: the board may stay
-  // unreadable, and waiting on it would hold the box locked indefinitely.
-  if (state.kind === "checking" && reads !== state.reads) {
-    setState({ kind: "failed", message: state.message, unsure: true });
-  } else if (state.kind === "checking" && misses !== state.misses) {
-    setState({
-      kind: "failed",
-      message: state.message,
-      unsure: true,
-      boardError: boardError ?? undefined,
-    });
-  }
+  useEffect(() => {
+    if (state.kind !== "checking") return;
+    if (reads === state.reads && misses === state.misses) return;
+    let current = true;
+    // A light board read cannot establish what this question's thread holds.
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current) return;
+        const card = read.free_card ?? read.card;
+        const answered = card?.questions.find((q) => q.id === question.id)
+          ?.answers.length;
+        if (answered) onStale?.();
+        else setState({ kind: "failed", message: state.message, unsure: true });
+      },
+      (err: unknown) => {
+        if (!current) return;
+        setState({
+          kind: "failed",
+          message: state.message,
+          unsure: true,
+          boardError: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [state, client, cardId, question.id, reads, misses, onStale]);
 
   // A tap, the click WebKit may still send after it and the keyboard chord
   // can all land before the render that disables Send: the first one sends,
@@ -1782,6 +1803,7 @@ const CARD_DELETED_HELD =
 function CommentForm({
   cardId,
   cardTitle,
+  threadReady,
   client,
   onSaved,
   onSending,
@@ -1795,6 +1817,7 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (nodeId: string, sentTo: readonly string[]) => void;
   /**
@@ -1835,7 +1858,7 @@ function CommentForm({
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
-  const sendable = text.trim() !== "" && !sending;
+  const sendable = threadReady && text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
@@ -2000,7 +2023,9 @@ function useArrivingComments(
       entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
   }, [cardId, othersKey, scroller]);
   useLayoutEffect(() => {
-    if (scroller !== null) atEnd.current = nearEnd(scroller);
+    // A held thread's temporary notice adds room, not a reader scroll.
+    if (scroller !== null && card?.thread_stale !== true)
+      atEnd.current = nearEnd(scroller);
   });
   const mine =
     arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
@@ -3473,11 +3498,14 @@ export function KanbanCardDetail({
     const all = respondAllTo(writers, person, names);
     // The box opening takes room from the thread: what is answered stays
     // in sight above it.
+    const unavailable = card?.thread_stale === true;
     const answer = (to: string[]) => {
+      if (unavailable) return;
       pick(null, to);
       entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
     };
     return {
+      unavailable,
       one: () => answer(respondTo(entry.author, names)),
       all: respondAllDiffers(writers, entry.author, person, names)
         ? { names: all, run: () => answer(all) }
@@ -3594,43 +3622,60 @@ export function KanbanCardDetail({
     setActionFailure(null);
     setActionUnderway(null);
   }, [cardId]);
-  // A move the desktop answered, shown until the board's next read holds it:
-  // the card as the move left it, so its status and a second move are right.
+  // The changes the desktop answered, shown until the board's next read holds
+  // them: the card as the last one left it, so its status and the next change
+  // are right. A board read formed before the last change can land after it,
+  // so one that shows a version these changes passed through is older than
+  // the last, and is not shown.
   const [moved, setMoved] = useState<{
-    from: string;
+    /** Every board version the changes went on from, oldest first. */
+    passed: readonly string[];
     outcome: CardChangeOutcome;
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
+    pinned?: boolean;
   } | null>(null);
-  const shownCard: DetailCard | null =
+  const keeps =
     card !== null &&
     isBoardCard(card) &&
     moved !== null &&
     moved.outcome.card_id === card.id &&
-    moved.from === card.version
+    moved.passed.includes(card.version);
+  // Any other version wins at once: the board holds the last change, or
+  // another writer changed the card since.
+  if (moved !== null && card !== null && !keeps) setMoved(null);
+  const shownCard: DetailCard | null =
+    keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
           version: moved.outcome.version,
           column: moved.outcome.column,
-          pinned: moved.outcome.pinned ?? card.pinned,
+          pinned: moved.pinned ?? card.pinned,
           parent:
             moved.parent === undefined
               ? card.parent
               : (moved.parent ?? undefined),
         }
       : card;
-  // Keyed to the version the board showed, so the board's next read, which
-  // holds the move, replaces it.
   const afterMove = (
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
-    // A change that landed makes an earlier refusal stale: it may name a
-    // reason the person has just put right.
     setActionFailure(null);
-    setMoved({ from: card.version, outcome, parent });
+    // The card the change was made on: the last kept change's, while the
+    // board still shows a version it passed.
+    const before = keeps ? moved : null;
+    setMoved({
+      passed: [
+        ...(before?.passed ?? [card.version]),
+        ...(before === null ? [] : [before.outcome.version]),
+      ],
+      outcome,
+      parent: parent !== undefined ? parent : before?.parent,
+      pinned: outcome.pinned ?? before?.pinned,
+    });
     setSaved({
       cardId: card.id,
       text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
@@ -3713,6 +3758,7 @@ export function KanbanCardDetail({
       const question = heading?.getBoundingClientRect();
       return {
         height: cardBody.clientHeight,
+        scrollTop: cardBody.scrollTop,
         dockHeight: dock.getBoundingClientRect().height,
         questionVisible:
           question !== undefined &&
@@ -3731,7 +3777,18 @@ export function KanbanCardDetail({
     };
     const observer = new ResizeObserver(() => {
       const now = measure();
-      if (now.height < before.height && now.dockHeight > before.dockHeight) {
+      const clampedTop = Math.max(
+        0,
+        Math.min(before.scrollTop, cardBody.scrollHeight - now.height),
+      );
+      // A newer reveal wins even when its scroll event has not arrived.
+      const samePlace =
+        now.scrollTop === before.scrollTop || now.scrollTop === clampedTop;
+      if (
+        samePlace &&
+        now.height < before.height &&
+        now.dockHeight > before.dockHeight
+      ) {
         if (heading !== null && before.questionVisible) {
           const body = cardBody.getBoundingClientRect();
           const question = heading.getBoundingClientRect();
@@ -4246,10 +4303,8 @@ export function KanbanCardDetail({
                   {answerable && (
                     <>
                       <br />
-                      You can still send a reply.
-                      <br />
-                      An archived card saves it.
-                      <br />A deleted card refuses it, and your text stays here.
+                      An archived card can still save a reply.
+                      <br />A deleted card cannot. Your text stays here.
                     </>
                   )}
                 </AlertDescription>
@@ -4456,12 +4511,24 @@ export function KanbanCardDetail({
                   className="py-1"
                 />
               )}
+              {card.thread_stale === true && (
+                <p
+                  role="status"
+                  data-testid="kanban-thread-stale"
+                  className="py-1 text-body text-muted-foreground"
+                >
+                  Updating this card's thread. Your text is kept. Sending waits
+                  for the latest thread.
+                </p>
+              )}
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
                   cardTitle={title}
                   question={replyTo}
+                  threadHeld={threadHeld}
+                  threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}
                   client={client}
                   onAnswered={(outcome, text, to, said) =>
@@ -4488,6 +4555,7 @@ export function KanbanCardDetail({
                   key={card.id}
                   cardId={card.id}
                   cardTitle={title}
+                  threadReady={threadHeld && card.thread_stale !== true}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
