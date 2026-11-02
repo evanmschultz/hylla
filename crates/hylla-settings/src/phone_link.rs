@@ -1124,8 +1124,21 @@ mod tests {
             .collect();
         let distinct: BTreeSet<&BTreeSet<String>> = sets.iter().collect();
         let mut before_this = shipped.clone();
-        let added = ["hylla_draft_get", "hylla_draft_save", "hylla_draft_clear"]
-            .map(|c| before_this.remove(c));
+        assert!(before_this.remove("hylla_graph_window"));
+        assert!(
+            sets.contains(&before_this),
+            "exact prior window-less shipped list migrates"
+        );
+        let added = [
+            "hylla_graph_view_register",
+            "hylla_graph_view_cancel",
+            "hylla_graph_reads_settings",
+            "hylla_graph_view_compact",
+        ]
+        .map(|c| before_this.remove(c));
+        let mut before_drafts = before_this.clone();
+        let drafts = ["hylla_draft_get", "hylla_draft_save", "hylla_draft_clear"]
+            .map(|c| before_drafts.remove(c));
         assert_eq!(
             (
                 sets.len(),
@@ -1133,8 +1146,10 @@ mod tests {
                 sets.iter().all(|list| list.is_subset(&shipped)),
                 added,
                 sets.contains(&before_this),
+                drafts,
+                sets.contains(&before_drafts),
             ),
-            (20, 20, true, [true; 3], true)
+            (22, 22, true, [true; 4], true, [true; 3], true)
         );
     }
 

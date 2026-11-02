@@ -108,9 +108,13 @@ export const KANBAN_ROUTES: Record<string, string> = {
  * spec that selects a node gets a loud rejection rather than a wrong answer.
  */
 export const GRAPH_ROUTES: Record<string, string> = {
+  hylla_graph_reads_settings: "FIXTURE graph_reads",
+  hylla_graph_view_register: "SHELL graph_register",
+  hylla_graph_view_cancel: "SHELL graph_cancel",
   hylla_list_artifacts: "GET /artifacts",
   hylla_graph_view: "POST /graph_view query",
   hylla_graph_view_compact: "POST /graph_view_compact query",
+  hylla_graph_window: "POST /graph_window query",
   hylla_graph_head: "GET /graph_head scope",
   hylla_graph_stats: "GET /graph_stats scope",
   hylla_enrichment_coverage: "GET /enrichment_coverage artifact",
@@ -217,13 +221,14 @@ export async function installTauriShellBridge(
   store: SeededStore | null = null,
 ): Promise<void> {
   await page.addInitScript(
-    ([base, table, layoutKey, seeded, shells, notices]: [
+    ([base, table, layoutKey, seeded, shells, notices, graphReads]: [
       string,
       Record<string, string>,
       string,
       SeededStore | null,
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
+      { registration_lease_ms: number; registration_max_inflight: number },
     ]) => {
       const w = window as unknown as {
         __TAURI_INTERNALS__?: Record<string, unknown>;
@@ -274,7 +279,17 @@ export async function installTauriShellBridge(
         }
         return res.status === 204 ? null : res.json();
       };
-      const call = async (spec: string, args: Record<string, unknown>) => {
+      // HTTP has no native registration table. Keep that shell boundary local;
+      // graph payloads and typed refusals still come from the real HTTP reader.
+      const graphRequests = new Map<
+        string,
+        { deadline: number; controller: AbortController; started: boolean }
+      >();
+      const call = async (
+        spec: string,
+        args: Record<string, unknown>,
+        signal?: AbortSignal,
+      ) => {
         const [verb, path, only] = spec.split(" ");
         const url = new URL(path, `http://${base}`);
         if (verb === "DELETE") toQuery(url, args);
@@ -287,6 +302,7 @@ export async function installTauriShellBridge(
                 : args[only];
           const res = await fetch(url, {
             method: verb,
+            signal,
             headers:
               body === undefined
                 ? undefined
@@ -381,6 +397,49 @@ export async function installTauriShellBridge(
           throw new Error(`e2e bridge: ${cmd} has no raw-byte route`);
         const args = payload;
         const spec = table[cmd];
+        if (spec === "FIXTURE graph_reads") return graphReads;
+        if (spec === "SHELL graph_register" || spec === "SHELL graph_cancel") {
+          const id = args.requestId;
+          if (typeof id !== "string" || id.length === 0)
+            throw new Error("Graph request id must not be empty");
+          const registered = graphRequests.get(id);
+          if (spec === "SHELL graph_cancel") {
+            if (!registered) throw new Error(`Unknown graph request id: ${id}`);
+            registered.controller.abort();
+            graphRequests.delete(id);
+          } else if (!registered) {
+            graphRequests.set(id, {
+              deadline: Date.now() + graphReads.registration_lease_ms,
+              controller: new AbortController(),
+              started: false,
+            });
+          }
+          return null;
+        }
+        if (
+          spec !== undefined &&
+          [
+            "hylla_graph_window",
+            "hylla_graph_view_compact",
+            "hylla_graph_view",
+          ].includes(cmd)
+        ) {
+          const id = args.requestId as string;
+          const registered = graphRequests.get(id);
+          if (!registered) throw new Error(`Unknown graph request id: ${id}`);
+          if (registered.started)
+            throw new Error(`Graph request already started: ${id}`);
+          if (Date.now() >= registered.deadline) {
+            graphRequests.delete(id);
+            throw new Error("Graph registration lease expired");
+          }
+          registered.started = true;
+          try {
+            return await call(spec, args, registered.controller.signal);
+          } finally {
+            graphRequests.delete(id);
+          }
+        }
         if (spec !== undefined) return call(spec, args ?? {});
         const fromStore = appStore(cmd, args ?? {});
         if (fromStore !== undefined) return fromStore;
@@ -548,6 +607,15 @@ export async function installTauriShellBridge(
       store,
       hostShells(),
       noticesUndeclared(),
+      JSON.parse(
+        readFileSync(
+          join(
+            import.meta.dirname,
+            "../../../crates/hylla-settings/seed/graph_reads.json",
+          ),
+          "utf8",
+        ),
+      ),
     ] as [
       string,
       Record<string, string>,
@@ -555,6 +623,7 @@ export async function installTauriShellBridge(
       SeededStore | null,
       ShellInfo[] | null,
       ReturnType<typeof noticesUndeclared>,
+      { registration_lease_ms: number; registration_max_inflight: number },
     ],
   );
   await carryOriginlessFromAnotherPage(page, backend);

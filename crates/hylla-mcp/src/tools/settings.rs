@@ -412,6 +412,34 @@ pub struct GraphReadsDto {
     pub registration_lease_ms: u64,
     /// Positive maximum unresolved registration IPC attempts per logical request.
     pub registration_max_inflight: u32,
+    pub window_size: GraphWindowSizeDto,
+    pub edge_page_size: std::num::NonZeroU32,
+}
+
+/// Whole-corpus selection is an explicit unbounded declaration.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphWindowSizeDto {
+    WholeCorpus,
+    Nodes(std::num::NonZeroU32),
+}
+
+impl From<hylla_settings::GraphWindowSize> for GraphWindowSizeDto {
+    fn from(value: hylla_settings::GraphWindowSize) -> Self {
+        match value {
+            hylla_settings::GraphWindowSize::WholeCorpus => Self::WholeCorpus,
+            hylla_settings::GraphWindowSize::Nodes(size) => Self::Nodes(size),
+        }
+    }
+}
+
+impl From<GraphWindowSizeDto> for hylla_settings::GraphWindowSize {
+    fn from(value: GraphWindowSizeDto) -> Self {
+        match value {
+            GraphWindowSizeDto::WholeCorpus => Self::WholeCorpus,
+            GraphWindowSizeDto::Nodes(size) => Self::Nodes(size),
+        }
+    }
 }
 
 /// Wire shape of how long a session stays in the recipient picker.
@@ -604,7 +632,7 @@ impl HyllaServer {
     /// Reads the declared registration lease; absent or corrupt refuses loudly.
     #[tool(
         name = "hylla_settings_graph_reads_get",
-        description = "Orch-only: reads graph_reads.registration_lease_ms and registration_max_inflight; missing or corrupt declarations refuse graph registrations."
+        description = "Orch-only: reads graph_reads registration lease, maximum inflight registrations, explicit node window size and separate edge page size; missing or corrupt declarations refuse graph reads."
     )]
     async fn hylla_settings_graph_reads_get_tool(
         &self,
@@ -620,7 +648,7 @@ impl HyllaServer {
     /// Invalid leases write nothing.
     #[tool(
         name = "hylla_settings_graph_reads_set",
-        description = "Orch-only: declares graph_reads.registration_lease_ms, positive milliseconds that fit a monotonic deadline, and positive registration_max_inflight. Only unstarted registrations expire."
+        description = "Orch-only: declares graph_reads registration_lease_ms, positive registration_max_inflight, window_size (whole_corpus or nodes with a positive size), and positive edge_page_size. Whole-corpus selection is explicitly unbounded. Only unstarted registrations expire."
     )]
     async fn hylla_settings_graph_reads_set_tool(
         &self,
@@ -851,6 +879,8 @@ impl HyllaServer {
         Ok(GraphReadsDto {
             registration_lease_ms: declared.registration_lease_ms,
             registration_max_inflight: declared.registration_max_inflight,
+            window_size: declared.window_size.into(),
+            edge_page_size: declared.edge_page_size,
         })
     }
 
@@ -862,6 +892,8 @@ impl HyllaServer {
             .graph_reads_set(&hylla_settings::GraphReads {
                 registration_lease_ms: params.registration_lease_ms,
                 registration_max_inflight: params.registration_max_inflight,
+                window_size: params.window_size.into(),
+                edge_page_size: params.edge_page_size,
             })
             .await?;
         self.run_graph_reads_get().await
@@ -1351,6 +1383,8 @@ mod tests {
             .run_graph_reads_set(GraphReadsDto {
                 registration_lease_ms: 23,
                 registration_max_inflight: 3,
+                window_size: GraphWindowSizeDto::WholeCorpus,
+                edge_page_size: std::num::NonZeroU32::new(5).expect("edges"),
             })
             .await
             .expect("set");
@@ -1364,11 +1398,26 @@ mod tests {
             23
         );
         assert_eq!(stored.registration_max_inflight, 3);
+        let fetched = server
+            .run_graph_reads_get()
+            .await
+            .expect("whole-corpus get");
+        assert!(matches!(
+            stored.window_size,
+            GraphWindowSizeDto::WholeCorpus
+        ));
+        assert!(matches!(
+            fetched.window_size,
+            GraphWindowSizeDto::WholeCorpus
+        ));
+        assert_eq!(fetched.edge_page_size.get(), 5);
         assert!(
             server
                 .run_graph_reads_set(GraphReadsDto {
                     registration_lease_ms: 0,
-                    registration_max_inflight: 2
+                    registration_max_inflight: 2,
+                    window_size: GraphWindowSizeDto::WholeCorpus,
+                    edge_page_size: std::num::NonZeroU32::new(5).expect("edges"),
                 })
                 .await
                 .is_err()
@@ -1377,7 +1426,9 @@ mod tests {
             server
                 .run_graph_reads_set(GraphReadsDto {
                     registration_lease_ms: 23,
-                    registration_max_inflight: 0
+                    registration_max_inflight: 0,
+                    window_size: GraphWindowSizeDto::WholeCorpus,
+                    edge_page_size: std::num::NonZeroU32::new(5).expect("edges"),
                 })
                 .await
                 .is_err()
@@ -1563,6 +1614,41 @@ mod tests {
             .expect("get");
         assert!(!got.found);
         assert_eq!(got.setting, None);
+    }
+
+    #[tokio::test]
+    async fn graph_reads_wire_preserves_window_and_edge_declarations() {
+        let server = orch_server().await;
+        let got = server
+            .run_graph_reads_set(GraphReadsDto {
+                registration_lease_ms: 17,
+                registration_max_inflight: 3,
+                window_size: GraphWindowSizeDto::Nodes(
+                    std::num::NonZeroU32::new(7).expect("nodes"),
+                ),
+                edge_page_size: std::num::NonZeroU32::new(11).expect("edges"),
+            })
+            .await
+            .expect("set");
+        assert!(matches!(got.window_size, GraphWindowSizeDto::Nodes(size) if size.get()==7));
+        assert_eq!(got.edge_page_size.get(), 11);
+        let fetched = server.run_graph_reads_get().await.expect("nodes get");
+        assert!(matches!(fetched.window_size, GraphWindowSizeDto::Nodes(size) if size.get()==7));
+        assert_eq!(fetched.edge_page_size.get(), 11);
+        assert!(
+            serde_json::from_value::<GraphReadsDto>(serde_json::json!({
+                "registration_lease_ms":17,"registration_max_inflight":3,
+                "window_size":"whole_corpus","edge_page_size":0
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<GraphReadsDto>(serde_json::json!({
+                "registration_lease_ms":17,"registration_max_inflight":3,
+                "window_size":{"nodes":0},"edge_page_size":11
+            }))
+            .is_err()
+        );
     }
 
     /// AC (d): an INVALID `fallback_policy` fails typed with ZERO row written.

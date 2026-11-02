@@ -11,6 +11,7 @@ import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { graphRequestOwner, publishGraphView } from "./graphRequestOwner";
 import { useGraphStore } from "./store";
 import { useArtifacts } from "./useArtifacts";
 import { POLL_INTERVAL_MS, useGraphData } from "./useGraphData";
@@ -33,6 +34,22 @@ function view(ref: ArtifactRef): GraphView {
       },
     ],
     edges: [],
+    navigation: {
+      counts: {
+        raw_nodes: 1,
+        included_nodes: 1,
+        excluded_by_kind: {},
+        drawn_edges: 0,
+        crossing_edges: 0,
+        filtered_edges: 0,
+        unresolved_edges: 0,
+      },
+      window: `window:${ref.artifact_id}`,
+      next: null,
+      edge_next: null,
+      edge_class: "drawn",
+      window_size: "whole_corpus",
+    },
     node_total: 1,
     edge_total: 0,
     truncated: false,
@@ -69,6 +86,7 @@ function compactFixture(view: GraphView) {
 
 const VIEW_A = view(A);
 const VIEW_B = view(B);
+const { navigation: _navigationA, ...LEGACY_VIEW_A } = VIEW_A;
 type Phase = "head" | "view";
 type NativeCall = {
   phase: Phase;
@@ -162,12 +180,14 @@ function nativePeer() {
         scope: Scope;
         kinds: string[];
         include_concept_groups: boolean;
+        position?: unknown;
       };
     };
     const phase =
       command === "hylla_graph_head"
         ? "head"
-        : command === "hylla_graph_view_compact"
+        : command === "hylla_graph_window" ||
+            command === "hylla_graph_view_compact"
           ? "view"
           : null;
     if (phase === null) {
@@ -177,11 +197,21 @@ function nativePeer() {
     const requestedScope = phase === "head" ? args.scope : args.query?.scope;
     expect([scope(A), scope(B)]).toContainEqual(requestedScope);
     if (phase === "view") {
-      expect(args.query).toEqual({
-        scope: requestedScope,
-        kinds: [],
-        include_concept_groups: true,
-      });
+      expect(args.query).toEqual(
+        command === "hylla_graph_window"
+          ? {
+              scope: requestedScope,
+              kinds: [],
+              position: args.query?.position,
+              edge_after: null,
+              edge_class: "drawn",
+            }
+          : {
+              scope: requestedScope,
+              kinds: [],
+              include_concept_groups: true,
+            },
+      );
     }
     const call: NativeCall = {
       phase,
@@ -193,6 +223,8 @@ function nativePeer() {
     const isA = JSON.stringify(requestedScope) === JSON.stringify(scope(A));
     const head =
       heads.get(JSON.stringify(requestedScope)) ?? (isA ? HEAD_A : HEAD_B);
+    const selected =
+      views.get(JSON.stringify(requestedScope)) ?? (isA ? VIEW_A : VIEW_B);
     try {
       if (
         phase === "head" &&
@@ -219,12 +251,10 @@ function nativePeer() {
           pending.add(entry);
         });
       }
-      return phase === "head"
-        ? head
-        : compactFixture(
-            views.get(JSON.stringify(requestedScope)) ??
-              (isA ? VIEW_A : VIEW_B),
-          );
+      if (phase === "head") return head;
+      return command === "hylla_graph_window"
+        ? { graph: compactFixture(selected), navigation: selected.navigation }
+        : compactFixture(selected);
     } finally {
       call.settled = true;
     }
@@ -290,8 +320,10 @@ async function advance(ms = 0) {
   });
 }
 
-function mount(withPoller: boolean) {
-  const client = createHyllaClient({ transport: { kind: "tauri" } });
+function mount(withPoller: boolean, windowed = true) {
+  const native = createHyllaClient({ transport: { kind: "tauri" } });
+  if (!windowed) native.graphWindowRequest = undefined;
+  const client = native;
   return renderHook(
     withPoller
       ? function useGraphWindow() {
@@ -352,6 +384,33 @@ afterEach(async () => {
 });
 
 describe("graph request ownership at the native IPC boundary", () => {
+  it("publishes a delayed window response after a poll advances the head sequence", async () => {
+    const hook = mount(true);
+    await advance();
+    peer.hold("view", A, true);
+    let switched!: Promise<void>;
+    act(() => {
+      switched = hook.result.current.selectArtifact(A);
+    });
+    await advance();
+    const beforePoll = useGraphStore.getState().headRequestSequence;
+    await advance(POLL_INTERVAL_MS);
+    expect(useGraphStore.getState().headRequestSequence).toBeGreaterThan(
+      beforePoll,
+    );
+    await act(async () => {
+      peer.releasePhase("view");
+      await switched;
+    });
+    expect(useGraphStore.getState()).toMatchObject({
+      view: VIEW_A,
+      status: "ready",
+      error: null,
+    });
+    expect(useGraphStore.getState().view?.navigation?.window).toBe(
+      "window:ownership-a",
+    );
+  });
   it.each([
     "unmount",
     "scope replacement",
@@ -442,7 +501,7 @@ describe("graph request ownership at the native IPC boundary", () => {
     const retry = api.graphViewCompactRequest!(query);
     expect(retry.completion).toBe(first.completion);
     await advance();
-    await expect(retry.display).resolves.toEqual(VIEW_A);
+    await expect(retry.display).resolves.toEqual(LEGACY_VIEW_A);
     expect(peer.registrations).toHaveLength(2);
     expect(peer.registrations[1]?.requestId).toBe(
       peer.registrations[0]?.requestId,
@@ -501,7 +560,7 @@ describe("graph request ownership at the native IPC boundary", () => {
 
     // Two settled callbacks release two slots, never the replacement's slot.
     const control = api.graphViewCompactRequest!(query);
-    await expect(control.display).resolves.toEqual(VIEW_A);
+    await expect(control.display).resolves.toEqual(LEGACY_VIEW_A);
     expect(peer.registrations).toHaveLength(3);
     expect(peer.count("view", A)).toBe(1);
   });
@@ -702,8 +761,14 @@ describe("graph request ownership at the native IPC boundary", () => {
     peer.hold("view");
     renderHook(() => useGraphData(client));
     await advance();
-    const query = { scope: scope(A), kinds: [], include_concept_groups: true };
-    const original = client.graphViewCompactRequest!(query);
+    const query = {
+      scope: scope(A),
+      kinds: [],
+      position: "first" as const,
+      edge_after: null,
+      edge_class: "drawn" as const,
+    };
+    const original = client.graphWindowRequest!(query);
     let completed = false;
     void original.completion.then(() => {
       completed = true;
@@ -715,7 +780,7 @@ describe("graph request ownership at the native IPC boundary", () => {
       view: null,
     });
     await advance(POLL_INTERVAL_MS);
-    const retry = client.graphViewCompactRequest!(query);
+    const retry = client.graphWindowRequest!(query);
     expect(retry.completion).toBe(original.completion);
     expect(peer.count("view", A)).toBe(1);
     expect(peer.unresolvedViews).toBe(1);
@@ -745,8 +810,8 @@ describe("graph request ownership at the native IPC boundary", () => {
     });
   });
 
-  it("a changed head after a successful view invokes a second native view", async () => {
-    mount(true);
+  it("keeps a changed head's pinned window until an explicit restart", async () => {
+    const hook = mount(true);
     await advance();
     expect(peer.count("head", A)).toBe(1);
     expect(peer.count("view", A)).toBe(1);
@@ -765,6 +830,7 @@ describe("graph request ownership at the native IPC boundary", () => {
     };
     const newerView: GraphView = {
       ...VIEW_A,
+      navigation: { ...VIEW_A.navigation!, window: "window:ownership-a-new" },
       nodes: [
         ...VIEW_A.nodes,
         {
@@ -781,6 +847,19 @@ describe("graph request ownership at the native IPC boundary", () => {
     peer.setView(A, newerView);
     await advance(POLL_INTERVAL_MS);
     expect(peer.count("head", A)).toBe(2);
+    expect(peer.count("view", A)).toBe(1);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: VIEW_A,
+      head: newerHead,
+      revisionInvalid: true,
+      status: "error",
+      error:
+        "The graph changed. Restart the graph window to read the new revision.",
+    });
+    await advance(POLL_INTERVAL_MS);
+    expect(peer.count("view", A)).toBe(1);
+    expect(useGraphStore.getState().revisionInvalid).toBe(true);
+    await select(hook, A);
     expect(peer.count("view", A)).toBe(2);
     expect(peer.unresolvedViews).toBe(0);
     expect(peer.cancellations).toEqual([]);
@@ -793,8 +872,83 @@ describe("graph request ownership at the native IPC boundary", () => {
     });
 
     await advance(POLL_INTERVAL_MS);
-    expect(peer.count("head", A)).toBe(3);
+    expect(peer.count("head", A)).toBe(5);
     expect(peer.count("view", A)).toBe(2);
+    expect(useGraphStore.getState().revisionInvalid).toBe(false);
+  });
+
+  it("a delayed old-revision navigation cannot erase the polled restart alert", async () => {
+    mount(true);
+    await advance();
+    const api = createHyllaClient({ transport: { kind: "tauri" } });
+    const oldPage = {
+      ...VIEW_A,
+      navigation: { ...VIEW_A.navigation!, window: "old-page" },
+    };
+    peer.setView(A, oldPage);
+    peer.hold("view", A, true);
+    const owner = graphRequestOwner();
+    let navigating!: Promise<void>;
+    act(() => {
+      navigating = publishGraphView(
+        api,
+        scope(A),
+        owner,
+        Promise.resolve(true),
+        { next: "old-next" },
+      );
+    });
+    await advance();
+    expect(peer.unresolvedViews).toBe(1);
+    // Let the poller adopt navigation ownership before the mutation.
+    await advance(POLL_INTERVAL_MS);
+    peer.setHead(A, { ...HEAD_A, max_snapshot: 2 });
+    peer.setView(A, {
+      ...VIEW_A,
+      navigation: { ...VIEW_A.navigation!, window: "new-revision" },
+    });
+    await advance(POLL_INTERVAL_MS);
+    const pinned = useGraphStore.getState();
+    expect(pinned).toMatchObject({
+      view: VIEW_A,
+      status: "error",
+      revisionInvalid: true,
+      error:
+        "The graph changed. Restart the graph window to read the new revision.",
+    });
+    await act(async () => {
+      peer.releasePhase("view");
+      await navigating;
+    });
+    expect(peer.unresolvedViews).toBe(0);
+    expect(useGraphStore.getState()).toBe(pinned);
+    await advance(POLL_INTERVAL_MS * 2);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: VIEW_A,
+      status: "error",
+      revisionInvalid: true,
+      error: pinned.error,
+    });
+  });
+
+  it("still refreshes the legacy compact view when its head changes", async () => {
+    mount(true, false);
+    await advance();
+    expect(useGraphStore.getState().view).toEqual(LEGACY_VIEW_A);
+    const next = {
+      ...VIEW_A,
+      nodes: [{ ...VIEW_A.nodes[0]!, name: "changed" }],
+    };
+    peer.setHead(A, { ...HEAD_A, max_snapshot: 2 });
+    peer.setView(A, next);
+    await advance(POLL_INTERVAL_MS);
+    const { navigation: _navigation, ...legacyNext } = next;
+    expect(peer.count("view", A)).toBe(2);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: legacyNext,
+      status: "ready",
+      error: null,
+    });
   });
 
   it("a late picker view success cannot erase its head failure", async () => {
@@ -863,7 +1017,12 @@ describe("graph request ownership at the native IPC boundary", () => {
     expect(
       peer.calls.filter((call) => call.phase === "head" && !call.settled),
     ).toHaveLength(1);
-    expect(useGraphStore.getState().view).toEqual(VIEW_B);
+    expect(useGraphStore.getState()).toMatchObject({
+      view: VIEW_B,
+      status: "loading",
+      revisionInvalid: false,
+      error: null,
+    });
 
     const newerHead: GraphHead = {
       ...HEAD_B,
@@ -872,6 +1031,8 @@ describe("graph request ownership at the native IPC boundary", () => {
     peer.setHead(B, newerHead);
     await advance(POLL_INTERVAL_MS);
     expect(peer.count("head", B)).toBe(2);
+    expect(peer.count("view", B)).toBe(2);
+    expect(peer.unresolvedViews).toBe(0);
     expect(useGraphStore.getState()).toMatchObject({
       scope: scope(B),
       head: newerHead,
@@ -930,13 +1091,16 @@ describe("graph request ownership at the native IPC boundary", () => {
     expect(useGraphStore.getState()).toMatchObject({
       scope: scope(B),
       head: HEAD_A,
-      view: VIEW_A,
+      view: null,
       status: "loading",
     });
     const headsBeforePoll = peer.count("head", B);
     await advance(POLL_INTERVAL_MS);
     expect(peer.count("head", B)).toBe(headsBeforePoll + 1);
     expect(peer.count("head", A)).toBe(1);
+    expect(peer.count("view", B)).toBe(2);
+    expect(peer.unresolvedViews).toBe(0);
+    expect(peer.cancellations).toEqual([]);
     expect(useGraphStore.getState()).toMatchObject({
       scope: scope(B),
       head: HEAD_A,

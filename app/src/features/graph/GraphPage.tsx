@@ -10,6 +10,7 @@ import { useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
+import { WindowNavigation } from "./WindowNavigation";
 
 export { IngestLauncher };
 
@@ -253,6 +254,7 @@ export default function GraphPage(): React.ReactElement {
   return (
     <>
       <GraphBody />
+      <WindowNavigation />
       <ArtifactPane />
       <IngestLauncher />
     </>

@@ -1666,6 +1666,18 @@ pub struct WorkReceiptProjectionState {
 /// worker threads (held behind an `Arc<dyn Storage>` by every consumer).
 #[async_trait]
 pub trait Storage: Send + Sync {
+    /// Reads nodes, exact counts and one edge page from one committed state.
+    /// Nodes mode must not transfer or materialize whole-corpus identities or edges.
+    async fn graph_window(
+        &self,
+        query: crate::GraphWindowQuery,
+        context: crate::ReadContext,
+    ) -> Result<crate::GraphWindow, crate::GraphWindowError> {
+        let _ = query;
+        context.check()?;
+        Err(crate::GraphWindowError::Unsupported)
+    }
+
     /// Idempotently creates/migrates whatever schema this adapter needs
     /// (tables, FTS5 virtual tables, vector indexes). Safe to call on an
     /// already-initialized store.

@@ -717,6 +717,7 @@ impl SqliteStorage {
                 for table in ["nodes", "edges"] {
                     conn.execute_batch(&snapshot_trigger_sql(table))?;
                 }
+                ensure_graph_window_revision(conn)?;
                 stamp_schema_version(conn)?;
                 Ok(())
             })
@@ -741,6 +742,35 @@ impl SqliteStorage {
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
+}
+
+fn ensure_graph_window_revision(conn: &mut Connection) -> Result<(), SqliteError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(concat!(
+        "CREATE TABLE IF NOT EXISTS graph_window_revision (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+            revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0),
+            uuid TEXT NOT NULL UNIQUE ",
+        hylla_sqlite::uuid_v4_default!(),
+        "); INSERT INTO graph_window_revision(singleton,revision) VALUES(1,0)
+            ON CONFLICT(singleton) DO NOTHING;"
+    ))?;
+    for table in ["nodes", "edges"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            tx.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS graph_window_{table}_{event}
+                AFTER {event} ON {table} BEGIN
+                    SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM graph_window_revision WHERE singleton=1)
+                        THEN RAISE(ABORT, 'missing graph window revision') END;
+                    SELECT CASE WHEN (SELECT revision FROM graph_window_revision WHERE singleton=1)=9223372036854775807
+                        THEN RAISE(ABORT, 'graph window revision overflow') END;
+                    UPDATE graph_window_revision SET revision=revision+1 WHERE singleton=1;
+                END;"
+            ))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn ensure_work_receipt_projection(conn: &mut Connection) -> Result<(), SqliteError> {

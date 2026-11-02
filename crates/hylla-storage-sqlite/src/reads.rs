@@ -2198,7 +2198,9 @@ pub(crate) fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, Sqli
     }
 }
 
-fn row_to_display_edge(row: &Row<'_>) -> Result<hylla_storage::DisplayEdge, SqliteError> {
+pub(crate) fn row_to_display_edge(
+    row: &Row<'_>,
+) -> Result<hylla_storage::DisplayEdge, SqliteError> {
     let from = parse_node_id(&row.get::<_, String>(0)?)?;
     let to = parse_node_id(&row.get::<_, String>(1)?)?;
     let family: String = row.get(2)?;

@@ -92,6 +92,7 @@ pub use hylla_work::{WorkError, WorkGraph};
 #[cfg(feature = "work-board")]
 pub use api::SettingsPromptGate;
 pub use api::{FeApi, IngestDeclared, LanguageServerSource, LiveFeApi, PromptProfileGate};
+pub mod graph_window;
 pub use dto::{
     ArchivedLaneRequest, ArtifactSummary, ArtifactTypeChoice, BoardColumnRequest,
     BoardSessionRemoveRequest, BoardSyncDecl, BoardTagRequest, CardAnswerOutcome,

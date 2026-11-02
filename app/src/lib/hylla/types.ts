@@ -229,7 +229,38 @@ export interface GraphExclusions {
  * are TRUE drained counts (`truncated` always `false`; this call never bounds
  * its own read, SPEC §1.1.22 NO SILENT CAPS).
  */
+export type GraphWindowPosition =
+  | "first"
+  | { next: string }
+  | { at_id: NodeId }
+  | { window: string };
+export interface GraphWindowQuery {
+  scope: Scope;
+  kinds: string[];
+  position: GraphWindowPosition;
+  edge_after: string | null;
+  edge_class: "drawn" | "crossing";
+}
+export interface GraphWindowNavigation {
+  counts: {
+    raw_nodes: number;
+    included_nodes: number;
+    excluded_by_kind: Record<string, number>;
+    drawn_edges: number;
+    filtered_edges: number;
+    unresolved_edges: number;
+    crossing_edges: number;
+  };
+  window: string;
+  next: string | null;
+  edge_next: string | null;
+  edge_class: "drawn" | "crossing";
+  window_size: "whole_corpus" | { nodes: number };
+}
+
 export interface GraphView {
+  navigation?: GraphWindowNavigation;
+  inspection_edges?: GraphViewEdge[];
   nodes: GraphNode[];
   edges: GraphViewEdge[];
   node_total: number;

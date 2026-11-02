@@ -2816,6 +2816,7 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         hylla::hylla_list_artifacts,
         hylla::hylla_graph_view,
         hylla::hylla_graph_view_compact,
+        hylla::hylla_graph_window,
         hylla::hylla_graph_reads_settings,
         hylla::hylla_graph_view_register,
         hylla::hylla_graph_view_cancel,

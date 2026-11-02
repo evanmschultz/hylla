@@ -4,6 +4,7 @@ import { BACKEND } from "./a11y-ipc";
 import { expect, test } from "./strict-page";
 import {
   ATTACHMENT_ROUTES,
+  GRAPH_ROUTES,
   installTauriShellBridge,
 } from "./tauri-shell-bridge";
 
@@ -58,6 +59,53 @@ test("the shell bridge carries the real client's multipart bytes and folder choi
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the graph bridge registers the real client's window read and rejects unknown native ids", async ({
+  page,
+}) => {
+  await installTauriShellBridge(page, BACKEND, GRAPH_ROUTES);
+  await page.goto("/kanban.html");
+  const result = await page.evaluate(async () => {
+    const modulePath = "/src/lib/hylla/client.ts";
+    const { createHyllaClient } = await import(modulePath);
+    const client = createHyllaClient();
+    const artifacts = await client.listArtifacts();
+    if (artifacts.length === 0)
+      throw new Error("Graph bridge requires an ingested fixture");
+    const scope = { Artifact: artifacts[0].artifact };
+    const view = await client.graphWindowRequest!({
+      scope,
+      kinds: [],
+      position: "first",
+      edge_after: null,
+      edge_class: "drawn",
+    }).display;
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (command: string, args: unknown) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const refusals: string[] = [];
+    for (const command of ["hylla_graph_view_cancel", "hylla_graph_window"]) {
+      try {
+        await internals.invoke(command, {
+          requestId: "unregistered",
+          query: { scope, kinds: [], position: "first" },
+        });
+      } catch (error) {
+        refusals.push(String(error));
+      }
+    }
+    return { navigation: view.navigation, refusals };
+  });
+  expect(result.navigation?.window).toEqual(expect.any(String));
+  expect(result.refusals).toEqual([
+    "Error: Unknown graph request id: unregistered",
+    "Error: Unknown graph request id: unregistered",
+  ]);
 });
 
 test("the shell bridge keeps the backend's typed outside-folder refusal", async ({

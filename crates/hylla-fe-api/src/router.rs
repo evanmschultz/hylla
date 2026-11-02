@@ -252,6 +252,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
         .route("/graph_view_compact", post(graph_view_compact))
+        .route("/graph_window", post(graph_window))
         .route("/search", post(search))
         .route("/node", get(node_detail))
         .route("/graph_stats", get(graph_stats))
@@ -438,6 +439,22 @@ async fn list_artifacts(
     State(state): State<RouterState>,
 ) -> Result<Json<Vec<ArtifactSummary>>, FeError> {
     Ok(Json(state.api.list_artifacts().await?))
+}
+
+async fn graph_window(
+    State(state): State<RouterState>,
+    Json(query): Json<crate::graph_window::Query>,
+) -> Result<Json<crate::graph_window::Reply>, FeError> {
+    let policy =
+        state.settings.graph_reads().await.map_err(|error| {
+            FeError::Storage(hylla_storage::StorageError::Backend(Box::new(error)))
+        })?;
+    Ok(Json(
+        state
+            .api
+            .graph_window_with_context(query, policy, hylla_storage::ReadContext::default())
+            .await?,
+    ))
 }
 
 async fn graph_view_compact(

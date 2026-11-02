@@ -38,6 +38,22 @@ const VIEW: GraphView = {
     edges_dangling_unresolved: 0,
   },
   concept_groups: [],
+  navigation: {
+    counts: {
+      raw_nodes: 2,
+      included_nodes: 2,
+      excluded_by_kind: {},
+      drawn_edges: 1,
+      crossing_edges: 0,
+      filtered_edges: 0,
+      unresolved_edges: 0,
+    },
+    window: "lifecycle-window",
+    next: null,
+    edge_next: null,
+    edge_class: "drawn",
+    window_size: "whole_corpus",
+  },
 };
 const CHANGED_VIEW: GraphView = {
   ...VIEW,
@@ -109,18 +125,23 @@ function graphServer() {
       payload = head;
     } else if (
       url.origin === BASE_URL &&
-      url.pathname === "/graph_view_compact" &&
+      url.pathname === "/graph_window" &&
       url.search === "" &&
       init?.method === "POST" &&
-      init.body ===
-        JSON.stringify({
-          scope: SCOPE,
-          kinds: [],
-          include_concept_groups: true,
-        })
+      ["first", { window: "lifecycle-window" }].some(
+        (position) =>
+          init.body ===
+          JSON.stringify({
+            scope: SCOPE,
+            kinds: [],
+            position,
+            edge_after: null,
+            edge_class: "drawn",
+          }),
+      )
     ) {
       phase = "view";
-      payload = compactFixture(view);
+      payload = { graph: compactFixture(view), navigation: view.navigation };
     } else {
       const message = `Unexpected request: ${init?.method} ${url} ${String(init?.body)}`;
       unexpected.push(message);
@@ -405,41 +426,28 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     expectPublishedStateUnchanged(stable);
   });
 
-  it("keeps the chain occupied until the changed view lands exactly once", async () => {
+  it("retains the pinned window and restart alert across changed and unchanged polls", async () => {
     await mount();
     const baseline = server.count("head");
     const revision = useGraphStore.getState().revision;
     server.change();
-    server.hold("view");
-
     await advance(POLL_INTERVAL_MS);
     expect(server.count("head") - baseline).toBe(1);
-    expect(server.count("view")).toBe(2);
+    expect(server.count("view")).toBe(1);
     expect(useGraphStore.getState()).toMatchObject({
       head: CHANGED_HEAD,
       view: VIEW,
       revision,
+      status: "error",
+      error:
+        "The graph changed. Restart the graph window to read the new revision.",
     });
-    const awaitingView = useGraphStore.getState();
+    const pinned = useGraphStore.getState();
     await advance(POLL_INTERVAL_MS * 2);
-    expect(server.count("head") - baseline).toBe(1);
-    expect(server.count("view")).toBe(2);
-    expect(useGraphStore.getState()).toBe(awaitingView);
-
-    await release();
-    expect(useGraphStore.getState()).toMatchObject({
-      head: CHANGED_HEAD,
-      view: CHANGED_VIEW,
-      revision: revision + 1,
-      status: "ready",
-      error: null,
-    });
-    const refreshed = useGraphStore.getState();
-    await advance(POLL_INTERVAL_MS);
-    expect(server.count("head") - baseline).toBe(2);
-    expect(server.count("view")).toBe(2);
+    expect(server.count("head") - baseline).toBe(3);
+    expect(server.count("view")).toBe(1);
     expect(server.maxActiveHeads).toBe(1);
-    expectPublishedStateUnchanged(refreshed);
+    expectPublishedStateUnchanged(pinned);
   });
 
   it.each<Exclude<Phase, "artifacts">>([
@@ -447,7 +455,10 @@ describe("useGraphData polling lifecycle over HTTP", () => {
     "view",
   ])("StrictMode cleanup discards a held %s and stops its interval", async (phase) => {
     const hook = await mount(true);
-    server.change();
+    if (phase === "view") {
+      server.failNext("head");
+      await advance(POLL_INTERVAL_MS);
+    }
     server.hold(phase);
     const baseline = server.count("head");
     await advance(POLL_INTERVAL_MS);

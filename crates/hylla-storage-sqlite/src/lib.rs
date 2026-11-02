@@ -22,6 +22,9 @@ pub mod contention;
 pub mod cursor;
 mod distance;
 pub mod external_facts;
+mod graph_window;
+#[cfg(test)]
+mod graph_window_tests;
 pub mod ingest_checkpoint;
 pub mod mapping;
 pub mod page;
@@ -1615,6 +1618,14 @@ impl SqliteStorage {
 /// a fabricated finding.
 #[async_trait]
 impl Storage for SqliteStorage {
+    async fn graph_window(
+        &self,
+        query: hylla_storage::GraphWindowQuery,
+        context: hylla_storage::ReadContext,
+    ) -> Result<hylla_storage::GraphWindow, hylla_storage::GraphWindowError> {
+        SqliteStorage::graph_window(self, query, context).await
+    }
+
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         SqliteStorage::ensure_schema(self)
             .await

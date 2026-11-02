@@ -1,1 +1,1 @@
-{"registration_lease_ms":30000,"registration_max_inflight":2}
+{"registration_lease_ms":30000,"registration_max_inflight":2,"window_size":"whole_corpus","edge_page_size":2000}

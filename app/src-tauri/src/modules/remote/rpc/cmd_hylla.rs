@@ -154,7 +154,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
     // The authenticated connection supplies ownership, never the caller's args.
     // Disconnect currently leaves unstarted entries to their declared lease;
     // started work needs explicit cancellation or its actual caller future to end.
-    for command in ["hylla_graph_view_register", "hylla_graph_view_cancel", "hylla_graph_view", "hylla_graph_view_compact"] {
+    for command in ["hylla_graph_view_register", "hylla_graph_view_cancel", "hylla_graph_view", "hylla_graph_view_compact", "hylla_graph_window"] {
         let app = app.clone();
         table.add(command, move |args: Args, out| {
             let app = app.clone();
@@ -165,6 +165,7 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
                 match command {
                     "hylla_graph_view_register" => answer(hylla::register_graph_read(&state, id, owner).await),
                     "hylla_graph_view_cancel" => answer(hylla::cancel_graph_read(&state, &id, &owner)),
+                    "hylla_graph_window" => answer(hylla::owned_graph_window(&state, arg(command, "query", &args)?, id, &owner).await),
                     "hylla_graph_view_compact" => answer(hylla::owned_graph_view_compact(&state, arg(command, "query", &args)?, id, &owner).await),
                     _ => answer(hylla::owned_graph_view(&state, arg(command, "query", &args)?, id, &owner).await),
                 }
@@ -990,6 +991,14 @@ mod tests {
         eprintln!("direct compact serialization returned");
         assert!(r.as_ref().expect("compact view")["nodes"][0].is_array());
         pairs.push(("hylla_graph_view_compact", r, d));
+        p.call("hylla_graph_view_register", json!({"requestId": "remote-window"})).await.expect("window registration");
+        hylla::register_graph_read(&st(), "direct-window".into(), hylla::GraphReadOwner::Test).await.expect("direct window registration");
+        let window_query = json!({"scope": scope_a, "kinds": [], "position": "first", "edge_after": null, "edge_class": "drawn"});
+        let r = p.call("hylla_graph_window", json!({"query": window_query, "requestId": "remote-window"})).await;
+        let d = seen(Box::pin(hylla::owned_graph_window(&st(), from(&window_query), "direct-window".into(), &hylla::GraphReadOwner::Test)).await);
+        r.as_ref().expect("window reply");
+        d.as_ref().expect("direct window reply");
+        pairs.push(("hylla_graph_window", r, d));
         let r = p.call("hylla_graph_view_cancel", json!({"requestId": "remote-view"})).await;
         let d = seen(hylla::cancel_graph_read(&st(), "direct-view", &hylla::GraphReadOwner::Test));
         pairs.push(("hylla_graph_view_cancel", r, d));

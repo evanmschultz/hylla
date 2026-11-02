@@ -81,6 +81,17 @@ pub trait FeApi: Send + Sync {
         ))))
     }
 
+    async fn graph_window_with_context(
+        &self,
+        _query: crate::graph_window::Query,
+        _policy: hylla_settings::GraphReads,
+        _context: hylla_storage::ReadContext,
+    ) -> Result<crate::graph_window::Reply, FeError> {
+        Err(FeError::GraphWindow(
+            hylla_storage::GraphWindowError::Unsupported,
+        ))
+    }
+
     /// Runs `q` at the retrieval mode `q.mode` DECLARES, or refuses naming what
     /// it cannot honour — never a different question answered `200`.
     ///
@@ -225,6 +236,9 @@ impl IntoResponse for FeError {
             // The same contract: an open edit session is the artifact's state,
             // and the message names the two acts that end it.
             FeError::EditSessionOpen(_) => StatusCode::CONFLICT,
+            FeError::GraphWindow(hylla_storage::GraphWindowError::StaleCursor) => StatusCode::CONFLICT,
+            FeError::GraphWindow(hylla_storage::GraphWindowError::InvalidCursor | hylla_storage::GraphWindowError::ForeignCursor) => StatusCode::BAD_REQUEST,
+            FeError::GraphWindow(hylla_storage::GraphWindowError::PositionNotFound(_) | hylla_storage::GraphWindowError::PositionExcluded(_) | hylla_storage::GraphWindowError::PositionOutsideScope(_)) => StatusCode::NOT_FOUND,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(self.wire_body())).into_response()
@@ -1364,6 +1378,17 @@ impl FeApi for LiveFeApi {
             .collect())
     }
 
+    async fn graph_window_with_context(
+        &self,
+        query: crate::graph_window::Query,
+        policy: hylla_settings::GraphReads,
+        context: hylla_storage::ReadContext,
+    ) -> Result<crate::graph_window::Reply, FeError> {
+        crate::graph_window::read(self.storage.as_ref(), query, policy, context)
+            .await
+            .map_err(FeError::GraphWindow)
+    }
+
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError> {
         self.graph_view_with_context(q, hylla_storage::ReadContext::default())
             .await
@@ -2386,6 +2411,79 @@ mod tests {
         }
         rows.sort();
         rows
+    }
+
+    #[tokio::test]
+    async fn graph_window_real_adapter_compact_navigation_and_stale_revision() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec![],
+                nodes: vec![
+                    node(&artifact, "a", "code.Function", "a"),
+                    node(&artifact, "b", "code.Function", "b"),
+                ],
+                edges: vec![],
+            })
+            .await
+            .expect("seed real adapter");
+        let api = LiveFeApi::new(storage.clone());
+        let policy = hylla_settings::GraphReads {
+            registration_lease_ms: 1000,
+            registration_max_inflight: 2,
+            window_size: hylla_settings::GraphWindowSize::Nodes(
+                std::num::NonZeroU32::new(1).expect("size"),
+            ),
+            edge_page_size: std::num::NonZeroU32::new(2000).expect("size"),
+        };
+        let mut query = crate::graph_window::Query {
+            scope: scope.clone(),
+            kinds: vec![],
+            position: crate::graph_window::Position::First,
+            edge_after: None,
+            edge_class: hylla_storage::GraphWindowEdgeClass::Drawn,
+        };
+        let first = api
+            .graph_window_with_context(query.clone(), policy.clone(), Default::default())
+            .await
+            .expect("first");
+        assert_eq!(first.graph.0.nodes.len(), 1);
+        assert_eq!(first.navigation.counts.raw_nodes, 2);
+        assert_eq!(
+            serde_json::to_value(&first).expect("compact")["graph"]["ids"][0],
+            NodeIdBuilder::new(&artifact)
+                .segment("a")
+                .build()
+                .to_string()
+        );
+        query.position =
+            crate::graph_window::Position::Next(first.navigation.next.expect("continuation"));
+        let next = api
+            .graph_window_with_context(query.clone(), policy.clone(), Default::default())
+            .await
+            .expect("next");
+        assert_eq!(next.graph.0.nodes[0].name, "b");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: vec![],
+                nodes: vec![node(&artifact, "c", "code.Function", "c")],
+                edges: vec![],
+            })
+            .await
+            .expect("mutation");
+        let error = api
+            .graph_window_with_context(query, policy, Default::default())
+            .await
+            .err()
+            .expect("stale revision");
+        assert!(matches!(
+            error,
+            FeError::GraphWindow(hylla_storage::GraphWindowError::StaleCursor)
+        ));
     }
 
     #[tokio::test]

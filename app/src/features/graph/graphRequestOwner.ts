@@ -1,8 +1,20 @@
-import type { HyllaClient, Scope } from "@/lib/hylla";
+import type { GraphWindowPosition, HyllaClient, Scope } from "@/lib/hylla";
 import { useGraphStore } from "./store";
 
 let viewers = 0;
 const pendingViews = new Map<Promise<unknown>, () => Promise<void>>();
+let pendingDisplay: { owner: GraphRequestOwner; sequence: number } | null =
+  null;
+
+/** Recovery must not replace a live publisher's intended destination. */
+export function graphViewDisplayPending(): boolean {
+  return (
+    pendingDisplay !== null &&
+    pendingDisplay.owner.current() &&
+    pendingDisplay.sequence ===
+      useGraphStore.getState().navigationRequestSequence
+  );
+}
 
 function releaseViews(): void {
   const generation = useGraphStore.getState().requestGeneration;
@@ -61,23 +73,33 @@ export async function publishGraphView(
   scope: Scope,
   owner: GraphRequestOwner,
   headReady: Promise<boolean> = Promise.resolve(true),
+  position: GraphWindowPosition = "first",
+  edgeAfter: string | null = null,
+  edgeClass: "drawn" | "crossing" = "drawn",
 ): Promise<void> {
   const headSequence = useGraphStore.getState().headRequestSequence;
+  const navigationSequence =
+    useGraphStore.getState().navigationRequestSequence + 1;
+  useGraphStore.setState({ navigationRequestSequence: navigationSequence });
   const publish = async (
     view: Awaited<ReturnType<HyllaClient["graphView"]>>,
   ) => {
     const current = () =>
       owner.current() &&
-      useGraphStore.getState().headRequestSequence === headSequence;
+      !useGraphStore.getState().revisionInvalid &&
+      useGraphStore.getState().navigationRequestSequence === navigationSequence;
     if (!current()) return;
     const state = useGraphStore.getState();
-    const ready = state.headSucceededSequence === headSequence;
+    const ready =
+      state.headSucceededSequence >= headSequence &&
+      state.headSucceededSequence === state.headRequestSequence;
     // View bytes may arrive first; only a healthy matching head clears an alert.
     if (state.view !== view) state.setView(view, ready);
     if (!(await headReady) || !current()) return;
     const settled = useGraphStore.getState();
     if (
-      settled.headSucceededSequence === headSequence &&
+      settled.headSucceededSequence >= headSequence &&
+      settled.headSucceededSequence === settled.headRequestSequence &&
       (settled.view !== view ||
         settled.status === "loading" ||
         settled.status === "error")
@@ -86,8 +108,23 @@ export async function publishGraphView(
   };
   const query = { scope, kinds: [], include_concept_groups: true };
   const request =
-    api.graphViewCompactRequest?.(query) ?? api.graphViewRequest?.(query);
+    api.graphWindowRequest?.({
+      scope,
+      kinds: [],
+      position,
+      edge_after: edgeAfter,
+      edge_class: edgeClass,
+    }) ??
+    api.graphViewCompactRequest?.(query) ??
+    api.graphViewRequest?.(query);
   const display = request?.display ?? api.graphView(query);
+  const pending = { owner, sequence: navigationSequence };
+  pendingDisplay = pending;
+  const releaseDisplay = () => {
+    if (pendingDisplay === pending) pendingDisplay = null;
+  };
+  // Recovery must wait for the intended destination, not its display deadline.
+  void (request?.completion ?? display).then(releaseDisplay, releaseDisplay);
   if (request?.cancel && !pendingViews.has(request.completion)) {
     const cancel = request.cancel;
     pendingViews.set(request.completion, cancel);

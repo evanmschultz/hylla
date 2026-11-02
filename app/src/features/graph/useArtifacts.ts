@@ -218,6 +218,7 @@ export function useArtifacts(client?: HyllaClient): {
     const owner = graphRequestOwner(() => !abortedRef.current);
     const store = useGraphStore.getState();
     store.setScope(scope);
+    useGraphStore.setState({ revisionInvalid: false });
     store.setLoading();
     const headCurrent = graphHeadRequestCurrent(owner);
     const headReady = api.graphHead(scope).then(

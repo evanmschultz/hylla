@@ -541,6 +541,28 @@ pub(crate) async fn owned_graph_view(state: &HyllaState, query: GraphViewQuery, 
     }
 }
 
+pub(crate) async fn owned_graph_window(state: &HyllaState, query: hylla_fe_api::graph_window::Query, request_id: String, owner: &GraphReadOwner) -> Result<hylla_fe_api::graph_window::Reply, String> {
+    let request = state.graph_requests.start_owned(request_id, owner)?;
+    let context = request.context.clone();
+    let _owner = CancelGraphReadOnDrop(context.clone());
+    let mut cancelled = context.cancellation_signal().subscribe();
+    let policy = state.settings.graph_reads().await.map_err(|error| error.to_string())?;
+    let read = picker_read(state, PickerRead::Graph, move |api| async move {
+        let _request = request;
+        api.graph_window_with_context(query, policy, context).await
+    });
+    tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|value| *value) => Err("Graph window was cancelled".into()),
+        result = read => result,
+    }
+}
+
+#[tauri::command]
+pub async fn hylla_graph_window<R: tauri::Runtime>(window: tauri::Window<R>, state: State<'_, HyllaState>, query: hylla_fe_api::graph_window::Query, request_id: String) -> Result<hylla_fe_api::graph_window::Reply, String> {
+    owned_graph_window(&state, query, request_id, &GraphReadOwner::Window(window.label().into())).await
+}
+
 struct CancelGraphReadOnDrop(hylla_storage::ReadContext);
 
 impl Drop for CancelGraphReadOnDrop {

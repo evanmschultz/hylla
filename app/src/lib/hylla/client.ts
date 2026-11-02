@@ -56,6 +56,7 @@ import type {
   GraphView,
   GraphViewEdge,
   GraphViewQuery,
+  GraphWindowQuery,
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
@@ -722,6 +723,11 @@ export interface HyllaClient {
   /** Every artifact storage tracks, for the artifact picker. */
   listArtifacts(): Promise<ArtifactSummary[]>;
   /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups, SPEC §4.20.1). */
+  graphWindowRequest?(query: GraphWindowQuery): {
+    display: Promise<GraphView>;
+    completion: Promise<GraphView>;
+    cancel?: () => Promise<void>;
+  };
   graphView(query: GraphViewQuery): Promise<GraphView>;
   /** Display wait and actual completion have different native lifetimes. */
   graphViewRequest?(query: GraphViewQuery): {
@@ -1331,17 +1337,79 @@ class HyllaTransportClient implements HyllaClient {
     return this.graphViewRequest(query, true);
   }
 
+  graphWindowRequest(query: GraphWindowQuery) {
+    return this.graphViewRequest(query, true, true);
+  }
+
   graphViewRequest(
-    query: GraphViewQuery,
+    query: GraphViewQuery | GraphWindowQuery,
     compact = false,
+    windowed = false,
   ): {
     display: Promise<GraphView>;
     completion: Promise<GraphView>;
     cancel?: () => Promise<void>;
   } {
     const t = this.transport;
-    const command = compact ? "hylla_graph_view_compact" : "hylla_graph_view";
+    const command = windowed
+      ? "hylla_graph_window"
+      : compact
+        ? "hylla_graph_view_compact"
+        : "hylla_graph_view";
     const decode = (raw: unknown): GraphView => {
+      if (windowed) {
+        const reply = raw as {
+          graph: unknown;
+          navigation: GraphView["navigation"];
+        };
+        const nav = reply?.navigation;
+        const invalid = (): never => {
+          throw new HyllaClientError(
+            "decode",
+            "Invalid graph-window navigation",
+          );
+        };
+        if (
+          !nav ||
+          typeof nav.window !== "string" ||
+          !nav.window ||
+          !["drawn", "crossing"].includes(nav.edge_class) ||
+          ![nav.next, nav.edge_next].every(
+            (cursor) =>
+              cursor === null ||
+              (typeof cursor === "string" && cursor.length > 0),
+          ) ||
+          !nav.counts ||
+          !nav.counts.excluded_by_kind ||
+          ![
+            nav.counts.raw_nodes,
+            nav.counts.included_nodes,
+            nav.counts.drawn_edges,
+            nav.counts.crossing_edges,
+            nav.counts.filtered_edges,
+            nav.counts.unresolved_edges,
+            ...Object.values(nav.counts.excluded_by_kind),
+          ].every((n) => Number.isSafeInteger(n) && n >= 0)
+        )
+          invalid();
+        if (
+          nav.window_size !== "whole_corpus" &&
+          (!nav.window_size ||
+            !Number.isSafeInteger(nav.window_size.nodes) ||
+            nav.window_size.nodes <= 0)
+        )
+          invalid();
+        const graph = decodeCompactGraph(reply.graph);
+        return nav.edge_class === "crossing"
+          ? {
+              ...graph,
+              edges: [],
+              edge_total: 0,
+              inspection_edges: graph.edges,
+              navigation: nav,
+            }
+          : { ...graph, navigation: nav };
+      }
       if (compact) return decodeCompactGraph(raw);
       const view = raw as GraphView;
       return { ...view, edges: view.edges.map(parseGraphViewEdge) };
@@ -1350,7 +1418,11 @@ class HyllaTransportClient implements HyllaClient {
       const completion = refusedInWords(() =>
         httpRequest<unknown>(
           t.baseUrl,
-          compact ? "/graph_view_compact" : "/graph_view",
+          windowed
+            ? "/graph_window"
+            : compact
+              ? "/graph_view_compact"
+              : "/graph_view",
           { body: query },
         ),
       ).then(decode);
@@ -1361,8 +1433,7 @@ class HyllaTransportClient implements HyllaClient {
       query.scope === "Corpus"
         ? "Corpus"
         : [query.scope.Artifact.artifact_id, query.scope.Artifact.branch],
-      query.kinds,
-      query.include_concept_groups,
+      query,
     ]);
     let request = nativeGraphViews.get(key);
     if (!request) {

@@ -101,6 +101,98 @@ pub struct ClassifiedDisplayEdge {
     pub class: DisplayEdgeClass,
 }
 
+/// Explicit graph-window declaration. Whole-corpus reads are not memory bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphWindowSize {
+    WholeCorpus,
+    Nodes(std::num::NonZeroU32),
+}
+
+/// Adapter-issued token bound to the store, selection and mutation revision.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GraphWindowCursor(pub String);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphWindowEdgeClass {
+    #[default]
+    Drawn,
+    Crossing,
+}
+
+/// Stable node-id order, with direct positioning at an included identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GraphWindowPosition {
+    First,
+    Next(GraphWindowCursor),
+    AtId(hylla_model::NodeId),
+    /// Revisit the same window to drain its separately paged edges.
+    Window(GraphWindowCursor),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphWindowQuery {
+    pub selection: DisplayQuery,
+    pub window_size: GraphWindowSize,
+    pub position: GraphWindowPosition,
+    pub edge_page_size: std::num::NonZeroU32,
+    pub edge_after: Option<GraphWindowCursor>,
+    pub edge_class: GraphWindowEdgeClass,
+}
+
+/// Exact counts before any node or edge page limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GraphWindowCounts {
+    pub raw_nodes: u64,
+    pub included_nodes: u64,
+    pub excluded_by_kind: std::collections::BTreeMap<String, u64>,
+    pub drawn_edges: u64,
+    pub filtered_edges: u64,
+    pub unresolved_edges: u64,
+    /// Both endpoints pass the selection, but only one is in this window.
+    pub crossing_edges: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphWindowConceptGroup {
+    pub concept_id: hylla_model::NodeId,
+    pub slug: String,
+    pub summary: String,
+    pub members: Vec<hylla_model::NodeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphWindow {
+    pub concept_groups: Vec<GraphWindowConceptGroup>,
+    pub nodes: Vec<DisplayNode>,
+    pub edges: Vec<DisplayEdge>,
+    pub counts: GraphWindowCounts,
+    pub window: GraphWindowCursor,
+    pub next: Option<GraphWindowCursor>,
+    pub edge_next: Option<GraphWindowCursor>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GraphWindowError {
+    #[error("graph-window reads are not implemented by this adapter")]
+    Unsupported,
+    #[error("the graph-window cursor belongs to another store or selection")]
+    ForeignCursor,
+    #[error("the graph changed; start a new graph-window read")]
+    StaleCursor,
+    #[error("the graph-window cursor is malformed")]
+    InvalidCursor,
+    #[error("the requested node is not in the graph selection: {0}")]
+    PositionNotFound(hylla_model::NodeId),
+    #[error("the requested node is excluded by the kind selection: {0}")]
+    PositionExcluded(hylla_model::NodeId),
+    #[error("the requested node is outside this graph scope: {0}")]
+    PositionOutsideScope(hylla_model::NodeId),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
 pub use blob::BlobStore;
 pub use error::{
     CasDriftCause, ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WindowBound,

@@ -141,7 +141,7 @@ pub use event_log::EventRow;
 pub use file_trust::{FileDecision, FileTrust};
 pub use gate::{GateOpen, GateRow, GateStatus, ReplayBinding};
 pub use granularity::{GranularityError, NodeTypeGranularity};
-pub use graph_reads::{GRAPH_READS_KEY, GraphReads};
+pub use graph_reads::{GRAPH_READS_KEY, GraphReads, GraphWindowSize};
 pub use harness::{
     ApiAuthMode, HarnessProfile, MODEL_PLACEHOLDER, OutputMode, PROFILE_SEED_SET,
     SEED_HARNESS_PROFILES, shipped_harness_profiles,

@@ -21,6 +21,8 @@ export interface GraphState {
   /** Active view scope; `null` before bootstrap. `"Corpus"` = whole store. */
   scope: Scope | null;
   requestGeneration: number;
+  navigationRequestSequence: number;
+  revisionInvalid: boolean;
   headRequestSequence: number;
   headSucceededSequence: number;
   /** Inspector selection — `null` = nothing selected. */
@@ -67,6 +69,8 @@ export interface GraphState {
 export const useGraphStore = create<GraphState>((set) => ({
   scope: null,
   requestGeneration: 0,
+  navigationRequestSequence: 0,
+  revisionInvalid: false,
   headRequestSequence: 0,
   headSucceededSequence: 0,
   selection: null,
@@ -76,7 +80,12 @@ export const useGraphStore = create<GraphState>((set) => ({
   status: "idle",
   error: null,
 
-  setScope: (scope) => set({ scope }),
+  setScope: (scope) =>
+    set((state) =>
+      JSON.stringify(state.scope) === JSON.stringify(scope)
+        ? { scope }
+        : { scope, view: null, selection: null, revisionInvalid: false },
+    ),
   select: (selection) => set({ selection }),
   setHead: (head) => set({ head }),
   setView: (view, ready = true) =>
@@ -89,6 +98,7 @@ export const useGraphStore = create<GraphState>((set) => ({
     // inspector panel open on a node that no longer exists (panel-safe, §1.1.22
     // never-false-state). O(view size) once per refetch (rare, F1-gated).
     set((state) => {
+      if (state.revisionInvalid) return state;
       const stillPresent =
         state.selection !== null &&
         view.nodes.some((n) => n.id === state.selection);
@@ -106,7 +116,10 @@ export const useGraphStore = create<GraphState>((set) => ({
         selection: stillPresent ? state.selection : null,
       };
     }),
-  setLoading: () => set({ status: "loading", error: null }),
+  setLoading: () =>
+    set((state) =>
+      state.revisionInvalid ? state : { status: "loading", error: null },
+    ),
   setEmpty: () => set({ status: "empty", view: null, error: null }),
   setError: (message) => set({ status: "error", error: message }),
 }));

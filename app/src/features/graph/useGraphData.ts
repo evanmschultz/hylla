@@ -39,6 +39,7 @@ import {
   type GraphRequestOwner,
   graphHeadRequestCurrent,
   graphRequestOwner,
+  graphViewDisplayPending,
   publishGraphView,
   retainGraphViewer,
 } from "./graphRequestOwner";
@@ -219,7 +220,11 @@ export function useGraphData(client?: HyllaClient): void {
             useGraphStore.getState().requestGeneration === generation,
         };
         scope = state.scope;
-        lastHead = state.head;
+        // A pending picker head leaves the previous scope's marker in the store.
+        lastHead =
+          state.headSucceededSequence === state.headRequestSequence
+            ? state.head
+            : null;
       }
       if (inFlight?.current()) return;
       const intent = owner;
@@ -242,9 +247,42 @@ export function useGraphData(client?: HyllaClient): void {
         // MUST clear the alert even when the marker did not move (the only other
         // path back to ready is a data delta, which may never come).
         const status = useGraphStore.getState().status;
-        // The selected scope can still carry the previous scope's view after
-        // its picker unmounts. Equal head markers do not make that view current.
+        // A loading scope needs its own view even when its marker matches another scope.
         const recovering = status === "error" || status === "loading";
+        if (useGraphStore.getState().view?.navigation) {
+          // The first healthy head establishes this scope's baseline, not a revision change.
+          if (lastHead === null) {
+            lastHead = head;
+            useGraphStore.getState().setHead(head);
+          }
+          if (headMoved(head, lastHead)) {
+            useGraphStore.setState({ revisionInvalid: true });
+            lastHead = head;
+            useGraphStore.getState().setHead(head);
+            useGraphStore
+              .getState()
+              .setError(
+                "The graph changed. Restart the graph window to read the new revision.",
+              );
+          } else if (
+            recovering &&
+            !useGraphStore.getState().revisionInvalid &&
+            !graphViewDisplayPending()
+          ) {
+            const navigation = useGraphStore.getState().view?.navigation;
+            if (navigation)
+              await publishGraphView(
+                api,
+                scope,
+                intent,
+                Promise.resolve(true),
+                { window: navigation.window },
+                null,
+                navigation.edge_class,
+              );
+          }
+          return;
+        }
         if (recovering || headMoved(head, lastHead)) {
           lastHead = head;
           useGraphStore.getState().setHead(head);

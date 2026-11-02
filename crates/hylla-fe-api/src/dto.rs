@@ -40,6 +40,8 @@ pub enum FeError {
     /// A storage-port call failed; branch on the wrapped variant.
     #[error(transparent)]
     Storage(#[from] StorageError),
+    #[error(transparent)]
+    GraphWindow(#[from] hylla_storage::GraphWindowError),
     /// A `hylla-search` projection call failed.
     #[error(transparent)]
     Search(#[from] hylla_search::SearchError),
