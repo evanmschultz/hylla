@@ -201,6 +201,18 @@ async fn real_app_failed_held_thread_recovers_with_channel() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_clash_stays_whole() {
+    real_app::run_case_as(
+        "real_app_draft_clash_stays_whole",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a real draft clash whole in narrow layouts",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
     real_app::run_case_as(
         "real_app_board_column_readiness_passes_against_the_real_desktop",

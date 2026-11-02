@@ -843,6 +843,96 @@ describe.skipIf(!declared)(
       }
     }, 180_000);
 
+    it("keeps a real draft clash whole in narrow layouts", async () => {
+      const card = mint("draft-clash");
+      await openCard(card.id, "kanban-comment-form");
+      const originalSize = await wd.size();
+      const mine = `Local draft ${stamp}`;
+      const theirs = `Other device draft ${stamp}. Keep these words distinct from the local text. Read both choices before replacing either draft.`;
+      try {
+        const box = await wd.until("comment box", () =>
+          wd.find('[data-testid="kanban-comment-form"] textarea'),
+        );
+        await wd.type(box, mine);
+        const saved = await wd.until("local draft persisted", async () => {
+          const read = await wd.invoke("hylla_draft_get", {
+            request: { card_id: card.id },
+          });
+          if (!("ok" in read)) throw new Error(JSON.stringify(read));
+          const draft = read.ok as { text?: string; version?: string } | null;
+          return draft?.text === mine && typeof draft.version === "string"
+            ? draft
+            : null;
+        });
+        const localChanged = `${mine} with newer local words`;
+        await wd.type(box, " with newer local words");
+        const replaced = await wd.invoke("hylla_draft_save", {
+          request: {
+            card_id: card.id,
+            text: theirs,
+            to: [ORCH],
+            links: [],
+            base: saved.version,
+          },
+        });
+        expect(replaced).toMatchObject({
+          ok: { outcome: "saved", draft: { text: theirs } },
+        });
+        await wd.until("real draft conflict", () =>
+          wd.find('[data-testid="draft-clash"]'),
+        );
+        for (const [width, height] of [
+          [360, 640],
+          [640, 360],
+        ]) {
+          await wd.setSize(width, height);
+          await wd.until("draft clash viewport settles", async () => {
+            const size = await wd.run<{ width: number; height: number }>(
+              "return { width: innerWidth, height: innerHeight }",
+            );
+            return size.width === width && size.height === height ? true : null;
+          });
+          await wd.until("draft clash is not internally capped", async () =>
+            wd
+              .run<boolean>(`
+            const clash = document.querySelector('[data-testid="draft-clash"]');
+            const edge = clash?.closest('[data-composer-said-edge]');
+            return !!clash && !!edge && edge.style.maxHeight === '';
+          `)
+              .then((ok) => (ok ? true : null)),
+          );
+          expect(
+            await wd.run<string>(
+              "return document.querySelector('[data-testid=draft-clash] blockquote')?.textContent ?? ''",
+            ),
+          ).toBe(theirs);
+          for (const words of ["Keep my text", "Use the other device's text"]) {
+            const reachable = await wd.run<boolean>(
+              `
+              const clash = document.querySelector('[data-testid="draft-clash"]');
+              const button = [...(clash?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === arguments[0]);
+              if (!button) return false;
+              button.scrollIntoView({ block: 'center', behavior: 'instant' });
+              const rect = button.getBoundingClientRect();
+              return rect.top >= 0 && rect.bottom <= innerHeight && button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+            `,
+              words,
+            );
+            expect(reachable).toBe(true);
+          }
+          await shot(`draft-clash-${width}x${height}`);
+          expect(await axe('[data-testid="kanban-comment-form"]')).toEqual([]);
+        }
+        expect(
+          await wd.run<string>(
+            "return document.querySelector('[data-testid=kanban-comment-form] textarea')?.value ?? ''",
+          ),
+        ).toBe(localChanged);
+      } finally {
+        await wd.setSize(originalSize.width, originalSize.height);
+      }
+    }, 180_000);
+
     it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {
       const card = mint("comment");
       await openCard(card.id, "kanban-comment-form");

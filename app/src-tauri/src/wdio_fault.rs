@@ -30,7 +30,11 @@ pub fn card_read_fails(card: &str) -> bool {
         return false;
     }
     *pending = None;
-    if let Some(app) = CARD_READ_FAILURE_APP.lock().expect("card read app lock").as_ref() {
+    if let Some(app) = CARD_READ_FAILURE_APP
+        .lock()
+        .expect("card read app lock")
+        .as_ref()
+    {
         if let Err(error) = app.emit("wdio-card-read-failed", card) {
             log::error!("wdio card read failure evidence could not be emitted: {error}");
         }
