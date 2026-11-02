@@ -8,7 +8,11 @@
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import {
+  createHyllaClient,
+  HyllaClientError,
+  type HyllaClient,
+} from "@/lib/hylla";
 import * as React from "react";
 import { syncRequests } from "./gate";
 import { TrustDialog } from "./TrustDialog";
@@ -32,6 +36,7 @@ export function GddTrustPrompt({
   clientRef.current ??= createHyllaClient();
   const client = clientRef.current;
   const [problem, setProblem] = React.useState<string | null>(null);
+  const [slow, setSlow] = React.useState(false);
 
   React.useEffect(() => {
     let live = true;
@@ -44,8 +49,17 @@ export function GddTrustPrompt({
         if (!live) return;
         syncRequests(requests);
         setProblem(null);
+        setSlow(false);
       } catch (e) {
-        if (live) setProblem(describe(e));
+        if (!live) return;
+        // A poll that ran out of time grants nothing and is tried again, so it
+        // is no trust failure; only a real refusal reads as one.
+        if (e instanceof HyllaClientError && e.timeoutMs !== undefined) {
+          setSlow(true);
+        } else {
+          setSlow(false);
+          setProblem(describe(e));
+        }
       } finally {
         inFlight = false;
       }
@@ -61,7 +75,7 @@ export function GddTrustPrompt({
   return (
     <>
       <TrustDialog client={client} onError={setProblem} />
-      {problem && (
+      {problem ? (
         <Alert
           variant="destructive"
           data-tone="error"
@@ -71,6 +85,20 @@ export function GddTrustPrompt({
           <AlertTitle>Can&apos;t check folder trust</AlertTitle>
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
+      ) : (
+        slow && (
+          <Alert
+            role="status"
+            data-testid="trust-prompt-slow"
+            className="fixed right-4 bottom-4 z-50 w-auto max-w-sm"
+          >
+            <AlertTitle>The app is slow to answer</AlertTitle>
+            <AlertDescription>
+              It will keep trying to read folder requests. Nothing is trusted
+              until you say so.
+            </AlertDescription>
+          </Alert>
+        )
       )}
     </>
   );
