@@ -367,15 +367,17 @@ def timeouts(tmp):
 # Stops its own process, once the runner's timer runs, until the test continues it. A stopped
 # process makes no progress and its wall timer keeps counting: what starvation or a blocked file
 # read does to the chain, on demand and with no load.
-STALL_GUARD = ("import os, signal\ndef main():\n"
+STALL_GUARD = ("import os, signal, time\ndef main():\n"
                "    open(os.environ['STALL_MARK'], 'w').close()\n"
+               "    time.sleep(float(os.environ.get('STALL_LATE', '0')))\n"
                "    os.kill(os.getpid(), signal.SIGSTOP)\n"
                "    return 0\n")
 
 
-def stalled_run(directory, stdin, env, stall):
+def stalled_run(directory, stdin, env, stall, late=0):
     """A chain of the stall guard then every Bash guard, as the settings line runs it, stopped for
-    `stall` seconds: (exit, stdout, stderr)."""
+    `stall` seconds: (exit, stdout, stderr). `late` is how long the guard takes between its mark and
+    its stop, which load can stretch past the continue."""
     directory.mkdir()
     mark = directory / "stopped"
     guard = directory / "stall_guard.py"
@@ -385,7 +387,7 @@ def stalled_run(directory, stdin, env, stall):
     with source.open() as piped:
         p = subprocess.Popen(["/bin/sh", "-c", on_runner(line([str(guard)] + BASH_GUARDS))],
                              stdin=piped, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, env=dict(env, STALL_MARK=str(mark)),
+                             text=True, env=dict(env, STALL_MARK=str(mark), STALL_LATE=str(late)),
                              start_new_session=True)
     try:
         arrived = time.monotonic() + TIMEOUT_S
@@ -396,8 +398,21 @@ def stalled_run(directory, stdin, env, stall):
             out, err = p.communicate(timeout=SLACK_S)
             return None, out, "the stall guard never ran: %s" % err
         time.sleep(stall)
-        os.killpg(p.pid, signal.SIGCONT)
-        out, err = p.communicate(timeout=TIMEOUT_S + SLACK_S)
+        # Sent until the verdict comes: the mark goes down before the stop does, so under load a
+        # single continue can arrive first, and then nothing would ever wake the guard.
+        verdict_by = time.monotonic() + TIMEOUT_S + SLACK_S
+        while True:
+            # A chain ending just before this send has left no group to wake; the verdict stands.
+            try:
+                os.killpg(p.pid, signal.SIGCONT)
+            except (PermissionError, ProcessLookupError):
+                pass
+            try:
+                out, err = p.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= verdict_by:
+                    raise
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
@@ -421,13 +436,18 @@ def stalls(tmp):
     an agent out of the shell. Every guard still judges the call, and past the budget it denies."""
     env = marked_env(dict(os.environ, CLAUDE_PROJECT_DIR=str(REPO)), tmp / "stall-scratch")
     env.pop("CARGO_TARGET_DIR", None)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         quick = pool.submit(stalled_run, tmp / "stall-none", payload("uptime"), env, 0)
+        late = pool.submit(stalled_run, tmp / "stall-late", payload("uptime"), env, 0, 1)
         within = pool.submit(stalled_run, tmp / "stall-within", payload("uptime"), env, STALL_S)
         heavy = pool.submit(stalled_run, tmp / "stall-cargo", payload("cargo build"), env, STALL_S)
         past = pool.submit(stalled_run, tmp / "stall-past", payload("uptime"), env, TIMEOUT_S + 3)
     code, out, err = quick.result()
     check(code == 0 and not out.strip(), "control: uptime through the stall guard, unstalled: ALLOWED",
+          "exit=%s out=%r err=%r" % (code, out, err[-400:]))
+    code, out, err = late.result()
+    # Seen as a flake under load: a continue sent before the stop lands is lost.
+    check(code == 0 and not out.strip(), "a stop landing after the continue still reaches a verdict",
           "exit=%s out=%r err=%r" % (code, out, err[-400:]))
     code, out, err = within.result()
     check(code == 0 and not out.strip(), "uptime stalled %ds: ALLOWED, not locked out" % STALL_S,

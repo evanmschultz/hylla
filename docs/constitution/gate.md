@@ -467,9 +467,9 @@ Run the recipe on a quiet tree: no agent building and no other Cargo process.
 session's priority, and no hook changes it. Heavy runs wait their turn in `lanes.py run` instead.
 
 **`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
-under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
-it: one simulator at a time, booted only under the load limit. No ruling names the figure; it borrows
-DL-600 item 1's number, which rules the 5-minute load before a new lane starts. It waits, reporting, up to 30 minutes,
+under `sim_boot_load1_limit` (`lanes.py queue --sim-boot-load1-limit N`, no compiled value) and the
+run guards hold. The developer's ruling on board card c7effde4 governs it: one simulator at a time,
+booted only under the load limit. It waits, reporting, up to 30 minutes,
 then refuses with nothing created. A job with a simulator already booted is refused; `lanes.py
 release <job>` deletes it.
 
