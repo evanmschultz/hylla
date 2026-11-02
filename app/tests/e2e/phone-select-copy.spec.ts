@@ -1,6 +1,6 @@
-import type { Page } from "@playwright/test";
+import type { Page, TestInfo } from "@playwright/test";
 import { BACKEND_ADDR } from "./backend";
-import { ownLongCard } from "./board-own-card";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -24,13 +24,21 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * Those are seen on the simulator; this is the gate that keeps the page from
  * refusing them.
  *
- * SEED CONTRACT — the card case pastes into its own copy of the long card
- * `fixtures/e2e-seed-board.json` declares for this size (`ownLongCard`), and
- * never answers.
+ * The card-copy case owns its long-question card so its pasted draft cannot
+ * collide with another case. It never sends an answer.
  */
 
 const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
+
+interface FreeCard {
+  id: string;
+  questions: { answers: unknown[] }[];
+}
+
+async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
+  return ownedLongCard(page, testInfo, "select-copy", "card-copy");
+}
 
 /** Loaded as the phone entry loads them; Vite serves the modules as source. */
 async function loadPhoneEntry(page: Page): Promise<void> {
@@ -196,7 +204,7 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await ownLongCard(page, testInfo);
+    const card = await longCard(page, testInfo);
     await page.goto(KANBAN_URL);
     const opener = page.locator(`[data-board-card-id="${card.id}"]`);
     await expect(opener).toBeVisible({ timeout: 30_000 });

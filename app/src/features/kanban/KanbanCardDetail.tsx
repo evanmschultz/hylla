@@ -3748,6 +3748,7 @@ export function KanbanCardDetail({
       const question = heading?.getBoundingClientRect();
       return {
         height: cardBody.clientHeight,
+        scrollTop: cardBody.scrollTop,
         dockHeight: dock.getBoundingClientRect().height,
         questionVisible:
           question !== undefined &&
@@ -3766,7 +3767,18 @@ export function KanbanCardDetail({
     };
     const observer = new ResizeObserver(() => {
       const now = measure();
-      if (now.height < before.height && now.dockHeight > before.dockHeight) {
+      const clampedTop = Math.max(
+        0,
+        Math.min(before.scrollTop, cardBody.scrollHeight - now.height),
+      );
+      // A newer reveal wins even when its scroll event has not arrived.
+      const samePlace =
+        now.scrollTop === before.scrollTop || now.scrollTop === clampedTop;
+      if (
+        samePlace &&
+        now.height < before.height &&
+        now.dockHeight > before.dockHeight
+      ) {
         if (heading !== null && before.questionVisible) {
           const body = cardBody.getBoundingClientRect();
           const question = heading.getBoundingClientRect();

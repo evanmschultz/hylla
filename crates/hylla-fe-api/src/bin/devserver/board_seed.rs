@@ -226,10 +226,8 @@ mod tests {
     /// the board reads back linked to its original, a card holding one long
     /// question, a card to delete with no thread, a card the board-poll spec
     /// deletes while the board is open, a card linking to files, and a card
-    /// linking to one file of its own to be asked about; for the phone only, a
-    /// short question under a title that wraps; and one card per phone project
-    /// per layout case that types, since a draft follows the person across
-    /// browsers and a test that measures needs the seeded shape.
+    /// linking to one file of its own to be asked about; and, for the phone
+    /// only, a short question under a title that wraps.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -248,7 +246,169 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 37, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 109, "{:?}", board.free_cards);
+        let expected_owned = [
+            ("header-phone390", "mobile-375x667"),
+            ("header-phone390", "webkit-375x667"),
+            ("header-phone375", "mobile-375x667"),
+            ("header-phone375", "webkit-375x667"),
+            ("header-routing100", "mobile-375x667"),
+            ("header-routing100", "webkit-375x667"),
+            ("header-routing150", "mobile-375x667"),
+            ("header-routing150", "webkit-375x667"),
+            ("header-recipients", "mobile-375x667"),
+            ("header-recipients", "tablet-768x1024"),
+            ("header-recipients", "desktop-1280x800"),
+            ("header-recipients", "webkit-375x667"),
+            ("header-recipients", "webkit-768x1024"),
+            ("header-recipients", "webkit-1280x800"),
+            ("header-draft-reload", "mobile-375x667"),
+            ("header-draft-reload", "tablet-768x1024"),
+            ("header-draft-reload", "desktop-1280x800"),
+            ("header-draft-reload", "webkit-375x667"),
+            ("header-draft-reload", "webkit-768x1024"),
+            ("header-draft-reload", "webkit-1280x800"),
+            ("header-scroll-header", "mobile-375x667"),
+            ("header-scroll-header", "tablet-768x1024"),
+            ("header-scroll-header", "desktop-1280x800"),
+            ("header-scroll-header", "webkit-375x667"),
+            ("header-scroll-header", "webkit-768x1024"),
+            ("header-scroll-header", "webkit-1280x800"),
+            ("header-delete-dialog", "mobile-375x667"),
+            ("header-delete-dialog", "tablet-768x1024"),
+            ("header-delete-dialog", "desktop-1280x800"),
+            ("header-delete-dialog", "webkit-375x667"),
+            ("header-delete-dialog", "webkit-768x1024"),
+            ("header-delete-dialog", "webkit-1280x800"),
+            ("header-recipients390", "mobile-375x667"),
+            ("header-recipients390", "webkit-375x667"),
+            ("typing-line", "mobile-375x667"),
+            ("typing-line", "tablet-768x1024"),
+            ("typing-line", "desktop-1280x800"),
+            ("typing-line", "webkit-375x667"),
+            ("typing-line", "webkit-768x1024"),
+            ("typing-line", "webkit-1280x800"),
+            ("typing-keyboard-turn", "mobile-375x667"),
+            ("typing-keyboard-turn", "tablet-768x1024"),
+            ("typing-keyboard-turn", "desktop-1280x800"),
+            ("typing-keyboard-turn", "webkit-375x667"),
+            ("typing-keyboard-turn", "webkit-768x1024"),
+            ("typing-keyboard-turn", "webkit-1280x800"),
+            ("typing-zoom150", "mobile-375x667"),
+            ("typing-zoom150", "webkit-375x667"),
+            ("typing-upright-se150", "mobile-375x667"),
+            ("typing-upright-se150", "webkit-375x667"),
+            ("typing-upright-pro200", "mobile-375x667"),
+            ("typing-upright-pro200", "webkit-375x667"),
+            ("typing-landscape-strip", "mobile-375x667"),
+            ("typing-landscape-strip", "webkit-375x667"),
+            ("typing-landscape", "mobile-375x667"),
+            ("typing-landscape", "tablet-768x1024"),
+            ("typing-landscape", "webkit-375x667"),
+            ("typing-landscape", "webkit-768x1024"),
+            ("typing-landscape-tablet", "tablet-768x1024"),
+            ("typing-landscape-tablet", "webkit-768x1024"),
+            ("bar-card-upright", "mobile-375x667"),
+            ("bar-card-upright", "tablet-768x1024"),
+            ("bar-card-upright", "webkit-375x667"),
+            ("bar-card-upright", "webkit-768x1024"),
+            ("bar-card-sideways", "mobile-375x667"),
+            ("bar-card-sideways", "tablet-768x1024"),
+            ("bar-card-sideways", "webkit-375x667"),
+            ("bar-card-sideways", "webkit-768x1024"),
+            ("select-copy-card-copy", "mobile-375x667"),
+            ("select-copy-card-copy", "tablet-768x1024"),
+            ("select-copy-card-copy", "desktop-1280x800"),
+            ("select-copy-card-copy", "webkit-375x667"),
+            ("select-copy-card-copy", "webkit-768x1024"),
+            ("select-copy-card-copy", "webkit-1280x800"),
+            ("card-load-error-screen", "mobile-375x667"),
+            ("card-load-error-screen", "webkit-375x667"),
+            ("card-load-error-safari", "mobile-375x667"),
+            ("card-load-error-safari", "webkit-375x667"),
+        ];
+        assert_eq!(expected_owned.len(), 78);
+        let expected_ids: std::collections::BTreeSet<_> = expected_owned
+            .iter()
+            .map(|(case, project)| {
+                work.id_for(
+                    WorkNodeKind::Card,
+                    &format!("e2e-owned-long-{case}-{project}"),
+                )
+                .expect("owned card id")
+                .to_string()
+            })
+            .collect();
+        assert_eq!(expected_ids.len(), 78, "duplicate expected owned card");
+        let owned: Vec<_> = board
+            .free_cards
+            .iter()
+            .filter(|card| card.id.contains("/e2e-owned-long-"))
+            .collect();
+        let actual_ids: std::collections::BTreeSet<_> =
+            owned.iter().map(|card| card.id.clone()).collect();
+        assert_eq!(owned.len(), 78, "{owned:?}");
+        assert_eq!(actual_ids, expected_ids, "exact owned-card membership");
+        let mut all_ids = std::collections::BTreeSet::new();
+        for card in &board.free_cards {
+            assert!(
+                all_ids.insert(card.id.as_str()),
+                "duplicate card id: {}",
+                card.id
+            );
+            for question in &card.questions {
+                assert!(
+                    all_ids.insert(question.id.as_str()),
+                    "duplicate question id: {}",
+                    question.id
+                );
+            }
+        }
+        let declared: BoardSeedDecl = serde_json::from_slice(
+            &std::fs::read(fixture.as_std_path()).expect("read declared fixture"),
+        )
+        .expect("decode declared fixture");
+        assert_eq!(declared.author, "e2e-orchestrator");
+        for (case, project) in expected_owned {
+            let key = format!("e2e-owned-long-{case}-{project}");
+            let id = work.id_for(WorkNodeKind::Card, &key).expect("card id");
+            let card = owned
+                .iter()
+                .find(|card| card.id == id.as_str())
+                .expect(&key);
+            let original_project = match project {
+                "mobile-375x667" | "webkit-375x667" => "mobile-375x667",
+                "tablet-768x1024" | "webkit-768x1024" => "tablet-768x1024",
+                "desktop-1280x800" | "webkit-1280x800" => "desktop-1280x800",
+                _ => panic!("unexpected project: {project}"),
+            };
+            let original_key = format!("e2e-long-{original_project}");
+            let original = declared
+                .cards
+                .iter()
+                .find(|card| card.key == original_key)
+                .expect("original long fixture for viewport");
+            let [original_question] = original.questions.as_slice() else {
+                panic!("one original long question: {original:?}");
+            };
+            assert_eq!(card.title, original.title, "{key}");
+            assert_eq!(card.column, original.column, "{key}");
+            assert!(card.body.is_empty(), "{key}: {:?}", card.body);
+            assert_eq!(card.author, declared.author, "{key}");
+            assert!(card.comments.is_empty(), "{key}: {:?}", card.comments);
+            let [question] = card.questions.as_slice() else {
+                panic!("one question on {key}: {:?}", card.questions);
+            };
+            let question_id = work
+                .id_for(WorkNodeKind::Question, &format!("{key}-q1"))
+                .expect("question id");
+            assert_eq!(question.id, question_id.as_str(), "{key}");
+            assert_eq!(question.body, original_question.body, "{key}");
+            assert_eq!(question.title, None, "{key}");
+            assert_eq!(question.author, declared.author, "{key}");
+            assert_eq!(question.caused_by, None, "{key}");
+            assert!(question.answers.is_empty(), "{key}: {:?}", question.answers);
+        }
         assert_eq!(
             board
                 .free_cards
@@ -282,40 +442,6 @@ mod tests {
             ),
             (3, 3, 3, 3, 1)
         );
-        // What these cards exist to measure is their shape: an agent's card
-        // that goes to no one and has no text, so no extra header key or
-        // delivery line takes the room.
-        let measured = with_prefix("/e2e-measure-");
-        for key in [
-            "header-390x844-mobile-375x667",
-            "header-375x667-mobile-375x667",
-            "header-390x844-webkit-375x667",
-            "header-375x667-webkit-375x667",
-            "wrap-mobile-375x667",
-            "wrap-webkit-375x667",
-        ] {
-            let suffix = format!("/e2e-measure-{key}");
-            assert_eq!(
-                measured.iter().filter(|c| c.id.ends_with(&suffix)).count(),
-                1,
-                "{key}"
-            );
-        }
-        assert_eq!(measured.len(), 6, "{measured:?}");
-        for card in &measured {
-            assert_eq!(
-                (
-                    card.author.as_str(),
-                    card.body.as_str(),
-                    card.column.as_str(),
-                    card.questions.len()
-                ),
-                ("e2e-orchestrator", "", "waiting_on_human", 1),
-                "{card:?}"
-            );
-            assert!(card.to.is_empty(), "{card:?}");
-            assert!(card.comments.is_empty(), "{card:?}");
-        }
         // One card each to move and to archive per viewport, WebKit's too,
         // with no thread, so each project changes ITS OWN card.
         for prefix in ["/e2e-move-", "/e2e-archive-"] {

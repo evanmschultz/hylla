@@ -1497,6 +1497,7 @@ def permissive_guards(root):
     """Guards no host reading fails, so a case's admission and launches stay its own subject. A
     child process reads the real sysctl and this file."""
     lanes.write_run_guards(root, PERMISSIVE_GUARDS)
+    lanes.write_sim_boot_limit(root, 1000000.0)
 
 
 def fake_xcode_root(name):
@@ -1906,11 +1907,10 @@ def sim_boot_waits_for_the_load_limit():
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simload")
-    with lanes.queue_state(root) as state:
-        state["settings"]["load_limit"] = 108.0
-    limit = lanes.sim_boot_load_limit(root=root)
+    lanes.write_sim_boot_limit(root, 108.0)
+    limit = lanetest.read_sim_boot_limit(root)
     if limit != 108.0:
-        fail(f"the boot limit {limit} is not the declared queue limit 108")
+        fail(f"the boot limit {limit} is not the declared 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -1932,7 +1932,7 @@ def sim_boot_waits_for_the_load_limit():
             run_sim("loaded", root, fake, show=False, load=at, wait_s=0.3)
             fail("a boot went ahead with the load exactly at the limit")
         except lanes.LaneError as e:
-            if "at or over the limit" not in str(e):
+            if f"load1 {limit:.1f}, boot limit {limit:g}" not in str(e):
                 fail(f"the at-limit refusal is not the load refusal: {e}")
     if creates(fake):
         fail(f"a boot refused at the load limit still created a simulator: {creates(fake)}")
@@ -6266,7 +6266,7 @@ def simulator_boots_take_the_one_boot_slot():
     created = []
     # The machine's own load is not this case's subject.
     with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
-            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
+            patch.object(lanes, "sim_boot_look", lambda root, load1: (True, "clear")):
         assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
                              "--boot"]) == 0
     assert created == ["devboot"]
@@ -6274,14 +6274,14 @@ def simulator_boots_take_the_one_boot_slot():
 
 def sim_boot_accepts_load94_under_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
         pass
 
 
 def sim_boot_waits_at_load110_over_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
         _, error = attempt(lambda: _sim_boot_once(root, 110.0))
@@ -6298,12 +6298,12 @@ def _sim_boot_once(root, current):
 
 def sim_boot_honors_changed_declared_limit():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     ticks, sleeps = [0.0], []
 
     def change_limit(seconds):
         sleeps.append(seconds)
-        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        lanes.write_sim_boot_limit(root, 108.0)
         ticks[0] += seconds
 
     with contextlib.redirect_stdout(io.StringIO()):
@@ -6311,7 +6311,7 @@ def sim_boot_honors_changed_declared_limit():
                                  wait_s=1, poll_s=0.1, sleep=change_limit,
                                  clock=lambda: ticks[0]):
             assert sleeps == [0.1], sleeps
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     _, error = attempt(lambda: _sim_boot_once(root, 94.0))
     assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
 
@@ -6841,6 +6841,56 @@ def stryker_invalid_temp_directory_refuses_before_queue():
                                 rejected=True, diagnostic=(temp,))
 
 
+def stryker_left_backup_refuses_every_run_until_a_person_decides():
+    """A stopped in-place run leaves its backup and the checkout instrumented, so any command there
+    would read mutated code: a test run's result is wrong, not just Stryker's."""
+    plain = [sys.executable, "-c", "pass"]
+    with stryker_queue_case() as app:
+        config = stryker_json(app, ".stryker/tmp")
+        stryker_queue_probe(app, plain, rejected=False)
+        backup = os.path.join(app, ".stryker", "tmp", "backup-yCt6un")
+        os.makedirs(os.path.join(backup, "src"))
+        # A copied sandbox is no in-place run: the checkout is untouched, so it stops nothing.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd"))
+        for command in (plain, ["pnpm", "exec", "stryker", "run", config]):
+            stryker_queue_probe(app, command, rejected=True,
+                                diagnostic=(backup, "a person decides"))
+        # From the lane's root, the backup is under app/.
+        stryker_queue_probe(os.path.dirname(app), plain, rejected=True, diagnostic=(backup,))
+        # A file of that name is no backup dir, and a name only beginning alike is not one.
+        shutil.rmtree(backup)
+        write(os.path.join(app, ".stryker", "tmp", "backup-note"), "not a dir")
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "backups"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # Elsewhere in the temp tree a nested tempDirName still counts.
+        nested = os.path.join(app, ".stryker", "local", "nested", "backup-Zz9Yy8")
+        os.makedirs(nested)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(nested,))
+        shutil.rmtree(os.path.dirname(nested))
+        # A dir it cannot read might hold a backup, so it refuses rather than reads as none.
+        closed = os.path.join(app, ".stryker", "local")
+        os.chmod(closed, 0)
+        try:
+            stryker_queue_probe(app, plain, rejected=True, diagnostic=(closed, "cannot read"))
+        finally:
+            os.chmod(closed, 0o755)
+        stryker_queue_probe(app, plain, rejected=False)
+        # A copied sandbox holds the checkout's own tree, so a name inside it says nothing here.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd", ".stryker", "backup-Kk3Ll4"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # A link of that name is no backup, and the walk never follows it.
+        elsewhere = os.path.join(app, "elsewhere")
+        os.makedirs(elsewhere)
+        link = os.path.join(app, ".stryker", "tmp", "backup-link")
+        os.symlink(elsewhere, link)
+        stryker_queue_probe(app, plain, rejected=False)
+        os.remove(link)
+        # Stryker's own default temp dir.
+        default = os.path.join(app, ".stryker-tmp", "backup-Qq1Ww2")
+        os.makedirs(default)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(default,))
+
+
 def stryker_denied_temp_metadata_refuses_before_queue():
     with stryker_queue_case() as app:
         denied = os.path.join(app, "denied")
@@ -7120,6 +7170,7 @@ STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
                  stryker_incremental_flag_refused_and_named_route_runs_every_mutant,
                  stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
                  stryker_invalid_temp_directory_refuses_before_queue,
+                 stryker_left_backup_refuses_every_run_until_a_person_decides,
                  stryker_denied_temp_metadata_refuses_before_queue,
                  stryker_unknown_executable_config_is_never_evaluated,
                  stryker_reviewed_config_name_does_not_authorize_changed_bytes,
