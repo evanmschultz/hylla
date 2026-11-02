@@ -21,6 +21,22 @@ const HOLD_COMMENT_EVENT: &str = "wdio-hold-comment-confirmation";
 const RELEASE_COMMENT_EVENT: &str = "wdio-release-comment-confirmation";
 static COMMENT_CARD: Mutex<Option<String>> = Mutex::new(None);
 static COMMENT_RESPONSE: AtomicBool = AtomicBool::new(false);
+static FAIL_CARD_READ: Mutex<Option<String>> = Mutex::new(None);
+static CARD_READ_FAILURE_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
+
+pub fn card_read_fails(card: &str) -> bool {
+    let mut pending = FAIL_CARD_READ.lock().expect("card read fault lock");
+    if pending.as_deref() != Some(card) {
+        return false;
+    }
+    *pending = None;
+    if let Some(app) = CARD_READ_FAILURE_APP.lock().expect("card read app lock").as_ref() {
+        if let Err(error) = app.emit("wdio-card-read-failed", card) {
+            log::error!("wdio card read failure evidence could not be emitted: {error}");
+        }
+    }
+    true
+}
 
 pub async fn hold_comment_response(card: &str) {
     let matches = COMMENT_CARD.lock().expect("comment fault lock").as_deref() == Some(card);
@@ -48,6 +64,27 @@ static FAIL_NEXT_SHELLS_READ: AtomicBool = AtomicBool::new(false);
 
 /// Listens for the page's arming for the life of the app.
 pub fn install(app: &AppHandle) {
+    *CARD_READ_FAILURE_APP.lock().expect("card read app lock") = Some(app.clone());
+    let read_app = app.clone();
+    app.listen_any("wdio-fail-next-card-read", move |event| {
+        let card = match serde_json::from_str::<String>(event.payload()) {
+            Ok(card) if !card.is_empty() => card,
+            _ => {
+                log::error!("wdio card read fault refused: expected a nonempty card id");
+                return;
+            }
+        };
+        let mut pending = FAIL_CARD_READ.lock().expect("card read fault lock");
+        if pending.is_some() {
+            log::error!("wdio card read fault refused: another card is already armed");
+            return;
+        }
+        *pending = Some(card.clone());
+        if let Err(error) = read_app.emit("wdio-card-read-failure-armed", &card) {
+            *pending = None;
+            log::error!("wdio card read fault refused: acknowledgment failed: {error}");
+        }
+    });
     let confirmation_app = app.clone();
     app.listen_any(HOLD_COMMENT_EVENT, move |event| {
         let card = match serde_json::from_str::<String>(event.payload()) {
@@ -114,6 +151,14 @@ mod tests {
         held.await.expect("released response");
         hold_comment_response("fixture-card").await;
         hold_comment_read("fixture-card").await;
+    }
+
+    #[test]
+    fn a_card_read_fault_matches_only_its_card_and_fires_once() {
+        *FAIL_CARD_READ.lock().expect("lock") = Some("failed-card".to_owned());
+        assert!(!card_read_fails("other-card"));
+        assert!(card_read_fails("failed-card"));
+        assert!(!card_read_fails("failed-card"));
     }
 
     #[test]

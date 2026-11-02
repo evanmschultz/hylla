@@ -507,6 +507,7 @@ describe.skipIf(!declared)(
         return "ok" in project && project.ok !== null ? true : null;
       });
       const failures: unknown[] = [];
+      const originalSize = await wd.size();
       try {
         await setLimits({ max_bytes: 1_048_576 });
         await wd.run(`
@@ -592,9 +593,39 @@ describe.skipIf(!declared)(
           ...held,
         });
         await shot("send-held-thread-before-release");
-        const guidance = await wd.run<
-          { text: string; visibleLines: number }[]
-        >(`
+        for (const [width, height] of [
+          [originalSize.width, originalSize.height],
+          [360, 640],
+          [640, 360],
+        ]) {
+          await wd.setSize(width, height);
+          const actualSize = await wd.size();
+          console.log("held-thread viewport", {
+            requested: { width, height },
+            actualSize,
+          });
+          await wd.until("requested page viewport arrives", async () => {
+            const viewport = await wd.run<{ width: number; height: number }>(
+              "return { width: innerWidth, height: innerHeight }",
+            );
+            return viewport.width === width && viewport.height === height
+              ? true
+              : null;
+          });
+          await wd.until("held guidance layout settles", async () => {
+            const before = await wd.run<string>(
+              "return document.querySelector('[data-testid=kanban-comment-form]')?.getBoundingClientRect().toJSON ? JSON.stringify(document.querySelector('[data-testid=kanban-comment-form]').getBoundingClientRect().toJSON()) : ''",
+            );
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const after = await wd.run<string>(
+              "return JSON.stringify(document.querySelector('[data-testid=kanban-comment-form]')?.getBoundingClientRect().toJSON())",
+            );
+            return before === after && before !== "" ? true : null;
+          });
+          await shot(`send-held-thread-${width}x${height}`);
+          const guidance = await wd.run<
+            { text: string; visibleLines: number }[]
+          >(`
           const form = document.querySelector('[data-testid="kanban-comment-form"]');
           const paragraphs = [...(form?.querySelectorAll('[role="alert"] [data-slot="alert-description"]') ?? [])];
           return paragraphs.map(p => {
@@ -624,11 +655,23 @@ describe.skipIf(!declared)(
             return { text: p.textContent ?? '', visibleLines };
           });
         `);
-        console.log("held-thread guidance visibility", guidance);
-        expect(
-          guidance.some((p) => p.text.trim() !== "" && p.visibleLines > 0),
-        ).toBe(true);
-        expect(await axe('[data-testid="kanban-comment-form"]')).toEqual([]);
+          console.log("held-thread guidance visibility", guidance);
+          expect(
+            guidance.some((p) => p.text.trim() !== "" && p.visibleLines > 0),
+          ).toBe(true);
+          expect(await axe('[data-testid="kanban-comment-form"]')).toEqual([]);
+          const reachable = await wd.run<boolean>(`
+            const button = document.querySelector('[data-testid="kanban-comment-form"] button[type="submit"]');
+            if (!button) return false;
+            button.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const rect = button.getBoundingClientRect();
+            return rect.top >= 0 && rect.bottom <= innerHeight &&
+              button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+          `);
+          expect(reachable).toBe(true);
+          await shot(`send-held-thread-send-reachable-${width}x${height}`);
+        }
+        await wd.setSize(originalSize.width, originalSize.height);
         expect(
           channel
             .about(card.key)
@@ -670,6 +713,7 @@ describe.skipIf(!declared)(
         failures.push(error);
       } finally {
         for (const cleanup of [
+          () => wd.setSize(originalSize.width, originalSize.height),
           () => setSync(declaration),
           () => setLimits(originalLimits.ok),
           async () => {
@@ -701,6 +745,77 @@ describe.skipIf(!declared)(
             ? true
             : null,
       );
+    }, 180_000);
+
+    it("recovers a failed held-thread read without another write or reopening", async () => {
+      const card = mint("failed-thread");
+      await openCard(card.id, "kanban-comment-form");
+      const armed = await wd.runAsync<{ ok?: boolean; error?: string }>(
+        `
+        const card = arguments[0], done = arguments[arguments.length - 1];
+        const core = window.__TAURI_INTERNALS__;
+        window.__failedThreadRead = null;
+        const failedHandler = core.transformCallback(event => {
+          if (event.payload === card) window.__failedThreadRead = card;
+        });
+        let armListener;
+        const timer = setTimeout(() => done({ error: 'card-read fault arm not acknowledged' }), 5000);
+        const armHandler = core.transformCallback(async event => {
+          if (event.payload !== card) return;
+          clearTimeout(timer);
+          await core.invoke('plugin:event|unlisten', { event: 'wdio-card-read-failure-armed', eventId: armListener });
+          done({ ok: true });
+        });
+        core.invoke('plugin:event|listen', { event: 'wdio-card-read-failed', target: { kind: 'Any' }, handler: failedHandler })
+          .then(id => {
+            window.__failedThreadListener = id;
+            return core.invoke('plugin:event|listen', { event: 'wdio-card-read-failure-armed', target: { kind: 'Any' }, handler: armHandler });
+          }).then(async id => {
+            armListener = id;
+            await core.invoke('plugin:event|emit', { event: 'wdio-fail-next-card-read', payload: card });
+          }).catch(error => { clearTimeout(timer); done({ error: String(error) }); });
+      `,
+        card.id,
+      );
+      expect(armed).toEqual({ ok: true });
+      const text = `Held thread retry ${stamp}`;
+      try {
+        workWrites(
+          [
+            [
+              "hylla_card_comment",
+              { card_id: card.key, agent_id: BUILDER, body: text },
+            ],
+          ],
+          { cardKey: card.key, agentId: BUILDER },
+        );
+        await wd.until("native card-read rejection observed", async () =>
+          (await wd.run<string | null>("return window.__failedThreadRead")) ===
+          card.id
+            ? true
+            : null,
+        );
+        await wd.until("held thread recovers without a new write", async () =>
+          wd
+            .run<boolean>(
+              `
+            return !document.querySelector('[data-testid="kanban-thread-stale"]') &&
+              document.body.textContent.includes(arguments[0]);
+          `,
+              text,
+            )
+            .then((ok) => (ok ? true : null)),
+        );
+        await shot("send-failed-thread-recovered");
+      } finally {
+        const cleanup = await wd.runAsync(`
+          const done = arguments[arguments.length - 1];
+          window.__TAURI_INTERNALS__.invoke('plugin:event|unlisten', {
+            event: 'wdio-card-read-failed', eventId: window.__failedThreadListener
+          }).then(() => done(true), error => done({ error: String(error) }));
+        `);
+        expect(cleanup).toBe(true);
+      }
     }, 180_000);
 
     it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {

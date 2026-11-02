@@ -7,6 +7,9 @@ fn comment_confirmation_fault_events_follow_the_wdio_feature() {
         "wdio-hold-comment-confirmation",
         "wdio-release-comment-confirmation",
         "wdio-comment-confirmation-armed",
+        "wdio-fail-next-card-read",
+        "wdio-card-read-failure-armed",
+        "wdio-card-read-failed",
     ] {
         let present = binary
             .windows(event.len())

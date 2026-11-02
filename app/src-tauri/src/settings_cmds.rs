@@ -577,6 +577,10 @@ pub async fn hylla_kanban_card(
 ) -> Result<KanbanCardRead, String> {
     #[cfg(feature = "wdio")]
     crate::wdio_fault::hold_comment_read(&card_id).await;
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::card_read_fails(&card_id) {
+        return Err("wdio: owned card read failed once".to_owned());
+    }
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
