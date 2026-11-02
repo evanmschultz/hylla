@@ -3084,6 +3084,10 @@ mod tests {
     /// a parent whose child is unsummarized, then ACCEPTS the identical
     /// request once the child has been submitted — reject-then-accept
     /// through the tool layer, over a real SQLite-backed store.
+    mod moved_retained_roundtrip {
+        include!("moved_retained_roundtrip.rs");
+    }
+
     #[tokio::test]
     async fn hylla_submit_summary_rejects_then_accepts_through_the_tool_layer() {
         let artifact = artifact();
