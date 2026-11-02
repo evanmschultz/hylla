@@ -259,13 +259,18 @@ function typeInBox(box: HTMLTextAreaElement, chars: string): void {
 }
 
 /** Types `[[`, asks for `title`, and picks the row offered with Return. */
-async function link(form: HTMLElement, title: string): Promise<void> {
+async function link(
+  form: HTMLElement,
+  title: string,
+  beforeQuery?: (input: HTMLInputElement) => Promise<void>,
+): Promise<void> {
   const box = detailsOf(form);
   box.focus();
   typeInBox(box, "[[");
   const input = (await within(form).findByRole("combobox", {
     name: "Link to",
   })) as HTMLInputElement;
+  await beforeQuery?.(input);
   fireEvent.change(input, { target: { value: title } });
   await waitFor(() =>
     expect(
@@ -273,6 +278,13 @@ async function link(form: HTMLElement, title: string): Promise<void> {
         ?.textContent,
     ).toContain(title),
   );
+  await waitFor(() => {
+    const list = document.getElementById(
+      input.getAttribute("aria-controls") ?? "",
+    );
+    expect(list).not.toBeNull();
+    expect(list?.getAttribute("aria-busy")).not.toBe("true");
+  });
   fireEvent.keyDown(input, { key: "Enter" });
   await waitFor(() =>
     expect(
@@ -280,6 +292,97 @@ async function link(form: HTMLElement, title: string): Promise<void> {
     ).toContain(title),
   );
 }
+
+describe("link helper readiness", () => {
+  it("does not press Enter on an old matching option while the requested query is pending", async () => {
+    let release!: (page: LinkCandidates) => void;
+    const pending = new Promise<LinkCandidates>((resolve) => {
+      release = resolve;
+    });
+    const page: LinkCandidates = {
+      mode: "card",
+      items: [{ kind: "card", id: TARGET, title: "Same", column: "todo" }],
+      start: 0,
+      total: 1,
+    };
+    const asked = vi.fn((args: Record<string, unknown>) => {
+      const request = args.request as { query: string };
+      return request.query === "" ? page : pending;
+    });
+    const d = createDesk({
+      more: {
+        hylla_link_candidates: asked,
+        hylla_kanban_card: () => ({
+          card: null,
+          free_card: { archived: false },
+        }),
+      },
+    });
+    const { form } = open(d);
+    const enters = vi.fn();
+    form.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Enter") enters();
+      },
+      true,
+    );
+    const choosing = link(form, "Same", async (input) => {
+      await waitFor(() =>
+        expect(
+          document.getElementById(
+            input.getAttribute("aria-activedescendant") ?? "",
+          )?.textContent,
+        ).toContain("Same"),
+      );
+    });
+    const failures: unknown[] = [];
+    try {
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      const input = within(form).getByRole("combobox", { name: "Link to" });
+      await waitFor(() =>
+        expect(
+          document.getElementById(
+            input.getAttribute("aria-activedescendant") ?? "",
+          )?.textContent,
+        ).toContain("Same"),
+      );
+      const list = document.getElementById(
+        input.getAttribute("aria-controls") ?? "",
+      );
+      expect(list?.getAttribute("aria-busy")).toBe("true");
+      expect(form.textContent).toContain("Searching…");
+      console.log("delayed query before release", {
+        enters: enters.mock.calls.length,
+        busy: list?.getAttribute("aria-busy"),
+      });
+      expect(enters).not.toHaveBeenCalled();
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(form.querySelectorAll("[data-link-shown]")).toHaveLength(0);
+      expect(list?.getAttribute("aria-busy")).toBe("true");
+      expect(
+        within(form)
+          .getAllByRole("status")
+          .some((status) => status.textContent?.includes("Searching…")),
+      ).toBe(true);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      await act(async () => {
+        release(page);
+      });
+      try {
+        await choosing;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0)
+      throw new Error(
+        `Delayed-query observation and helper completion: ${failures.map((error) => (error instanceof Error ? (error.stack ?? error.message) : String(error))).join("\n\n")}`,
+      );
+  });
+});
 
 describe.each([
   ["desktop", undefined],
