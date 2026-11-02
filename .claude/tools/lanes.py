@@ -374,11 +374,6 @@ OWNER_COMM = "claude"
 # lags it.
 FOREIGN_BASE = "origin/main"
 MINT_PREFIX = ".hylla-mint-"
-# A simulator boot is the heaviest start a lane makes: two at once took the load to ~700. The
-# developer's ruling on board card c7effde4 ("one simulator at a time, booted only under the load
-# limit") governs this. No ruling names the figure: three per core of 1-minute load (36 on a 12-core
-# host) borrows DL-600 item 1's number, which rules the 5-minute load for starting a lane, not a boot.
-LOAD_PER_CORE = 3
 # The machine's one simulator boot slot, under the scratch root. A dot name, so no sweep prefix
 # (`hylla-`, `cas-`) ever matches it.
 SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
@@ -5708,10 +5703,11 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None):
-    """Apply `changes` to the queue's settings and policy, and `guards` to the run guards, then
-    print the queue. Guards are checked before anything is touched and written last, so a refused
-    flag beside them leaves every file as it was.
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None):
+    """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
+    `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
+    before anything is touched and written last, so a refused flag beside them leaves every file as
+    it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5721,6 +5717,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
     root = reap._root(root)
     lines = []
     lanetest.check_guard_changes(guards or {})
+    if sim_boot_limit is not None:
+        problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, sim_boot_limit)
+        if problem:
+            raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
     with queue_state(root) as state:
         queue_prune(state, root)
         declared = lanetest.merged_guards(root, guards) if guards else None
@@ -5760,6 +5760,8 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
         if declared:
             write_run_guards(root, declared)
+        if sim_boot_limit is not None:
+            write_sim_boot_limit(root, sim_boot_limit)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5775,6 +5777,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
         except lanetest.LaneTestError as e:
             lines.append(f"queue guards: none in force: {e}; run and app refuse until "
                          f"{lanetest.GUARDS_COMMAND}")
+        try:
+            lines.append(f"queue sim boot: load1 limit {lanetest.read_sim_boot_limit(root):g}")
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue sim boot: none in force, so no boot: {e}")
         lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
@@ -6614,10 +6620,7 @@ def main(argv):
             changes["wait_s"] = None
         guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
                   if getattr(args, key) is not None}
-        if args.sim_boot_load1_limit is not None:
-            write_sim_boot_limit(reap._root(None), args.sim_boot_load1_limit)
-            print(f"sim boot load1 limit {args.sim_boot_load1_limit:g}", flush=True)
-        show_queue(changes=changes, guards=guards)
+        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")

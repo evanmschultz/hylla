@@ -1057,7 +1057,10 @@ class SimBootWaitsOnTheGuards(QueueCase):
         """No value is compiled in. Catches: a missing or bad file read as no limit."""
         path = os.path.join(self.root, lanetest.SIM_BOOT_FILE)
         for label, body in (("missing", None), ("not json", "x"), ("other key", '{"a": 1}'),
+                            ("an extra key", '{"sim_boot_load1_limit": 76, "a": 1}'),
+                            ("no object", "5"),
                             ("zero", '{"sim_boot_load1_limit": 0}'),
+                            ("a bool", '{"sim_boot_load1_limit": true}'),
                             ("text", '{"sim_boot_load1_limit": "76"}')):
             with self.subTest(case=label):
                 with contextlib.suppress(FileNotFoundError):
@@ -1070,6 +1073,48 @@ class SimBootWaitsOnTheGuards(QueueCase):
                 self.assertIn("boot limit unreadable", str(seen.error))
         os.remove(path)
         self.assertIn("--sim-boot-load1-limit", str(self.boot([look()]).error))
+        # A raw error here would end the boot's wait with no words of its own.
+        os.mkdir(path)
+        seen = self.boot([look()])
+        self.assertFalse(seen.entered, seen.said)
+        self.assertIn("boot limit unreadable", str(seen.error))
+        os.rmdir(path)
+
+    def test_the_slot_is_held_through_the_boot(self):
+        """Two boots at once took load1 to about 700, which is this slot's whole reason. Catches:
+        the lock let go before the body runs."""
+        with mock.patch.object(lanes, "read_memory_levels", create=True, return_value=(0, 90)):
+            with lanes.sim_boot_slot("memjob", self.root, load=lambda: (1.0, 1.0, 0.0), wait_s=0):
+                with open(os.path.join(self.root, lanes.SIM_BOOT_LOCK), "a+") as other:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with open(os.path.join(self.root, lanes.SIM_BOOT_LOCK), "a+") as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def queue_verb(self, *flags):
+        return subprocess.run([sys.executable, "-B", lanes.__file__, "queue", *flags],
+                              capture_output=True, text=True, timeout=60, env=os.environ)
+
+    def test_a_refused_flag_beside_the_limit_leaves_every_file_as_it_was(self):
+        """Catches: a limit written before the queue's own refusal, either way round."""
+        guards = self.guards_bytes()
+        bad = self.queue_verb("--load1-limit=0", "--sim-boot-load1-limit=64")
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), self.BOOT_LIMIT)
+        bad = self.queue_verb("--load1-limit=55", "--sim-boot-load1-limit=0")
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(self.guards_bytes(), guards)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), self.BOOT_LIMIT)
+
+    def test_a_plain_queue_shows_the_limit_or_why_there_is_none(self):
+        """Catches: a limit no one can read, and a missing one that looks like none is needed."""
+        shown = self.queue_verb()
+        self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
+        self.assertIn("queue sim boot: load1 limit 76", shown.stdout)
+        os.remove(os.path.join(self.root, lanetest.SIM_BOOT_FILE))
+        shown = self.queue_verb()
+        self.assertEqual(shown.returncode, 0, shown.stdout + shown.stderr)
+        self.assertIn("queue sim boot: none in force", shown.stdout)
 
     def test_the_queue_verb_declares_the_boot_limit(self):
         """The refusal names this command, so it must work. Catches: a limit no one can set."""
@@ -1078,11 +1123,13 @@ class SimBootWaitsOnTheGuards(QueueCase):
                               timeout=60, env=os.environ)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
-        bad = subprocess.run([sys.executable, "-B", lanes.__file__, "queue",
-                              "--sim-boot-load1-limit=0"], capture_output=True, text=True,
-                             timeout=60, env=os.environ)
+        self.assertIn("queue sim boot: load1 limit 64", done.stdout)
+        bad = self.queue_verb("--sim-boot-load1-limit=0")
         self.assertNotEqual(bad.returncode, 0, bad.stdout)
         self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
+        fraction = self.queue_verb("--sim-boot-load1-limit=76.5")
+        self.assertEqual(fraction.returncode, 0, fraction.stdout + fraction.stderr)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 76.5)
 
     def test_pressure_over_its_maximum_holds_a_boot(self):
         seen = self.boot([look(pressure=DECLARED["pressure_max"] + 1), look()])

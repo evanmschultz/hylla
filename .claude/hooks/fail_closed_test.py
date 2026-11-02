@@ -402,7 +402,11 @@ def stalled_run(directory, stdin, env, stall, late=0):
         # single continue can arrive first, and then nothing would ever wake the guard.
         verdict_by = time.monotonic() + TIMEOUT_S + SLACK_S
         while True:
-            os.killpg(p.pid, signal.SIGCONT)
+            # A chain ending just before this send has left no group to wake; the verdict stands.
+            try:
+                os.killpg(p.pid, signal.SIGCONT)
+            except (PermissionError, ProcessLookupError):
+                pass
             try:
                 out, err = p.communicate(timeout=0.2)
                 break
