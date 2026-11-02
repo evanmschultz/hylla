@@ -9,6 +9,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
+import lanetest  # noqa: E402
 import reap  # noqa: E402
 
 
@@ -28,7 +29,8 @@ class Fseventsd(unittest.TestCase):
     def test_its_rss_is_read_by_pid_in_bytes(self):
         run, calls = runner("557\n", "  15728640\n")
         self.assertEqual(reap.fseventsd_rss_bytes(run), 15728640 * 1024)
-        self.assertEqual(calls, [["pgrep", "-x", "fseventsd"], ["ps", "-o", "rss=", "-p", "557"]])
+        self.assertEqual(calls, [["pgrep", "-x", "fseventsd"],
+                                 [lanetest.PS, "-o", "rss=", "-p", "557"]])
 
     def test_not_running_is_none_and_an_unreadable_ps_is_loud(self):
         self.assertIsNone(reap.fseventsd_rss_bytes(runner("", "")[0]))
@@ -50,7 +52,7 @@ class Fseventsd(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             reap.print_fseventsd(run)
         self.assertTrue(out.getvalue().startswith("WARN fseventsd uses 3.0 GiB"), out.getvalue())
-        self.assertEqual([c[0] for c in calls], ["pgrep", "ps"])
+        self.assertEqual([c[0] for c in calls], ["pgrep", lanetest.PS])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             reap.print_fseventsd(runner("557\n", "13600\n")[0])

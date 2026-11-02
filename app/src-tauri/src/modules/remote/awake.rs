@@ -33,6 +33,20 @@ pub(super) fn held() -> bool {
     awake().is_some()
 }
 
+/// No hold, as a launch finds it.
+#[cfg(test)]
+pub(super) fn reset() {
+    let_nap();
+}
+
+/// Names the hold when a launch would not find it.
+#[cfg(test)]
+pub(super) fn touched(found: &mut Vec<&'static str>) {
+    if held() {
+        found.push("awake::AWAKE");
+    }
+}
+
 #[cfg(target_os = "macos")]
 struct Activity {
     token:

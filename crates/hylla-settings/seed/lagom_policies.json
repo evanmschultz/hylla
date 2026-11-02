@@ -1,5 +1,57 @@
 [
   {
+    "name": "board-agent",
+    "note": "A hand-launched board session: cards, the board and questions, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
+      }
+    }
+  },
+  {
+    "name": "builder",
+    "note": "A hand-launched builder session: reads cards and the board, comments, creates, moves and attaches, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" }
+      }
+    }
+  },
+  {
     "name": "concept",
     "note": "One concept agent. Keeps only hylla_submit_concepts; the mint pins its artifact and branch.",
     "policy": {
@@ -150,6 +202,8 @@
             "override": "Searches the board in one call: by column, state, keyword, and by meaning while board embeddings are on."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {
@@ -187,7 +241,7 @@
         "hylla_card_edit": {
           "presence": "keep",
           "description": {
-            "override": "Changes a board card's title or text; the earlier text stays in its history. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
+            "override": "Changes a board card's title or text; the earlier text stays in its history. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit: only the author names editors, and an editor cannot name more. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link is a tag for someone already on the card and sends nothing; a card may link itself, by the card_id hylla_board_get returns."
           }
         },
         "hylla_card_get": {
@@ -317,6 +371,34 @@
           "presence": "drop",
           "description": "passthrough"
         }
+      }
+    }
+  },
+  {
+    "name": "planner",
+    "note": "A hand-launched planner session: the board-agent set plus card edits, no corpus. Mint it with --board-channel and --card-scope free.",
+    "policy": {
+      "lagom_policy": 1,
+      "default_presence": "drop",
+      "tools": {
+        "hylla_board_columns": { "presence": "keep" },
+        "hylla_board_entry_get": { "presence": "keep" },
+        "hylla_board_get": { "presence": "keep" },
+        "hylla_board_search": { "presence": "keep" },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
+        "hylla_card_ack": { "presence": "keep" },
+        "hylla_card_archive": { "presence": "keep", "args": { "archive_reach": { "pin": "own" } } },
+        "hylla_card_attach": { "presence": "keep" },
+        "hylla_card_children": { "presence": "keep" },
+        "hylla_card_comment": { "presence": "keep", "args": { "escalate": "forbid" } },
+        "hylla_card_create": { "presence": "keep" },
+        "hylla_card_edit": { "presence": "keep" },
+        "hylla_card_get": { "presence": "keep" },
+        "hylla_card_history": { "presence": "keep" },
+        "hylla_card_move": { "presence": "keep" },
+        "hylla_question_answer": { "presence": "keep" },
+        "hylla_question_ask": { "presence": "keep" }
       }
     }
   },
@@ -458,6 +540,8 @@
             "override": "Reads one comment, question, answer or outcome on this step's card by its id (entry_id); related entries by id only."
           }
         },
+        "hylla_board_pending": { "presence": "keep" },
+        "hylla_card_ack_batch": { "presence": "keep" },
         "hylla_card_ack": {
           "presence": "keep",
           "description": {

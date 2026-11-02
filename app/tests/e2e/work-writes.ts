@@ -164,6 +164,72 @@ export function workResults(
   });
 }
 
+/** Declares one settings row through the product's own CLI. */
+export function settingsSet(key: string, value: unknown): void {
+  const cwd = serveFolder();
+  const set = spawnSync(
+    pinnedBinary(HYLLA_CLI),
+    ["settings", "set", key, JSON.stringify(value)],
+    { env: cliEnv(), cwd, encoding: "utf8", timeout: 60_000 },
+  );
+  if (set.error !== undefined || set.status !== 0)
+    throw new Error(
+      `hylla settings set ${key} failed: ${set.error?.message ?? `status ${set.status}`}; stderr: ${(set.stderr ?? "").slice(-2000)}`,
+    );
+}
+
+/**
+ * A session that connects to the board as `name` and ends: the board knows
+ * it from then on, so the person's pickers offer it, as they offer every
+ * session that connected lately.
+ */
+export function connectSession(name: string): void {
+  const cwd = serveFolder();
+  refuseInCheckout(cwd, "the folder hylla serve starts in");
+  const initialize = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "hylla-e2e-session", version: "0.1.0" },
+    },
+  };
+  // One read after the start, answered only once serve has taken the start
+  // and bound the name: the input stays open until it answers.
+  const read = {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "hylla_board_columns", arguments: {} },
+  };
+  const session = {
+    bin: pinnedBinary(HYLLA_CLI),
+    args: ["serve", "--board-channel", name],
+    input: [
+      initialize,
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      read,
+    ]
+      .map((l) => `${JSON.stringify(l)}\n`)
+      .join(""),
+    ids: [1, 2],
+  };
+  const run = spawnSync(process.execPath, [SERVE_SESSION], {
+    input: JSON.stringify(session),
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: SERVE_OUTPUT_BYTES,
+    env: cliEnv(),
+    cwd,
+  });
+  if (run.error !== undefined || run.status !== 0)
+    throw new Error(
+      `hylla serve --board-channel ${name} failed: ${run.error?.message ?? `status ${run.status}`}; stderr: ${(run.stderr ?? "").slice(-2000)}`,
+    );
+}
+
 /** One call, for the common case; `cwd` as {@link workWrites}'. */
 export function workWrite(
   tool: string,

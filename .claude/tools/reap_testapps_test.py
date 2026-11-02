@@ -22,7 +22,7 @@ os.environ[reap.SCRATCH_VAR] = BOX
 for _v in (reap.SESSION_ROOT_VAR, reap.REQUIRE_MOUNT_VAR):
     os.environ.pop(_v, None)
 reap.init_root(BOX)
-NOTHING_HELD = "p1\nn/dev/null\n"
+NOTHING_HELD = "p1\nf0\nn/dev/null\n"
 NOW = time.time()
 OLD = NOW - 48 * 3600
 
@@ -87,7 +87,7 @@ class TestApps(unittest.TestCase):
         running, _ = self.wrapper("app.hylla.test.bg-running-1")
         with open(claimed_lock, "a") as held_claim:
             fcntl.flock(held_claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            rep = self.sweep(held=f"p1\nn{os.path.join(running, 'Contents', 'MacOS')}\n")
+            rep = self.sweep(held=f"p1\nfcwd\nn{os.path.join(running, 'Contents', 'MacOS')}\n")
         kept = dict(rep["kept"])
         for path in (claimed, fresh, running):
             self.assertTrue(os.path.isdir(path), path)

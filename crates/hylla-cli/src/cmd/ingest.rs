@@ -291,6 +291,10 @@ pub struct IngestArgs {
     /// `.gitignore`. Repeat for more. Not saved: pass it every call.
     #[arg(long = "ignore")]
     pub ignore: Vec<String>,
+    /// Split otherwise unparseable text files as plain text. The result is weaker:
+    /// chunks do not preserve the file's structure. Reports name every such file.
+    #[arg(long)]
+    pub plain_text: bool,
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -451,7 +455,8 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
             .with_call_ignore(call_ignore)
-            .with_skip_list(skip_list),
+            .with_skip_list(skip_list)
+            .with_plain_text(args.plain_text),
     );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
@@ -970,6 +975,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1028,6 +1034,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
+            plain_text: false,
         }
     }
 
@@ -1201,6 +1208,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1279,6 +1287,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await;
@@ -1322,6 +1331,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1405,6 +1415,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
+            plain_text: false,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1457,6 +1468,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1503,6 +1515,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1544,6 +1557,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1585,6 +1599,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1646,6 +1661,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -2139,6 +2155,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -2656,6 +2673,40 @@ mod tests {
         assert_eq!(args.prompt_profile, "math-books");
         assert_eq!(args.artifact_type, "code");
         assert_eq!(args.ignore, ["*.jl", "LICENSE"]);
+    }
+
+    #[test]
+    fn plain_text_is_an_explicit_boolean_opt_in() {
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "example/plain-text",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+        ];
+        for (extra, expected) in [(&[][..], false), (&["--plain-text"][..], true)] {
+            let cli = crate::cmd::Cli::try_parse_from(base.iter().chain(extra))
+                .expect("parse the plain-text choice");
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            assert_eq!(args.plain_text, expected);
+            assert_eq!(args.artifact_type, "code");
+            assert_eq!(args.prompt_profile, "default");
+        }
+        assert!(
+            crate::cmd::Cli::try_parse_from(base.iter().chain(["--plain-text", "false"].iter()))
+                .is_err(),
+            "plain-text is a flag, not a string-valued option"
+        );
     }
 
     /// Neither the type nor the prompt set is ever filled in: leaving either

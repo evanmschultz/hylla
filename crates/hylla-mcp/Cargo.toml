@@ -24,7 +24,7 @@ hylla-enrich = { path = "../hylla-enrich" }
 # start ingests too, and a rule parked in one host is a rule the other two copy.
 hylla-prompt = { path = "../hylla-prompt" }
 hylla-concept = { path = "../hylla-concept" }
-hylla-ingest = { path = "../hylla-ingest" }
+hylla-ingest = { path = "../hylla-ingest", features = ["settings-translation"] }
 hylla-doc = { path = "../hylla-doc" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 camino = { workspace = true }

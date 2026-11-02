@@ -96,7 +96,9 @@ def alive(pid):
     except (PermissionError, OverflowError, ValueError):
         return True
     # A zombie answers kill(0) but owns nothing; an unreadable state keeps.
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    import lanetest  # lanetest imports this module's callers; read on use
+    stat = subprocess.run([lanetest.PS, "-o", "stat=", "-p", str(pid)], capture_output=True,
+                          text=True)
     return not stat.stdout.strip().startswith("Z")
 
 
@@ -134,11 +136,19 @@ def list_devices(runner=None):
         data = json.loads(out)["devices"]
     except (ValueError, KeyError, TypeError) as e:
         raise DeviceError(f"simctl list devices: unparseable JSON ({e})") from None
+    if not isinstance(data, dict):
+        raise DeviceError("simctl list devices: devices is not an object")
     devices = []
+    seen = set()
     for runtime, entries in sorted(data.items()):
         if not isinstance(entries, list):
             raise DeviceError(f"simctl list devices: runtime {runtime!r} is not a list")
         for d in entries:
+            if not isinstance(d, dict) or not all(isinstance(d.get(k), str) and d[k]
+                                                for k in ("name", "udid", "state")) \
+                    or d["udid"] in seen:
+                raise DeviceError("simctl list devices: invalid or duplicate device identity/state")
+            seen.add(d["udid"])
             devices.append({"name": d.get("name", ""), "udid": d.get("udid", ""),
                             "state": d.get("state", ""), "runtime": runtime,
                             "available": bool(d.get("isAvailable", True)),
@@ -190,7 +200,22 @@ def _delete_device(udid, runner=None):
         raise DeviceError(f"simctl delete {udid}: {(err or out).strip()}")
 
 
-def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=None):
+def sim_delete_owned(device, root=None):
+    """Current queues require mint evidence; only legacy queues permit name-only cleanup."""
+    import lanes
+    import lanetest
+    import reap
+    try:
+        root = reap._root(root)
+        with lanes.queue_state(root) as state:
+            accounted = "simulators" in state
+        parsed = parse_sim(device["name"])
+        return not accounted or (parsed is not None and lanes.sim_owned(parsed[0], device, root))
+    except (lanes.LaneError, lanetest.LaneTestError, reap.ReapError, OSError) as error:
+        raise DeviceError(f"queue ownership unreadable: {error}") from None
+
+
+def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=None, root=None):
     """Delete every `cas-sim-*` device whose owning job is gone. Returns a report; its `udids`
     are the devices deleted."""
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "dry_run": dry_run,
@@ -209,6 +234,13 @@ def sim_sweep(dry_run=False, runner=None, live=alive, devices=None, only_job=Non
                 action, why = ("keep", f"job {only_job}'s owner pid {parsed[1]} still runs")
             else:
                 action, why = ("reap", f"released by its own job {only_job}")
+        if action == "reap":
+            try:
+                if not sim_delete_owned(d, root):
+                    action, why = "keep", "no bound mint UDID ownership; refusing deletion"
+            except DeviceError as error:
+                report["failed"].append((label, str(error)))
+                continue
         if action == "keep":
             if d["state"].lower() == "booted" and parse_sim(d["name"]) is None:
                 report["notes"].append(f"booted and not this tool's: {label} — the developer's "
@@ -246,7 +278,8 @@ _UDID_ARG = re.compile(r"--udid[ =](?P<udid>[0-9A-Fa-f-]{8,})")
 
 def list_companions(runner=None):
     """[{pid, udid}] for every live idb_companion; udid is "" when its argv names none."""
-    code, out, err = _run(["ps", "-Ao", "pid=,args="], runner)
+    import lanetest  # lanetest imports this module's callers; read on use
+    code, out, err = _run([lanetest.PS, "-Ao", "pid=,args="], runner)
     if code != 0:
         raise DeviceError(f"ps: {(err or out).strip()}")
     found = []

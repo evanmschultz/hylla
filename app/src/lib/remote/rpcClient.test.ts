@@ -84,6 +84,47 @@ function channelIdOf(v: unknown): number {
 }
 
 describe("rpc client", () => {
+  it.each([
+    1023, 1024, 1025, 8191, 8192, 8193, 10239, 10240, 10241,
+  ])("preserves replay size triples and following output in a %i-byte JSON frame", async (length) => {
+    const client = createRpcClient(socket, BOUND);
+    const received: unknown[] = [];
+    const channel = new Channel<unknown>((message) => received.push(message));
+    const attached = client.invoke("remote_pty_attach", {
+      id: 7,
+      onData: channel,
+    });
+    const call = socket.sent[0];
+    const sizes = Array.from(
+      { length: Math.floor((length - 100) / 24) },
+      (_, n) => [Math.floor(n / 2) * 4096, 126, 60 + (n % 2)],
+    );
+    const payload = { replay: "sizes", sizes };
+    const encoded = encodeDesktopFrame(
+      { kind: "CH_JSON", channel: channel.id, index: 0, payload },
+      SHIPPED_MAX_FRAME,
+    );
+    expect(encoded.length).toBeLessThanOrEqual(length);
+    const padded = new Uint8Array(length);
+    padded.fill(32);
+    padded.set(encoded);
+    socket.deliverRaw(padded.buffer);
+    socket.deliver({
+      kind: "CH_RAW",
+      channel: channel.id,
+      index: 1,
+      bytes: new TextEncoder().encode("sentinel"),
+    });
+    socket.deliver({ kind: "OK_JSON", id: call.id, value: null });
+    await attached;
+    expect(received[0]).toEqual(payload);
+    expect(new TextDecoder().decode(received[1] as ArrayBuffer)).toBe(
+      "sentinel",
+    );
+    expect(socket.closedWith).toBeUndefined();
+    client.close();
+  });
+
   it("pty_open with two Channels delivers CH frames in index order via runCallback; raw pty_write sends CALL_RAW with x-pty-id; close rejects in-flight calls typed", async () => {
     const client = createRpcClient(socket, BOUND);
     expect(socket.binaryType).toBe("arraybuffer");

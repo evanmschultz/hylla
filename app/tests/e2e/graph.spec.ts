@@ -1,6 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
+import { expect, type Page, test } from "./protocol-capture";
 import {
   ingestStandalone,
   makeStandaloneRepo,

@@ -605,7 +605,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.seed_default_agent_routes().await.expect("seed");
         let mut old = db
             .routes_get("enrichment")
@@ -715,7 +717,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.seed_default_agent_routes().await.expect("seed");
         let conn = db.conn();
         conn.execute(

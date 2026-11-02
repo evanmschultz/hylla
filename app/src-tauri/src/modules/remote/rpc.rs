@@ -19,6 +19,10 @@ mod frames;
 mod pty;
 
 pub(crate) use pty::terminal_ended;
+#[cfg(test)]
+pub(super) use pty::{
+    reset as reset_terminals, touched as touched_terminals, viewed_without_a_shell,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -1106,6 +1110,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_undeclared_command_is_refused_naming_remote_terminal_commands_and_a_declared_pty_shell_name_answers(
     ) {
+        let _fresh = testing::fresh();
         let server = start(Some("pty_list_shells, plugin:dialog|*"))
             .await
             .expect("a whole declaration starts")
@@ -1195,6 +1200,7 @@ mod tests {
     /// so the book's size never reaches the wire, and it travels whole in one frame.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_reads_its_own_routes_over_the_link_whatever_the_command_list() {
+        let _fresh = testing::fresh();
         use hylla_settings::{PhoneLinkRoutes, Route};
         let app = tauri::test::mock_builder()
             .manage(crate::phone_link::RouteBook::default())
@@ -1266,6 +1272,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_paired_phone_resumes_and_calls_pty_list_shells_over_rpc() {
+        let _fresh = testing::fresh();
         let server = start(Some("pty_list_shells"))
             .await
             .expect("a whole declaration starts")
@@ -1294,6 +1301,7 @@ mod tests {
     /// shipped list, must keep out what no phone should hold.
     #[test]
     fn the_shipped_full_app_list_parses_and_keeps_out_secrets_and_the_reaper() {
+        let _fresh = testing::fresh();
         let declared = crate::phone_link::full_app_declaration();
         let allow = super::Allowlist::declared(&declared).expect("the shipped list is valid");
         let admitted = |cmd: &str| allow.admits(cmd);
@@ -1477,6 +1485,7 @@ mod tests {
     #[tokio::test]
     async fn two_slow_calls_answer_out_of_order_by_id_and_a_full_outbound_queue_closes_the_connection(
     ) {
+        let _fresh = testing::fresh();
         let (rpc, gates) = gated(CallLimits {
             outbound_frames: 4,
             concurrent_calls: 4,
@@ -1519,6 +1528,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_declared_concurrency_limit_holds_a_call_past_it_until_one_finishes() {
+        let _fresh = testing::fresh();
         let (rpc, gates) = gated(CallLimits {
             outbound_frames: 4,
             concurrent_calls: 1,
@@ -1755,6 +1765,7 @@ mod tests {
     /// arrives whole; a phone that reads splits gets the larger one in parts.
     #[tokio::test]
     async fn a_declared_frame_bound_is_the_one_the_link_answers_by() {
+        let _fresh = testing::fresh();
         let declared = 300_000;
         let small = super::PartLimits {
             part_bytes: 65_536,
@@ -1797,6 +1808,7 @@ mod tests {
     /// that accepted come split.
     #[tokio::test]
     async fn a_phone_that_never_accepted_splits_gets_whole_answers_and_no_split_frame() {
+        let _fresh = testing::fresh();
         let max = max_frame();
         let part = parts().part_bytes;
         let (_bare, mut old) = puller_before_splits(sized(64, parts())).await;
@@ -1832,6 +1844,7 @@ mod tests {
     /// alike. None is refused for its size, none ends the link.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_answer_of_any_size_arrives_whole_in_parts_and_never_closes_the_link() {
+        let _fresh = testing::fresh();
         #[expect(non_snake_case, reason = "reads as the bound it is")]
         let MAX_FRAME = max_frame();
         let part = parts().part_bytes;
@@ -1893,6 +1906,7 @@ mod tests {
     /// one part at a time, only when the phone asks for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stream_keeps_flowing_while_a_large_answer_drains_and_the_queue_never_fills() {
+        let _fresh = testing::fresh();
         #[expect(non_snake_case, reason = "reads as the bound it is")]
         let MAX_FRAME = max_frame();
         crate::modules::remote::log_capture::install();
@@ -1939,6 +1953,7 @@ mod tests {
     /// queue and close the link, which is why the split is pulled.
     #[tokio::test]
     async fn the_same_parts_pushed_at_once_fill_the_queue_and_close_the_link() {
+        let _fresh = testing::fresh();
         let (_bare, mut phone) = puller(sized(32, parts())).await;
         let pushed = phone
             .ask("push_all", serde_json::json!({"parts": 160}))
@@ -1957,6 +1972,7 @@ mod tests {
     /// held, or at an offset past its end, is refused by name too.
     #[tokio::test]
     async fn an_answer_past_the_held_ceiling_is_refused_by_name_and_the_link_stays_up() {
+        let _fresh = testing::fresh();
         let small = super::PartLimits {
             held_bytes: 1024 * 1024,
             ..parts()
@@ -2048,6 +2064,7 @@ mod tests {
     // the shell first: "hello" arrived as "olhel".
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn writes_to_one_pty_land_in_the_order_sent_and_another_pty_is_not_held_behind_them() {
+        let _fresh = testing::fresh();
         let (rpc, gates, written) = recording_writes();
         let bare = serve_bare(rpc).await;
         let mut ws = bare.phone().await;
@@ -2136,6 +2153,7 @@ mod tests {
     /// again does (DL-661 item 3). A plain listing asks for no read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_asks_the_desktop_to_read_its_shells_again_only_when_it_says_so() {
+        let _fresh = testing::fresh();
         use tauri::Listener;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -2188,6 +2206,7 @@ mod tests {
     /// follows it instead of still saying its shell ended.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shell_started_in_a_kept_tabs_place_is_listed_as_filling_it() {
+        let _fresh = testing::fresh();
         use crate::modules::pty::{KeptTab, KeptWhy};
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -2264,6 +2283,7 @@ mod tests {
     /// as it reaches every desktop terminal, and both see each other's typing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_terminal_the_phone_opens_is_a_desktop_tab_at_once() {
+        let _fresh = testing::fresh();
         use crate::modules::pty::test_support::{desktop_reattach, desktop_tabs, desktop_write};
         use tauri::Listener;
         let root = tempfile::tempdir().expect("a temp dir");
@@ -2383,6 +2403,7 @@ mod tests {
     /// refused in the opener's words, takes nothing, and reaches no shell.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_desktop_key_the_moment_a_phone_opens_a_terminal_is_held_off() {
+        let _fresh = testing::fresh();
         use tauri::Listener;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -2436,6 +2457,7 @@ mod tests {
     /// (DL-429): the phone's close ends it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_writes_and_sizes_a_desktop_pty_only_by_attaching_but_may_close_it() {
+        let _fresh = testing::fresh();
         const DESKTOP_PTY: u32 = 9101;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -2616,6 +2638,7 @@ mod tests {
     /// it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_lists_names_resets_and_ends_a_terminal_and_hears_every_rename() {
+        let _fresh = testing::fresh();
         use hylla_sessions::modes::PROMPT_RESET;
         const RENAMED: u32 = 77;
         let root = tempfile::tempdir().expect("a temp dir");
@@ -2767,6 +2790,7 @@ mod tests {
     /// (DL-656).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_terminal_open_and_close_at_once() {
+        let _fresh = testing::fresh();
         const TOLD: u32 = 78;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -2885,6 +2909,7 @@ mod tests {
     /// holds nothing of it after (DL-656, DL-657).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_shell_that_exits_by_itself_at_once() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -2925,6 +2950,7 @@ mod tests {
     /// it as ended and no launch brings it back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shell_ended_with_exit_is_closed_everywhere_and_never_comes_back() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -2970,6 +2996,7 @@ mod tests {
     /// close a person made (DL-656).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_phone_close_a_terminal_at_once() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -3036,6 +3063,7 @@ mod tests {
     /// phone's close does (DL-656).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_an_agent_close_a_running_terminal() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -3059,6 +3087,7 @@ mod tests {
     #[ignore = "OPEN: nothing tells the app when another process forgets an ended terminal; \
                 the way the service tells it is a ruling owed (card 8e951b6c)"]
     async fn every_phone_hears_an_agent_close_an_ended_terminal() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -3106,6 +3135,7 @@ mod tests {
     /// the program each list names follows the shell (DL-656).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_phone_hears_a_terminal_run_another_program() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_server, mut watching, mut opening, mut heard) = list_watcher(&app).await;
@@ -3157,6 +3187,7 @@ mod tests {
     /// that started it attaches it again, as it attaches any terminal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_terminal_the_phone_opened_outlives_a_quit_and_comes_back_as_a_desktop_tab() {
+        let _fresh = testing::fresh();
         use crate::modules::pty::test_support::{
             desktop_reattach, desktop_tabs, desktop_write, quit_one, relaunch,
         };
@@ -3295,6 +3326,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_write_to_a_gone_or_unattached_pty_fails_loudly_and_an_id_is_never_handed_out_again()
     {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(&declaration(Some(PTY_COMMANDS)), app.handle())
@@ -3353,6 +3385,7 @@ mod tests {
     /// change as it happens, the desktop's and its own.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phones_bell_is_the_desktops_and_hears_every_change() {
+        let _fresh = testing::fresh();
         use crate::bell;
         use tauri::Manager;
 
@@ -3442,6 +3475,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listened_desktop_emit_reaches_the_phone_and_stops_after_unlisten_and_after_disconnect(
     ) {
+        let _fresh = testing::fresh();
         use tauri::{Emitter, Manager};
 
         const PROBE: &str = "hylla://probe";
@@ -3618,6 +3652,7 @@ mod tests {
     /// no agent runs there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_desktop_agents_waits_reach_a_listening_phone_and_a_late_one_hears_where_it_stands() {
+        let _fresh = testing::fresh();
         const ON_AGENT: u32 = 51;
         let agent_event = crate::modules::pty::AGENT_EVENT;
         let root = tempfile::tempdir().expect("a temp dir");
@@ -3707,6 +3742,7 @@ mod tests {
     /// agent in one the desktop opened is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_agent_in_a_terminal_a_phone_started_is_heard_by_every_phone() {
+        let _fresh = testing::fresh();
         const ON_AGENT: u32 = 52;
         let agent_event = crate::modules::pty::AGENT_EVENT;
         let root = tempfile::tempdir().expect("a temp dir");
@@ -3946,6 +3982,125 @@ mod tests {
         true
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn encrypted_attach_preserves_hundreds_of_sizes_in_a_truncated_real_pty_replay() {
+        let _fresh = testing::fresh();
+        use crate::modules::pty::{resize_live, test_support::desktop_write};
+
+        const PTY: u32 = 9257;
+        const RESIZES: u16 = 600;
+        let root = tempfile::tempdir().expect("a temp dir");
+        let app = pty_app(root.path());
+        let (spawned, desktop) = desktop_cat(PTY);
+        // Short lines stay below the real terminal's canonical input limit.
+        // Waiting for both echo and cat output separates each sizing turn.
+        let padding = "x".repeat(255);
+        for turn in 0..RESIZES {
+            resize_live(PTY, 80 + turn, 24 + turn % 17).expect("resize the owned PTY");
+            for line in 0..7 {
+                let marker = format!("replay-size-{turn:04}-{line}\n");
+                let input = format!("{padding}{marker}");
+                desktop_write(PTY, input.as_bytes()).expect("write one bounded line to cat");
+                assert!(
+                    shows(&desktop, marker.replace('\n', "\r\n").as_bytes(), 2).await,
+                    "cat did not confirm output at sizing turn {turn}, line {line}"
+                );
+            }
+        }
+
+        let source_bytes = desktop.lock().unwrap().len();
+        let snapshot = crate::modules::pty::remote_attach(PTY).expect("the owned PTY is shared");
+        let expected = session_limits().replay(&snapshot.replay);
+        drop(snapshot);
+        assert!(
+            (2 * 1024 * 1024..3 * 1024 * 1024).contains(&source_bytes),
+            "expected near 2 MiB of real output, got {source_bytes} bytes"
+        );
+        assert!(
+            expected.truncated,
+            "real output must overflow the replay ring"
+        );
+        assert!(
+            expected.sizes.len() > 200,
+            "retain hundreds of sizing turns"
+        );
+        assert!(expected.bytes.len() > source_bytes / 3);
+        let expected_sizes: Vec<(u64, u16, u16)> = expected
+            .sizes
+            .iter()
+            .map(|size| (size.at, size.cols, size.rows))
+            .collect();
+
+        let server = testing::serve(&declaration(Some(ATTACH_COMMANDS)), app.handle())
+            .await
+            .expect("the encrypted server starts")
+            .expect("a declared bind yields a server");
+        let mut phone = phone(&server).await;
+        let mut seen = Viewer::default();
+        let attached = ask(&mut phone, &mut seen, attach_to(1, PTY, "replay-phone")).await;
+        assert!(matches!(attached, DesktopFrame::OkJson { id: 1, .. }));
+        watch_until(&mut phone, &mut seen, |view| view.saw(&replay_end())).await;
+        assert!(
+            seen.stray.is_empty(),
+            "replay transport closed: {:?}",
+            seen.stray
+        );
+        assert!(seen.saw(&serde_json::json!({"replay": "begin", "truncated": true})));
+        assert!(seen.saw(&replay_end()), "the replay must finish");
+        let delivered = seen.output();
+        let mut sizes = Vec::<(u64, u16, u16)>::new();
+        let mut sizes_messages = 0;
+        for piece in &seen.pieces {
+            if let Piece::Json(payload) = piece {
+                if payload["replay"] == "sizes" {
+                    sizes_messages += 1;
+                    sizes.extend(
+                        serde_json::from_value::<Vec<(u64, u16, u16)>>(payload["sizes"].clone())
+                            .expect("each encrypted sizes message contains complete triples"),
+                    );
+                }
+            }
+        }
+        assert_eq!(sizes, expected_sizes, "no sizing turn is lost or reordered");
+        assert!(sizes.iter().all(|size| size.0 <= delivered.len() as u64));
+        assert!(sizes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(
+            delivered, expected.bytes,
+            "the complete sanitized replay arrives"
+        );
+
+        let live_start = delivered.len();
+        desktop_write(PTY, b"encrypted-replay-live-sentinel\n").expect("cat remains writable");
+        watch_until(&mut phone, &mut seen, |view| {
+            occurrences(
+                &view.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n",
+            ) == 2
+        })
+        .await;
+        assert!(
+            seen.stray.is_empty(),
+            "live transport closed: {:?}",
+            seen.stray
+        );
+        assert_eq!(
+            occurrences(
+                &seen.output()[live_start..],
+                b"encrypted-replay-live-sentinel\r\n"
+            ),
+            2,
+            "both echo and cat output arrive after replay-end"
+        );
+        assert!(spawned.alive(), "the owned cat remains live");
+        eprintln!(
+            "encrypted real PTY: {RESIZES} resizes, {source_bytes} source bytes, {} replay bytes, {} complete triples in {sizes_messages} sizes messages; live sentinel received",
+            delivered.len(), sizes.len()
+        );
+        drop(phone);
+        drop(server.stop());
+        drop(spawned);
+    }
+
     fn held_by(answer: &DesktopFrame, device: &str) -> bool {
         matches!(answer, DesktopFrame::Error { message, .. }
             if message.starts_with("session_held:") && message.contains(&format!("{device:?}")))
@@ -3959,6 +4114,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_attached_desktop_session_over_rpc_is_sanitized_absorbed_and_typed_by_either_phone()
     {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9201;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4140,6 +4296,7 @@ mod tests {
     /// control, and the other side waits only out the declared window.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn control_follows_whoever_typed_last_and_switches_once_that_side_stops() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9203;
         const HOLD: Duration = Duration::from_millis(150);
         let root = tempfile::tempdir().expect("a temp dir");
@@ -4207,6 +4364,7 @@ mod tests {
     /// typing — while both sides keep seeing everything.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_mac_takes_control_back_by_typing_and_both_sides_see_both() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9204;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4271,6 +4429,7 @@ mod tests {
     /// terminal's own answers to a query, from either app, move nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_terminal_takes_the_size_of_whoever_takes_control() {
+        let _fresh = testing::fresh();
         use tauri::Manager as _;
         const PTY: u32 = 9206;
         let root = tempfile::tempdir().expect("a temp dir");
@@ -4402,6 +4561,7 @@ mod tests {
     /// takes it as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phones_wheel_steps_reach_the_program_and_never_take_the_terminal() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9301;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4466,6 +4626,7 @@ mod tests {
     /// newest changes to it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_attaching_to_a_cut_full_screen_program_gets_its_modes_and_a_repaint() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9302;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4524,6 +4685,7 @@ mod tests {
     /// was redrawn before it fell behind.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_resynced_to_a_cut_full_screen_program_gets_a_repaint() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9303;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4588,6 +4750,7 @@ mod tests {
     /// never arrives still stops blurring the terminal it just took.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_take_answers_with_the_owner_it_leaves() {
+        let _fresh = testing::fresh();
         const PTY: u32 = 9208;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4638,6 +4801,7 @@ mod tests {
     /// desktop's. Another phone attaching the same terminal takes nothing.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_that_opens_a_terminal_holds_it_first() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(
@@ -4692,6 +4856,7 @@ mod tests {
     /// say the desktop has control until the phone types or taps.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_desktop_that_opens_a_terminal_holds_it_first() {
+        let _fresh = testing::fresh();
         use tauri::Manager as _;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4803,6 +4968,7 @@ mod tests {
     /// desktop's on both ends until the hold has run out (DL-660).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_tap_or_write_inside_the_openers_hold_takes_nothing() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(
@@ -4873,6 +5039,7 @@ mod tests {
     /// Past the hold, both go through.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_desktop_keystroke_or_click_inside_a_phones_opener_hold_takes_nothing() {
+        let _fresh = testing::fresh();
         use crate::modules::pty::test_support::desktop_write;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
@@ -4944,6 +5111,7 @@ mod tests {
     /// else's and the desktop says it is not connected while it is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_phone_opened_again_holds_every_terminal_it_held_on_its_new_connection() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let server = testing::serve(
@@ -5012,11 +5180,12 @@ mod tests {
     #[allow(clippy::await_holding_lock)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_first_word_after_a_take_carries_the_size_the_pty_ended_at() {
+        let fresh = testing::fresh();
         const PTY: u32 = 9207;
         let root = tempfile::tempdir().expect("a temp dir");
         let app = pty_app(root.path());
         let (_spawned, _desktop) = desktop_cat(PTY);
-        let (heard, _turn) = super::super::share::tests::Heard::listening();
+        let heard = super::super::share::tests::Heard::listening(&fresh);
         let server = testing::serve(
             &declared_holding(Some(ATTACH_COMMANDS), &BOUNDS, "1"),
             app.handle(),
@@ -5074,6 +5243,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_served_connection_is_present_only_while_its_socket_lasts() {
+        let _fresh = testing::fresh();
         let (rpc, _gates) = gated(CallLimits {
             outbound_frames: 4,
             concurrent_calls: 4,
@@ -5102,6 +5272,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_bind_without_the_rpc_bounds_refuses_the_launch_naming_them() {
+        let _fresh = testing::fresh();
         let refusal = |bounds: &[(&'static str, &'static str)]| {
             let cascade = declared_with(Some("pty_list_shells"), bounds);
             async move {
@@ -5132,6 +5303,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_bind_without_remote_terminal_commands_refuses_the_launch_naming_it() {
+        let _fresh = testing::fresh();
         let refusal = |got: Result<Option<RemoteServer>, String>| match got {
             Ok(server) => format!("started: {server:?}"),
             Err(e) => e,
@@ -5160,6 +5332,7 @@ mod tests {
     /// is the control: it proves the refusal comes from the empty list.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_empty_command_list_serves_a_phone_that_cannot_start_a_shell() {
+        let _fresh = testing::fresh();
         let ask = |commands: Vec<String>| async move {
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .and_then(|l| l.local_addr())

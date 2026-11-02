@@ -1,5 +1,5 @@
-import { expect, type Request, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Request, test } from "./protocol-capture";
 import {
   ingestStandalone,
   makeStandaloneRepo,

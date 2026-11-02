@@ -136,6 +136,160 @@ const LINK_DROP = `Typing in Terminal ${PTY} was not sent: the link was away lon
 const RAW_KEY = /typing_wait_limit|remote_terminal\.|`/;
 
 describe("desktop session over the phone's link", () => {
+  it("accepts hundreds of replay sizes with duplicate and end offsets", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    const received: unknown[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.on("frame", (frame) => {
+      if (frame.kind === "replay-sizes") received.push(...frame.sizes);
+    });
+    connection.attach(PTY);
+    await settle();
+    const sizes = Array.from({ length: 500 }, (_, n) => [
+      Math.floor(n / 2) * 8192,
+      126,
+      60 + (n % 2),
+    ]);
+    stream()({ index: 0, message: { replay: "sizes", sizes } });
+    expect(closes).toEqual([]);
+    expect(received).toEqual(
+      sizes.map(([at, cols, rows]) => ({ at, cols, rows })),
+    );
+  });
+
+  it("keeps attached and names a malformed replay size history without raw wire text", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      cmd === "remote_pty_attach"
+        ? Promise.resolve(mine())
+        : Promise.resolve(null),
+    );
+    const { connection } = session();
+    const closes: unknown[] = [];
+    const errors: unknown[] = [];
+    const output: string[] = [];
+    connection.on("close", (info) => closes.push(info));
+    connection.on("error", (error) => errors.push(error));
+    connection.on("frame", (frame) => {
+      if (frame.kind === "output")
+        output.push(new TextDecoder().decode(frame.data));
+    });
+    connection.attach(PTY);
+    await settle();
+    const sizes: unknown[] = Array.from({ length: 500 }, (_, n) => [
+      1_900_000 + n * 4096,
+      126,
+      60 + (n % 2),
+    ]);
+    sizes[250] = [2_924_000, 126, null];
+    stream()({ index: 0, message: { replay: "sizes", sizes } });
+    stream()({
+      index: 1,
+      message: new TextEncoder().encode("still live").buffer,
+    });
+    expect(closes).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(output.join("")).toContain("still live");
+    expect(output.join("")).toContain("Resize history entry 250");
+    expect(output.join("")).toContain("[2924000,126,null]");
+    expect(output.join("")).not.toMatch(/remote_pty_attach|"replay"/);
+  });
+
+  it.each(
+    [
+      undefined,
+      "x".repeat(100_000),
+      [[0, 80, -1]],
+      [[Number.MAX_SAFE_INTEGER + 1, 80, 24]],
+      [
+        [
+          0,
+          80,
+          {
+            toJSON: () => {
+              throw new Error("must not serialize");
+            },
+          },
+        ],
+      ],
+      [[0, 80, 1n]],
+      [[0, 80, Array.from({ length: 100_000 }, () => [null])]],
+    ].map((sizes) => ({ sizes })),
+  )("bounds malformed resize diagnostics and continues (%#)", async ({
+    sizes,
+  }) => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "remote_pty_attach" ? mine() : null),
+    );
+    const { connection } = session();
+    const output: string[] = [];
+    connection.on("frame", (frame) => {
+      if (frame.kind === "output")
+        output.push(new TextDecoder().decode(frame.data));
+    });
+    connection.attach(PTY);
+    await settle();
+    expect(() =>
+      stream()({ index: 0, message: { replay: "sizes", sizes } }),
+    ).not.toThrow();
+    stream()({ index: 1, message: new TextEncoder().encode("live").buffer });
+    expect(output).toHaveLength(2);
+    expect(output[0]).toContain("Resize history entry 0");
+    expect(output[0].length).toBeLessThan(300);
+    expect(output[1]).toBe("live");
+  });
+
+  it("keeps resize diagnostics ordered and preserves unknown-frame refusal", async () => {
+    tauri.invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "remote_pty_attach" ? mine() : null),
+    );
+    for (const bad of ["short", [1, 80], [1, 80, 24, 4], [1, 80, -1]]) {
+      const { connection } = session();
+      const events: string[] = [];
+      connection.on("frame", (frame) =>
+        events.push(
+          frame.kind === "output"
+            ? new TextDecoder().decode(frame.data)
+            : frame.kind,
+        ),
+      );
+      connection.attach(PTY);
+      await settle();
+      let index = 0;
+      const send = (message: unknown) => stream()({ index: index++, message });
+      send({ replay: "begin", truncated: false });
+      send({ replay: "sizes", sizes: [[0, 80, 24], bad] });
+      expect(events).toEqual(["replay-begin"]);
+      send({ replay: "end" });
+      expect(events[1]).toBe("replay-end");
+      expect(events[2]).toContain("Resize history entry 1");
+      expect(events[2]).toContain(JSON.stringify(bad));
+      send({ replay: "sizes", sizes: "after-end" });
+      expect(events[3]).toContain('"after-end"');
+      send(new TextEncoder().encode("live").buffer);
+      send({ replay: "sizes", sizes: "after-live" });
+      expect(events[4]).toBe("live");
+      expect(events[5]).toContain('"after-live"');
+      expect(connection.state).toBe("attached");
+      connection.close();
+    }
+    for (const message of [null, undefined, { unknown: true }]) {
+      const { connection } = session();
+      const errors: unknown[] = [];
+      connection.on("error", (error) => errors.push(error));
+      connection.attach(PTY);
+      await settle();
+      expect(() => stream()({ index: 0, message })).not.toThrow();
+      expect(connection.state).toBe("closed");
+      expect(errors).toHaveLength(1);
+    }
+  });
+
   it("reattaches the pty when the link returns, and typing works again", async () => {
     tauri.invoke.mockImplementation((cmd: string) =>
       cmd === "remote_pty_attach"

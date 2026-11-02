@@ -358,7 +358,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.conn()
             .execute_batch(
                 "ALTER TABLE workflow_board_columns DROP COLUMN needs_human; \
@@ -367,7 +369,9 @@ mod tests {
             .await
             .expect("an old file");
         drop(db);
-        let db = SettingsDb::open(&path).await.expect("upgrade");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("upgrade");
         let seeded: Vec<String> = db
             .vocab_column_list(None)
             .await
@@ -481,7 +485,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.vocab_column_declare("Needs Evan", 9)
             .await
             .expect("declare");
@@ -500,7 +506,9 @@ mod tests {
                 .label
                 .clone()
         };
-        let db = SettingsDb::open(&path).await.expect("upgrade");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("upgrade");
         let cols = db.vocab_column_list(None).await.expect("list").items;
         assert_eq!(
             label_of(&cols, "waiting_on_human").as_deref(),

@@ -41,6 +41,9 @@ pub const LSP_IMPLEMENTS_PROVENANCE: &str = "lsp.implementation@0.1.0";
 /// The implementation pass could not build its edges.
 #[derive(Debug, Error)]
 pub enum ImplementsEdgeError {
+    /// Missing toolchains cannot be repaired by a longer deadline.
+    #[error(transparent)]
+    MissingExecutable(Box<crate::lsp::session::MissingServerExecutable>),
     /// The declarations to query could not be gathered.
     #[error(transparent)]
     Symbols(#[from] SymbolError),
@@ -204,6 +207,13 @@ pub async fn build(
     let mut unsupported_languages = Vec::new();
     for answer in answers {
         let answered = answer.output.map_err(|e| {
+            if let Some(missing) = e.missing_executable(
+                &answer.language,
+                &answer.command,
+                answer.install_hint.as_deref(),
+            ) {
+                return ImplementsEdgeError::MissingExecutable(missing);
+            }
             e.not_ready(
                 &answer.language,
                 &answer.command,

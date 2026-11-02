@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::ci_job::{self, PYTHON};
+use crate::gate_flakes;
 
 pub const DIR: &str = ".claude/tools";
 
@@ -83,42 +84,320 @@ pub struct Report {
     pub skips: Vec<String>,
 }
 
+/// Where the gate's load-flake rule keeps a tool suite's re-runs: the run's ledger dir, and the
+/// scratch root its evidence dirs go in (`gate-flakes`, DL-600).
+#[derive(Clone, Debug)]
+pub struct FlakeRun {
+    pub run: PathBuf,
+    pub keep_in: PathBuf,
+}
+
+/// Where a suite that reports its cases writes the report (`lanetest.run_cases`).
+pub const SUITE_REPORT_VAR: &str = "XTASK_TOOL_SUITE_REPORT";
+
+/// The ledger's name for this step.
+pub const LEDGER_SUITE: &str = "tool-suites";
+
+/// One run of `suite`, with `env` set: its exit, every SKIP line, and its report when asked for
+/// one at `report`.
+fn run_suite(
+    root: &Path,
+    suite: &Path,
+    env: &[(&str, &str)],
+    report: Option<&Path>,
+    skips: &mut Vec<String>,
+) -> Result<(std::process::ExitStatus, Option<serde_json::Value>)> {
+    let rel = suite.strip_prefix(root).unwrap_or(suite);
+    println!("\n▶ python3 -B {}", rel.display());
+    let mut c = Command::new("python3");
+    c.arg("-B")
+        .arg(suite)
+        .current_dir(root)
+        .env(REQUIRE_VAR, "1")
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped());
+    if let Some(r) = report {
+        // A report left by an earlier run would be read as this one's.
+        match std::fs::remove_file(r) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {}", r.display()));
+            }
+            _ => {}
+        }
+        c.env(SUITE_REPORT_VAR, r);
+    } else {
+        // A report path inherited from a caller would be written to as this run's.
+        c.env_remove(SUITE_REPORT_VAR);
+    }
+    let mut child = c
+        .spawn()
+        .with_context(|| format!("failed to spawn python3 for {}", rel.display()))?;
+    let out = child.stdout.take().context("the suite's stdout")?;
+    for line in BufReader::new(out).lines() {
+        let line = line.with_context(|| format!("read the output of {}", rel.display()))?;
+        println!("{line}");
+        if line.trim_start().starts_with("SKIP") {
+            skips.push(format!("{}: {}", rel.display(), line.trim()));
+        }
+    }
+    let status = child
+        .wait()
+        .with_context(|| format!("wait for {}", rel.display()))?;
+    let read = report
+        .filter(|r| r.exists())
+        .map(|r| {
+            std::fs::read_to_string(r)
+                .with_context(|| format!("reading {}", r.display()))
+                .and_then(|t| {
+                    serde_json::from_str(&t).with_context(|| format!("parsing {}", r.display()))
+                })
+        })
+        .transpose()?;
+    Ok((status, read))
+}
+
+/// What a failed suite's report allows: its cases variable and the cases to re-run alone, or why
+/// the failure is real. Fails closed: no report, a report not written to its end, a failure
+/// outside any case, or any failed case that did not end on its typed deadline is real.
+pub fn judge_suite(report: Option<&serde_json::Value>) -> Result<(String, Vec<String>), String> {
+    let r = report.ok_or("it wrote no case report")?;
+    if r["complete"] != serde_json::Value::Bool(true) {
+        return Err("its case report was not written to its end".to_owned());
+    }
+    let outside: Vec<&str> = r["outside"]
+        .as_array()
+        .ok_or("its case report has no `outside` list")?
+        .iter()
+        .map(|o| o.as_str().unwrap_or("(not a string)"))
+        .collect();
+    if !outside.is_empty() {
+        return Err(format!(
+            "it failed outside any case: {}",
+            outside.join("; ")
+        ));
+    }
+    let var = r["cases_var"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or("its case report names no cases variable")?;
+    let mut timeouts = Vec::new();
+    for c in r["cases"]
+        .as_array()
+        .ok_or("its case report has no cases")?
+    {
+        let name = c["case"].as_str().ok_or("a case with no name")?;
+        match c["outcome"].as_str() {
+            Some("passed") => {}
+            Some("timeout") => timeouts.push(name.to_owned()),
+            Some("failed") => return Err(format!("{name} failed, and not on its deadline")),
+            other => return Err(format!("{name} ended {other:?}")),
+        }
+    }
+    if timeouts.is_empty() {
+        return Err("it failed, and its report names no failed case".to_owned());
+    }
+    Ok((var.to_owned(), timeouts))
+}
+
+/// Whether a re-run of `case` alone ran it alone and passed.
+fn passed_alone(case: &str, ok: bool, report: Option<&serde_json::Value>) -> Result<(), String> {
+    let r = report.ok_or("it wrote no case report")?;
+    if r["complete"] != serde_json::Value::Bool(true)
+        || r["outside"].as_array().is_none_or(|o| !o.is_empty())
+    {
+        return Err(format!("its report is not a clean whole run: {r}"));
+    }
+    let ran: Vec<(&str, &str)> = r["cases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            (
+                c["case"].as_str().unwrap_or(""),
+                c["outcome"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    if ran != [(case, "passed")] {
+        return Err(format!(
+            "the run did not hold exactly this case, passed: {ran:?}"
+        ));
+    }
+    if !ok {
+        return Err("it passed, but the suite exited non-zero".to_owned());
+    }
+    Ok(())
+}
+
 /// Runs each suite with `python3 -B` in `root`, [`REQUIRE_VAR`] set, its output passed through
 /// as it comes and every line starting `SKIP` kept.
-pub fn run(root: &Path, all: &[PathBuf]) -> Result<Report> {
+///
+/// With `flakes`, the load-flake rule (DL-600): a suite that failed only on its typed
+/// deadlines has each such case re-run alone, by name, [`gate_flakes::RERUNS`] times, and counts
+/// only when every re-run passes; each such case goes in the run's ledger.
+pub fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Result<Report> {
     let mut report = Report::default();
+    let work = flakes.map(|f| f.run.join(LEDGER_SUITE));
+    if let Some(w) = &work {
+        std::fs::create_dir_all(w).with_context(|| format!("creating {}", w.display()))?;
+    }
     for suite in all {
-        let rel = suite.strip_prefix(root).unwrap_or(suite);
-        println!("\n▶ python3 -B {}", rel.display());
-        let mut child = Command::new("python3")
-            .arg("-B")
-            .arg(suite)
-            .current_dir(root)
-            .env(REQUIRE_VAR, "1")
-            .stdout(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("failed to spawn python3 for {}", rel.display()))?;
-        let out = child.stdout.take().context("the suite's stdout")?;
-        for line in BufReader::new(out).lines() {
-            let line = line.with_context(|| format!("read the output of {}", rel.display()))?;
-            println!("{line}");
-            if line.trim_start().starts_with("SKIP") {
-                report
-                    .skips
-                    .push(format!("{}: {}", rel.display(), line.trim()));
-            }
-        }
-        let status = child
-            .wait()
-            .with_context(|| format!("wait for {}", rel.display()))?;
-        if !status.success() {
-            report.failed.push(format!("{} ({status})", rel.display()));
+        let rel = suite
+            .strip_prefix(root)
+            .unwrap_or(suite)
+            .display()
+            .to_string();
+        // A suite that could not be run or judged is a failure of its own; the others still run,
+        // so every failure is named before the step fails.
+        if let Err(e) = one_suite(root, suite, &rel, flakes, work.as_deref(), &mut report) {
+            report.failed.push(format!("{rel}: {e:#}"));
         }
     }
     Ok(report)
 }
 
+/// One suite of [`run_with`]: its run, and with `flakes` its typed deadlines re-run alone.
+fn one_suite(
+    root: &Path,
+    suite: &Path,
+    rel: &str,
+    flakes: Option<&FlakeRun>,
+    work: Option<&Path>,
+    report: &mut Report,
+) -> Result<()> {
+    let stem = suite
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let first = work.map(|w| w.join(format!("{stem}-first.json")));
+    let (status, read) = run_suite(root, suite, &[], first.as_deref(), &mut report.skips)?;
+    if status.success() {
+        return Ok(());
+    }
+    let failed_at = gate_flakes::load_now()?;
+    let (Some(f), Some(w), Some(first)) = (flakes, work, &first) else {
+        report.failed.push(format!("{rel} (failed: {status})"));
+        return Ok(());
+    };
+    let (var, cases) = match judge_suite(read.as_ref()) {
+        Ok(v) => v,
+        Err(why) => {
+            println!("tool-suites: REAL, never re-run: {rel}: {why}");
+            report.failed.push(format!("{rel} ({status}): {why}"));
+            return Ok(());
+        }
+    };
+    let kept = kept_dir(root, f)?;
+    // Evidence is copied only into the dir the gate named: a path anywhere else (a relative one
+    // would be the checkout) is refused before any byte is written.
+    if !kept.starts_with(&f.keep_in) || kept == f.keep_in {
+        bail!(
+            "the evidence dir {} is not inside {}",
+            kept.display(),
+            f.keep_in.display()
+        );
+    }
+    std::fs::copy(first, kept.join(format!("{stem}-first.json")))
+        .with_context(|| format!("keeping {}", first.display()))?;
+    'cases: for case in cases {
+        let mut loads = vec![format!("first failure {failed_at}")];
+        println!(
+            "tool-suites: TIMEOUT, re-run alone {}x: {rel} {case}",
+            gate_flakes::RERUNS
+        );
+        for attempt in 1..=gate_flakes::RERUNS {
+            let load = gate_flakes::load_now()?;
+            loads.push(format!("re-run {attempt} {load}"));
+            let out = w.join(format!("{stem}-{case}-rerun-{attempt}.json"));
+            // A re-run prints the SKIP lines the first run already named.
+            let (status, read) = run_suite(
+                root,
+                suite,
+                &[(var.as_str(), case.as_str())],
+                Some(&out),
+                &mut Vec::new(),
+            )?;
+            if out.exists() {
+                std::fs::copy(&out, kept.join(out.file_name().unwrap_or_default()))
+                    .with_context(|| format!("keeping {}", out.display()))?;
+            }
+            if let Err(why) = passed_alone(&case, status.success(), read.as_ref()) {
+                report.failed.push(format!(
+                    "{rel} {case}: timed out, then re-run {attempt} of {} alone failed \
+                     ({status}): {why}",
+                    gate_flakes::RERUNS
+                ));
+                continue 'cases;
+            }
+        }
+        let flake = gate_flakes::Flake {
+            suite: LEDGER_SUITE.to_owned(),
+            id: format!("{rel} {case}"),
+            kept: kept.display().to_string(),
+            load: loads.join("; "),
+        };
+        gate_flakes::append_ledger(&f.run, &flake)?;
+        println!(
+            "GATE_FLAKE_CARD: tool-suites `{}` timed out under load ({}) and passed alone {} \
+             times; first report kept in {}. It needs a card: make it fast and \
+             deterministic, never a raised timeout (DL-600).",
+            flake.id,
+            flake.load,
+            gate_flakes::RERUNS,
+            kept.display()
+        );
+    }
+    Ok(())
+}
+
+/// The evidence dir for this run's tool-suite flakes, named `hylla-evidence-*` so every sweep
+/// keeps it.
+fn kept_dir(root: &Path, f: &FlakeRun) -> Result<PathBuf> {
+    let head = ci_job::git(root, &["rev-parse", "--short=12", "HEAD"])?
+        .unwrap_or_else(|| "nohead".to_owned());
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = f.keep_in.join(format!(
+        "hylla-evidence-flake-{LEDGER_SUITE}-{head}-{secs}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// `cargo xtask tool-suites [--run <dir> --keep-in <dir>]`: the gate passes both, so a suite
+/// that failed only on its typed deadlines is re-run case by case (DL-600); `cargo xtask ci`
+/// passes neither, and a failure is a failure.
+pub fn cli(root: &Path, args: &[String]) -> Result<()> {
+    check_with(root, parse_cli(args)?.as_ref())
+}
+
+/// The flake run `args` name, or None when they name neither dir.
+fn parse_cli(args: &[String]) -> Result<Option<FlakeRun>> {
+    let mut it = args.iter();
+    let (mut run, mut keep_in) = (None, None);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--run" => run = Some(PathBuf::from(it.next().context("--run needs a dir")?)),
+            "--keep-in" => {
+                keep_in = Some(PathBuf::from(it.next().context("--keep-in needs a dir")?));
+            }
+            other => bail!("tool-suites: unexpected argument '{other}'"),
+        }
+    }
+    match (run, keep_in) {
+        (Some(run), Some(keep_in)) => Ok(Some(FlakeRun { run, keep_in })),
+        (None, None) => Ok(None),
+        _ => bail!("tool-suites: --run and --keep-in go together"),
+    }
+}
+
 pub fn check(root: &Path) -> Result<()> {
+    check_with(root, None)
+}
+
+fn check_with(root: &Path, flakes: Option<&FlakeRun>) -> Result<()> {
     if !ci_job::probe(root, &PYTHON.probe) {
         bail!("python3 is not the pinned interpreter: {}", PYTHON.hint);
     }
@@ -129,7 +408,7 @@ pub fn check(root: &Path) -> Result<()> {
     } else {
         None
     };
-    let mut report = run(root, &all)?;
+    let mut report = run_with(root, &all, flakes)?;
     if !cfg!(target_os = "macos") {
         report
             .skips
@@ -224,7 +503,7 @@ mod tests {
              \x20   sys.exit(0)\n\
              sys.exit(3)\n",
         )]);
-        let report = run(dir.path(), &all).unwrap();
+        let report = run_with(dir.path(), &all, None).unwrap();
         assert_eq!(report.skips, Vec::<String>::new(), "{report:?}");
         assert_eq!(report.failed.len(), 1, "{report:?}");
         assert!(
@@ -265,6 +544,246 @@ mod tests {
         assert!(err.contains("shared tier cannot run"), "{err}");
     }
 
+    /// A suite body that writes `report` (JSON) to the gate's report path, as `lanetest.run_cases`
+    /// does, when it runs as `case` (or as the whole suite when `case` is empty), then exits `code`.
+    fn reporting_suite(plan: &[(&str, &str, i32)]) -> String {
+        let mut body = String::from(
+            "import json, os, sys\nonly = os.environ.get('PROBE_TEST_CASES', '')\n\
+             out = os.environ.get('XTASK_TOOL_SUITE_REPORT')\nplan = {\n",
+        );
+        for (case, report, code) in plan {
+            body.push_str(&format!("  {case:?}: ({report:?}, {code}),\n"));
+        }
+        body.push_str(
+            "}\nreport, code = plan[only]\nif out and report:\n    open(out, 'w').write(report)\n\
+             sys.exit(code)\n",
+        );
+        body
+    }
+
+    fn report(cases: &[(&str, &str)], outside: &[&str], complete: bool) -> String {
+        serde_json::json!({
+            "suite": "probe",
+            "cases_var": "PROBE_TEST_CASES",
+            "cases": cases.iter().map(|(c, o)| serde_json::json!({
+                "case": c, "outcome": o, "detail": [format!("{c} said so")],
+            })).collect::<Vec<_>>(),
+            "outside": outside,
+            "complete": complete,
+        })
+        .to_string()
+    }
+
+    fn flake_run(dir: &Path) -> FlakeRun {
+        FlakeRun {
+            run: dir.join("run"),
+            keep_in: dir.join("keep"),
+        }
+    }
+
+    /// A suite whose one failed case raised its typed deadline is re-run, that case alone by name,
+    /// twice; both pass, so the suite counts and the flake is in the ledger.
+    #[test]
+    fn a_suite_timeout_that_passes_alone_twice_is_a_flake() {
+        let first = report(&[("a", "passed"), ("slow", "timeout")], &[], true);
+        let alone = report(&[("slow", "passed")], &[], true);
+        let (dir, all) = fake_root(&[(
+            "probe_test.py",
+            &reporting_suite(&[("", &first, 1), ("slow", &alone, 0)]),
+        )]);
+        let flakes = flake_run(dir.path());
+        let report = run_with(dir.path(), &all, Some(&flakes)).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        let ledger = crate::gate_flakes::read_ledger(&flakes.run).unwrap();
+        assert_eq!(
+            ledger.iter().map(|f| f.label()).collect::<Vec<_>>(),
+            ["tool-suites: .claude/tools/probe_test.py slow"]
+        );
+        assert!(
+            ledger[0].load.starts_with("first failure load1 "),
+            "{ledger:?}"
+        );
+        assert!(
+            ledger[0].kept.contains("hylla-evidence-flake-tool-suites-"),
+            "{ledger:?}"
+        );
+    }
+
+    /// Fails closed: a wrong value beside the timeout, a failure outside any case, a report that
+    /// is not complete or not written, and a re-run that fails or runs another case are all real,
+    /// and none of the first four is ever re-run.
+    #[test]
+    fn a_suite_failure_that_is_not_only_typed_deadlines_is_real() {
+        let alone = report(&[("slow", "passed")], &[], true);
+        for (why, first) in [
+            (
+                "a wrong value",
+                report(&[("bad", "failed"), ("slow", "timeout")], &[], true),
+            ),
+            (
+                "outside any case",
+                report(&[("slow", "timeout")], &["setup failed"], true),
+            ),
+            ("not complete", report(&[("slow", "timeout")], &[], false)),
+            ("no report", String::new()),
+            ("no failed case", report(&[("a", "passed")], &[], true)),
+        ] {
+            let (dir, all) = fake_root(&[(
+                "probe_test.py",
+                &reporting_suite(&[("", &first, 1), ("slow", &alone, 0)]),
+            )]);
+            let flakes = flake_run(dir.path());
+            let got = run_with(dir.path(), &all, Some(&flakes)).unwrap();
+            assert_eq!(got.failed.len(), 1, "{why}: {got:?}");
+            assert!(
+                crate::gate_flakes::read_ledger(&flakes.run)
+                    .unwrap()
+                    .is_empty(),
+                "{why}"
+            );
+        }
+        for (why, rerun, code) in [
+            ("fails again", report(&[("slow", "timeout")], &[], true), 1),
+            (
+                "runs another case",
+                report(&[("slow", "passed"), ("a", "passed")], &[], true),
+                0,
+            ),
+            (
+                "exits non-zero",
+                report(&[("slow", "passed")], &[], true),
+                1,
+            ),
+        ] {
+            let first = report(&[("slow", "timeout")], &[], true);
+            let (dir, all) = fake_root(&[(
+                "probe_test.py",
+                &reporting_suite(&[("", &first, 1), ("slow", &rerun, code)]),
+            )]);
+            let flakes = flake_run(dir.path());
+            let got = run_with(dir.path(), &all, Some(&flakes)).unwrap();
+            assert_eq!(got.failed.len(), 1, "{why}: {got:?}");
+            assert!(got.failed[0].contains("alone failed"), "{why}: {got:?}");
+        }
+    }
+
+    /// Without a flake run (as `cargo xtask ci` calls it), a failed suite is failed, re-run never.
+    #[test]
+    fn with_no_flake_run_a_timeout_is_a_failure() {
+        let first = report(&[("slow", "timeout")], &[], true);
+        let alone = report(&[("slow", "passed")], &[], true);
+        let (dir, all) = fake_root(&[(
+            "probe_test.py",
+            &reporting_suite(&[("", &first, 1), ("slow", &alone, 0)]),
+        )]);
+        let failed = run_with(dir.path(), &all, None).unwrap().failed;
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].contains("exit status: 1"), "{failed:?}");
+    }
+
+    /// A suite that cannot be judged is a failure of its own, and every other suite still runs
+    /// and is named before the step fails.
+    #[test]
+    fn a_suite_that_cannot_be_judged_does_not_hide_the_others() {
+        let first = report(&[("slow", "timeout")], &[], true);
+        let (dir, all) = fake_root(&[
+            ("a_test.py", &reporting_suite(&[("", &first, 1)])),
+            ("b_test.py", "import sys\nsys.exit(2)\n"),
+        ]);
+        let flakes = flake_run(dir.path());
+        // a's report path cannot be cleared, so a cannot be judged.
+        std::fs::create_dir_all(flakes.run.join(LEDGER_SUITE).join("a_test-first.json/x")).unwrap();
+        let failed = run_with(dir.path(), &all, Some(&flakes)).unwrap().failed;
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(
+            failed[0].starts_with(".claude/tools/a_test.py") && failed[0].contains("removing"),
+            "{failed:?}"
+        );
+        assert!(
+            failed[1].starts_with(".claude/tools/b_test.py"),
+            "{failed:?}"
+        );
+    }
+
+    /// A stale report that cannot be removed stops the run: it would be read as this run's.
+    #[test]
+    fn a_stale_report_that_cannot_be_removed_stops_the_run() {
+        let (dir, all) = fake_root(&[("probe_test.py", "")]);
+        let stuck = dir.path().join("report.json");
+        std::fs::create_dir_all(stuck.join("inside")).unwrap();
+        let err = run_suite(dir.path(), &all[0], &[], Some(&stuck), &mut Vec::new()).unwrap_err();
+        assert!(format!("{err:#}").contains("removing"), "{err:#}");
+    }
+
+    /// A re-run counts only when its report is whole AND nothing failed outside its case.
+    #[test]
+    fn a_rerun_counts_only_from_a_whole_clean_report() {
+        let doc = |cases: &[(&str, &str)], outside: &[&str], complete: bool| -> serde_json::Value {
+            serde_json::from_str(&report(cases, outside, complete)).unwrap()
+        };
+        let one = [("slow", "passed")];
+        assert!(passed_alone("slow", true, Some(&doc(&one, &[], true))).is_ok());
+        for (why, r) in [
+            ("not whole", doc(&one, &[], false)),
+            ("failed outside", doc(&one, &["teardown failed"], true)),
+        ] {
+            assert!(passed_alone("slow", true, Some(&r)).is_err(), "{why}");
+        }
+        assert!(passed_alone("slow", true, None).is_err());
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// The gate passes both dirs and gets the re-run; `ci` passes neither; anything else refuses.
+    #[test]
+    fn the_command_line_takes_both_dirs_or_neither() {
+        let both = parse_cli(&args(&["--run", "r", "--keep-in", "k"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (both.run, both.keep_in),
+            (PathBuf::from("r"), PathBuf::from("k"))
+        );
+        assert!(parse_cli(&[]).unwrap().is_none());
+        for bad in [
+            &["--run", "r"][..],
+            &["--keep-in", "k"],
+            &["--run"],
+            &["--keep-in"],
+            &["--other"],
+        ] {
+            assert!(parse_cli(&args(bad)).is_err(), "{bad:?}");
+        }
+        // The command refuses a bad line before it runs any suite.
+        assert!(cli(&root(), &args(&["--other"])).is_err());
+    }
+
+    /// The whole step fails when one suite fails, and passes when every suite does, on the pinned
+    /// interpreter; on any other it refuses before running one.
+    #[test]
+    fn the_step_fails_on_a_failed_suite_and_passes_on_green_ones() {
+        let pinned = ci_job::probe(&root(), &PYTHON.probe);
+        for (body, green) in [
+            ("import sys\nsys.exit(0)\n", true),
+            ("import sys\nsys.exit(1)\n", false),
+        ] {
+            let dir = fake_lanes(0);
+            std::fs::write(dir.path().join(DIR).join("one_test.py"), body).unwrap();
+            let got = check_with(dir.path(), None);
+            if !pinned {
+                let err = format!("{:#}", got.unwrap_err());
+                assert!(err.contains("not the pinned interpreter"), "{err}");
+            } else if green {
+                got.unwrap();
+            } else {
+                let err = format!("{:#}", got.unwrap_err());
+                assert!(err.contains("1 of 1 tool suites failed"), "{err}");
+            }
+        }
+    }
+
     /// Every SKIP line is kept with the suite that printed it, and a skip alone fails nothing.
     #[test]
     fn every_skip_line_is_named_with_its_suite() {
@@ -278,7 +797,7 @@ mod tests {
                 "print('  SKIP two: indented')\nprint('not a SKIP line')\n",
             ),
         ]);
-        let report = run(dir.path(), &all).unwrap();
+        let report = run_with(dir.path(), &all, None).unwrap();
         assert_eq!(
             report.skips,
             [

@@ -1,3 +1,4 @@
+import { flushBoardDrafts } from "@/features/kanban/boardDraft";
 import type { Tab } from "@/modules/tabs";
 import { flushWorkbench } from "@/modules/workbench/store";
 import { invoke } from "@tauri-apps/api/core";
@@ -60,6 +61,10 @@ export interface QuitClient {
   ready(): Promise<void>;
   /** How many terminals a quit now would end. */
   endingTerminals(): Promise<number>;
+  /** Saves now what every open draft owes the board. */
+  flushDrafts(): Promise<void>;
+  /** How long a quit waits for `flushDrafts`. */
+  draftSaveWithinMs: number;
   /** Quits, the person having said so. */
   quit(): Promise<void>;
   /**
@@ -69,7 +74,37 @@ export interface QuitClient {
   cancelled(): Promise<void>;
 }
 
+/**
+ * How long an answered quit waits for comment and answer drafts to reach the
+ * board. Past it the app quits all the same: the words stay on this device,
+ * and the box sends them to the board when it next opens.
+ */
+export const DRAFT_SAVE_WITHIN_MS = 5000;
+
+/**
+ * Every draft's board copy saved, or the bound passed, said in the console:
+ * a board that does not answer must never keep the person from quitting.
+ */
+async function boardDraftsSaved(client: QuitClient): Promise<void> {
+  let bound: ReturnType<typeof setTimeout> | undefined;
+  const passed = new Promise<"passed">((resolve) => {
+    bound = setTimeout(() => resolve("passed"), client.draftSaveWithinMs);
+  });
+  try {
+    const how = await Promise.race([client.flushDrafts(), passed]);
+    if (how === "passed") {
+      console.error(
+        `quit: drafts did not reach the board within ${client.draftSaveWithinMs} ms; they are kept on this device and saved when their box next opens`,
+      );
+    }
+  } finally {
+    clearTimeout(bound);
+  }
+}
+
 export const tauriQuitClient: QuitClient = {
+  flushDrafts: flushBoardDrafts,
+  draftSaveWithinMs: DRAFT_SAVE_WITHIN_MS,
   onCloseRequested: (ask) =>
     getCurrentWindow().onCloseRequested((event) => {
       event.preventDefault();
@@ -170,7 +205,10 @@ export function useAppCloseGuard(
     setAppCloseError(null);
     const id = ++attempt.current;
     try {
-      await flushWorkbench({ reportError: "caller" });
+      await Promise.all([
+        flushWorkbench({ reportError: "caller" }),
+        boardDraftsSaved(client),
+      ]);
       if (!live.current || id !== attempt.current || !asking.current) return;
       await client.quit();
       if (!live.current || id !== attempt.current) return;

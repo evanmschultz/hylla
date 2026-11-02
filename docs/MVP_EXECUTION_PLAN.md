@@ -27,7 +27,7 @@ if TS-first/throughput ever dominates; wasmtime = fallback if guest-lang-agnosti
 Credit: the developer's own 2023 fenec/python_parser work and his 2025 PLAN.md (`d726cd0f`), given
 its vocabulary by Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975). Unit table (one
 seam, one oracle each), serializers and open questions:
-`docs/evidence/INGEST_FOUNDATION_PLAN_2026-09-18.md`. Every oracle is a test in
+`docs/reference/INGEST_FOUNDATION_PLAN_2026-09-18.md`. Every oracle is a test in
 `crates/hylla-foundation`, red until built; `cargo xtask foundation` fails unless the failures are
 exactly `KNOWN_RED.txt`, and that list only shrinks (DL-348 item 10). Only the developer defers or
 drops a unit's scope (DL-348 item 11). Each unit meets its DL clause, never a narrower one:
@@ -91,7 +91,7 @@ hs_units[2]{id,unit,detail}:
 
 ```toon
 v_units[7]{id,unit,detail}:
-  V1,"snapshot/version rename + version axis","code Version(i64)→Snapshot repo-wide; NEW Version = release identity i64: semver bit-pack major<<42|minor<<21|patch fail-loud overflow, prerelease label-only; git-hash→first-parent commit ordinal per (artifact,branch), raw hash kept as provenance, fail-loud on shallow clone; persisted snapshot↔version mapping table"
+  V1,"snapshot/version rename + version axis","code Version(i64)→Snapshot repo-wide; NEW Version = release identity i64: semver bit-pack major<<42|minor<<21|patch fail-loud overflow, prerelease label-only; git-hash→first-parent commit ordinal per (artifact,branch), raw hash kept as provenance, fail-loud on shallow clone; version, git and snapshot pairs on each row per DL-754, final column names not yet ruled"
   V2,"GDD edits on a paired copy (SPEC DES-160, DL-322, DL-323 item 4)","GDD edits act only on a paired copy, never on live state. The scaled-i64 in-place working band (working = N*SCALE+seq, rows UPDATEd in place) and promote_working publication are OUT of the copy: edits use ordinary versioned close/insert. KEPT and extracted into the copy: bage anchor parity, the file-first coordinator (with its cleanup and partial-write reporting corrected), reingest classification, and CAS/ABA validation (validate-all-before-any-write)"
   V3,"GDD merge (DL-322, DL-474, DL-477, DL-489, DL-491)","completion of a GDD copy: user checks green, a byte-verify structural ingest of the copy, a fast-forward git merge through Hylla (fail loud on conflict or a moved target), enrichment of only what changed, what sits above it and its dependents (DL-474 item 2), then promotion of the copy branch with replaced rows' windows closing at merge; a GDD merge never re-ingests; the git commit records git-hash PROVENANCE only, never an ordinal (SPEC INV-178); the declared copy-history retention applies (SPEC INV-177, DES-160)"
   V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
