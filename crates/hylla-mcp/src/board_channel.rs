@@ -366,6 +366,79 @@ pub(crate) fn due_events(
             .is_some_and(|column| private.contains(column))
     };
     let mut events = Vec::new();
+    for (item, card_id) in addressed_items(head, channel, names, sent)? {
+        let card = head.node(&card_id)?;
+        // A card sent out of the person's own column reaches each reader
+        // as the line that sent it, which carries the whole card; the card
+        // itself would tell them twice.
+        if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+            continue;
+        }
+        let hidden = hidden_in(&card_id, card.column.as_deref());
+        let went_in = matches!(
+            item.change,
+            Some(BoardChange::Moved {
+                concealed: true,
+                ..
+            })
+        );
+        if hidden && !went_in {
+            continue;
+        }
+        let receipts = head.receipts_of(&item.id)?;
+        let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
+        if mine(ReceiptStage::Received) {
+            continue;
+        }
+        // Only a row this reader would be sent is asked for its stored key.
+        let card_key = head.card_key(&card_id)?.to_owned();
+        let again = mine(ReceiptStage::Delivered);
+        let files = head.attachments_of(&item.id)?.len();
+        let title = if hidden {
+            card_key.clone()
+        } else {
+            card.title.clone().unwrap_or_else(|| card_key.clone())
+        };
+        // A re-parent line names each parent now, and one in the person's
+        // own columns only as a private card (DL-684 items 2-3).
+        let sees = |id: &NodeId| {
+            head.node(id)
+                .map_or(true, |c| !hidden_in(id, c.column.as_deref()))
+        };
+        let said = item.words(|id| head.line_name(id, sees(id)))?;
+        // A card the reader was added to later is their one notice, so it
+        // names who added them (DL-688 item 1).
+        let adder = match item.kind {
+            WorkNodeKind::Card => added_by(head, &card_id, &me)?,
+            _ => None,
+        };
+        events.push(event(
+            head,
+            item,
+            &said,
+            &card,
+            &card_key,
+            &title,
+            again,
+            files,
+            adder.as_deref(),
+        )?);
+    }
+    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
+    Ok(events)
+}
+
+/// The items in `head` addressed to this reader and not sent yet, inside its pin if it has
+/// one, each with its card. Where a card is does not enter into this: what decides that
+/// is read for these items.
+fn addressed_items<'h>(
+    head: &'h WorkHead,
+    channel: &BoardChannel,
+    names: &[String],
+    sent: &HashSet<NodeId>,
+) -> Result<Vec<(&'h WorkNode, NodeId)>, WorkError> {
+    let me = |name: &str| names.iter().any(|n| n == name);
+    let mut items = Vec::new();
     for kind in [
         WorkNodeKind::Card,
         WorkNodeKind::Comment,
@@ -396,81 +469,33 @@ pub(crate) fn due_events(
             {
                 continue;
             }
-            let card = head.node(&card_id)?;
-            // A card sent out of the person's own column reaches each reader
-            // as the line that sent it, which carries the whole card; the card
-            // itself would tell them twice.
-            if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
-                continue;
-            }
-            let hidden = hidden_in(&card_id, card.column.as_deref());
-            let went_in = matches!(
-                item.change,
-                Some(BoardChange::Moved {
-                    concealed: true,
-                    ..
-                })
-            );
-            if hidden && !went_in {
-                continue;
-            }
-            let receipts = head.receipts_of(&id)?;
-            let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
-            if mine(ReceiptStage::Received) {
-                continue;
-            }
-            // Only a row this reader would be sent is asked for its stored key.
-            let card_key = head.card_key(&card_id)?.to_owned();
-            let again = mine(ReceiptStage::Delivered);
-            let files = head.attachments_of(&id)?.len();
-            let title = if hidden {
-                card_key.clone()
-            } else {
-                card.title.clone().unwrap_or_else(|| card_key.clone())
-            };
-            // A re-parent line names each parent now, and one in the person's
-            // own columns only as a private card (DL-684 items 2-3).
-            let sees = |id: &NodeId| {
-                head.node(id)
-                    .map_or(true, |c| !hidden_in(id, c.column.as_deref()))
-            };
-            let said = item.words(|id| head.line_name(id, sees(id)))?;
-            // A card the reader was added to later is their one notice, so it
-            // names who added them (DL-688 item 1).
-            let adder = match item.kind {
-                WorkNodeKind::Card => added_by(head, &card_id, &me)?,
-                _ => None,
-            };
-            events.push(event(
-                head,
-                item,
-                &said,
-                &card,
-                &card_key,
-                &title,
-                again,
-                files,
-                adder.as_deref(),
-            )?);
+            items.push((item, card_id));
         }
     }
-    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
-    Ok(events)
+    Ok(items)
 }
 
-/// The decisions on the cards `head` holds, which are all a scan of it can send or name.
-/// A damaged decision on any other card stops nothing this reader is sent. A reader with
-/// no card in its head asks about no request.
+/// The decisions on the cards a scan of `head` can send or name: each addressed item's
+/// card, and every card its line names. A damaged decision on any other card stops nothing
+/// this reader is sent. A reader with no such card asks about no request.
 ///
 /// # Errors
-/// A damaged decision on a card `head` holds, since nothing then says where that card
-/// is; a `settings.db` or work read failure.
-pub(crate) async fn decisions_on_held_cards(
+/// A damaged decision on one of those cards, since nothing then says where that card is; a
+/// row [`due_events`] would fail on too; a `settings.db` or work read failure.
+pub(crate) async fn decisions_a_scan_needs(
     work: &WorkGraph,
     head: &WorkHead,
+    (channel, names, sent): (&BoardChannel, &[String], &HashSet<NodeId>),
     settings: &hylla_settings::SettingsDb,
 ) -> Result<DecisionsAhead, WorkError> {
-    let cards: BTreeSet<NodeId> = head.ids_of(WorkNodeKind::Card).into_iter().collect();
+    let mut cards = BTreeSet::new();
+    for (item, card) in addressed_items(head, channel, names, sent)? {
+        cards.insert(card);
+        item.words(|named| {
+            cards.insert(named.clone());
+            Ok::<_, WorkError>(String::new())
+        })?;
+    }
     if cards.is_empty() {
         return Ok(DecisionsAhead::default());
     }
@@ -842,7 +867,10 @@ impl Watcher {
         #[cfg(test)]
         let started = std::time::Instant::now();
         let decided = match &self.settings {
-            Some(db) => decisions_on_held_cards(&self.work, &head, db).await?,
+            Some(db) => {
+                let scan = (&self.channel, names.as_slice(), &self.sent);
+                decisions_a_scan_needs(&self.work, &head, scan, db).await?
+            }
             None => DecisionsAhead::default(),
         };
         let events = due_events(&head, &self.channel, &names, &self.sent, &private, &decided)?;

@@ -6585,7 +6585,9 @@ impl HyllaServer {
                 .map_err(|source| CardToolError::work(TOOL, source))?;
             let decided = match &self.settings {
                 Some(settings) => {
-                    crate::board_channel::decisions_on_held_cards(work, &head, settings)
+                    let sent = Default::default();
+                    let scan = (channel, names.as_slice(), &sent);
+                    crate::board_channel::decisions_a_scan_needs(work, &head, scan, settings)
                         .await
                         .map_err(|source| CardToolError::work(TOOL, source))?
                 }
