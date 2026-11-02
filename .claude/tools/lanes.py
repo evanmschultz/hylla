@@ -20,6 +20,7 @@
                              [--app-memory-limit-bytes N]
                                                        the run guards, any time; a first
                                                        declaration needs all four
+    python3 -B lanes.py queue --sim-boot-load1-limit N  the load1 a simulator boot holds at, any time
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -115,8 +116,9 @@ omitted runtime is the newest available iOS one; an omitted device type is that 
 iPhone; a given one must be one the runtime supports, or `sim` refuses before creating anything and
 names the types that would work. `sim-pick` prints the pair, for scripts that create their own.
 
-ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under the load limit (`sim_boot_slot`): two booting at
-once took the load to ~700. A boot waits, reported and bounded, then refuses with nothing created;
+ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under its own declared load1 limit and the run guards
+(`sim_boot_slot`): two booting at once took the load to ~700. A boot waits, reported and bounded,
+then refuses with nothing created;
 a job with a booted simulator is refused a second one until `release` deletes it.
 
 SETS are the three package sets, each its own cargo resolve and so its own target dir:
@@ -372,11 +374,6 @@ OWNER_COMM = "claude"
 # lags it.
 FOREIGN_BASE = "origin/main"
 MINT_PREFIX = ".hylla-mint-"
-# A simulator boot is the heaviest start a lane makes: two at once took the load to ~700. The
-# developer's ruling on board card c7effde4 ("one simulator at a time, booted only under the load
-# limit") governs this. No ruling names the figure: three per core of 1-minute load (36 on a 12-core
-# host) borrows DL-600 item 1's number, which rules the 5-minute load for starting a lane, not a boot.
-LOAD_PER_CORE = 3
 # The machine's one simulator boot slot, under the scratch root. A dot name, so no sweep prefix
 # (`hylla-`, `cas-`) ever matches it.
 SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
@@ -2641,10 +2638,16 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def sim_boot_load_limit(cores=None, root=None):
-    """Share queue admission's declared limit, while booting still measures 1-minute load."""
-    with queue_state(reap._root(root)) as state:
-        return state["settings"]["load_limit"]
+def sim_boot_look(root, load1):
+    """(may a boot start, the words for it): the queue's memory guards and the boot's own load1
+    limit, read on every look so a declaration made during a wait counts. What cannot be read means
+    no boot on that look, and says so."""
+    _levels, clear, said, _trouble = memory_look(root, load1)
+    try:
+        limit = lanetest.read_sim_boot_limit(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        return False, f"load1 {load1:.1f}, boot limit unreadable, so no boot: {e}; {said}"
+    return clear and load1 < limit, f"load1 {load1:.1f}, boot limit {limit:g}; {said}"
 
 
 @contextlib.contextmanager
@@ -2687,17 +2690,14 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.flush()
         next_note = 0.0
         while True:
-            limit = sim_boot_load_limit(root=root)
-            now = load()[0]
-            if now < limit:
+            clear, said = sim_boot_look(root, load()[0])
+            if clear:
                 break
             if clock() >= deadline:
-                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
-                                f"is {now:.1f}, at or over the limit {limit:g} "
-                                "declared by the run queue; retry when the machine is quieter")
+                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: {said}; retry when "
+                                "the machine is quieter")
             if clock() >= next_note:
-                print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
-                      f"up to {wait_s:g}s in all", flush=True)
+                print(f"sim: waiting to boot: {said}; up to {wait_s:g}s in all", flush=True)
                 next_note = clock() + 60
             sleep(poll_s)
         yield
@@ -4417,6 +4417,18 @@ def memory_look(root, load1, memory=None):
                            f"{guards['free_memory_min_pct']:g}%), {swap}"), False
 
 
+def write_sim_boot_limit(root, limit):
+    """Declare the load1 a boot holds at; its reader takes it on the next look."""
+    problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, limit)
+    if problem:
+        raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".sim-boot-guard-",
+                                     delete=False) as target:
+        json.dump({lanetest.SIM_BOOT_KEY: limit}, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.SIM_BOOT_FILE))
+
+
 def write_run_guards(root, guards):
     # Legacy state and policy readers never see this file, so it changes while jobs hold and wait.
     with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-guards-",
@@ -5691,10 +5703,11 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None):
-    """Apply `changes` to the queue's settings and policy, and `guards` to the run guards, then
-    print the queue. Guards are checked before anything is touched and written last, so a refused
-    flag beside them leaves every file as it was.
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None):
+    """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
+    `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
+    before anything is touched and written last, so a refused flag beside them leaves every file as
+    it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5704,6 +5717,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
     root = reap._root(root)
     lines = []
     lanetest.check_guard_changes(guards or {})
+    if sim_boot_limit is not None:
+        problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, sim_boot_limit)
+        if problem:
+            raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
     with queue_state(root) as state:
         queue_prune(state, root)
         declared = lanetest.merged_guards(root, guards) if guards else None
@@ -5743,6 +5760,8 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
         if declared:
             write_run_guards(root, declared)
+        if sim_boot_limit is not None:
+            write_sim_boot_limit(root, sim_boot_limit)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5758,6 +5777,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None):
         except lanetest.LaneTestError as e:
             lines.append(f"queue guards: none in force: {e}; run and app refuse until "
                          f"{lanetest.GUARDS_COMMAND}")
+        try:
+            lines.append(f"queue sim boot: load1 limit {lanetest.read_sim_boot_limit(root):g}")
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue sim boot: none in force, so no boot: {e}")
         lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
@@ -6407,6 +6430,9 @@ def main(argv):
                        help="admit only with at least this percent of memory free; over 0, to 100")
     queue.add_argument("--app-memory-limit-bytes", type=int,
                        help="stop a test app whose footprint goes over this")
+    queue.add_argument("--sim-boot-load1-limit", type=float,
+                       help="boot a simulator only with load1 under this; any time, read on every "
+                            "look")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
                             "admission load, memory pressure, free memory and block time, budget, "
@@ -6594,7 +6620,7 @@ def main(argv):
             changes["wait_s"] = None
         guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
                   if getattr(args, key) is not None}
-        show_queue(changes=changes, guards=guards)
+        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")

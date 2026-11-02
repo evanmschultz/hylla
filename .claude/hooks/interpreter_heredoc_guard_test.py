@@ -81,6 +81,7 @@ ALLOWED = [
     "node tool.js <<< data",
     "python3 -c 'print(1)' <<'EOF'\ndata\nEOF\n",
     "node --eval 'x' <<< data",
+    "node --eval=x <<< data",
     "python3 -- tool.py <<'EOF'\ndata\nEOF\n",
     # With no pipe, `sh` reads nothing of the heredoc.
     "cat <<'E'; sh\ndata\nE\n",
