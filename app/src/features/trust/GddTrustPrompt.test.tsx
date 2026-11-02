@@ -100,6 +100,194 @@ describe("GddTrustPrompt", () => {
     expect(alert.textContent).toContain("settings.db unreadable");
   });
 
+  describe("when an answer cannot be saved", () => {
+    const POLL_MS = 20_000;
+    const CALL_DEADLINE_MS = 10_000;
+    const REPO: TrustRequest = { path: "/w/repo", kind: "repo" };
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    async function press(id: string) {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(id));
+      });
+    }
+
+    it("a save with no answer in time says it may not have saved, plainly", async () => {
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => new Promise(() => {}),
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      await act(() => vi.advanceTimersByTimeAsync(CALL_DEADLINE_MS));
+      for (const id of ["trust-persist-error", "trust-prompt-save-error"]) {
+        const said = screen.getByTestId(id);
+        expect(said.getAttribute("data-tone")).toBe("error");
+        expect(said.textContent).toContain("may not have been saved");
+        expect(said.textContent).toContain("Try again");
+        expect(said.textContent).toContain("Settings > Trusted folders");
+        for (const raw of ["Can't check", "timed out", "hylla_trust"]) {
+          expect(said.textContent).not.toContain(raw);
+        }
+        expect(said.textContent).not.toMatch(/\d\s*ms/);
+      }
+      expect(screen.queryByTestId("trust-prompt-error")).toBeNull();
+    });
+
+    it("a refused save keeps its own words, under a save title", async () => {
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          throw "settings.db is read only";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      for (const id of ["trust-persist-error", "trust-prompt-save-error"]) {
+        const said = screen.getByTestId(id);
+        expect(said.textContent).toContain("Couldn't save your answer");
+        expect(said.textContent).toContain("settings.db is read only");
+        expect(said.textContent).not.toContain("Can't check");
+      }
+    });
+
+    it("a good poll does not clear it, since a poll says nothing of the save", async () => {
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          throw "settings.db is read only";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
+      expect(screen.getByTestId("trust-persist-error")).toBeTruthy();
+    });
+
+    it("both messages go while another try is on its way", async () => {
+      let calls = 0;
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          calls += 1;
+          if (calls === 1) throw "settings.db is read only";
+          return new Promise(() => {});
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      await press("trust-folder");
+      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
+      expect(screen.queryByTestId("trust-persist-error")).toBeNull();
+    });
+
+    it("answers once however fast it is pressed, and locks while it saves", async () => {
+      const d = desktopWith([REPO], {
+        hylla_trust_set: () => new Promise(() => {}),
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={d.client} pollMs={POLL_MS} />);
+      });
+      const trust = screen.getByTestId("trust-folder") as HTMLButtonElement;
+      await act(async () => {
+        // Both land before React applies `disabled`.
+        fireEvent.click(trust);
+        fireEvent.click(trust);
+      });
+      expect(d.calls("hylla_trust_set")).toHaveLength(1);
+      expect(trust.disabled).toBe(true);
+    });
+
+    it("the next folder in line can be answered too", async () => {
+      const d = desktopWith([REPO, { path: "/w/next", kind: "repo" }]);
+      await act(async () => {
+        render(<GddTrustPrompt client={d.client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      expect(screen.getByTestId("trust-path").textContent).toBe("/w/next");
+      await press("trust-folder");
+      expect(d.calls("hylla_trust_set").map((c) => c.path)).toEqual([
+        "/w/repo",
+        "/w/next",
+      ]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("don't trust saves that decision", async () => {
+      const d = desktopWith([REPO]);
+      await act(async () => {
+        render(<GddTrustPrompt client={d.client} pollMs={POLL_MS} />);
+      });
+      await press("trust-deny");
+      expect(d.calls("hylla_trust_set")).toEqual([
+        { path: "/w/repo", kind: "repo", decision: "denied" },
+      ]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("Escape means not now, never a decision, and offers no close button", async () => {
+      const d = desktopWith([REPO]);
+      await act(async () => {
+        render(<GddTrustPrompt client={d.client} pollMs={POLL_MS} />);
+      });
+      const dialog = screen.getByRole("dialog");
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+      await act(async () => {
+        fireEvent.keyDown(dialog, { key: "Escape" });
+      });
+      expect(d.calls("hylla_trust_set")).toEqual([]);
+      expect(d.calls("hylla_trust_request_clear")).toEqual([
+        { path: "/w/repo" },
+      ]);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("trying again clears it, and a good save closes everything", async () => {
+      let refuse = true;
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          if (refuse) throw "settings.db is read only";
+          return null;
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
+      refuse = false;
+      await press("trust-folder");
+      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("goes with its folder when another answer takes the request away", async () => {
+      let pending = [REPO];
+      const { client } = desktopWith([], {
+        hylla_trust_requests: () => pending,
+        hylla_trust_set: () => {
+          throw "settings.db is read only";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
+      pending = [];
+      await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
+    });
+  });
+
   describe("when a poll gets no answer in time", () => {
     const POLL_MS = 20_000;
     /** The transport's own deadline on a call, which a hung answer runs into. */
