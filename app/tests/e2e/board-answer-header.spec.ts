@@ -866,9 +866,13 @@ test.describe("answering a board question (live devserver)", () => {
           } catch (error) {
             try {
               await attachFailure("same-open-note");
-            } finally {
-              throw error;
+            } catch (attachmentError) {
+              throw new AggregateError(
+                [error, attachmentError],
+                "Note continuity failed; failure evidence could not be attached",
+              );
             }
+            throw error;
           }
         };
         const pointInsideNote = async () => {
@@ -970,9 +974,13 @@ test.describe("answering a board question (live devserver)", () => {
             } catch (error) {
               try {
                 await attachFailure("geometry");
-              } finally {
-                throw error;
+              } catch (attachmentError) {
+                throw new AggregateError(
+                  [error, attachmentError],
+                  "Note geometry failed; failure evidence could not be attached",
+                );
               }
+              throw error;
             }
             await pointInsideNote();
             await sameOpenNote();

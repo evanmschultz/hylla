@@ -3247,7 +3247,7 @@ describe("a growing dock keeps the thread's reading place", () => {
             // clipped after the browser clamps to the shorter scroll range.
             scrollHeight = question ? 99 : 550;
             if (question) headingOffset = 10;
-            body.scrollTop = body.scrollTop;
+            body.scrollTop = before;
             expect(body.scrollTop).toBe(question ? 18 : 469);
           }
           if (
