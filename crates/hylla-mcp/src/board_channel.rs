@@ -3122,6 +3122,99 @@ mod tests {
         assert!(refused.is_err(), "{refused:?}");
     }
 
+    /// A serve pinned to one card is sent nothing from another, so a damaged decision
+    /// there stops nothing, though its items are in the head the scan reads.
+    #[tokio::test]
+    async fn a_damaged_decision_on_a_card_outside_the_pin_stops_no_delivery() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let mine = card(&work, "mine", "developer", &[]).await;
+        let outside = card(&work, "outside", "developer", &[]).await;
+        let said = comment(&work, &mine, "my-words", "writer", &["orchestrator"]).await;
+        comment(&work, &outside, "out-words", "writer", &["orchestrator"]).await;
+        decided_ahead(&work, &settings, &outside).await;
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("settings.db"),
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            1,
+            "one decision to damage"
+        );
+        let mut watcher = Watcher::start(channel(Some("mine")), Arc::clone(&work), Some(settings));
+        let events = watcher.poll().await.expect("the damage is outside the pin");
+        let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+        assert_eq!(items, vec![&said.id], "{events:?}");
+    }
+
+    /// A card named by a line this reader is sent counts as much as the card the line is
+    /// on: a pinned reader is told about its parent by what the decision there says, and
+    /// a damaged decision there leaves nothing to say it by.
+    #[tokio::test]
+    async fn a_pinned_reader_goes_by_the_decision_on_a_parent_its_line_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author("orchestrator"),
+            title: format!("SECRET {key}"),
+            column: "ready".to_owned(),
+            body: "b".to_owned(),
+            to: Vec::new(),
+        };
+        let hush = work.create_card(new("hush"), &declared).await.expect("h");
+        let kid = work.create_card(new("kid"), &declared).await.expect("k");
+        hylla_work::Board::new(&work, &settings)
+            .reparent(&kid, &author(hylla_work::DEVELOPER), Some(&hush.id))
+            .await
+            .expect("under hush");
+        decided_ahead(&work, &settings, &hush).await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+
+        let mut watcher = Watcher::start(
+            channel(Some("kid")),
+            Arc::clone(&work),
+            Some(settings.clone()),
+        );
+        let events = watcher.poll().await.expect("poll");
+        let line = events
+            .iter()
+            .find(|e| e.meta["action"] == "reparented")
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(
+            line.content,
+            "developer changed kid \"SECRET kid\":\nPut under a private card."
+        );
+
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("settings.db"),
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            1,
+            "one decision to damage"
+        );
+        let mut watcher = Watcher::start(channel(Some("kid")), Arc::clone(&work), Some(settings));
+        let refused = watcher.poll().await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
     /// A running session marks its name as connected when it starts and
     /// again once the mark is old, never on every poll; a pinned serve marks
     /// nothing.

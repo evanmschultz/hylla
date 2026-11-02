@@ -4221,6 +4221,54 @@ async fn pending_names_a_card_a_decision_brings_out() {
     assert_eq!(pending_keys(&pending), vec!["moved"], "{pending}");
 }
 
+/// A serve pinned to one card lists nothing from another, so a damaged decision there
+/// stops nothing, though its item is in the batch `pending` reads.
+#[tokio::test]
+async fn pending_on_a_pin_reads_past_a_damaged_decision_outside_it() {
+    const AGENT: &str = "agent-a";
+    let rig = Rig::new().await;
+    let work = rig.work();
+    for key in ["parent", "other"] {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("for-{key}"),
+                author: Author::new(ORCH).expect("author"),
+                body: format!("words on {key}"),
+                to: vec![AGENT.into()],
+            },
+            &[(
+                WorkEdgeKind::On,
+                work.id_for(WorkNodeKind::Card, key).expect("id"),
+            )],
+        )
+        .await
+        .expect("item");
+    }
+    rig.decided_ahead("other").await;
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            rig.settings_path.as_std_path(),
+            "UPDATE settings_decisions SET recipients = '[1]'",
+        ),
+        1,
+        "one decision to damage"
+    );
+    let read = rig
+        .pinned_with_settings("parent")
+        .await
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            Some("parent".to_owned()),
+        ))
+        .run_board_pending(BoardPendingParams::default())
+        .await
+        .expect("the damage is outside the pin");
+    let pending = serde_json::to_value(read).expect("pending json");
+    assert_eq!(pending_keys(&pending), vec!["parent"], "{pending}");
+}
+
 /// `settings.db` holds no pin, so a decision recorded while a read runs is seen by the
 /// read's later half. Its first half admitted the card, so the check has to be made again.
 #[tokio::test]
