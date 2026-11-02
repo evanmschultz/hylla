@@ -90,6 +90,17 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
+  sets `build.target-dir`). Run it from `app/src-tauri` itself, with the same `-mutants` target and a
+  diff relative to that folder. `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so
+  the build goes to the mutants target. No `-d`, `--dir` or `--manifest-path`:
+
+```bash
+git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
+cd app/src-tauri && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
+  cargo mutants --in-diff <scratchpad>/tauri.diff --jobs 1 --output <scratch root>/hylla-mutants-<job>-tauri
+```
+
 - Mutation builds can replace cached test binaries. Every artifact destination, including env,
   Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
   `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
