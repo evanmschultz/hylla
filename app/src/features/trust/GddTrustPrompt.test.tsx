@@ -177,6 +177,8 @@ describe("GddTrustPrompt", () => {
       const note = screen.getByTestId("trust-prompt-slow");
       expect(note.getAttribute("role")).toBe("status");
       expect(note.getAttribute("data-tone")).toBeNull();
+      expect(note.className).toContain("pointer-events-none");
+      expect(note.className).not.toContain("destructive");
       expect(note.textContent).toContain("slow to answer");
       expect(note.textContent).toContain("keep trying");
       expect(note.textContent).toContain("Nothing is trusted");
@@ -201,6 +203,39 @@ describe("GddTrustPrompt", () => {
       expect(screen.getByRole("dialog").textContent).toContain(
         "Trust this folder?",
       );
+    });
+
+    it("keeps a refusal whose words say timed out as a refusal", async () => {
+      const { client } = desktopWith([], {
+        hylla_trust_requests: () => {
+          throw "the settings store timed out after 5s";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      const alert = screen.getByTestId("trust-prompt-error");
+      expect(alert.textContent).toContain("timed out after 5s");
+      expect(screen.queryByTestId("trust-prompt-slow")).toBeNull();
+    });
+
+    it("keeps a standing refusal when a later poll runs out of time", async () => {
+      let calls = 0;
+      const { client } = desktopWith([], {
+        hylla_trust_requests: () => {
+          calls += 1;
+          if (calls === 1) throw "settings.db unreadable";
+          return new Promise(() => {});
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(POLL_MS + CALL_DEADLINE_MS));
+      expect(screen.getByTestId("trust-prompt-error").textContent).toContain(
+        "settings.db unreadable",
+      );
+      expect(screen.queryByTestId("trust-prompt-slow")).toBeNull();
     });
 
     it("a refusal clears on the next good poll", async () => {

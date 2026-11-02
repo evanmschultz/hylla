@@ -90,7 +90,9 @@ export function GddTrustPrompt({
           <Alert
             role="status"
             data-testid="trust-prompt-slow"
-            className="fixed right-4 bottom-4 z-50 w-auto max-w-sm"
+            // It offers nothing to press and can last, so a click on what it
+            // covers still lands there.
+            className="pointer-events-none fixed right-4 bottom-4 z-50 w-auto max-w-sm"
           >
             <AlertTitle>The app is slow to answer</AlertTitle>
             <AlertDescription>
