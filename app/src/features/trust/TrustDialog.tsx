@@ -31,7 +31,7 @@ import type { TrustPendingAction } from "./store";
 import { useTrustStore } from "./store";
 
 /** A failed answer, as a person reads it. */
-export interface SaveProblem {
+interface SaveProblem {
   title: string;
   words: string;
 }
@@ -54,29 +54,20 @@ function saveProblem(err: unknown): SaveProblem {
   };
 }
 
-/** Props: the live client and the caller's error surface. */
+/** Props: the live client. A failed answer shows here, in the open dialog. */
 export interface TrustDialogProps {
   /** Live client — the persist and clear target. */
   client: HyllaClient;
-  /**
-   * Surface for a failed answer (never console-only). `null` when it no longer
-   * stands: the person answered again, or the folder's question has gone.
-   */
-  onError: (problem: SaveProblem | null) => void;
 }
 
 /** Renders the pending decision, or nothing when the queue is empty. */
-export function TrustDialog({
-  client,
-  onError,
-}: TrustDialogProps): React.ReactElement {
+export function TrustDialog({ client }: TrustDialogProps): React.ReactElement {
   const head = useTrustStore((s) => s.queue[0] ?? null);
   return (
     <TrustDecision
       key={head?.instanceId ?? "empty"}
       head={head}
       client={client}
-      onError={onError}
     />
   );
 }
@@ -89,15 +80,12 @@ interface TrustDecisionProps extends TrustDialogProps {
 function TrustDecision({
   head,
   client,
-  onError,
 }: TrustDecisionProps): React.ReactElement {
   const [busy, setBusy] = React.useState(false);
   // Set and read in the same tick, before any await: a double click lands
   // before React applies `disabled`, and the state value alone is stale there.
   const resolvingRef = React.useRef(false);
   const [problem, setProblem] = React.useState<SaveProblem | null>(null);
-
-  React.useEffect(() => () => onError(null), [onError]);
 
   const answer = React.useCallback(
     async (
@@ -107,18 +95,15 @@ function TrustDecision({
       resolvingRef.current = true;
       setBusy(true);
       setProblem(null);
-      onError(null);
       try {
         await act(client, head);
       } catch (e) {
-        const failed = saveProblem(e);
-        setProblem(failed);
-        onError(failed);
+        setProblem(saveProblem(e));
         resolvingRef.current = false;
         setBusy(false);
       }
     },
-    [client, head, onError],
+    [client, head],
   );
 
   return (

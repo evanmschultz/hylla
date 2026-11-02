@@ -15,7 +15,7 @@ import {
 } from "@/lib/hylla";
 import * as React from "react";
 import { syncRequests } from "./gate";
-import { type SaveProblem, TrustDialog } from "./TrustDialog";
+import { TrustDialog } from "./TrustDialog";
 
 /** How often pending requests are read. An agent waits on this, so it is
  * short; the read is one small settings.db range scan. */
@@ -37,8 +37,6 @@ export function GddTrustPrompt({
   const client = clientRef.current;
   const [problem, setProblem] = React.useState<string | null>(null);
   const [slow, setSlow] = React.useState(false);
-  // Apart from `problem`, which a good poll clears: a poll says nothing of a save.
-  const [saveFailed, setSaveFailed] = React.useState<SaveProblem | null>(null);
 
   React.useEffect(() => {
     let live = true;
@@ -76,18 +74,8 @@ export function GddTrustPrompt({
 
   return (
     <>
-      <TrustDialog client={client} onError={setSaveFailed} />
-      {saveFailed ? (
-        <Alert
-          variant="destructive"
-          data-tone="error"
-          data-testid="trust-prompt-save-error"
-          className="fixed right-4 bottom-4 z-50 w-auto max-w-sm"
-        >
-          <AlertTitle>{saveFailed.title}</AlertTitle>
-          <AlertDescription>{saveFailed.words}</AlertDescription>
-        </Alert>
-      ) : problem ? (
+      <TrustDialog client={client} />
+      {problem ? (
         <Alert
           variant="destructive"
           data-tone="error"

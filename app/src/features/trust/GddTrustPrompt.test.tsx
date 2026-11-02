@@ -123,17 +123,16 @@ describe("GddTrustPrompt", () => {
       });
       await press("trust-folder");
       await act(() => vi.advanceTimersByTimeAsync(CALL_DEADLINE_MS));
-      for (const id of ["trust-persist-error", "trust-prompt-save-error"]) {
-        const said = screen.getByTestId(id);
-        expect(said.getAttribute("data-tone")).toBe("error");
-        expect(said.textContent).toContain("may not have been saved");
-        expect(said.textContent).toContain("Try again");
-        expect(said.textContent).toContain("Settings > Trusted folders");
-        for (const raw of ["Can't check", "timed out", "hylla_trust"]) {
-          expect(said.textContent).not.toContain(raw);
-        }
-        expect(said.textContent).not.toMatch(/\d\s*ms/);
+      const said = screen.getByTestId("trust-persist-error");
+      expect(said.getAttribute("role")).toBe("alert");
+      expect(said.getAttribute("data-tone")).toBe("error");
+      expect(said.textContent).toContain("may not have been saved");
+      expect(said.textContent).toContain("Try again");
+      expect(said.textContent).toContain("Settings > Trusted folders");
+      for (const raw of ["Can't check", "timed out", "hylla_trust"]) {
+        expect(said.textContent).not.toContain(raw);
       }
+      expect(said.textContent).not.toMatch(/\d\s*ms/);
       expect(screen.queryByTestId("trust-prompt-error")).toBeNull();
     });
 
@@ -147,12 +146,32 @@ describe("GddTrustPrompt", () => {
         render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
       });
       await press("trust-folder");
-      for (const id of ["trust-persist-error", "trust-prompt-save-error"]) {
-        const said = screen.getByTestId(id);
-        expect(said.textContent).toContain("Couldn't save your answer");
-        expect(said.textContent).toContain("settings.db is read only");
-        expect(said.textContent).not.toContain("Can't check");
-      }
+      const said = screen.getByTestId("trust-persist-error");
+      expect(said.getAttribute("role")).toBe("alert");
+      expect(said.getAttribute("data-tone")).toBe("error");
+      expect(said.textContent).toContain("Couldn't save your answer");
+      expect(said.textContent).toContain("settings.db is read only");
+      expect(said.textContent).not.toContain("Can't check");
+    });
+
+    it("stays in the open dialog, with no toast, and it can answer again", async () => {
+      const d = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          throw "settings.db is read only";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={d.client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(screen.queryByTestId("trust-prompt-error")).toBeNull();
+      expect(screen.queryByTestId("trust-prompt-slow")).toBeNull();
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      const trust = screen.getByTestId("trust-folder") as HTMLButtonElement;
+      expect(trust.disabled).toBe(false);
+      await press("trust-folder");
+      expect(d.calls("hylla_trust_set")).toHaveLength(2);
     });
 
     it("a good poll does not clear it, since a poll says nothing of the save", async () => {
@@ -166,11 +185,10 @@ describe("GddTrustPrompt", () => {
       });
       await press("trust-folder");
       await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
-      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
       expect(screen.getByTestId("trust-persist-error")).toBeTruthy();
     });
 
-    it("both messages go while another try is on its way", async () => {
+    it("the message goes while another try is on its way", async () => {
       let calls = 0;
       const { client } = desktopWith([REPO], {
         hylla_trust_set: () => {
@@ -184,7 +202,6 @@ describe("GddTrustPrompt", () => {
       });
       await press("trust-folder");
       await press("trust-folder");
-      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
       expect(screen.queryByTestId("trust-persist-error")).toBeNull();
     });
 
@@ -261,10 +278,10 @@ describe("GddTrustPrompt", () => {
         render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
       });
       await press("trust-folder");
-      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
+      expect(screen.getByTestId("trust-persist-error")).toBeTruthy();
       refuse = false;
       await press("trust-folder");
-      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
+      expect(screen.queryByTestId("trust-persist-error")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
@@ -280,11 +297,11 @@ describe("GddTrustPrompt", () => {
         render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
       });
       await press("trust-folder");
-      expect(screen.getByTestId("trust-prompt-save-error")).toBeTruthy();
+      expect(screen.getByTestId("trust-persist-error")).toBeTruthy();
       pending = [];
       await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(screen.queryByTestId("trust-prompt-save-error")).toBeNull();
+      expect(screen.queryByTestId("trust-persist-error")).toBeNull();
     });
   });
 
