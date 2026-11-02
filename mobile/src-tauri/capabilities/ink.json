@@ -6,6 +6,8 @@
   "platforms": ["iOS"],
   "permissions": [
     "hylla-markup:allow-ink-available",
-    "hylla-markup:allow-ink-write"
+    "hylla-markup:allow-ink-write",
+    "hylla-markup:allow-ink-read",
+    "hylla-markup:allow-ink-discard"
   ]
 }

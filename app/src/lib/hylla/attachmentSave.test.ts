@@ -43,6 +43,31 @@ describe("a new attachment is sent in parts the link can carry", () => {
     expect((refused as Error).message).toContain("holds 5 bytes");
   });
 
+  // A caller deletes its own copy on this hash, so no answer may read as one.
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+    ["not a string", 42],
+    ["null", null],
+  ])("refuses loudly when the saved file's sha256 is %s", (_how, sha256) => {
+    let refused: unknown;
+    try {
+      partLanded(
+        {
+          state: "saved",
+          saved: { ...saved, sha256 } as unknown as typeof saved,
+        },
+        SAVE_PART_BYTES + 10,
+        "photo.jpg",
+      );
+    } catch (e) {
+      refused = e;
+    }
+    expect(refused).toBeInstanceOf(HyllaClientError);
+    expect((refused as HyllaClientError).kind).toBe("decode");
+    expect((refused as Error).message).toContain("sha256 of photo.jpg");
+  });
+
   it("keeps the part header in ASCII so any file or folder name crosses", () => {
     const header = asciiJson({ name: "Skärmbild 😀.png", dir: "/Users/åsa" });
     expect(header).toMatch(/^[\x20-\x7e]*$/);

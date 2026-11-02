@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-ink-discard"
+description = "Enables the ink_discard command without any pre-configured scope."
+commands.allow = ["ink_discard"]
+
+[[permission]]
+identifier = "deny-ink-discard"
+description = "Denies the ink_discard command without any pre-configured scope."
+commands.deny = ["ink_discard"]

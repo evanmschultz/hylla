@@ -4,6 +4,8 @@ import {
   answerAttachments,
   FakeAttachments,
 } from "@/features/attachments/attachmentBoundary.test-support";
+import { INK_AVAILABLE, INK_WRITE } from "@/features/ink/handwriting";
+import { PICTURE_HOLDS_SEND } from "@/features/ink/InkSays";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
@@ -40,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearMocks();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   useWorkingFolder.getState().set(null);
 });
@@ -61,8 +64,9 @@ function desk(
     card_id: "hylla.work@main/card/new",
     attached: 1,
   }),
+  more: Record<string, Answer> = {},
 ) {
-  const d = desktop({ hylla_card_create: create });
+  const d = desktop({ hylla_card_create: create, ...more });
   const files = new FakeAttachments("/work/hylla", true);
   answerAttachments(files);
   return { ...d, files };
@@ -680,5 +684,112 @@ describe("a new card", () => {
     expect(screen.queryByRole("button", { name: /back/i })).toBeNull();
     fireEvent.keyDown(screen.getByLabelText("Title"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Save draft lives in the panel, outside the box's own hold, so nothing but the
+// box telling the panel can stop a draft going without the person's picture.
+describe("a kept picture waiting on a new card", () => {
+  const INK_READ = "plugin:hylla-markup|ink_read";
+  const INK_DISCARD = "plugin:hylla-markup|ink_discard";
+  const PNG = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+  ]);
+
+  /** The panel on an iPad, its pen pressed and the picture on its way back. */
+  async function withPicture(read: Answer) {
+    vi.stubEnv("MODE", "mobile");
+    vi.stubGlobal(
+      "navigator",
+      Object.create(window.navigator, {
+        platform: { value: "iPad" },
+        maxTouchPoints: { value: 5 },
+      }),
+    );
+    const d = desk(undefined, {
+      [INK_AVAILABLE]: () => true,
+      [INK_WRITE]: () => ({ text: "written", inkPath: "/data/ink/ink-1.png" }),
+      [INK_READ]: read,
+      [INK_DISCARD]: () => null,
+      hylla_handwriting_settings: () => ({ keep_ink: true }),
+    });
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "An idea" },
+    });
+    fireEvent.click(
+      await within(form).findByRole("button", { name: /write by hand/i }),
+    );
+    await waitFor(() => expect(d.calls(INK_READ)).toHaveLength(1));
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    return { d, form, save };
+  }
+
+  it("holds Save draft for the reason Send gives, until the person drops the picture", async () => {
+    const { d, form, save } = await withPicture(() => {
+      throw { code: "inkGone", message: "The kept picture is gone." };
+    });
+    await within(form).findByRole("alert");
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    expect(within(form).getByTestId("composer-held").textContent).toBe(
+      PICTURE_HOLDS_SEND,
+    );
+    fireEvent.click(save);
+    // A send that starts holds the title in the same press, before any answer.
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).disabled,
+    ).toBe(false);
+    await act(async () => {});
+    expect(d.calls("hylla_card_create")).toEqual([]);
+
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Drop the picture" }),
+    );
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            column: "drafts",
+            title: "An idea",
+          }),
+        },
+      ]),
+    );
+  });
+
+  it("holds Save draft while the picture saves, then saves the draft with it", async () => {
+    let answer: (bytes: ArrayBuffer) => void = () => {};
+    const { d, save } = await withPicture(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    fireEvent.click(save);
+    await act(async () => {});
+    expect(d.calls("hylla_card_create")).toEqual([]);
+
+    await act(async () => {
+      answer(PNG.slice().buffer);
+    });
+    await waitFor(() => expect(save.hasAttribute("aria-disabled")).toBe(false));
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            column: "drafts",
+            attachments: [
+              expect.stringMatching(
+                /^\/work\/hylla\/\.hylla\/attachments\/Handwriting .*\.png$/,
+              ),
+            ],
+          }),
+        },
+      ]),
+    );
   });
 });

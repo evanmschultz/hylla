@@ -39,6 +39,23 @@ await vi.hoisted(async () => {
 /** The desktop command that reads `input.handwriting`. */
 const SETTING = "hylla_handwriting_settings";
 
+/** Spelled here, so a test reads the name the plugin registers. */
+const INK_READ = "plugin:hylla-markup|ink_read";
+const INK_DISCARD = "plugin:hylla-markup|ink_discard";
+
+const INK_PATH = "/data/ink/ink-1.png";
+
+/** A picture the fake desktop reads as a PNG, as the real one reads the bytes. */
+const PNG = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+]);
+
+/** The plugin's refusal of a kept picture no longer on the iPad. */
+const READ_REFUSED = {
+  code: "inkGone",
+  message: "The kept picture is gone from this iPad.",
+};
+
 const PLANNER: LinkRequest = {
   key: "r1",
   target: { kind: "person", name: "planner" },
@@ -80,6 +97,7 @@ interface Opening {
   strict?: boolean;
   write?: Answer;
   setting?: Answer;
+  read?: Answer;
 }
 
 /**
@@ -130,6 +148,11 @@ function open({
   strict = false,
   write = () => ({ text: "written" }),
   setting = () => ({ keep_ink: false }),
+  // Refused unless a test says otherwise, so a test about the picture's other
+  // ends meets one that stays with the box.
+  read = () => {
+    throw READ_REFUSED;
+  },
 }: Opening = {}) {
   if (build === "mobile") vi.stubEnv("MODE", "mobile");
   vi.stubGlobal(
@@ -144,6 +167,8 @@ function open({
     {
       [INK_AVAILABLE]: () => true,
       [INK_WRITE]: write,
+      [INK_READ]: read,
+      [INK_DISCARD]: () => null,
       [SETTING]: setting,
       hylla_link_candidates: () => ({
         mode: "card",
@@ -426,8 +451,8 @@ describe("handwriting in the real Composer", () => {
     expect(asked).toHaveBeenCalled();
     expect(ran).toHaveBeenCalledTimes(1);
     const [target, options] = ran.mock.calls[0];
-    expect(options).toEqual({ keepInk: false });
-    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: false }]);
+    expect(options).toEqual({ keepInk: false, takesFiles: true });
+    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: false, takesFiles: true }]);
     expect(typeof target.addFile).toBe("function");
     act(() => target.insert(" more"));
     expect(box.value).toBe("Before written more after");
@@ -514,9 +539,7 @@ describe("handwriting in the real Composer", () => {
     await waitFor(() => expect(box.value).toBe(`Before ${WORDS} after`));
     expect(held.text).toBe(`Before ${WORDS} after`);
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(
-      "Hylla cannot attach kept handwriting yet.",
-    );
+    expect(alert.textContent).toContain("Your picture is not attached");
     expect(screen.queryByTestId("ink-left")).toBeNull();
     expect(useLeftInk.getState().left).toEqual([]);
   });
@@ -1077,8 +1100,28 @@ describe("the declared start of the keep switch", () => {
     choose(box, 7, 15);
     fireEvent.click(button);
     await waitFor(() => expect(box.value).toBe("Before written after"));
-    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: keep }]);
+    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: keep, takesFiles: true }]);
     expect(d.calls(SETTING).length).toBeGreaterThan(0);
+  });
+
+  // The setting says only where a keep switch starts: a box with no keep to
+  // offer has no switch, so a missing setting must not stop plain writing.
+  it("a box that takes no files asks for no keep, reads no setting and still writes", async () => {
+    const { d, held } = open({
+      withoutFiles: true,
+      setting: () => {
+        throw "settings declare no `input.handwriting`";
+      },
+    });
+    const box = theBox();
+    const button = await pen();
+    choose(box, 7, 15);
+    fireEvent.click(button);
+    await waitFor(() => expect(box.value).toBe("Before written after"));
+    expect(held.text).toBe("Before written after");
+    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: false, takesFiles: false }]);
+    expect(d.calls(SETTING)).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each([
@@ -1141,16 +1184,22 @@ describe("the declared start of the keep switch", () => {
     fireEvent.click(again);
     await waitFor(() => expect(theBox().value).toBe("Before written after"));
     expect(d.calls(SETTING).length).toBeGreaterThan(reads);
-    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: true }]);
+    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: true, takesFiles: true }]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   /** The pen pressed with keeping on, and the kept picture back in the box. */
-  async function landKeptPicture(withoutFiles: boolean) {
+  async function landKeptPicture(
+    withoutFiles: boolean,
+    more: Pick<Opening, "read"> = {},
+  ) {
     const opened = open({
       withoutFiles,
       setting: () => ({ keep_ink: true }),
-      write: () => ({ text: "written", inkPath: "/data/ink/ink-1.png" }),
+      // A native answer may bring a picture even to a box that asked for no
+      // keep, and the box must still say what became of it.
+      write: () => ({ text: "written", inkPath: INK_PATH }),
+      ...more,
     });
     const box = theBox();
     const button = await pen();
@@ -1158,16 +1207,29 @@ describe("the declared start of the keep switch", () => {
     fireEvent.click(button);
     await waitFor(() => expect(box.value).toBe("Before written after"));
     await settle();
-    expect(opened.d.calls(INK_WRITE)).toEqual([{ keepInk: true }]);
+    expect(opened.d.calls(INK_WRITE)).toEqual([
+      withoutFiles
+        ? { keepInk: false, takesFiles: false }
+        : { keepInk: true, takesFiles: true },
+    ]);
     return opened;
   }
 
-  // No route saves a picture the phone holds yet, so going without it must be
-  // the person's own choice, never a loss they were not told of.
-  it("a kept picture on a host that takes files holds Send and says Hylla cannot attach it yet", async () => {
-    const { held, onSend } = await landKeptPicture(false);
+  // Going without the picture must be the person's own choice, never a loss
+  // they were not told of; the read failing is no reason to give up on it.
+  it("a kept picture that could not be read holds Send, says why, and Try again reads it again", async () => {
+    let reads = 0;
+    const { d, held, onSend } = await landKeptPicture(false, {
+      read: () => {
+        reads += 1;
+        if (reads === 1) throw READ_REFUSED;
+        return PNG.slice().buffer;
+      },
+    });
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain(
+    expect(alert.textContent).toContain("Your picture is not attached");
+    expect(alert.textContent).toContain(READ_REFUSED.message);
+    expect(alert.textContent).not.toContain(
       "Hylla cannot attach kept handwriting yet.",
     );
     expect(held.files).toEqual([]);
@@ -1178,11 +1240,45 @@ describe("the declared start of the keep switch", () => {
     fireEvent.click(sendButton());
     expect(onSend).not.toHaveBeenCalled();
     expect(useLeftInk.getState().left).toEqual([]);
+    expect(
+      within(alert).getByRole("button", { name: "Drop the picture" }),
+    ).toBeTruthy();
+    tapNoClick(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(held.files).toHaveLength(1));
+    expect(reads).toBe(2);
+    await waitFor(() => expect(sendHeld()).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() =>
+      expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
+    );
   });
 
-  it.todo(
-    "a kept picture on a host that takes files is one file waiting to go, with no alert",
-  );
+  // The whole point of keeping the picture: it goes with the words, and nothing
+  // is left for the person to decide. The iPad's copy goes only once the desktop
+  // holds the same bytes.
+  it("a kept picture on a host that takes files is one file waiting to go, with no alert", async () => {
+    const { d, held, heard, onSend } = await landKeptPicture(false, {
+      read: () => PNG.slice().buffer,
+    });
+    await waitFor(() => expect(held.files).toHaveLength(1));
+    expect(held.files[0].media_type).toBe("image/png");
+    expect(held.files[0].size).toBe(PNG.byteLength);
+    expect(d.calls(INK_READ)).toEqual([{ path: INK_PATH }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("composer-held")).toBeNull();
+    await waitFor(() => expect(sendHeld()).toBe(false));
+    await waitFor(() =>
+      expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
+    );
+    expect(heard.indexOf("hylla_attachment_save")).toBeGreaterThan(-1);
+    expect(heard.indexOf("hylla_attachment_save")).toBeLessThan(
+      heard.indexOf(INK_DISCARD),
+    );
+    expect(useLeftInk.getState().left).toEqual([]);
+    expect((await pen()).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
 
   it("dropping the kept picture releases Send and keeps the text", async () => {
     const { held, onSend } = await landKeptPicture(false);
@@ -1211,18 +1307,30 @@ describe("the declared start of the keep switch", () => {
           (c) => c.startsWith("plugin:") && !c.startsWith("plugin:event|"),
         ),
     ).toEqual([]);
+    // The picture was read to try to attach it, before any Drop.
     expect(
       heard.filter(
         (c) => c.startsWith("plugin:hylla-markup|") && c !== INK_AVAILABLE,
       ),
-    ).toEqual([INK_WRITE]);
+    ).toEqual([INK_WRITE, INK_READ]);
+  });
+
+  // Survives however the check above is worded: the delete is the one thing
+  // Drop must never cause, on a picture the alert says stays on this iPad.
+  it("a refused picture dropped is never deleted, then or later", async () => {
+    const { heard } = await landKeptPicture(false);
+    tapNoClick(screen.getByRole("button", { name: "Drop the picture" }));
+    await settle();
+    expect(heard).not.toContain(INK_DISCARD);
   });
 
   it("a kept picture on a host that takes no files says so and leaves Send free", async () => {
-    const { held, onSend } = await landKeptPicture(true);
+    const { d, held, onSend } = await landKeptPicture(true);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("This box cannot take a picture.");
     expect(held.files).toEqual([]);
+    expect(d.calls(INK_READ)).toEqual([]);
+    expect(d.calls(INK_DISCARD)).toEqual([]);
     expect(sendHeld()).toBe(false);
     expect(screen.queryByTestId("composer-held")).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
@@ -1232,6 +1340,10 @@ describe("the declared start of the keep switch", () => {
     const afterSend = screen.getByRole("alert");
     expect(document.body.contains(afterSend)).toBe(true);
     expect(afterSend.textContent).toContain("This box cannot take a picture.");
+    // Here Try again would save a picture the box cannot send.
+    expect(
+      within(afterSend).queryByRole("button", { name: "Try again" }),
+    ).toBeNull();
     tapNoClick(within(afterSend).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -1281,7 +1393,7 @@ describe("the declared start of the keep switch", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Your picture is not attached");
     expect(alert.textContent).not.toContain("This box cannot take a picture.");
-    expect(alert.textContent).toContain(
+    expect(alert.textContent).not.toContain(
       "Hylla cannot attach kept handwriting yet.",
     );
     // A closed card cannot send, so nothing here speaks of sending.
@@ -1316,7 +1428,8 @@ describe("the declared start of the keep switch", () => {
     fireEvent.click(button);
     await waitFor(() => expect(box.value).toBe("Before written after"));
     await settle();
-    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: true }]);
+    expect(d.calls(INK_WRITE)).toEqual([{ keepInk: true, takesFiles: true }]);
+    expect(d.calls(INK_READ)).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByTestId("composer-held")).toBeNull();
     expect(sendHeld()).toBe(false);

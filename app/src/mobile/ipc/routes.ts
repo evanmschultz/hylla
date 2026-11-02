@@ -57,6 +57,10 @@ const LOCAL_COMMANDS = new Set([
   // The ink pad is the iPad's own, and Vision reads the ink on it (DL-692).
   "plugin:hylla-markup|ink_available",
   "plugin:hylla-markup|ink_write",
+  // A kept picture is on the iPad: sent over the link, the computer would be
+  // asked for a file it has never held, or to delete one of its own by that name.
+  "plugin:hylla-markup|ink_read",
+  "plugin:hylla-markup|ink_discard",
   // THIS phone's Apple push token; the desktop is only told it.
   "push_device_token",
 ]);

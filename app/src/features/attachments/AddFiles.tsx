@@ -45,6 +45,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -255,14 +256,14 @@ export class NotInserted extends Error {
   }
 }
 
-interface Refusal {
+export interface Refusal {
   /** The alert's heading; "File not added" unless the file was saved. */
   title?: string;
   message: string;
   detail?: string;
 }
 
-function refusalOf(e: unknown): Refusal {
+export function refusalOf(e: unknown): Refusal {
   if (e instanceof NotInserted) {
     return {
       title: "Not inserted",
@@ -285,6 +286,22 @@ function chooseFor(e: unknown): string | null {
   const project =
     e instanceof HyllaClientError ? e.body?.choose_folder_for : undefined;
   return typeof project === "string" ? project : null;
+}
+
+/** Why nothing is saved until the person chooses, when they chose not to. */
+const NO_FOLDER_CHOSEN = "Hylla saves nothing until you choose a folder.";
+const NO_PROJECT_CHOSEN = "Hylla saves nothing until you choose a project.";
+
+/**
+ * Saves one file for a caller that keeps its own hold on it, and so keeps its
+ * own refusals: the same asking for a project or a folder as a file added at
+ * the "+", with no refusal of the "+"'s own that a next file would clear.
+ */
+export interface FileSaver {
+  /**
+   * @throws what stopped it, a person's cancel at a chooser included.
+   */
+  save(file: Blob, name: string): Promise<SavedAttachment>;
 }
 
 export interface AddFilesProps {
@@ -346,6 +363,8 @@ export interface AddFilesProps {
    * a second reason beside the first.
    */
   whySaid?: boolean;
+  /** Filled while this is mounted, for a caller saving a file of its own. */
+  saver?: RefObject<FileSaver | null>;
 }
 
 /** Marks each element whose drops one "+" takes. */
@@ -371,6 +390,7 @@ export function AddFiles({
   dropSays = "Drop files here to add them",
   send,
   whySaid = false,
+  saver,
 }: AddFilesProps): ReactElement {
   const off = disabled;
   const zone = useRef<HTMLFieldSetElement | null>(null);
@@ -645,9 +665,57 @@ export function AddFiles({
     };
   }, [region, addDrop]);
 
+  // A saver waiting on a chooser hears the project chosen, or null for a cancel.
+  const asked = useRef<((project: string | null) => void) | null>(null);
+  const answerAsked = useCallback((project: string | null): void => {
+    const answer = asked.current;
+    asked.current = null;
+    answer?.(project);
+  }, []);
+  // A chooser gone with this "+" can never answer, and its caller must not wait.
+  useEffect(() => () => answerAsked(null), [answerAsked]);
+  const saveFile = useCallback(
+    async (file: Blob, name: string): Promise<SavedAttachment> => {
+      const ask = (open: () => void): Promise<string | null> => {
+        answerAsked(null);
+        return new Promise((resolve) => {
+          asked.current = resolve;
+          open();
+        });
+      };
+      const askProject = async (): Promise<string> => {
+        const project = await ask(() => setChoosingProject(true));
+        if (project === null) throw new Error(NO_PROJECT_CHOSEN);
+        return project;
+      };
+      let dir = latest.current.dir;
+      // Each turn takes a person's choice, so it cannot run away.
+      for (;;) {
+        if (dir === null) dir = await askProject();
+        const { client, send } = latest.current;
+        try {
+          return await client.attachmentSave(dir, file, name, send);
+        } catch (e) {
+          const project = chooseFor(e);
+          if (project !== null) {
+            const folderFor = await ask(() => setChoosing(project));
+            if (folderFor === null) throw new Error(NO_FOLDER_CHOSEN);
+          } else if (notAProject(e)) {
+            dir = null;
+          } else {
+            throw e;
+          }
+        }
+      }
+    },
+    [answerAsked],
+  );
+  useImperativeHandle(saver, () => ({ save: saveFile }), [saveFile]);
+
   const chosen = (next: AttachmentPlace): void => {
     setPlace({ kind: "ready", place: next });
     setChoosing(null);
+    answerAsked(next.project);
     const files = waiting.current;
     waiting.current = [];
     void add(files);
@@ -656,9 +724,10 @@ export function AddFiles({
     const files = waiting.current;
     waiting.current = [];
     setChoosing(null);
+    answerAsked(null);
     if (files.length > 0) {
       setRefusal({
-        message: `Not added: ${files.map(nameOf).join(", ")}. Hylla saves nothing until you choose a folder.`,
+        message: `Not added: ${files.map(nameOf).join(", ")}. ${NO_FOLDER_CHOSEN}`,
       });
     }
   };
@@ -666,6 +735,7 @@ export function AddFiles({
     setChoosingProject(false);
     // Every "+" saves into it from now on, here and on the paired device.
     useWorkingFolder.getState().set(project);
+    answerAsked(project);
     const files = waiting.current;
     waiting.current = [];
     void add(files, project);
@@ -674,9 +744,10 @@ export function AddFiles({
     const files = waiting.current;
     waiting.current = [];
     setChoosingProject(false);
+    answerAsked(null);
     if (files.length > 0) {
       setRefusal({
-        message: `Not added: ${files.map(nameOf).join(", ")}. Hylla saves nothing until you choose a project.`,
+        message: `Not added: ${files.map(nameOf).join(", ")}. ${NO_PROJECT_CHOSEN}`,
       });
     }
   };

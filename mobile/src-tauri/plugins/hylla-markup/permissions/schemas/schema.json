@@ -307,6 +307,30 @@
           "markdownDescription": "Denies the ink_available command without any pre-configured scope."
         },
         {
+          "description": "Enables the ink_discard command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ink-discard",
+          "markdownDescription": "Enables the ink_discard command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ink_discard command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ink-discard",
+          "markdownDescription": "Denies the ink_discard command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ink_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ink-read",
+          "markdownDescription": "Enables the ink_read command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ink_read command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ink-read",
+          "markdownDescription": "Denies the ink_read command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ink_write command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ink-write",
@@ -331,10 +355,10 @@
           "markdownDescription": "Denies the open command without any pre-configured scope."
         },
         {
-          "description": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's two commands by name.",
+          "description": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's commands by name.",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's two commands by name."
+          "markdownDescription": "Grants the webview nothing: the app opens the viewer through its own markup commands, and the app's `ink` capability grants the ink pad's commands by name."
         }
       ]
     }

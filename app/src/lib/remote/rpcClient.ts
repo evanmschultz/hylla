@@ -30,12 +30,14 @@ const SPLIT_ACCEPT_CMD = "rpc_split_accept";
 
 const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+export async function sha256Hex(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   if (subtle === undefined) {
     throw new RemoteError(
       "unsupported",
-      "this webview has no crypto.subtle, so a split answer cannot be checked",
+      "this webview has no crypto.subtle, so these bytes cannot be checked",
     );
   }
   const digest = new Uint8Array(await subtle.digest("SHA-256", bytes));

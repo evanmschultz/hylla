@@ -30,14 +30,30 @@ import { More } from "@/components/ui/fold-more";
 import { Label } from "@/components/ui/label";
 import { RemovableChip } from "@/components/ui/removable-chip";
 import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
-import { AddFiles } from "@/features/attachments/AddFiles";
+import {
+  AddFiles,
+  type FileSaver,
+  refusalOf,
+} from "@/features/attachments/AddFiles";
 import { HandwritingButton } from "@/features/ink/HandwritingButton";
-import type { InkTarget } from "@/features/ink/handwriting";
+import {
+  discardKeptInk,
+  handwritingName,
+  type InkTarget,
+  readKeptInk,
+} from "@/features/ink/handwriting";
 import {
   HeldWordsAlert,
   KeptPictureAlert,
+  KeptPictureGoing,
+  PICTURE_BOX_CLOSED,
   PICTURE_HOLDS_SEND,
   PICTURE_LEFT,
+  PICTURE_NO_PLACE,
+  PICTURE_NOT_CONFIRMED,
+  PICTURE_SAVING,
+  PICTURE_WAITS,
+  pictureNotRemoved,
 } from "@/features/ink/InkSays";
 import { leaveInk } from "@/features/ink/leftInk";
 import {
@@ -1575,6 +1591,11 @@ export interface ComposerProps {
    */
   heldWhy?: string;
   /**
+   * Told whether a kept picture holds Send, for a host with a way to send of its
+   * own beside Send, which nothing here can hold.
+   */
+  onPictureHold?: (holds: boolean) => void;
+  /**
    * Why the last send did not land, said over the box with its text, where a
    * refused file is said: under Send, a pinned box's area left it below its
    * foot, out of sight.
@@ -1626,6 +1647,30 @@ function rangeIn(b: HTMLTextAreaElement): BoxRange {
   return { shown: b.value, from: b.selectionStart, to: b.selectionEnd };
 }
 
+/**
+ * A kept picture the box has not finished with. It stays here, not with the "+",
+ * so a next file or a dismissed refusal there cannot lose it.
+ */
+interface KeptPicture {
+  path: string;
+  /** Kept across tries, so the desktop can know a retry for the same file. */
+  name: string;
+  stage: "waiting" | "saving" | "refused";
+  why?: string;
+  /** A save was asked for and its end is not known. */
+  mayBeThere?: boolean;
+}
+
+/**
+ * Whether a failed save may still have left a file on the desktop: only a
+ * refusal in the desktop's own words, or a call that never left, says it did not.
+ */
+function mayHaveSaved(e: unknown): boolean {
+  return (
+    e instanceof HyllaClientError && e.body === undefined && !neverSent(e.cause)
+  );
+}
+
 export function Composer({
   client,
   testId,
@@ -1653,6 +1698,7 @@ export function Composer({
   closed = false,
   notices,
   heldWhy: callerHeldWhy,
+  onPictureHold,
   refused,
   footer,
   previewOf,
@@ -1669,10 +1715,25 @@ export function Composer({
   const boxId = useId();
   // A kept picture the box has not attached. Where the box could send a file,
   // Send waits on it: going without it reads as losing what the switch promised.
-  const [keptPicture, setKeptPicture] = useState<string | null>(null);
+  const [keptPicture, setKeptPictureShown] = useState<KeptPicture | null>(null);
+  const keptPictureNow = useRef<KeptPicture | null>(null);
+  const setKeptPicture = useCallback((next: KeptPicture | null): void => {
+    keptPictureNow.current = next;
+    setKeptPictureShown(next);
+  }, []);
   const pictureHolds = keptPicture !== null && !withoutFiles && !closed;
-  const heldWhy =
-    callerHeldWhy ?? (pictureHolds ? PICTURE_HOLDS_SEND : undefined);
+  const pictureWhy = !pictureHolds
+    ? undefined
+    : keptPicture.stage === "refused"
+      ? PICTURE_HOLDS_SEND
+      : keptPicture.stage === "saving"
+        ? PICTURE_SAVING
+        : PICTURE_WAITS;
+  const heldWhy = callerHeldWhy ?? pictureWhy;
+  // In the layout phase, so no paint shows the host's own way to send free.
+  useLayoutEffect(() => {
+    onPictureHold?.(pictureHolds);
+  }, [onPictureHold, pictureHolds]);
   // Only who is picked is sent to: nothing is read out of the text (DL-681
   // item 2). Never while a send is on its way: Send stays pressable then
   // (`aria-disabled`), and a second press must send nothing.
@@ -1947,10 +2008,92 @@ export function Composer({
     }
   }, []);
   const heldInkNow = useRef<string | null>(null);
-  const keptPictureNow = useRef<string | null>(null);
   const sendingNow = useRef(sending);
   sendingNow.current = sending;
   const boxGone = useRef(false);
+  // The box as it is when an answer comes: a save awaits across renders.
+  const pictureHost = useRef({ setFiles, withoutFiles, closed });
+  pictureHost.current = { setFiles, withoutFiles, closed };
+  const fileSaver = useRef<FileSaver | null>(null);
+  // Bumped by every end of a try, so a late answer to one the person gave up on
+  // adds no file and deletes no copy.
+  const pictureTry = useRef(0);
+  const savePicture = useCallback(
+    async (path: string, name: string): Promise<void> => {
+      pictureTry.current += 1;
+      const thisTry = pictureTry.current;
+      const stale = () => pictureTry.current !== thisTry;
+      const refuse = (why: string, mayBeThere = false): void => {
+        if (stale()) return;
+        setKeptPicture({ path, name, stage: "refused", why, mayBeThere });
+      };
+      setKeptPicture({ path, name, stage: "saving" });
+      let read: Awaited<ReturnType<typeof readKeptInk>>;
+      try {
+        read = await readKeptInk(path);
+      } catch (e) {
+        refuse(refusalOf(e).message);
+        return;
+      }
+      if (stale()) return;
+      const saver = fileSaver.current;
+      if (saver === null) {
+        refuse(PICTURE_NO_PLACE);
+        return;
+      }
+      let saved: SavedAttachment;
+      try {
+        saved = await saver.save(read.blob, name);
+      } catch (e) {
+        refuse(refusalOf(e).message, mayHaveSaved(e));
+        return;
+      }
+      if (stale()) return;
+      // Any doubt keeps the iPad's copy: only the same hash lets it go.
+      if (saved.sha256 !== read.sha256) {
+        refuse(PICTURE_NOT_CONFIRMED, true);
+        return;
+      }
+      // Nothing a closed card holds will ever go, so this is no place to end up.
+      if (pictureHost.current.closed) {
+        refuse(PICTURE_BOX_CLOSED, true);
+        return;
+      }
+      pictureHost.current.setFiles((was) =>
+        was.some((f) => f.path === saved.path) ? was : [...was, saved],
+      );
+      pictureTry.current += 1;
+      setKeptPicture(null);
+      // The file is attached whatever this does, so it holds nothing up.
+      try {
+        await discardKeptInk(path);
+      } catch (e) {
+        leaveInk({ says: pictureNotRemoved(refusalOf(e).message) });
+      }
+    },
+    [setKeptPicture],
+  );
+  const dropPicture = (): void => {
+    pictureTry.current += 1;
+    setKeptPicture(null);
+  };
+  const tryPictureAgain = (): void => {
+    const picture = keptPictureNow.current;
+    if (picture === null) return;
+    if (sendingNow.current) {
+      setKeptPicture({
+        path: picture.path,
+        name: picture.name,
+        stage: "waiting",
+      });
+    } else void savePicture(picture.path, picture.name);
+  };
+  // Files clear with what was sent, so one added during a send would go nowhere.
+  useEffect(() => {
+    const picture = keptPictureNow.current;
+    if (sending || picture?.stage !== "waiting") return;
+    void savePicture(picture.path, picture.name);
+  }, [sending, savePicture]);
   // A send holds the box and takes no edit: what returns meanwhile waits, in
   // sight, and goes in as the send ends. By a timer, never in the effect: React
   // would not flush the handler's write in a commit, and would restore the box
@@ -1975,6 +2118,7 @@ export function Composer({
     boxGone.current = false;
     return () => {
       boxGone.current = true;
+      pictureTry.current += 1;
       const words = heldInkNow.current;
       heldInkNow.current = null;
       if (words !== null) leaveInk({ words });
@@ -2001,14 +2145,26 @@ export function Composer({
         } else landWritten(words);
       },
       addFile: (path) => {
-        if (boxGone.current) leaveInk({ says: PICTURE_LEFT });
-        else {
-          keptPictureNow.current = path;
-          setKeptPicture(path);
+        if (boxGone.current) {
+          leaveInk({ says: PICTURE_LEFT });
+          return;
         }
+        const name = handwritingName();
+        const { withoutFiles, closed } = pictureHost.current;
+        if (withoutFiles) setKeptPicture({ path, name, stage: "refused" });
+        else if (closed) {
+          setKeptPicture({
+            path,
+            name,
+            stage: "refused",
+            why: PICTURE_BOX_CLOSED,
+          });
+        } else if (sendingNow.current) {
+          setKeptPicture({ path, name, stage: "waiting" });
+        } else void savePicture(path, name);
       },
     }),
-    [landWritten],
+    [landWritten, savePicture, setKeptPicture],
   );
   const readKeepInk = async (): Promise<boolean> =>
     (await client.handwritingSettings()).keep_ink;
@@ -2163,6 +2319,7 @@ export function Composer({
       dropSays={`Drop files to send with ${previewOf}`}
       send={sendKey}
       whySaid={heldWhy !== undefined}
+      saver={fileSaver}
       // The same file added twice for one send is the one file saved for it.
       onSaved={(saved) =>
         setFiles((was) =>
@@ -2852,16 +3009,28 @@ export function Composer({
         >
           {refused}
           {heldInk !== null && <HeldWordsAlert />}
-          {keptPicture !== null && (
+          {keptPicture?.stage === "refused" && (
             <KeptPictureAlert
               takesFiles={!withoutFiles}
               holdsSend={pictureHolds}
-              onDone={() => {
-                keptPictureNow.current = null;
-                setKeptPicture(null);
-              }}
+              why={keptPicture.why}
+              mayBeThere={keptPicture.mayBeThere === true}
+              onTryAgain={tryPictureAgain}
+              onDone={dropPicture}
             />
           )}
+          {keptPicture !== null &&
+            keptPicture.stage !== "refused" &&
+            pictureHolds && (
+              <KeptPictureGoing
+                words={
+                  keptPicture.stage === "saving"
+                    ? "Saving your picture."
+                    : PICTURE_WAITS
+                }
+                onDrop={dropPicture}
+              />
+            )}
         </div>
       </div>
       <div
@@ -3078,6 +3247,7 @@ export function Composer({
             {!closed && (
               <HandwritingButton
                 target={inkTarget}
+                takesFiles={!withoutFiles}
                 readKeepInk={readKeepInk}
                 held={
                   previewing ||

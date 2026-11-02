@@ -226,14 +226,24 @@ export type UploadStepWire =
  * What one part's answer means once `sent` bytes of `name` have gone: the
  * saved file, or `undefined` while the desktop holds exactly what was sent.
  * Holding anything else is a typed `decode` error, so a lost or doubled
- * part never passes for a saved file.
+ * part never passes for a saved file. So is a saved file with no `sha256`: a
+ * caller deletes its own copy on that hash alone, and an `undefined` must not
+ * read as an answer.
  */
 export function partLanded(
   step: UploadStepWire,
   sent: number,
   name: string,
 ): SavedAttachment | undefined {
-  if (step.state === "saved") return step.saved;
+  if (step.state === "saved") {
+    if (typeof step.saved?.sha256 !== "string" || step.saved.sha256 === "") {
+      throw new HyllaClientError(
+        "decode",
+        `the desktop did not give the sha256 of ${name}, so its save cannot be checked`,
+      );
+    }
+    return step.saved;
+  }
   if (step.received !== sent) {
     throw new HyllaClientError(
       "decode",

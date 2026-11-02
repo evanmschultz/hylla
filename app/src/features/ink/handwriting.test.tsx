@@ -139,9 +139,21 @@ describe("the handwriting ability", () => {
     const target = host();
     await handwriting.run(target);
     expect(ipc.calls.map((c) => [c.cmd, c.args])).toEqual([
-      [INK_WRITE, { keepInk: false }],
+      [INK_WRITE, { keepInk: false, takesFiles: false }],
     ]);
     expect(target.files).toEqual([]);
+  });
+
+  // The pad offers no keep to such a host, so a start of "on" would be a promise
+  // of a picture that nothing could take.
+  it("never asks to keep ink for a host that takes no files", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    const ipc = plugin({ write: () => ({ text: "hello" }) });
+    await handwriting.run(host(), { keepInk: true, takesFiles: false });
+    expect(ipc.calls.map((c) => c.args)).toEqual([
+      { keepInk: false, takesFiles: false },
+    ]);
   });
 
   it("with keep-ink on adds exactly the one kept picture", async () => {
@@ -154,8 +166,10 @@ describe("the handwriting ability", () => {
           : { text: "hello" },
     });
     const target = host();
-    await handwriting.run(target, { keepInk: true });
-    expect(ipc.calls.map((c) => c.args)).toEqual([{ keepInk: true }]);
+    await handwriting.run(target, { keepInk: true, takesFiles: true });
+    expect(ipc.calls.map((c) => c.args)).toEqual([
+      { keepInk: true, takesFiles: true },
+    ]);
     expect(target.inserted).toEqual(["hello"]);
     expect(target.files).toEqual(["/data/ink/ink-1.png"]);
   });
@@ -468,6 +482,55 @@ describe("the handwriting button", () => {
     expect(target.inserted).toEqual([]);
   });
 
+  // The setting says only where a keep switch starts, so a host with no switch
+  // to start must not be stopped by a setting that is missing.
+  it("reads no setting for a host that takes no files, and opens the pad", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    const ipc = plugin({ write: () => ({ text: "on paper" }) });
+    const readKeepInk = vi.fn(async () => {
+      throw new Error("settings declare no `input.handwriting`");
+    });
+    const target = host();
+    render(
+      <HandwritingButton
+        target={target}
+        takesFiles={false}
+        readKeepInk={readKeepInk}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /write by hand/i }),
+    );
+    await waitFor(() => expect(target.inserted).toEqual(["on paper"]));
+    expect(readKeepInk).not.toHaveBeenCalled();
+    expect(
+      ipc.calls.filter((c) => c.cmd === INK_WRITE).map((c) => c.args),
+    ).toEqual([{ keepInk: false, takesFiles: false }]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("starts the switch at the setting for a host that takes files", async () => {
+    phoneBuild();
+    onDevice("iPad");
+    const ipc = plugin({ write: () => ({ text: "on paper" }) });
+    const target = host();
+    render(
+      <HandwritingButton
+        target={target}
+        takesFiles
+        readKeepInk={async () => true}
+      />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /write by hand/i }),
+    );
+    await waitFor(() => expect(target.inserted).toEqual(["on paper"]));
+    expect(
+      ipc.calls.filter((c) => c.cmd === INK_WRITE).map((c) => c.args),
+    ).toEqual([{ keepInk: true, takesFiles: true }]);
+  });
+
   // A pad opened now could only write to nowhere, and take the screen to do it.
   it("opens no pad for a box gone before the setting read returns", async () => {
     phoneBuild();
@@ -478,6 +541,7 @@ describe("the handwriting button", () => {
     const view = render(
       <HandwritingButton
         target={target}
+        takesFiles
         readKeepInk={() =>
           new Promise((resolve) => {
             answer = resolve;
@@ -510,6 +574,7 @@ describe("the handwriting button", () => {
     const view = render(
       <HandwritingButton
         target={target}
+        takesFiles
         readKeepInk={() =>
           new Promise<boolean>((_, no) => {
             refuse = no;

@@ -13,12 +13,15 @@
  */
 
 import { deviceKind } from "@/lib/deviceKind";
+import { sha256Hex } from "@/lib/remote/rpcClient";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
 
 /** The plugin commands; phone-local in `mobile/ipc/routes.ts`. */
 export const INK_AVAILABLE = "plugin:hylla-markup|ink_available";
 export const INK_WRITE = "plugin:hylla-markup|ink_write";
+export const INK_READ = "plugin:hylla-markup|ink_read";
+export const INK_DISCARD = "plugin:hylla-markup|ink_discard";
 
 /** Where converted handwriting goes. */
 export interface InkTarget {
@@ -39,6 +42,11 @@ export interface InkRunOptions {
    * declared setting says otherwise (DL-692 item 4).
    */
   keepInk?: boolean;
+  /**
+   * Whether the host can take a picture at all. Off unless it says so, and with
+   * it off no keep is asked for, as nothing could take what was kept.
+   */
+  takesFiles?: boolean;
 }
 
 export type InkOutcome =
@@ -112,10 +120,11 @@ export const handwriting: TextAbility = {
     if (!onIpad()) {
       throw new InkRefused("notHere", "Handwriting opens on an iPad only.");
     }
-    const keepInk = options.keepInk ?? false;
+    const takesFiles = options.takesFiles ?? false;
+    const keepInk = takesFiles && (options.keepInk ?? false);
     let answer: unknown;
     try {
-      answer = await invoke(INK_WRITE, { keepInk });
+      answer = await invoke(INK_WRITE, { keepInk, takesFiles });
     } catch (e) {
       const refused = refusal(e);
       if (refused.code === "cancelled") return { kind: "cancelled" };
@@ -137,3 +146,57 @@ export const handwriting: TextAbility = {
       : { kind: "inserted", text: answer.text, inkPath };
   },
 };
+
+/** A kept picture as read from the iPad, with the hash a save must answer. */
+export interface KeptInkBytes {
+  blob: Blob;
+  sha256: string;
+}
+
+/**
+ * The bytes of a kept picture, hashed here, as this hash is what later lets the
+ * iPad's copy go: it must be of the bytes that were really read.
+ */
+export async function readKeptInk(path: string): Promise<KeptInkBytes> {
+  let answer: unknown;
+  try {
+    answer = await invoke(INK_READ, { path });
+  } catch (e) {
+    throw refusal(e);
+  }
+  if (!(answer instanceof ArrayBuffer)) {
+    throw new InkRefused(
+      "badAnswer",
+      "The iPad answered something Hylla cannot read as a picture.",
+    );
+  }
+  try {
+    return {
+      blob: new Blob([answer], { type: "image/png" }),
+      sha256: await sha256Hex(new Uint8Array(answer)),
+    };
+  } catch (e) {
+    throw new InkRefused(
+      "noHash",
+      `Hylla could not check the picture: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+}
+
+/** Deletes the iPad's copy; the caller has already seen the desktop's hash match. */
+export async function discardKeptInk(path: string): Promise<void> {
+  try {
+    await invoke(INK_DISCARD, { path });
+  } catch (e) {
+    throw refusal(e);
+  }
+}
+
+/**
+ * The name a kept picture is saved under. Nothing else tells two pictures
+ * apart, and a retry keeps one name so the desktop can know it for the same file.
+ */
+export function handwritingName(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `Handwriting ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}.png`;
+}

@@ -143,6 +143,8 @@ describe("mobile invoke routing", () => {
       "markup_discard",
       "plugin:hylla-markup|ink_available",
       "plugin:hylla-markup|ink_write",
+      "plugin:hylla-markup|ink_read",
+      "plugin:hylla-markup|ink_discard",
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(true);
     }
@@ -156,7 +158,11 @@ describe("mobile invoke routing", () => {
       "plugin:hylla-markup|open",
       "plugin:hylla-markup|ink_writex",
       "plugin:hylla-markup|ink",
+      "plugin:hylla-markup|ink_readx",
+      "plugin:hylla-markup|ink_discardx",
       "ink_write",
+      "ink_read",
+      "ink_discard",
       // The start state of the keep switch is the computer's declaration.
       "hylla_handwriting_settings",
       "phone_unlockx",
@@ -176,6 +182,27 @@ describe("mobile invoke routing", () => {
     ]) {
       expect(isPhoneLocal(cmd), cmd).toBe(false);
     }
+  });
+
+  // The picture is on the iPad: sent over the link, the computer would be asked
+  // for a file it has never held, or to delete one of its own by that name.
+  it("reading and discarding a kept ink picture stay on the iPad and never reach the computer", async () => {
+    const local: string[] = [];
+    mockIPC((cmd) => {
+      local.push(cmd);
+      return null;
+    });
+    const desktop = linked();
+    const path = "/data/ink/ink-1.png";
+
+    await shim.invoke("plugin:hylla-markup|ink_read", { path });
+    await shim.invoke("plugin:hylla-markup|ink_discard", { path });
+
+    expect(local).toEqual([
+      "plugin:hylla-markup|ink_read",
+      "plugin:hylla-markup|ink_discard",
+    ]);
+    expect(desktop.sent).toEqual([]);
   });
 
   it("a barcode-scanner scan stays on the phone and never reaches the desktop invoker", async () => {

@@ -137,11 +137,15 @@ export function NewCardPanel({
   const draftColumn = declared.find((c) => c.private === true)?.name ?? null;
   const sendable = title.trim() !== "" && column !== "" && !sending;
   // A draft goes to no one until it is sent, so it needs no one picked.
-  const saveable = title.trim() !== "" && draftColumn !== null && !sending;
+  // Its own button, outside the box's hold on Send, so the box says when a kept
+  // picture waits, or a draft would go without the person's picture.
+  const [pictureWaits, setPictureWaits] = useState(false);
+  const saveable =
+    title.trim() !== "" && draftColumn !== null && !sending && !pictureWaits;
   // `send` refuses a press it cannot act on: a blank title, or a card
   // already on its way.
   const saveTap = useTap(() => {
-    if (draftColumn !== null) void send(draftColumn);
+    if (draftColumn !== null && !pictureWaits) void send(draftColumn);
   });
   const send = async (into: string = column): Promise<void> => {
     if (inFlight.current || title.trim() === "" || into === "") return;
@@ -258,6 +262,7 @@ export function NewCardPanel({
           sendable={sendable}
           sendLabel={sending ? "Creating…" : "Create card"}
           onSend={() => void send()}
+          onPictureHold={setPictureWaits}
           beforeSend={
             draftColumn !== null && (
               <Button

@@ -44,6 +44,7 @@ function wordsOf(e: unknown): string {
 export function HandwritingButton({
   target,
   keepInk,
+  takesFiles = false,
   readKeepInk,
   held = false,
   alertsIn,
@@ -80,7 +81,9 @@ export function HandwritingButton({
     target.saveCaret?.();
     try {
       let start = keepInk;
-      if (readKeepInk !== undefined) {
+      // The setting says only where a keep switch starts: a host with none to
+      // start must not be stopped by a setting that is missing.
+      if (takesFiles && readKeepInk !== undefined) {
         try {
           start = await readKeepInk();
         } catch (e) {
@@ -93,7 +96,7 @@ export function HandwritingButton({
         }
         if (!live.current) return;
       }
-      await handwriting.run(target, { keepInk: start });
+      await handwriting.run(target, { keepInk: start, takesFiles });
     } catch (e) {
       const words =
         e instanceof InkRefused
