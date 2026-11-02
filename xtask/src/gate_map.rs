@@ -2457,6 +2457,13 @@ mod tests {
     }
 
     #[test]
+    fn every_tier_names_why_it_skips() {
+        for t in Tier::ALL {
+            assert!(!t.selected_by().trim().is_empty(), "{}", t.name());
+        }
+    }
+
+    #[test]
     fn feature_checks_run_only_when_a_change_reaches_fe_api() {
         let pkgs = real();
         let runs = |path| run_set(&of(&pkgs, &[path])).contains("feature-checks");
