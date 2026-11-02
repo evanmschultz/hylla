@@ -774,7 +774,12 @@ pub async fn hylla_card_comment(
     registry: State<'_, WorkspaceRegistry>,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
-    card_comment_impl(&state, &registry, request).await
+    #[cfg(feature = "wdio")]
+    let fault_card = request.card_id.clone();
+    let saved = card_comment_impl(&state, &registry, request).await?;
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_response(&fault_card).await;
+    Ok(saved)
 }
 
 /// Saves a copy of a card's file beside it, for the person to mark up in

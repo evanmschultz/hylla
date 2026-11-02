@@ -621,6 +621,7 @@ export function SendRefused({
     <Alert
       variant="destructive"
       data-tone="error"
+      data-composer-whole
       className="flex flex-col gap-0.5"
     >
       {/* Dismiss beside the title only, so the words below take the alert's

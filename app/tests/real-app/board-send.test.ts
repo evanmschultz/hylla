@@ -428,6 +428,281 @@ describe.skipIf(!declared)(
       console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
     });
 
+    it("keeps an uncertain comment while its thread read is held and recovers on release", async () => {
+      const card = mint("uncertain-retry");
+      await openCard(card.id, "kanban-comment-form");
+      const before = await wd.invoke("hylla_board_sync_settings");
+      if (!("ok" in before)) throw new Error(JSON.stringify(before));
+      const declaration = before.ok as Record<string, unknown>;
+      const text = `Native lost confirmation ${stamp} 界🙂`;
+      const originalLimits = await wd.invoke("hylla_attachment_limits_get");
+      if (!("ok" in originalLimits) || originalLimits.ok === null)
+        throw new Error(JSON.stringify(originalLimits));
+      const approveFixtureSetting = async (tool: string, value: unknown) => {
+        console.log(Date.now(), "refused-retry stage: propose", tool);
+        const result = (await channel.call("tools/call", {
+          name: tool,
+          arguments: value,
+        })) as {
+          content?: { text?: string }[];
+          structuredContent?: Record<string, unknown>;
+        };
+        const proposal =
+          result.structuredContent ??
+          JSON.parse(result.content?.[0]?.text ?? "null");
+        expect(proposal).toMatchObject({
+          status: "waiting_for_approval",
+          applied: false,
+        });
+        if (
+          typeof proposal.card_node_id !== "string" ||
+          typeof proposal.question_id !== "string"
+        )
+          throw new Error(JSON.stringify(proposal));
+        const approved = await wd.invoke("hylla_card_answer", {
+          request: {
+            card_id: proposal.card_node_id,
+            question_id: proposal.question_id,
+            decision: "approve",
+            text: "Approve this owned fixture setting.",
+            to: [ORCH],
+          },
+        });
+        if (!("ok" in approved)) throw new Error(JSON.stringify(approved));
+        expect(approved.ok).toHaveProperty("answer_id");
+        console.log(Date.now(), "refused-retry stage: approved", tool);
+        const read = await wd.invoke("hylla_kanban_card", {
+          cardId: proposal.card_node_id,
+        });
+        if (!("ok" in read)) throw new Error(JSON.stringify(read));
+        expect(JSON.stringify(read.ok)).toContain('"approved":true');
+        console.log(
+          Date.now(),
+          "refused-retry stage: decision read back",
+          tool,
+        );
+      };
+      const setSync = async (value: Record<string, unknown>) => {
+        await approveFixtureSetting("hylla_settings_board_sync_set", value);
+        const read = await wd.invoke("hylla_board_sync_settings");
+        expect(read).toEqual({ ok: value });
+      };
+      const setLimits = async (value: unknown) => {
+        await approveFixtureSetting(
+          "hylla_settings_attachment_limits_set",
+          value,
+        );
+        expect(await wd.invoke("hylla_attachment_limits_get")).toEqual({
+          ok: value,
+        });
+        console.log(Date.now(), "refused-retry stage: limit read back");
+      };
+      const folder = await wd.invoke("workspace_current_dir");
+      if (!("ok" in folder) || typeof folder.ok !== "string")
+        throw new Error(JSON.stringify(folder));
+      mkdirSync(path.join(folder.ok, ".git"), { recursive: true });
+      await wd.until("owned attachment project", async () => {
+        await wd.run("window.dispatchEvent(new Event('focus')); return true;");
+        const project = await wd.invoke("hylla_open_project");
+        return "ok" in project && project.ok !== null ? true : null;
+      });
+      const failures: unknown[] = [];
+      try {
+        await setLimits({ max_bytes: 1_048_576 });
+        await wd.run(`
+        const file = new File([new Uint8Array([137,80,78,71,13,10,26,10,1,2,3,4])], 'retry-native.png', { type: 'image/png' });
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'clipboardData', { value: { files: [file], types: ['Files'] } });
+        document.querySelector('[data-testid="kanban-comment-form"] textarea').dispatchEvent(event);
+        return true;
+      `);
+        await wd.until("uploaded attachment", async () =>
+          (
+            await wd.run<string>(
+              "return document.querySelector('[data-testid=kanban-comment-form]')?.textContent ?? ''",
+            )
+          ).includes("retry-native.png")
+            ? true
+            : null,
+        );
+        await setSync({ ...declaration, comment_timeout_ms: 100 });
+        const armed = await wd.runAsync<{ ok?: boolean; error?: string }>(
+          `
+          const card = arguments[0], done = arguments[arguments.length - 1];
+          const core = window.__TAURI_INTERNALS__;
+          let listener;
+          const timer = setTimeout(() => done({ error: 'native fault arm was not acknowledged' }), 5000);
+          const handler = core.transformCallback(async (event) => {
+            if (event.payload !== card) return;
+            clearTimeout(timer);
+            if (listener !== undefined) await core.invoke('plugin:event|unlisten', { event: 'wdio-comment-confirmation-armed', eventId: listener });
+            done({ ok: true });
+          });
+          core.invoke('plugin:event|listen', { event: 'wdio-comment-confirmation-armed', target: { kind: 'Any' }, handler })
+            .then(async (id) => {
+              listener = id;
+              await core.invoke('plugin:event|emit', { event: 'wdio-hold-comment-confirmation', payload: card });
+            }).catch((error) => { clearTimeout(timer); done({ error: String(error) }); });
+        `,
+          card.id,
+        );
+        expect(armed).toEqual({ ok: true });
+        console.log(Date.now(), "refused-retry stage: armed");
+        await send("kanban-comment-form", text);
+        const event = await until(
+          "the real committed comment event",
+          () =>
+            channel
+              .about(card.key)
+              .find((entry) => entry.content.includes(text)) ?? null,
+        );
+        const persisted = await channel.call("tools/call", {
+          name: "hylla_board_entry_get",
+          arguments: { entry_id: event.meta.item_id },
+        });
+        expect(JSON.stringify(persisted)).toContain(text);
+        console.log(Date.now(), "refused-retry stage: persisted");
+        await wd.until("uncertain native response", async () =>
+          (
+            await wd.run<string>(
+              "return document.querySelector('[data-testid=kanban-comment-form]')?.textContent ?? ''",
+            )
+          ).includes("No reply yet")
+            ? true
+            : null,
+        );
+        const heldAt = Date.now();
+        const held = await wd.until(
+          "uncertain comment waits for its held thread",
+          async () =>
+            wd.run<{ words: string; stale: string; held: boolean } | null>(`
+            const form = document.querySelector('[data-testid="kanban-comment-form"]');
+            const button = form?.querySelector('button[type="submit"]');
+            const stale = document.querySelector('[data-testid="kanban-thread-stale"]')?.textContent;
+            if (!stale || !form?.textContent.includes('No reply yet')) return null;
+            return { words: form.querySelector('textarea')?.value, stale,
+              held: button?.disabled === true || button?.getAttribute('aria-disabled') === 'true' };
+          `),
+        );
+        expect(held.words).toBe(text);
+        expect(held.held).toBe(true);
+        expect(held.stale).toContain("Sending waits");
+        console.log("held-thread observation", {
+          elapsedMs: Date.now() - heldAt,
+          ...held,
+        });
+        await shot("send-held-thread-before-release");
+        const guidance = await wd.run<
+          { text: string; visibleLines: number }[]
+        >(`
+          const form = document.querySelector('[data-testid="kanban-comment-form"]');
+          const paragraphs = [...(form?.querySelectorAll('[role="alert"] [data-slot="alert-description"]') ?? [])];
+          return paragraphs.map(p => {
+            const range = document.createRange();
+            const sentence = [...p.childNodes].find(node =>
+              node.nodeType === Node.TEXT_NODE && node.textContent?.includes('Hylla cannot tell if it was saved.')
+            );
+            if (!sentence) return { text: p.textContent ?? '', visibleLines: 0 };
+            range.selectNodeContents(sentence);
+            const lines = [...range.getClientRects()];
+            const visibleLines = lines.filter(line => {
+              let left = Math.max(0, line.left), right = Math.min(innerWidth, line.right);
+              let top = Math.max(0, line.top), bottom = Math.min(innerHeight, line.bottom);
+              for (let node = p; node; node = node.parentElement) {
+                const style = getComputedStyle(node), rect = node.getBoundingClientRect();
+                if (/(hidden|clip|auto|scroll)/.test(style.overflowX)) {
+                  left = Math.max(left, rect.left + node.clientLeft);
+                  right = Math.min(right, rect.left + node.clientLeft + node.clientWidth);
+                }
+                if (/(hidden|clip|auto|scroll)/.test(style.overflowY)) {
+                  top = Math.max(top, rect.top + node.clientTop);
+                  bottom = Math.min(bottom, rect.top + node.clientTop + node.clientHeight);
+                }
+              }
+              return right > left && bottom - top >= line.height - 1;
+            }).length;
+            return { text: p.textContent ?? '', visibleLines };
+          });
+        `);
+        console.log("held-thread guidance visibility", guidance);
+        expect(
+          guidance.some((p) => p.text.trim() !== "" && p.visibleLines > 0),
+        ).toBe(true);
+        expect(await axe('[data-testid="kanban-comment-form"]')).toEqual([]);
+        expect(
+          channel
+            .about(card.key)
+            .filter((entry) => entry.content.includes(text)),
+        ).toHaveLength(1);
+        const releasedAt = Date.now();
+        const released = await wd.invoke("plugin:event|emit", {
+          event: "wdio-release-comment-confirmation",
+          payload: null,
+        });
+        if ("err" in released) throw new Error(JSON.stringify(released));
+        await wd.until(
+          "explicit release confirms the saved comment",
+          async () =>
+            (await wd.run<string | null>(
+              "return document.querySelector('[data-testid=kanban-comment-form] textarea')?.value ?? null",
+            )) === ""
+              ? true
+              : null,
+        );
+        console.log("held-thread recovery", {
+          elapsedMs: Date.now() - releasedAt,
+        });
+        await shot("send-held-thread-after-release");
+      } catch (error) {
+        await shot("send-refused-retry-failure");
+        console.log(
+          "refused-retry failure state",
+          await wd.run(`
+          const form = document.querySelector('[data-testid="kanban-comment-form"]');
+          return {
+            text: form?.textContent ?? null,
+            words: form?.querySelector('textarea')?.value ?? null,
+            alerts: [...(form?.querySelectorAll('[role="alert"]') ?? [])].map((a) => a.textContent),
+            files: form?.querySelector('[data-testid="kanban-comment-files"]')?.textContent ?? null,
+          };
+        `),
+        );
+        failures.push(error);
+      } finally {
+        for (const cleanup of [
+          () => setSync(declaration),
+          () => setLimits(originalLimits.ok),
+          async () => {
+            const released = await wd.invoke("plugin:event|emit", {
+              event: "wdio-release-comment-confirmation",
+              payload: null,
+            });
+            if ("err" in released) throw new Error(JSON.stringify(released));
+          },
+        ]) {
+          try {
+            await cleanup();
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      }
+      if (failures.length > 0)
+        throw new AggregateError(
+          failures,
+          "Held-thread case or cleanup failed",
+        );
+      await wd.until(
+        "saved native confirmation clears the retained text",
+        async () =>
+          (await wd.run<string | null>(
+            "return document.querySelector('[data-testid=kanban-comment-form] textarea')?.value ?? null",
+          )) === ""
+            ? true
+            : null,
+      );
+    }, 180_000);
+
     it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {
       const card = mint("comment");
       await openCard(card.id, "kanban-comment-form");
