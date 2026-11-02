@@ -21,8 +21,7 @@ import {
   setTerminalOwnerSlot,
 } from "@/modules/terminal/lib/keysSlot";
 import type { WorkspaceEnv } from "@/modules/workspace";
-import FloppyDiskIcon from "@hugeicons/core-free-icons/FloppyDiskIcon";
-import IncognitoIcon from "@hugeicons/core-free-icons/IncognitoIcon";
+import { FloppyDiskIcon, IncognitoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./protocol-capture";
 
 /**
  * Locks the readiness bound on every regex in this tree that the behavioural
@@ -187,6 +187,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-drafts.spec.ts": "not-readiness",
+  "board-drafts.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
   "board-fold-keys.spec.ts": "not-readiness",
@@ -205,6 +207,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-own-column.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
+  "board-picker-many.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
   // The board's search line against its own devserver; it reads no renderer state.
   "board-search-dock.spec.ts": "not-readiness",
@@ -262,7 +265,6 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // A manual look script, not a tier spec; its wait still reads readiness.
   "hud-look.mjs": claimant(1),
   "hylla-views.spec.ts": "not-readiness",
-  "icon-imports.spec.ts": "not-readiness",
   "kanban-reachable.spec.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
@@ -329,6 +331,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",
   "press-on.ts": "not-readiness",
+  "protocol-capture.spec.ts": "not-readiness",
+  "protocol-capture.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.

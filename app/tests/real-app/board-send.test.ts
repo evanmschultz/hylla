@@ -282,36 +282,63 @@ describe.skipIf(!declared)(
       );
     }
 
-    async function openCard(id: string): Promise<void> {
+    /**
+     * Opens the card and its box, `form` the box the card shows once read
+     * whole: the comment box, or the reply box of a card with an open
+     * question. A card read between its writes shows a comment box, and the
+     * question's arrival then swaps it for the reply box (`replyTarget`), so
+     * a card with a question opens only once the board shows that question,
+     * and the fold is looked for only inside the box expected.
+     */
+    async function openCard(
+      id: string,
+      form: "kanban-comment-form" | "kanban-answer-form",
+    ): Promise<void> {
+      const asks = form === "kanban-answer-form";
       await showBoard();
+      const card = `[data-board-card-id="${id}"]${asks ? ":has([data-open-questions])" : ""}`;
       const opener = await wd.until(
-        "the card on the board",
-        () => wd.find(`[data-board-card-id="${id}"]`),
+        asks
+          ? "the card and its question on the board"
+          : "the card on the board",
+        () => wd.find(card),
         30_000,
       );
       await wd.run(
-        `document.querySelector('[data-board-card-id="${id}"]')?.scrollIntoView({ block: "center" });`,
+        `document.querySelector(arguments[0])?.scrollIntoView({ block: "center" });`,
+        card,
       );
       await wd.click(opener);
       await wd.until("the card open", () =>
         wd.find('[data-testid="kanban-card-detail"]'),
       );
+      const staleActions = await wd.run<boolean>(`
+        const p = document.querySelector('[data-testid="kanban-card-detail"]');
+        return !!p?.querySelector('[data-testid="kanban-thread-stale"]') &&
+          !!p.querySelector('[data-respond][aria-disabled="true"]');
+      `);
+      if (staleActions) await shot("respond-stale-disabled");
+      await wd.until("the whole thread ready", () =>
+        wd.run<boolean | null>(`
+        const p = document.querySelector('[data-testid="kanban-card-detail"]');
+        return p && !p.querySelector('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]') ? true : null;
+      `),
+      );
       // Its box opens folded (DL-605 item 3): opened, as the person opens it
       // to write.
-      const fold = await wd.until("the box's fold", () =>
-        wd.find(
-          '[data-testid="kanban-card-detail"] [data-testid="composer-fold"]',
-        ),
-      );
+      const fold = `[data-testid="kanban-card-detail"] [data-testid="${form}"] [data-testid="composer-fold"]`;
+      const folded = await wd.until(`the ${form} fold`, () => wd.find(fold));
       if (
         (await wd.run<string | null>(
-          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          fold,
         )) === "false"
       )
-        await wd.click(fold);
+        await wd.click(folded);
       await wd.until("the box open", async () =>
         (await wd.run<string | null>(
-          `return document.querySelector('[data-testid="kanban-card-detail"] [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          fold,
         )) === "true"
           ? true
           : null,
@@ -332,12 +359,28 @@ describe.skipIf(!declared)(
           ? true
           : null,
       );
-      const button = await wd.until("Send", () =>
-        wd.find(`[data-testid="${form}"] button[type="submit"]`),
+      const button = await wd.until("Send ready", () =>
+        wd.find(
+          `[data-testid="${form}"] button[type="submit"]:not([aria-disabled="true"])`,
+        ),
       );
       const pressed = Date.now();
       await wd.click(button);
       return pressed;
+    }
+
+    /**
+     * The comment box addressed to the orchestrator alone. The orchestrator's
+     * cards name no one, so a reply starts with the card's author ticked
+     * (card 98ade94c item 4, as the developer ruled it).
+     */
+    async function startsWithOrchestrator(): Promise<void> {
+      await wd.until("the author's chip", async () =>
+        JSON.stringify(await chips("kanban-comment-form")) ===
+        JSON.stringify([ORCH])
+          ? true
+          : null,
+      );
     }
 
     /** A card the orchestrator made, which the builder then commented on. */
@@ -385,10 +428,12 @@ describe.skipIf(!declared)(
       console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
     });
 
-    it("starts the comment box at the default recipient, and the card says Delivered, then Received once acknowledged", async () => {
+    it("starts the comment box at the card's own recipients, and the card says Delivered, then Received once acknowledged", async () => {
       const card = mint("comment");
-      await openCard(card.id);
-      expect(await chips("kanban-comment-form")).toEqual([ORCH]);
+      await openCard(card.id, "kanban-comment-form");
+      // The orchestrator's card names no one, so a reply starts with its
+      // author ticked (card 98ade94c item 4).
+      await startsWithOrchestrator();
       await shot("send-1-to-chip");
 
       const TEXT = `Does this reach you? ${stamp}`;
@@ -457,7 +502,8 @@ describe.skipIf(!declared)(
       const other = await Channel.start(short);
       try {
         const card = mint("accent");
-        await openCard(card.id);
+        await openCard(card.id, "kanban-comment-form");
+        await startsWithOrchestrator();
         const inThread = (text: string) =>
           wd.until(`"${text}" in the thread`, () =>
             wd.run<boolean | null>(
@@ -525,7 +571,7 @@ describe.skipIf(!declared)(
 
     it("Respond addresses one, Respond all the others who wrote, and the Tab order runs entry, Respond, then each chip's ×, Add and the box", async () => {
       const card = mint("respond");
-      await openCard(card.id);
+      await openCard(card.id, "kanban-comment-form");
       const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
 
       await mark(
@@ -691,7 +737,7 @@ describe.skipIf(!declared)(
 
     it("Respond all, then Expand: the board moves to the main area with who it goes to and the text kept", async () => {
       const card = mint("expand");
-      await openCard(card.id);
+      await openCard(card.id, "kanban-comment-form");
       const built = `[...document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]')].find((x) => (x.textContent ?? "").includes("Built it."))`;
       await mark(
         "Respond all",
@@ -865,7 +911,7 @@ describe.skipIf(!declared)(
         title: "Ship it?",
         body: "Say yes or no.",
       });
-      await openCard(asked.node_id);
+      await openCard(asked.node_id, "kanban-answer-form");
       await wd.until("the reply's To", async () =>
         JSON.stringify(await chips("kanban-answer-form")) ===
         JSON.stringify([BUILDER, ORCH])

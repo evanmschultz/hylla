@@ -238,6 +238,9 @@ def scratch_root():
     """A fresh scratch root under BOX, declared for the case and restored after. Yields it."""
     root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
     reap.init_root(root, repo=reap.REPO)
+    # A real launch goes through the guards, and the host's memory is not what these cases test.
+    lanes.write_run_guards(root, {"load1_limit": 1000000.0, "pressure_max": 4,
+                                  "free_memory_min_pct": 1, "app_memory_limit_bytes": 2 ** 60})
     saved = os.environ.get(reap.SCRATCH_VAR)
     os.environ[reap.SCRATCH_VAR] = root
     try:
@@ -465,9 +468,14 @@ def _holding(path):
     """The pids `lsof` shows holding a file in `path`; none when it no longer exists."""
     if not os.path.isdir(path):
         return set()
-    out = subprocess.run(["lsof", "-nP", "-Fpn", "+D", path], capture_output=True, text=True,
-                         timeout=60).stdout
-    return lanetest._holders(out, path)
+    out, why = lanetest.lsof_run([lanetest.LSOF, "-nP", "-Fpfn", "+D", path], timeout=60)
+    why = why or lanetest.lsof_failure(out)
+    if why:
+        raise lanetest.LaneTestError(f"cannot list the holders of {path}: {why}")
+    if out.returncode == 1 and not out.stdout:
+        # lsof's own "nothing listed" for a search term; `_holders` reads only a listing.
+        return set()
+    return lanetest._holders(out.stdout, path)
 
 
 def _term_inside(pids, exe_dir, wait_s=30):

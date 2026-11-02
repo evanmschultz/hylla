@@ -23,23 +23,25 @@ import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
 import { fileIconUrl, useIconMode } from "@/modules/explorer/lib/iconResolver";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { findLeafLaunch, isLeaf } from "@/modules/terminal/lib/panes";
-import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
-import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
-import ComputerDesk01Icon from "@hugeicons/core-free-icons/ComputerDesk01Icon";
-import ComputerTerminal02Icon from "@hugeicons/core-free-icons/ComputerTerminal02Icon";
-import GitBranchIcon from "@hugeicons/core-free-icons/GitBranchIcon";
-import GitCompareIcon from "@hugeicons/core-free-icons/GitCompareIcon";
-import Globe02Icon from "@hugeicons/core-free-icons/Globe02Icon";
-import HierarchyCircle01Icon from "@hugeicons/core-free-icons/HierarchyCircle01Icon";
-import Home01Icon from "@hugeicons/core-free-icons/Home01Icon";
-import IncognitoIcon from "@hugeicons/core-free-icons/IncognitoIcon";
-import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
-import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
-import PlusSignIcon from "@hugeicons/core-free-icons/PlusSignIcon";
-import ReloadIcon from "@hugeicons/core-free-icons/ReloadIcon";
-import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
+import {
+  ArrowLeft01Icon,
+  ArrowRight01Icon,
+  Cancel01Icon,
+  Clock01Icon,
+  ComputerDesk01Icon,
+  ComputerTerminal02Icon,
+  GitBranchIcon,
+  GitCompareIcon,
+  Globe02Icon,
+  HierarchyCircle01Icon,
+  Home01Icon,
+  IncognitoIcon,
+  KanbanIcon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+  ReloadIcon,
+  Tick02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,

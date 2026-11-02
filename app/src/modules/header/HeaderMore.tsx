@@ -10,11 +10,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useShortcutLabel } from "@/modules/shortcuts";
 import { type NewTabHandlers, NewTabMenuItems } from "@/modules/tabs";
-import CommandIcon from "@hugeicons/core-free-icons/CommandIcon";
-import Layers01Icon from "@hugeicons/core-free-icons/Layers01Icon";
-import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
-import PlusSignIcon from "@hugeicons/core-free-icons/PlusSignIcon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
+import {
+  CommandIcon,
+  Layers01Icon,
+  MoreHorizontalIcon,
+  PlusSignIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type RefObject, useRef } from "react";
 

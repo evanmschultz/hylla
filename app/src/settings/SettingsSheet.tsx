@@ -9,7 +9,7 @@ import {
   isPhoneBuild,
   useSettingsSheet,
 } from "@/modules/settings/settingsSheet";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type JSX, lazy, Suspense } from "react";
 

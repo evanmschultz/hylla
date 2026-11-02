@@ -2,8 +2,7 @@
 
 import { SidebarRail } from "@/modules/sidebar/SidebarRail";
 import type { SidebarRailItem } from "@/modules/sidebar/types";
-import FolderGitTwoIcon from "@hugeicons/core-free-icons/FolderGitTwoIcon";
-import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
+import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
 import {
   act,
   cleanup,

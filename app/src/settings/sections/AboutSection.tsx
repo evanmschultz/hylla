@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { REPO_URL } from "@/lib/repository";
 import { listBuiltinThemes } from "@/modules/theme/themes";
-import GithubIcon from "@hugeicons/core-free-icons/GithubIcon";
+import { GithubIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getIdentifier, getName, getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";

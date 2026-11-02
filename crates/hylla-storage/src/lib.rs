@@ -28,7 +28,8 @@ pub use traits::{
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
     IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
     PromoteWorking, ReconcileReport, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
-    Storage, VectorIndex, VeracityAnchor, VersionedRowKind, WorkCardFacts, WorkingAdvance,
+    Storage, VectorIndex, VeracityAnchor, VersionedRowKind, WorkAddressedRoute, WorkCardFacts,
+    WorkCardSelection, WorkReceiptProjectionState, WorkReceiptRoute, WorkingAdvance,
     WorkingAdvanceReport, WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen,
     WorkingOpen, WorkingSetOp, WorkingSetOpIdentity, edge_content_fingerprint,
 };

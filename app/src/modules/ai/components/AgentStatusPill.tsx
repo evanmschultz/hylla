@@ -1,6 +1,6 @@
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import AlertCircleIcon from "@hugeicons/core-free-icons/AlertCircleIcon";
+import { AlertCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type AgentMeta, useChatStore } from "../store/chatStore";
 

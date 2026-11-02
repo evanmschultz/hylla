@@ -12,7 +12,7 @@ import {
   type MarkupCopySend,
 } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { MarkupSheet, type SheetCopy } from "./MarkupSheet";

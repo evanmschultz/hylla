@@ -11,34 +11,36 @@ import { fmtShortcut, MOD_KEY } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
-import AiBookIcon from "@hugeicons/core-free-icons/AiBookIcon";
-import AppleIcon from "@hugeicons/core-free-icons/AppleIcon";
-import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
-import ArrowUpIcon from "@hugeicons/core-free-icons/ArrowUp01Icon";
-import BrainIcon from "@hugeicons/core-free-icons/BrainIcon";
-import ChatGptIcon from "@hugeicons/core-free-icons/ChatGptIcon";
-import ClaudeIcon from "@hugeicons/core-free-icons/ClaudeIcon";
-import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
-import CoinsDollarIcon from "@hugeicons/core-free-icons/CoinsDollarIcon";
-import ComputerIcon from "@hugeicons/core-free-icons/ComputerIcon";
-import CpuIcon from "@hugeicons/core-free-icons/CpuIcon";
-import DeepseekIcon from "@hugeicons/core-free-icons/DeepseekIcon";
-import FavouriteIcon from "@hugeicons/core-free-icons/FavouriteIcon";
-import FlashIcon from "@hugeicons/core-free-icons/FlashIcon";
-import GlobeIcon from "@hugeicons/core-free-icons/GlobeIcon";
-import GoogleGeminiIcon from "@hugeicons/core-free-icons/GoogleGeminiIcon";
-import Grok02Icon from "@hugeicons/core-free-icons/Grok02Icon";
-import Message01Icon from "@hugeicons/core-free-icons/Message01Icon";
-import Mic01Icon from "@hugeicons/core-free-icons/Mic01Icon";
-import MistralIcon from "@hugeicons/core-free-icons/MistralIcon";
-import PlugIcon from "@hugeicons/core-free-icons/Plug01Icon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
-import ServerStack01Icon from "@hugeicons/core-free-icons/ServerStack01Icon";
-import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
-import StarIcon from "@hugeicons/core-free-icons/StarIcon";
-import StopCircleIcon from "@hugeicons/core-free-icons/StopCircleIcon";
-import Tick01Icon from "@hugeicons/core-free-icons/Tick01Icon";
+import {
+  Add01Icon,
+  AiBookIcon,
+  AppleIcon,
+  ArrowDown01Icon,
+  ArrowUpIcon,
+  BrainIcon,
+  ChatGptIcon,
+  ClaudeIcon,
+  Clock01Icon,
+  CoinsDollarIcon,
+  ComputerIcon,
+  CpuIcon,
+  DeepseekIcon,
+  FavouriteIcon,
+  FlashIcon,
+  GlobeIcon,
+  GoogleGeminiIcon,
+  Grok02Icon,
+  Message01Icon,
+  Mic01Icon,
+  MistralIcon,
+  PlugIcon,
+  Search01Icon,
+  ServerStack01Icon,
+  Settings01Icon,
+  StarIcon,
+  StopCircleIcon,
+  Tick01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {

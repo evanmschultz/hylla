@@ -6,11 +6,13 @@ import { useComposer } from "@/modules/ai/lib/composer";
 import { useBlockController } from "@/modules/terminal/lib/blockController";
 import { focusLeafInput } from "@/modules/terminal/lib/useTerminalSession";
 import { useTheme } from "@/modules/theme";
-import AiContentGenerator02Icon from "@hugeicons/core-free-icons/AiContentGenerator02Icon";
-import CommandLineIcon from "@hugeicons/core-free-icons/CommandLineIcon";
-import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
-import GitBranchIcon from "@hugeicons/core-free-icons/GitBranchIcon";
-import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
+import {
+  AiContentGenerator02Icon,
+  CommandLineIcon,
+  Folder01Icon,
+  GitBranchIcon,
+  TerminalIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { OsIcon } from "./OsIcon";

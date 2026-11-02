@@ -5,7 +5,7 @@ import { sessionName } from "@/modules/tabs/lib/sessionName";
 import { labelFor } from "@/modules/tabs/lib/tabLabel";
 import type { Tab, TerminalTab } from "@/modules/tabs/lib/useTabs";
 import { isLeaf, type PaneNode } from "@/modules/terminal/lib/panes";
-import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
+import { Add01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useSyncExternalStore } from "react";
 import { SessionWord } from "./SessionWord";

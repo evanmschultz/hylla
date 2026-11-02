@@ -3,26 +3,28 @@ import { AI_CHAT_ON_THIS_BUILD } from "@/modules/ai/lib/availability";
 import type { SearchTarget } from "@/modules/header";
 import { MAX_PANES_PER_TAB, type Tab } from "@/modules/tabs";
 import { leafIds } from "@/modules/terminal";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import DashboardSquare01Icon from "@hugeicons/core-free-icons/DashboardSquare01Icon";
-import FileEditIcon from "@hugeicons/core-free-icons/FileEditIcon";
-import FileSearchIcon from "@hugeicons/core-free-icons/FileSearchIcon";
-import FloppyDiskIcon from "@hugeicons/core-free-icons/FloppyDiskIcon";
-import Globe02Icon from "@hugeicons/core-free-icons/Globe02Icon";
-import HierarchyCircle01Icon from "@hugeicons/core-free-icons/HierarchyCircle01Icon";
-import IncognitoIcon from "@hugeicons/core-free-icons/IncognitoIcon";
-import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
-import KeyboardIcon from "@hugeicons/core-free-icons/KeyboardIcon";
-import LayoutTwoColumnIcon from "@hugeicons/core-free-icons/LayoutTwoColumnIcon";
-import LayoutTwoRowIcon from "@hugeicons/core-free-icons/LayoutTwoRowIcon";
-import PaintBoardIcon from "@hugeicons/core-free-icons/PaintBoardIcon";
-import PlayIcon from "@hugeicons/core-free-icons/PlayIcon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
-import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
-import SidebarLeftIcon from "@hugeicons/core-free-icons/SidebarLeftIcon";
-import SourceCodeIcon from "@hugeicons/core-free-icons/SourceCodeIcon";
-import SparklesIcon from "@hugeicons/core-free-icons/SparklesIcon";
-import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
+import {
+  Cancel01Icon,
+  DashboardSquare01Icon,
+  FileEditIcon,
+  FileSearchIcon,
+  FloppyDiskIcon,
+  Globe02Icon,
+  HierarchyCircle01Icon,
+  IncognitoIcon,
+  KanbanIcon,
+  KeyboardIcon,
+  LayoutTwoColumnIcon,
+  LayoutTwoRowIcon,
+  PaintBoardIcon,
+  PlayIcon,
+  Search01Icon,
+  Settings01Icon,
+  SidebarLeftIcon,
+  SourceCodeIcon,
+  SparklesIcon,
+  TerminalIcon,
+} from "@hugeicons/core-free-icons";
 import type { PaletteItem } from "./types";
 
 export const COMMAND_GROUPS = [

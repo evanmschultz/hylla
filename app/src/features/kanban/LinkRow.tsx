@@ -22,11 +22,13 @@ import {
   type LinkPreview,
   useLinkPreviewKeys,
 } from "@/modules/markdown/linkSpace";
-import Alert02Icon from "@hugeicons/core-free-icons/Alert02Icon";
-import Comment01Icon from "@hugeicons/core-free-icons/Comment01Icon";
-import File01Icon from "@hugeicons/core-free-icons/File01Icon";
-import Note01Icon from "@hugeicons/core-free-icons/Note01Icon";
-import UserIcon from "@hugeicons/core-free-icons/UserIcon";
+import {
+  Alert02Icon,
+  Comment01Icon,
+  File01Icon,
+  Note01Icon,
+  UserIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,

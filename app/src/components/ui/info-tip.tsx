@@ -1,4 +1,4 @@
-import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
+import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type PointerEvent,

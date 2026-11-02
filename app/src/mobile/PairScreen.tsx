@@ -5,7 +5,7 @@ import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { useBack } from "@/lib/back";
 import { thisDevice } from "@/modules/sidebar/lib/desktopSession";
-import ArrowLeft01Icon from "@hugeicons/core-free-icons/ArrowLeft01Icon";
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   checkPermissions,

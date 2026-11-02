@@ -80,13 +80,15 @@ import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
 import { ConceptThresholdsPanel } from "@/settings/sections/ConceptThresholdsPanel";
 import { EmbeddingRoutePanel } from "@/settings/sections/EmbeddingRoutePanel";
-import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
-import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
-import ArrowUpRight01Icon from "@hugeicons/core-free-icons/ArrowUpRight01Icon";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import CheckmarkCircle02Icon from "@hugeicons/core-free-icons/CheckmarkCircle02Icon";
-import ChevronDown from "@hugeicons/core-free-icons/ArrowDown01Icon";
-import Mic01Icon from "@hugeicons/core-free-icons/Mic01Icon";
+import {
+  Add01Icon,
+  ArrowDown01Icon,
+  ArrowUpRight01Icon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+  ChevronDown,
+  Mic01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";

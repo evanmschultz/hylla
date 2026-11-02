@@ -38,6 +38,7 @@ pub enum Tier {
     Doctests,
     Coverage,
     Size,
+    FeatureChecks,
     Foundation,
     ToolSuites,
     FrontendStatic,
@@ -53,7 +54,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 22] = [
+    pub const ALL: [Tier; 23] = [
         Tier::OwnedPins,
         Tier::Lint,
         Tier::LocalOnly,
@@ -64,6 +65,7 @@ impl Tier {
         Tier::Doctests,
         Tier::Coverage,
         Tier::Size,
+        Tier::FeatureChecks,
         Tier::Foundation,
         Tier::ToolSuites,
         Tier::FrontendStatic,
@@ -90,6 +92,7 @@ impl Tier {
             Tier::Doctests => "doctests",
             Tier::Coverage => "coverage",
             Tier::Size => "size",
+            Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
             Tier::ToolSuites => "tool-suites",
             Tier::FrontendStatic => "frontend-static",
@@ -120,6 +123,7 @@ impl Tier {
             Tier::GateTests => "only prose or front end changed",
             Tier::Doctests => "no changed path reaches a workspace package with a library",
             Tier::Size => "no changed path reaches hylla-cli",
+            Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
             Tier::ToolSuites => {
                 "no changed path is dev tooling, the gate recipe, or what declare and pair drive \
@@ -1058,6 +1062,10 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
     ),
     (Tier::Size, "a report that never fails"),
     (
+        Tier::FeatureChecks,
+        "one crate's feature gates, which no shipped build narrows to",
+    ),
+    (
         Tier::ToolSuites,
         "they drive this Mac's lanes and devices (DL-533 item 5)",
     ),
@@ -1625,6 +1633,7 @@ pub fn plan_with(
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
                 Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
+                Tier::FeatureChecks => has(FE_API).then(|| format!("reaches {FE_API}")),
                 Tier::Foundation => has(FOUNDATION).then(|| format!("reaches {FOUNDATION}")),
                 Tier::TauriClippy | Tier::TauriTest => {
                     (!desktop.is_empty()).then(|| format!("reaches {}", desktop.join(", ")))
@@ -2349,7 +2358,7 @@ mod tests {
             "{got:?}"
         );
         // A dependency of the changed crate's dependents is not a dependent.
-        for not in ["hylla-model", "hylla-storage", "hylla-remote-link", "xtask"] {
+        for not in ["hylla-model", "hylla-storage", "hylla-remote-link"] {
             assert!(!got.contains(not), "{not} selected: {got:?}");
         }
         assert!(
@@ -2466,6 +2475,26 @@ mod tests {
     }
 
     #[test]
+    fn every_tier_names_why_it_skips() {
+        for t in Tier::ALL {
+            assert!(!t.selected_by().trim().is_empty(), "{}", t.name());
+        }
+    }
+
+    #[test]
+    fn feature_checks_run_only_when_a_change_reaches_fe_api() {
+        let pkgs = real();
+        let runs = |path| run_set(&of(&pkgs, &[path])).contains("feature-checks");
+        assert!(runs("crates/hylla-fe-api/src/lib.rs"));
+        assert!(runs("crates/hylla-fe-api/Cargo.toml"));
+        // A dependency can break a gated module as surely as the crate can.
+        assert!(runs("crates/hylla-work/src/lib.rs"));
+        // What depends on it cannot change how it builds.
+        assert!(!runs("crates/hylla-cli/src/main.rs"));
+        assert!(!runs("app/src/app/App.tsx"));
+    }
+
+    #[test]
     fn a_tauri_only_change_skips_the_workspace_tiers() {
         let pkgs = real();
         let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
@@ -2487,6 +2516,7 @@ mod tests {
             "doctests",
             "coverage",
             "size",
+            "feature-checks",
             "foundation",
             "mobile-test",
             "e2e",
@@ -2962,6 +2992,75 @@ mod tests {
         );
         let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
         assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
+        let emitted = lines
+            .iter()
+            .find(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
+            .unwrap();
+        assert!(emitted.contains("real_app_files_local_pdf_draws_in_the_embedded_desktop"));
+    }
+
+    /// Partial shared coverage must not claim the embedded checks in the verdict or stamp.
+    #[test]
+    fn shared_embedded_skips_reach_verdict_and_partial_stamp() {
+        let recipe = recipe();
+        assert!(recipe.contains("--skip-report \"$GATE_REALAPP_SKIP_REPORT\""));
+        assert!(recipe.contains("real-app-shared-partial"));
+        assert!(recipe.contains("GATE_REALAPP_SKIP_NOTE"));
+        assert!(recipe.contains("GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"));
+        let stamp = stamp_of(&["real-app-shared-partial"]);
+        assert!(stamp.passed("real-app").is_none());
+        let accounting = recipe
+            .split_once("    if [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n")
+            .unwrap()
+            .1
+            .split_once("\n  else\n")
+            .unwrap()
+            .0;
+        let work = tempfile::tempdir().unwrap();
+        let report = work.path().join("skips.txt");
+        std::fs::write(&report, "SKIPPED binary::pdf: embedded origin required\n").unwrap();
+        let script = format!(
+            "set -eu\nGATE_REALAPP_SKIP_REPORT={}\nGATE_RAN=lint,real-app,tests\nGATE_SKIPS=''\nGATE_FAILURES=''\nGATE_REALAPP_SKIP_NOTE=''\nif [ ! -f \"$GATE_REALAPP_SKIP_REPORT\" ]; then\n{accounting}\nprintf '%s\\n' \"$GATE_RAN\" \"$GATE_SKIPS\" \"$GATE_REALAPP_SKIP_NOTE\"",
+            sh_quote(&report.display().to_string())
+        );
+        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            text.lines().next(),
+            Some("lint,real-app-shared-partial,tests")
+        );
+        assert_eq!(
+            text.matches("SKIPPED binary::pdf: embedded origin required")
+                .count(),
+            2
+        );
+    }
+
+    /// A renamed embedded test must not leave a stale declaration that hides missing coverage.
+    #[test]
+    fn declared_embedded_tests_exist() {
+        assert!(!REAL_APP_EMBEDDED.is_empty());
+        let tests = root().join("app/src-tauri/tests");
+        for (name, _) in REAL_APP_EMBEDDED {
+            let declaration = format!("fn {name}(");
+            assert!(
+                std::fs::read_dir(&tests)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|entry| {
+                        entry.path().extension().is_some_and(|ext| ext == "rs")
+                            && std::fs::read_to_string(entry.path())
+                                .unwrap()
+                                .contains(&declaration)
+                    }),
+                "declared embedded test {name} does not exist"
+            );
+        }
     }
 
     /// DL-591 item 3 in the recipe: on a `shared` backend, real-app and e2e run through
@@ -3027,7 +3126,7 @@ mod tests {
             .1;
         for backend in ["lane", "shared"] {
             let script = format!(
-                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
+                "set -eu\nruns() {{ return 0; }}\nstep() {{ printf '%s\\n' \"$1\"; }}\nGATE_BACKEND={backend}\nGATE_TARGET=/owned/workspace\nGATE_TAURI=/owned/tauri\nGATE_XTASK=/owned/xtask\nGATE_FLAKES=/owned/flakes\nGATE_ROOT=/owned\nGATE_BACKEND_COMMIT=fixture\nGATE_REALAPP_FILTER=fixture\nGATE_REALAPP_EMBEDDED='[]'\nGATE_FAILURES=''\nif [ \"$GATE_BACKEND\" = shared ]; then\n{branch}"
             );
             let output = Command::new("bash")
                 .args(["-c", &script])
@@ -3048,6 +3147,27 @@ mod tests {
         assert!(tier.contains("env CARGO_TARGET_DIR=\"$GATE_TARGET\" \\\n      HYLLA_POLICY_APP_BIN=\"$GATE_TAURI/debug/hylla-app\""));
         assert!(tier.contains("-p hylla-cli --test policy_mint_board --run-ignored only"));
         assert!(tier.contains("test(=the_app_host_serves_the_board_gate_and_channel)"));
+    }
+
+    #[test]
+    fn the_real_app_filter_does_not_repeat_cases_in_the_board_suite() {
+        let recipe = recipe();
+        let filter = recipe
+            .lines()
+            .find_map(|line| line.strip_prefix("GATE_REALAPP_FILTER='"))
+            .and_then(|line| line.strip_suffix('\''))
+            .expect("one declared real-app filter");
+        for diagnostic in [
+            "real_app_board_column_readiness_passes_against_the_real_desktop",
+            "real_app_links_pass_against_the_real_desktop",
+            "real_app_links_show_more_passes_against_the_real_desktop",
+        ] {
+            assert!(
+                filter.contains(&format!("not test(={diagnostic})")),
+                "the full board suite already runs this diagnostic's cases: {diagnostic}; {filter}"
+            );
+        }
+        assert!(filter.contains("binary(real_app_board_specs)"));
     }
 
     #[test]
@@ -3122,6 +3242,7 @@ mod tests {
         let named: Vec<&str> = filter
             .split(" | ")
             .map(|term| {
+                let term = term.split(" & ").next().expect("a selection term");
                 term.strip_prefix("binary(")
                     .or_else(|| term.strip_prefix("test("))
                     .and_then(|t| t.strip_suffix(')'))
@@ -4380,6 +4501,65 @@ mod tests {
             assert!(
                 has(&lines, &format!("GATE_RUN_{}=1", t.name())),
                 "{lines:?}"
+            );
+        }
+    }
+
+    /// `land.py pr --e2e-waiver` reads the light plan by this command and these lines; a rename on
+    /// one side would refuse every waived landing, or check a stamp against nothing.
+    #[test]
+    fn land_py_reads_the_light_plan_by_this_command() {
+        let root = crate::workspace_root().unwrap();
+        let land = std::fs::read_to_string(root.join(".claude/tools/land.py")).unwrap();
+        assert!(
+            land.contains(
+                r#"GATE_PLAN = ["cargo", "xtask", "gate-plan", "--shell", "--no-stamps"]"#
+            ),
+            "land.py runs another plan command"
+        );
+        assert!(
+            land.contains(r#"PLAN_RUN = re.compile(r"GATE_RUN_([a-z0-9_]+)=([01])")"#),
+            "land.py reads another tier line"
+        );
+        assert!(
+            land.contains(r#"PLAN_DONE = "GATE_PLAN_DONE=1""#),
+            "land.py reads another end line"
+        );
+        // land.py matches a PASS to the plan by this line, leaving `environment` out as the
+        // gate-run chain does; a rename on either side refuses every waived stamp.
+        assert!(
+            land.contains(r#"PLAN_SCOPE = "GATE_STAMP_SCOPE=""#)
+                && land.contains(r#"if k != "environment""#),
+            "land.py reads another scope line, or compares it another way"
+        );
+        // Only the code above the tests counts: these literals would otherwise match themselves.
+        let map = std::fs::read_to_string(root.join("xtask/src/gate_map.rs")).unwrap();
+        let map = map.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let run = std::fs::read_to_string(root.join("xtask/src/gate_run.rs")).unwrap();
+        assert!(
+            map.contains(r#""GATE_STAMP_SCOPE={}","#) && map.contains(r#""environment": config,"#),
+            "gate-plan prints another scope line, or names the environment otherwise"
+        );
+        assert!(
+            run.contains(r#"o.remove("environment");"#),
+            "gate-run no longer leaves the environment out of a tier's scope"
+        );
+        assert!(
+            USAGE.contains("[--shell [--heavy <tier,...|all>] [--no-stamps]"),
+            "{USAGE}"
+        );
+        for t in Tier::ALL {
+            let var = t.name().replace('-', "_");
+            assert!(
+                var.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "land.py cannot read tier {}",
+                t.name()
+            );
+            assert_eq!(
+                var.replace('_', "-"),
+                t.name(),
+                "land.py maps {var} back wrongly"
             );
         }
     }

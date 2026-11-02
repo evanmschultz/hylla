@@ -102,18 +102,20 @@ import type { HeadingLevel } from "@/modules/markdown/MarkdownText";
 import { plainWords } from "@/modules/markdown/plainWords";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { useTap } from "@/modules/terminal/lib/useTap";
-import Archive02Icon from "@hugeicons/core-free-icons/Archive02Icon";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import Delete02Icon from "@hugeicons/core-free-icons/Delete02Icon";
-import HierarchySquare02Icon from "@hugeicons/core-free-icons/HierarchySquare02Icon";
-import MoreHorizontalIcon from "@hugeicons/core-free-icons/MoreHorizontalIcon";
-import MoveLeftIcon from "@hugeicons/core-free-icons/MoveLeftIcon";
-import MoveRightIcon from "@hugeicons/core-free-icons/MoveRightIcon";
-import MoveToIcon from "@hugeicons/core-free-icons/MoveToIcon";
-import PinIcon from "@hugeicons/core-free-icons/PinIcon";
-import PinOffIcon from "@hugeicons/core-free-icons/PinOffIcon";
-import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
-import Unlink02Icon from "@hugeicons/core-free-icons/Unlink02Icon";
+import {
+  Archive02Icon,
+  Cancel01Icon,
+  Delete02Icon,
+  HierarchySquare02Icon,
+  MoreHorizontalIcon,
+  MoveLeftIcon,
+  MoveRightIcon,
+  MoveToIcon,
+  PinIcon,
+  PinOffIcon,
+  Tick02Icon,
+  Unlink02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type MouseEvent,
@@ -148,7 +150,15 @@ import {
   linkTargetWhat,
   questionText,
 } from "./board";
+import {
+  DraftClashNotice,
+  DraftNotKeptNotice,
+  DraftUnreachedNotice,
+  notKept,
+  useBoardDraft,
+} from "./boardDraft";
 import { BoardNamesContext } from "./boardNames";
+import { CardEditText } from "./CardEditText";
 import { CardRecipients } from "./CardRecipients";
 import {
   CardText,
@@ -163,6 +173,7 @@ import {
   COMPOSER_MAX_LINES,
   Composer,
   focusComposerBox,
+  namesInWords,
   newKey,
   type SendFailure,
   SendRefused,
@@ -209,6 +220,8 @@ import {
 import { canMarkUp } from "./markup/phoneMarkup";
 import {
   type Aliases,
+  cardRecipients,
+  currentName,
   defaultRecipients,
   keptOnCard,
   lastRecipientsChange,
@@ -218,6 +231,7 @@ import {
   respondAllDiffers,
   respondAllTo,
   respondTo,
+  sentTo,
 } from "./recipients";
 import {
   decidedAs,
@@ -449,6 +463,7 @@ function Entry({
 
 /** What an entry's Respond and Respond all do. */
 interface Respond {
+  unavailable: boolean;
   one: () => void;
   /** Who Respond all addresses, and what it does; absent when it says nothing more. */
   all?: { names: string[]; run: () => void };
@@ -477,6 +492,7 @@ function RespondButtons({
         data-respond="one"
         // The visible word first, so a voice command that says it still works.
         aria-label={`Respond to ${author}`}
+        aria-disabled={respond.unavailable || undefined}
         onMouseDown={(e) => e.preventDefault()}
         onClick={respond.one}
       >
@@ -490,6 +506,7 @@ function RespondButtons({
           data-reply-button=""
           data-respond="all"
           aria-label={`Respond all: ${respond.all.names.join(", ")}`}
+          aria-disabled={respond.unavailable || undefined}
           onMouseDown={(e) => e.preventDefault()}
           onClick={respond.all.run}
         >
@@ -613,9 +630,9 @@ export function refusalReason(message: string): string {
 /**
  * Each state belongs to one attempt. `checking` is a send that got no reply:
  * it timed out, or the link dropped after it left. The desktop may still have
- * recorded it, so the board is read again before anything turns red, and
- * `reads` and `misses` are the board's counts then. `boardError` is set when
- * the wait ended on a board read failing rather than landing.
+ * recorded it, so its question is read before anything turns red. The board's
+ * counts wake that check after a link recovers. `boardError` says why an
+ * authoritative read failed.
  */
 type AnswerState =
   | { kind: "idle" }
@@ -719,13 +736,14 @@ function AnswerForm({
   cardId,
   cardTitle,
   question,
+  threadHeld,
+  threadStale,
   headingId,
   client,
   onAnswered,
   onStale,
   reads,
   misses,
-  boardError,
   boxRef,
   dock,
   defaultTo,
@@ -737,6 +755,8 @@ function AnswerForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   question: KanbanQuestion;
+  threadHeld: boolean;
+  threadStale: boolean;
   /** Who the reply goes to unless the person picks otherwise. */
   defaultTo: readonly string[];
   /** Who a pick kept on the device goes to on the card as it is now. */
@@ -773,7 +793,7 @@ function AnswerForm({
   const [text, setText, draftSent] = useFieldDraft(
     answerDraftKey(cardId, question.id),
   );
-  const closed = question.answers.length > 0;
+  const closed = threadHeld && question.answers.length > 0;
   const [state, setState] = useState<AnswerState>({ kind: "idle" });
   // Files saved on the desktop for this reply, sent with it.
   const [files, setFiles] = useState<SavedAttachment[]>([]);
@@ -789,6 +809,23 @@ function AnswerForm({
     keepRecipients(toKey, names, seen);
     setKept({ names, seen });
   };
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(
+    () => ({ card_id: cardId, question_id: question.id }),
+    [cardId, question.id],
+  );
+  const board = useBoardDraft({
+    client,
+    // A closed question's reply is kept to copy, never sent: not the board's.
+    target: closed ? null : target,
+    key: answerDraftKey(cardId, question.id),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
 
   // The board keeps polling through a slow send, so the counts that matter are
   // the ones when the send gave up, not when it began.
@@ -800,29 +837,44 @@ function AnswerForm({
   // Which of the two is on its way, for its button's words.
   const [deciding, setDeciding] = useState<CardDecision | null>(null);
   // The server refuses a blank answer too; refusing here spares the round trip.
-  const sendable = (asks || text.trim() !== "") && !sending;
+  const sendable =
+    threadHeld && !threadStale && (asks || text.trim() !== "") && !sending;
 
-  // A read after the timeout that leaves this box on screen is the answer: the
-  // board does not hold it. One that holds it unmounts this form instead.
-  // A read that failed with the link up ends the wait too: the board may stay
-  // unreadable, and waiting on it would hold the box locked indefinitely.
-  if (state.kind === "checking" && reads !== state.reads) {
-    setState({ kind: "failed", message: state.message, unsure: true });
-  } else if (state.kind === "checking" && misses !== state.misses) {
-    setState({
-      kind: "failed",
-      message: state.message,
-      unsure: true,
-      boardError: boardError ?? undefined,
-    });
-  }
+  useEffect(() => {
+    if (state.kind !== "checking") return;
+    if (reads === state.reads && misses === state.misses) return;
+    let current = true;
+    // A light board read cannot establish what this question's thread holds.
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current) return;
+        const card = read.free_card ?? read.card;
+        const answered = card?.questions.find((q) => q.id === question.id)
+          ?.answers.length;
+        if (answered) onStale?.();
+        else setState({ kind: "failed", message: state.message, unsure: true });
+      },
+      (err: unknown) => {
+        if (!current) return;
+        setState({
+          kind: "failed",
+          message: state.message,
+          unsure: true,
+          boardError: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [state, client, cardId, question.id, reads, misses, onStale]);
 
   // A tap, the click WebKit may still send after it and the keyboard chord
   // can all land before the render that disables Send: the first one sends,
   // and the rest find it on its way.
   const inFlight = useRef(false);
   const submit = async (decision?: CardDecision): Promise<void> => {
-    if (inFlight.current || !sendable || closed) return;
+    if (inFlight.current || !sendable || closed || board.gone) return;
     if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
@@ -852,6 +904,7 @@ function AnswerForm({
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
+      void board.sent();
       keepRecipients(toKey, null);
       setText("");
       setFiles([]);
@@ -878,6 +931,7 @@ function AnswerForm({
           : null;
       if (decision !== undefined && decided !== null) {
         draftSent();
+        void board.sent();
         keepRecipients(toKey, null);
         setText("");
         setState({ kind: "answered" });
@@ -1029,6 +1083,7 @@ function AnswerForm({
       filesTestId="kanban-answer-files"
       sending={sending}
       sendable={sendable && !closed}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={
         state.kind === "checking"
           ? "Checking…"
@@ -1075,8 +1130,21 @@ function AnswerForm({
       // A settings decision carries words only.
       linking={asks ? undefined : { links, setLinks, cardId, cardTitle }}
       boxRef={boxRef}
-      notices={notices}
-      refused={refused}
+      notices={
+        <>
+          {notices}
+          <DraftUnreachedNotice draft={board} />
+        </>
+      }
+      refused={
+        (refused || board.clash !== null || notKept(board)) && (
+          <>
+            <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
+            {refused}
+          </>
+        )
+      }
       footer={
         closed ? (
           <>
@@ -1722,6 +1790,10 @@ export function commentDraftKey(cardId: string): string {
   return fieldDraftKey(COMMENT_SURFACE, cardId);
 }
 
+/** Why Send is held once the card's draft was refused as deleted. */
+const CARD_DELETED_HELD =
+  "This card was deleted, so nothing can be sent to it.";
+
 /**
  * The pinned box writing a comment on a card, in the one composer (DL-540
  * item 3), with its "+" for files. The files hang on the comment, so the card
@@ -1730,6 +1802,7 @@ export function commentDraftKey(cardId: string): string {
 function CommentForm({
   cardId,
   cardTitle,
+  threadReady,
   client,
   onSaved,
   onSending,
@@ -1743,6 +1816,7 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
   onSaved: (nodeId: string, sentTo: readonly string[]) => void;
   /**
@@ -1764,14 +1838,27 @@ function CommentForm({
   const [text, setText, draftSent] = useFieldDraft(commentDraftKey(cardId));
   const [files, setFiles] = useState<SavedAttachment[]>([]);
   const [links, setLinks] = useKeptLinks(commentDraftKey(cardId));
+  // Kept on the board too, so every device the person uses opens it (DL-738).
+  const target = useMemo(() => ({ card_id: cardId }), [cardId]);
+  const board = useBoardDraft({
+    client,
+    target,
+    key: commentDraftKey(cardId),
+    text,
+    setText,
+    to,
+    setTo,
+    links,
+    setLinks,
+  });
   // Kept until the comment is saved, so sending again never saves it twice.
   const [key, setKey] = useState(newKey);
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
-  const sendable = text.trim() !== "" && !sending;
+  const sendable = threadReady && text.trim() !== "" && !sending;
   const send = async (): Promise<void> => {
-    if (inFlight.current || !sendable) return;
+    if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
     inFlight.current = true;
     setSending(true);
@@ -1789,6 +1876,7 @@ function CommentForm({
         linksInText(text, links),
       );
       draftSent();
+      void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
@@ -1819,6 +1907,7 @@ function CommentForm({
       filesTestId="kanban-comment-files"
       sending={sending}
       sendable={sendable}
+      heldWhy={board.gone ? CARD_DELETED_HELD : undefined}
       sendLabel={sending ? "Sending…" : "Send comment"}
       sendLabelShort={sending ? undefined : "Send"}
       onSend={() => void send()}
@@ -1827,14 +1916,21 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        failure !== null && (
-          <SendRefused
-            what="Comment"
-            failure={failure}
-            onDismiss={() => setFailure(null)}
-          />
+        (failure !== null || board.clash !== null || notKept(board)) && (
+          <>
+            <DraftClashNotice draft={board} />
+            <DraftNotKeptNotice draft={board} />
+            {failure !== null && (
+              <SendRefused
+                what="Comment"
+                failure={failure}
+                onDismiss={() => setFailure(null)}
+              />
+            )}
+          </>
         )
       }
+      notices={<DraftUnreachedNotice draft={board} />}
     />
   );
 }
@@ -1925,7 +2021,9 @@ function useArrivingComments(
       entryIn(scroller, newest)?.scrollIntoView?.({ block: "nearest" });
   }, [cardId, othersKey, scroller]);
   useLayoutEffect(() => {
-    if (scroller !== null) atEnd.current = nearEnd(scroller);
+    // A held thread's temporary notice adds room, not a reader scroll.
+    if (scroller !== null && card?.thread_stale !== true)
+      atEnd.current = nearEnd(scroller);
   });
   const mine =
     arrivals !== null && arrivals.cardId === cardId ? arrivals : null;
@@ -2359,10 +2457,13 @@ function CardActions({
   onWorking: (words: string | null) => void;
 }): ReactElement {
   const [working, setWorking] = useState<CardAction | null>(null);
+  // The question last asked stays after it is answered: it is still drawn
+  // while it closes, and must say what it asked, not the other question.
   const [asking, setAsking] = useState<{
     what: "archive" | "delete";
     card: KanbanFreeCard;
   } | null>(null);
+  const [askOpen, setAskOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [find, setFind] = useState("");
@@ -2399,9 +2500,33 @@ function CardActions({
       onWorking(null);
     }
   };
+  // A card leaving the person's own column for one that is not is sent to
+  // whom it names, so the move says so before and after (DL-720 item 2).
+  const ownColumn = (name: string) =>
+    columns.some((c) => c.name === name && c.private === true);
+  const sends = (to: string) => ownColumn(card.column) && !ownColumn(to);
+  const whoGets = sentTo(card);
+  const moveLabel = (way: "left" | "right", to: KanbanColumn): string =>
+    sends(to.name)
+      ? `Send to ${label(to)}: ${
+          whoGets.length === 0
+            ? "no one picked yet"
+            : `goes to ${namesInWords(whoGets)}`
+        }`
+      : `Move ${way} to ${label(to)}`;
   const move = (column: string) =>
     void run("move", async () => {
-      onMoved(await client.kanbanCardMove(card.id, card.version, column));
+      const outcome = await client.kanbanCardMove(
+        card.id,
+        card.version,
+        column,
+      );
+      onMoved(
+        outcome,
+        sends(column)
+          ? `Sent to ${namesInWords(whoGets)}. It is in ${columnLabel(columns, outcome.column)} now.`
+          : undefined,
+      );
     });
   // Pinning keeps the card at the top of its column, and nowhere else
   // (DL-619 item 3).
@@ -2472,6 +2597,7 @@ function CardActions({
   ): void => {
     trigger.current = from;
     setAsking({ what, card });
+    setAskOpen(true);
   };
   // The moves, the list's first rows. `from` is the button the list hangs
   // on, for focus to go back to once the column list closes.
@@ -2482,14 +2608,14 @@ function CardActions({
         onSelect={() => left !== null && move(left.name)}
       >
         <HugeiconsIcon icon={MoveLeftIcon} aria-hidden="true" />
-        {left === null ? "Move left" : `Move left to ${label(left)}`}
+        {left === null ? "Move left" : moveLabel("left", left)}
       </DropdownMenuItem>
       <DropdownMenuItem
         disabled={right === null}
         onSelect={() => right !== null && move(right.name)}
       >
         <HugeiconsIcon icon={MoveRightIcon} aria-hidden="true" />
-        {right === null ? "Move right" : `Move right to ${label(right)}`}
+        {right === null ? "Move right" : moveLabel("right", right)}
       </DropdownMenuItem>
       {/* Every declared column, in a window of its own: listed in the
           menu or beside it, they run off a phone's screen. */}
@@ -2710,8 +2836,8 @@ function CardActions({
         </DialogContent>
       </Dialog>
       <AlertDialog
-        open={asking !== null}
-        onOpenChange={(open) => !open && setAsking(null)}
+        open={askOpen}
+        onOpenChange={(open) => !open && setAskOpen(false)}
       >
         <AlertDialogContent
           data-readable=""
@@ -2943,13 +3069,16 @@ function CardGone({
   onClose: () => void;
 }): ReactElement {
   const kept = open ? keptOn(card) : [];
+  // A comment typed stays in its own box, which stays open under this.
+  const commented =
+    open && readFieldDraft(commentDraftKey(card.id)).trim() !== "";
   // A store that could not be asked has not said anything was typed either.
   // An empty one says what is kept, not what was typed: an answer that was
   // sent and saved leaves nothing kept.
   const said =
     kept === null
       ? "Hylla could not check for text you typed."
-      : kept.length === 0
+      : kept.length === 0 && !commented
         ? "Nothing you typed is kept here."
         : "What you typed is kept here to copy.";
   return (
@@ -3350,10 +3479,15 @@ export function KanbanCardDetail({
   );
   const choices = recipientChoices(names, writers, person);
   const kept = card === null ? null : readKept(commentToKey(card.id));
+  // A reply on a board card starts with the card's own recipients (card
+  // 98ade94c item 4); a run's step card names no one, so its replies start
+  // from the board's defaults.
+  const startTo =
+    card !== null && isBoardCard(card)
+      ? cardRecipients(card, person, aliases)
+      : defaultRecipients(names, person, card);
   const commentRecipients =
-    kept === null
-      ? defaultRecipients(names, person, card)
-      : keptOnCard(kept, names, card);
+    kept === null ? startTo : keptOnCard(kept, names, card);
   // Only on what someone else wrote: the reader does not respond to themself.
   // A desktop that names no reader cannot say which entries are someone
   // else's, nor leave the reader out of Respond all, so it offers neither.
@@ -3362,11 +3496,14 @@ export function KanbanCardDetail({
     const all = respondAllTo(writers, person, names);
     // The box opening takes room from the thread: what is answered stays
     // in sight above it.
+    const unavailable = card?.thread_stale === true;
     const answer = (to: string[]) => {
+      if (unavailable) return;
       pick(null, to);
       entryIn(cardBody, entry.id)?.scrollIntoView?.({ block: "nearest" });
     };
     return {
+      unavailable,
       one: () => answer(respondTo(entry.author, names)),
       all: respondAllDiffers(writers, entry.author, person, names)
         ? { names: all, run: () => answer(all) }
@@ -3483,40 +3620,60 @@ export function KanbanCardDetail({
     setActionFailure(null);
     setActionUnderway(null);
   }, [cardId]);
-  // A move the desktop answered, shown until the board's next read holds it:
-  // the card as the move left it, so its status and a second move are right.
+  // The changes the desktop answered, shown until the board's next read holds
+  // them: the card as the last one left it, so its status and the next change
+  // are right. A board read formed before the last change can land after it,
+  // so one that shows a version these changes passed through is older than
+  // the last, and is not shown.
   const [moved, setMoved] = useState<{
-    from: string;
+    /** Every board version the changes went on from, oldest first. */
+    passed: readonly string[];
     outcome: CardChangeOutcome;
     /** The card it went under, `null` for none; absent when unchanged. */
     parent?: string | null;
+    pinned?: boolean;
   } | null>(null);
-  const shownCard: DetailCard | null =
+  const keeps =
     card !== null &&
     isBoardCard(card) &&
     moved !== null &&
     moved.outcome.card_id === card.id &&
-    moved.from === card.version
+    moved.passed.includes(card.version);
+  // Any other version wins at once: the board holds the last change, or
+  // another writer changed the card since.
+  if (moved !== null && card !== null && !keeps) setMoved(null);
+  const shownCard: DetailCard | null =
+    keeps && card !== null && isBoardCard(card) && moved !== null
       ? {
           ...card,
           version: moved.outcome.version,
           column: moved.outcome.column,
-          pinned: moved.outcome.pinned ?? card.pinned,
+          pinned: moved.pinned ?? card.pinned,
           parent:
             moved.parent === undefined
               ? card.parent
               : (moved.parent ?? undefined),
         }
       : card;
-  // Keyed to the version the board showed, so the board's next read, which
-  // holds the move, replaces it.
   const afterMove = (
     outcome: CardChangeOutcome,
     words?: string,
     parent?: string | null,
   ): void => {
     if (card === null || !isBoardCard(card)) return;
-    setMoved({ from: card.version, outcome, parent });
+    setActionFailure(null);
+    // The card the change was made on: the last kept change's, while the
+    // board still shows a version it passed.
+    const before = keeps ? moved : null;
+    setMoved({
+      passed: [
+        ...(before?.passed ?? [card.version]),
+        ...(before === null ? [] : [before.outcome.version]),
+      ],
+      outcome,
+      parent: parent !== undefined ? parent : before?.parent,
+      pinned: outcome.pinned ?? before?.pinned,
+    });
     setSaved({
       cardId: card.id,
       text: words ?? `Moved to ${columnLabel(columns, outcome.column)}.`,
@@ -3999,8 +4156,23 @@ export function KanbanCardDetail({
               id={`${detailsId}-routing`}
               data-card-head-routing=""
               hidden={head.hidden}
-              className="pb-2"
+              className="flex flex-wrap gap-2 pb-2"
             >
+              {/* Only who made a card changes its words (the desktop checks
+                  it too); a reader no board names cannot be told apart. */}
+              {isBoardCard(card) &&
+                !removed &&
+                person !== null &&
+                currentName(card.author, { aliases }) ===
+                  currentName(person, { aliases }) && (
+                  <CardEditText
+                    key={card.id}
+                    card={card}
+                    client={client}
+                    phone={isPhoneBuild()}
+                    onChanged={afterMove}
+                  />
+                )}
               {isBoardCard(card) && !removed && (
                 <CardRecipients
                   key={`${card.id}\n${card.version}`}
@@ -4038,7 +4210,9 @@ export function KanbanCardDetail({
             >
               {actionUnderway ?? savedText}
             </p>
-            {actionFailure !== null && (
+            {/* A refusal says the card is still here; once it has left the
+                board, the notice below says what holds instead. */}
+            {actionFailure !== null && !left && (
               <div className="pb-2">
                 <ActionRefused
                   failure={actionFailure}
@@ -4115,10 +4289,8 @@ export function KanbanCardDetail({
                   {answerable && (
                     <>
                       <br />
-                      You can still send a reply.
-                      <br />
-                      An archived card saves it.
-                      <br />A deleted card refuses it, and your text stays here.
+                      An archived card can still save a reply.
+                      <br />A deleted card cannot. Your text stays here.
                     </>
                   )}
                 </AlertDescription>
@@ -4325,12 +4497,24 @@ export function KanbanCardDetail({
                   className="py-1"
                 />
               )}
+              {card.thread_stale === true && (
+                <p
+                  role="status"
+                  data-testid="kanban-thread-stale"
+                  className="py-1 text-body text-muted-foreground"
+                >
+                  Updating this card's thread. Your text is kept. Sending waits
+                  for the latest thread.
+                </p>
+              )}
               {replyTo !== null ? (
                 <AnswerForm
                   key={replyTo.id}
                   cardId={card.id}
                   cardTitle={title}
                   question={replyTo}
+                  threadHeld={threadHeld}
+                  threadStale={card.thread_stale === true}
                   headingId={replyName?.id ?? titleId}
                   client={client}
                   onAnswered={(outcome, text, to, said) =>
@@ -4357,6 +4541,7 @@ export function KanbanCardDetail({
                   key={card.id}
                   cardId={card.id}
                   cardTitle={title}
+                  threadReady={threadHeld && card.thread_stale !== true}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
@@ -4365,15 +4550,9 @@ export function KanbanCardDetail({
                   choices={choices}
                   onSending={() => setSaved(null)}
                   onSaved={(nodeId, sentTo) => {
-                    // The next comment starts from the defaults again, in
+                    // The next comment starts where a reply starts again, in
                     // the order the person put them in.
-                    setCommentTo(
-                      card,
-                      nextAfterSend(
-                        defaultRecipients(names, person, card),
-                        sentTo,
-                      ),
-                    );
+                    setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

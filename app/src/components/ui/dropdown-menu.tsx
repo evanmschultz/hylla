@@ -4,8 +4,7 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { HugeiconsIcon } from "@hugeicons/react";
-import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
-import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
+import { Tick02Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
 
 /**
  * A row a finger picks from is 44 pt on the glass; a pointer keeps the
@@ -47,12 +46,17 @@ function DropdownMenuContent({
   // Radix keeps a menu inside the window but lets it touch the edge, where
   // its rounded corner and right side were cut off; this keeps it clear.
   collisionPadding = 8,
+  // A list longer than its room scrolls, and Safari reaches a scrolling
+  // region by keyboard only when the region itself can take focus (WCAG
+  // 2.1.1). The menu keeps Tab inside it, so this adds no stop elsewhere.
+  tabIndex = 0,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
+        tabIndex={tabIndex}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         align={align}

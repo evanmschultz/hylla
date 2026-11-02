@@ -25,7 +25,7 @@ import type { AttachmentPlace, HyllaClient } from "@/lib/hylla";
 import { HyllaClientError, isTauriRuntime } from "@/lib/hylla";
 import { FileExplorer } from "@/modules/explorer/FileExplorer";
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import Folder01Icon from "@hugeicons/core-free-icons/Folder01Icon";
+import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import { homeDir } from "@tauri-apps/api/path";

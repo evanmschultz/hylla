@@ -12,7 +12,6 @@
     "playwright.config.ts",
     "playwright.quiet.config.ts",
     "playwright.stale.config.ts",
-    "src/vite-env.d.ts",
-    "src/hugeicons.d.ts"
+    "src/vite-env.d.ts"
   ]
 }

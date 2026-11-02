@@ -76,9 +76,11 @@ every keep with its reason:
                                            when its info.plist's WorkspacePath lies in a lane
                                            that no longer exists (sweep and land.py's reap);
                                            anything else there is never judged
-    hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
-    <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
+    hylla-* / cas-* / bage-gate-* dirs under the scratch root
                                            when idle
+SESSION SCRATCH IS REPORTED, NEVER DELETED: `<session root>/claude-<uid>/<project>/<session-uuid>/`
+is listed with its size. A running session holds nothing open there between tool calls and may write
+nothing for days, so neither mtime nor `lsof` can say it ended; a person deletes a large one.
 LEASED = a `.hylla-lease` inside naming a live pid (`reap.py lease`): kept by every deleting path,
 however idle, because an agent's scratch is held by no process between its tool calls. A lease
 that cannot be read keeps; a dead owner's lease is no lease.
@@ -87,7 +89,7 @@ process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs are 
 lane nothing owns can never be owned again, and the window a fresh mtime used to cover — a raw
 `git worktree add` landing after the listing — is closed instead by re-asking git immediately before
 each lane delete. Every undecidable case KEEPS: no lsof snapshot keeps everything, a failed `git worktree list` keeps every
-lane dir, an undeterminable current session keeps every session dir, and a path holding a byte lsof
+lane dir, and a path holding a byte lsof
 does not print verbatim (anything but printable ASCII, or `\\` / `^`, which its escapes produce) is
 never deleted, since lsof's listing of it cannot be matched back. Lane ownership is a PREFIX match
 (`qr-phone` owns `qr-phone-mobile`), because a suffix and a longer lane name are indistinguishable
@@ -124,7 +126,7 @@ only, so a wrong guess costs a rebuild, never work. It keeps a dir a process hol
 lock, a dir without cargo's own CACHEDIR.TAG (or `lanes.py`'s seed stamp, which it tags first), a
 symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
-    python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py sweep [--dry-run] [--trim-standing]
     python3 -B reap.py schedule install|remove|show
                                           the launchd agent that runs `sweep` (never
                                           --trim-standing) hourly from this checkout, with the declared
@@ -198,9 +200,8 @@ STANDING = frozenset({"hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"})
 LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
-# THE one list of build dirs a lane owns, one per package set: `app/src-tauri` and `mobile/src-tauri`
-# resolve different packages, and a reap that knew only two of them stranded the other four.
-LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
+# Separate package sets and mutation runs need independent caches with the same ownership checks.
+LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn", "-mutants")
 # Runs the developer's Hylla Dev app. lsof sees that only while the app runs; cleaning it between
 # runs deletes the app he launches. Read ONLY through `protected_refusal`.
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
@@ -259,7 +260,6 @@ WORKTREE_PREFIX = "wt-"
 LANE_WORKTREE_PREFIXES = (WORKTREE_PREFIX, "cas-" + WORKTREE_PREFIX)
 MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
-SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
 # A lane of ANOTHER repository (an owned package such as bage) builds into
 # `<name>-gate-lane-<job>`, never LANE_PREFIX: the lane arm judges LANE_PREFIX dirs by THIS
@@ -275,7 +275,7 @@ VOLUME_METADATA = frozenset({".DS_Store", ".Spotlight-V100", ".fseventsd", ".Tra
 FORBIDDEN_ROOTS = ("/", "/Users", "/Volumes")
 REGISTRY_NAME = "cas-reap-live.json"
 WORKTREES_LOCK = "cas-worktrees.lock"
-# Printable ASCII minus `\` and `^`: exactly the paths lsof -Fn prints as themselves.
+# Printable ASCII minus `\` and `^`: exactly the paths lsof -Ffn prints as themselves.
 _LSOF_VERBATIM = re.compile(r"^[\x20-\x5b\x5d\x5f-\x7e]*$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 _MUT_COPY = re.compile(r"^mut(\d+)-(.+)$")
@@ -1373,29 +1373,32 @@ def live_rm(unit, path=None):
 
 
 def lsof_snapshot():
-    """One `lsof -Fn` listing of every open path and cwd, or None when it cannot be taken."""
+    """One `lsof -Ffn` listing of every open path and cwd, or None when it cannot be taken or is
+    not lsof's whole listing (`lanetest.listing_failure`): read as one, garbage or a cut listing
+    hides a holder, and a dir in use is deleted. None keeps everything."""
     import lanetest  # lanetest imports this module; read on use
-    try:
-        r = subprocess.run([lanetest.LSOF, "-n", "-P", "-w", "-Fn"], capture_output=True,
-                           text=True, timeout=600)
-    except (OSError, subprocess.TimeoutExpired):
+    r, why = lanetest.lsof_run([lanetest.LSOF, "-n", "-P", "-w", "-Ffn"], timeout=600)
+    if why or lanetest.listing_failure(r, "n"):
         return None
-    return r.stdout if r.returncode == 0 else None
+    return r.stdout
 
 
 def _held_paths(text, root_real):
     """Every path under `root_real` a process holds, plus its ancestors; None when unusable.
 
-    A listing with no process record is treated as a failed snapshot: lsof always sees at least the
-    caller, so an empty one proves the listing broke, not that nothing is open.
+    Text that is not lsof's `-Ffn` listing of every open file (`lanetest.listing_text_failure`),
+    whoever passes it, is a failed snapshot: lsof always sees at least the caller, so an empty one
+    proves the listing broke, and a reader that skips lines it does not know reads garbage as
+    "nothing open there", so a dir in use is deleted.
     """
-    if not text or not any(line.startswith("p") for line in text.splitlines()):
+    import lanetest  # lanetest imports this module; read on use
+    if lanetest.listing_text_failure(text, "n"):
         return None
     prefixes = [root_real + os.sep]
     if root_real.startswith("/private/"):
         prefixes.append(root_real[len("/private"):] + os.sep)
     held = set()
-    for line in text.splitlines():
+    for line in lanetest.lsof_lines(text):
         if not line.startswith("n"):
             continue
         p = line[1:]
@@ -1501,12 +1504,16 @@ def _session_base(sroot):
 
 
 def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
-          keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
+          dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
           session_scratch=None, lsregister=_lsregister):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
-    "failed": [(path, error)], "notes": [...], "dry_run": bool}. Refuses before touching anything if
+    "failed": [(path, error)], "leftover_failed": [(label, error)], "notes": [...],
+    "dry_run": bool}. `leftover_failed` holds each dead lane's leftover pass that failed, a refused
+    claim included: the sweep goes on with everything else, and its exit says so
+    (`_print_sweep`). Refuses before touching anything if
     the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
-    already holding it. Session dirs are swept only under a declared CASCADE_SESSION_SCRATCH_ROOT."""
+    already holding it. Session dirs are reported, and legacy copies swept, only under a declared
+    CASCADE_SESSION_SCRATCH_ROOT."""
     env = os.environ if env is None else env
     idle_s = idle_seconds(env)
     declared = _allowed_root()
@@ -1516,7 +1523,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [], "leftovers": [],
-              "dry_run": dry_run}
+              "leftover_failed": [], "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
     held = _held_paths(snap, root_real)
@@ -1525,15 +1532,11 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         held_by_base[sess_real] = _held_paths(snap, sess_real)
     else:
         report["notes"].append(f"{SESSION_ROOT_VAR} undeclared and no {SESSION_MARKER} in the "
-                               "scratch root: session scratch not swept; declare it once with "
+                               "scratch root: session scratch not reported; declare it once with "
                                "`reap.py set-session-root <path>`")
     if held is None:
         report["notes"].append("lsof snapshot unavailable or failed: in-use is undecidable, "
                                "keeping everything")
-    session = keep_session or next((env.get(v) for v in SESSION_VARS if env.get(v)), None)
-    if not session and sess_real is not None:
-        report["notes"].append(f"current session undetermined (no {' / '.join(SESSION_VARS)}, no "
-                               "--keep-session): keeping every session dir")
 
     def keep(path, why):
         report["kept"].append((path, why))
@@ -1709,12 +1712,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             elif os.path.isdir(path) and not os.path.islink(path):
                 for sid in sorted(s for s in os.listdir(path) if _SESSION.fullmatch(s)):
                     spath = os.path.join(path, sid)
-                    if not session:
-                        keep(spath, "current session undetermined")
-                    elif sid.lower() == session.lower():
-                        keep(spath, "current session")
-                    else:
-                        consider(spath, path, "old session scratch, idle", True, sess_real)
+                    size = du_unknown(spath)
+                    shown = f"{size / 1024**3:.2f} GiB" if size >= 0 else "size unknown"
+                    keep(spath, f"session scratch, {shown}: reported only")
     return report
 
 
@@ -1818,7 +1818,9 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
     size = du(path) if os.path.isdir(path) and not os.path.islink(path) else -1
     try:
         # The listing, not the snapshot: the processes release stops held the dir a moment ago.
-        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot)
+        # The leftover pass too: the sweep is the backstop for a job killed before its release.
+        rel = lanetest.release(job, root_real, dry_run=dry_run, lsof=lsof or lsof_snapshot,
+                               leftovers=True)
     except (ReapError, lanetest.LaneTestError, OSError) as e:
         report["failed"].append((path, str(e)))
         return
@@ -1830,6 +1832,16 @@ def _sweep_testdir(name, root_real, repo, lanes, lsof, du, dry_run, report, now=
         report["deleted"].append((p, size, "no registered lane worktree owns it"))
     report["kept"] += rel["kept"]
     report["failed"] += rel["failed"]
+    # What the dead lane's ended runs left: never a reason to keep the dir. A failed pass is not
+    # a note: it fails the sweep's exit, so no caller reads a sweep that judged nothing as clean.
+    left = rel.get("leftovers", {})
+    for label in left.get("killed", []):
+        report["notes"].append(f"stopped {label}, left by dead lane {job}'s runs")
+    for label, why in left.get("kept", []):
+        report["notes"].append(f"left {label} of dead lane {job}: {why}")
+    report.setdefault("leftover_failed", []).extend(
+        (f"{label} (dead lane {job})", why) for label, why in left.get("failed", []))
+    report["notes"] += [f"dead lane {job}: {n}" for n in left.get("notes", [])]
 
 
 def _unknown_entry(path, root_real, held, du):
@@ -2064,6 +2076,8 @@ def _print_sweep(report):
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
         print(f"FAILED delete {path}: {err}")
+    for label, err in report.get("leftover_failed", []):
+        print(f"FAILED leftover pass {label}: {err}")
     for path, size, age in report.get("leftovers", []):
         days = "?" if age is None else f"{age / 86400:.1f}d"
         mib = "?" if size < 0 else f"{size / 2**20:.1f} MiB"
@@ -2076,9 +2090,10 @@ def _print_sweep(report):
               "no arm recognises it; reported, never deleted")
     total = sum(s for _, s, _ in report["deleted"] if s > 0)
     print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
-          f"failed {len(report['failed'])}; unknown {len(unknown)} "
+          f"failed {len(report['failed'])}; leftover passes failed "
+          f"{len(report.get('leftover_failed', []))}; unknown {len(unknown)} "
           f"({_gib(sum(s for _, s, _, _ in unknown if s > 0))})")
-    return 1 if report["failed"] else 0
+    return 1 if report["failed"] or report.get("leftover_failed") else 0
 
 
 def _print_report(report):
@@ -2408,8 +2423,6 @@ def main(argv):
                 kw["dry_run"] = True
             elif flag == "--trim-standing":
                 kw["trim_standing"] = True
-            elif flag == "--keep-session" and opts:
-                kw["keep_session"] = opts.pop(0)
             else:
                 print(__doc__, file=sys.stderr)
                 return 2

@@ -5,11 +5,13 @@ import {
   type useSourceControl,
 } from "@/modules/source-control";
 import type { FeatureKind } from "@/modules/tabs";
-import ComputerTerminal02Icon from "@hugeicons/core-free-icons/ComputerTerminal02Icon";
-import FolderGitTwoIcon from "@hugeicons/core-free-icons/FolderGitTwoIcon";
-import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
-import HierarchyCircle01Icon from "@hugeicons/core-free-icons/HierarchyCircle01Icon";
-import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
+import {
+  ComputerTerminal02Icon,
+  FolderGitTwoIcon,
+  FolderTreeIcon,
+  HierarchyCircle01Icon,
+  KanbanIcon,
+} from "@hugeicons/core-free-icons";
 import type { ComponentProps, ReactNode, RefObject } from "react";
 import { TerminalsPanel, type TerminalsPanelProps } from "./TerminalsPanel";
 import { type SidebarPanel, TERMINALS_VIEW } from "./types";

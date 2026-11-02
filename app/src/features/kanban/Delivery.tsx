@@ -15,9 +15,11 @@
  */
 
 import { More } from "@/components/ui/fold-more";
-import Clock01Icon from "@hugeicons/core-free-icons/Clock01Icon";
-import Tick01Icon from "@hugeicons/core-free-icons/Tick01Icon";
-import TickDouble01Icon from "@hugeicons/core-free-icons/TickDouble01Icon";
+import {
+  Clock01Icon,
+  Tick01Icon,
+  TickDouble01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactElement, useId } from "react";
 import { useBoardNames } from "./boardNames";

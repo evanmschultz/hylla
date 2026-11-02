@@ -37,7 +37,7 @@ import {
   HyllaClientError,
   type KanbanAttachment,
 } from "@/lib/hylla";
-import Link01Icon from "@hugeicons/core-free-icons/Link01Icon";
+import { Link01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,

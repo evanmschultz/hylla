@@ -25,9 +25,11 @@ import type {
   HyllaClient,
   KanbanColumn,
 } from "@/lib/hylla";
-import ArrowDown01Icon from "@hugeicons/core-free-icons/ArrowDown01Icon";
-import ArrowUp01Icon from "@hugeicons/core-free-icons/ArrowUp01Icon";
-import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
+import {
+  ArrowDown01Icon,
+  ArrowUp01Icon,
+  PencilEdit02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId, useState } from "react";
 import { columnLabel } from "./board";

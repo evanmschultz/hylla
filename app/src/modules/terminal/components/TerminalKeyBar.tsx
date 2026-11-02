@@ -16,9 +16,11 @@ import {
 } from "@/mobile/viewport";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
-import CommandIcon from "@hugeicons/core-free-icons/CommandIcon";
-import KeyboardIcon from "@hugeicons/core-free-icons/KeyboardIcon";
-import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
+import {
+  CommandIcon,
+  KeyboardIcon,
+  PencilEdit02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { invoke } from "@tauri-apps/api/core";
 import {

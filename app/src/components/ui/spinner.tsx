@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import Loading03Icon from "@hugeicons/core-free-icons/Loading03Icon";
+import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 function Spinner({

@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { failedOnLink } from "@/lib/boardReader";
 import { cn } from "@/lib/utils";
-import Undo02Icon from "@hugeicons/core-free-icons/Undo02Icon";
+import { Undo02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,

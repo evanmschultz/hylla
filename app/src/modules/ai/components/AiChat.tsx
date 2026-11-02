@@ -22,11 +22,13 @@ import {
 } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import ArrowRight01Icon from "@hugeicons/core-free-icons/ArrowRight01Icon";
-import CodeIcon from "@hugeicons/core-free-icons/CodeIcon";
-import File01Icon from "@hugeicons/core-free-icons/File01Icon";
-import HashtagIcon from "@hugeicons/core-free-icons/HashtagIcon";
-import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
+import {
+  ArrowRight01Icon,
+  CodeIcon,
+  File01Icon,
+  HashtagIcon,
+  TerminalIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type {
   ChatStatus,

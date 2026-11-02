@@ -81,15 +81,27 @@ target dir — they write no artefacts, and the guard lets them through. Machine
 ### Rust: cargo-mutants 27.1.0
 
 - Installed as a tool at `~/.cargo/bin/cargo-mutants`, **never in `Cargo.toml`**.
-- Run on the lane's changed Rust, with the lane's own build env (`lanes.py env <job>` prints it):
+- Run on the lane's changed Rust. Keep its mutation target separate from the baseline target:
 
 ```bash
 git diff main > <scratchpad>/lane.diff
-CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job> CARGO_BUILD_JOBS=4 \
+CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
   cargo mutants --in-diff <scratchpad>/lane.diff -p <crate> --jobs 1 \
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- Mutation builds can replace cached test binaries. Every artifact destination, including env,
+  Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
+  `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
+  When inherited `CARGO_TARGET_DIR` names an absolute baseline lane directly under the scratch
+  root, mutation destinations must be that baseline plus `-mutants`. Without that identity, the
+  guard checks the path shape only; it does not prove lane ownership. A baseline name ending in
+  `-mutants` is ambiguous and supplies no job identity. Plain `-mutants` targets need no creation
+  stamp. Lane cleanup enumerates this suffix and keeps a colliding target owned by a registered
+  sibling job.
+- Forwarded `--config` values use the direct Cargo file check. An existing file is refused even
+  when its name looks like `net.retry=3`; that inline setting is allowed when no such file exists.
+- Run from the source root. Source relocation and unreadable config fail loudly.
 - `--in-diff` tests only mutants that overlap the diff. `-p` narrows to the crates you changed.
 - **`--jobs 1` until the trial says otherwise.** cargo-mutants copies the tree once per job, but
   leaves `CARGO_TARGET_DIR` as it is, so parallel jobs would share one target dir and could
@@ -155,7 +167,7 @@ its own target dir under the root.
 
 **Each run gets a parallelism budget**: the cores divided by the holders at its admission, at
 least 1. A run alone gets the whole machine. An earlier holder keeps its larger share, so six
-holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, under the 36 load limit. The run sets
+holders on 12 cores ask at most 12+6+4+3+2+2 = 29 threads, and twelve ask at most 35, under the 76 load limit. The run sets
 `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`, libtest's `RUST_TEST_THREADS`, `PLAYWRIGHT_WORKERS`
 (read by `app/playwright.config.ts`) and `STRYKER_CONCURRENCY` (read by `app/stryker.config.mjs`)
 to the budget. A caller's lower value stands; a higher one is capped with a printed line.
@@ -188,8 +200,9 @@ bootstatus -b`, also inside `bash -c`; and `devices.py sim create --boot`). A se
 and says so. A command that cannot be read and names `simctl` takes the slot too, since it may
 boot. The queue guard treats a raw boot as heavy.
 
-**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1 and
-load5 at admission, peak load1, load5 and process count sampled every 5 s while held, end and exit.
+**`lanes.py queue --history [N]` shows the last N runs**: job, slot, holders, budget, load1, load5,
+memory pressure and free memory at admission, seconds blocked, peak load1, load5 and process count
+sampled every 5 s while held, end and exit. Memory stops of test apps follow the rows.
 The history keeps the newest 500 rows; it drops the oldest first and counts every drop.
 
 Work that belongs to the main checkout, such as `lanes.py seed refresh`, uses
@@ -198,16 +211,32 @@ current subfolder when already inside it. `<job>` is then only the queue label, 
 can start a command in main. `--main` is refused inside a lane: there, use `run <job>`. From the
 main checkout, the queue guard's suggestion names `run --main <job>`.
 
-`python3 -B .claude/tools/lanes.py queue` shows holders, waiters and settings. The declared
-scratch root holds the machine-wide state. `queue --load-limit 36 --slots 2` changes admission
+`python3 -B .claude/tools/lanes.py queue` shows holders, waiters, settings, guards and memory
+stops. The declared scratch root holds the machine-wide state. `queue --load-limit 76 --slots 12` changes admission
 settings even while jobs run or wait. Each admission reads these settings again. A lower slot
 count keeps current holders and blocks new admissions until the holder count falls below it.
 Only an idle queue accepts `--wait-s 7200`, `--no-deadline` or `--poll-s 5`.
 New queues have no wait deadline. A declared finite wait fails loudly and names the holders.
 `priority <job> <integer>` changes waiting order without preemption; higher values go first,
 and equal values keep FIFO order. Any legacy waiter forces FIFO for all waiters.
-A run waits for load5 below the threshold and a free slot: a simulator boot pushes load1 into the
-hundreds with little CPU work, so load1 refused admission on noise. The waiting line shows both. A child inherits its slot lock, so killing its wrapper does not
+A run waits for a free slot, load5 below the threshold, load1 below `load1_limit`, memory pressure
+at most `pressure_max` and free memory at least `free_memory_min_pct`. "Free memory" here is
+`kern.memorystatus_level`, not free RAM: over 56 samples it tracked 100 − (wired + compressor)
+percent within about a point, so anonymous pages count as free until they compress. It was tuned on
+normal load only (73 to 85) and retunes from `queue --history`. Load 520 froze the Mac, so load1
+counts again; the load1 spike of a simulator boot only delays an admission. The waiting line
+shows every reading and limit, and each look reads them again. A failed read or a bad guards file
+means no admission on that look, said on it.
+
+The guards live in `<root>/.hylla-run-guards.json`, with no compiled default.
+`lanes.py queue --load1-limit N --pressure-max N --free-memory-min-pct N --app-memory-limit-bytes N`
+declares them, any time; a first declaration needs all four. A missing or bad file refuses
+`lanes.py run`, `lanes.py app` and `focus.py open-binary` before anything starts. `release` and
+`queue` never refuse. A test app whose footprint goes over `app_memory_limit_bytes` is stopped, that
+one pid, and the stop is recorded under `<root>/.hylla-app-stops/`. `queue` prints each record, and
+the job's next `release` repeats it once. The footprint covers one pid, not its WebKit children.
+
+A child inherits its slot lock, so killing its wrapper does not
 release a slot while that child still runs. A leftover background process that inherits the lock
 keeps the slot; queue output and timeout errors name the PIDs with that slot file open.
 
@@ -223,10 +252,11 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
 - The pull request's CI runs one browser project, `webkit-1280x800`, in the hosted `e2e` job
   (DL-676 item 3, DL-716 item 3), when the map selects the e2e tier. Chromium, the other WebKit
   sizes and the quiet-board and stale-list runs are the whole matrix, in `e2e-full.yml`: every
-  other night (DL-741), on dispatch, and before a release publishes. **Before a batch's pull request opens, the full set runs locally
-  once on that exact commit and must pass (DL-683):** `GATE_HEAVY=e2e` on the batch's gate run.
-  Hosted CI then confirms rather than discovers.
-  There, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
+  other night (DL-741), on dispatch, and before a release publishes. **Until release, a batch runs only the browser specs the
+  gate map links to its changed paths; a change to shared code links to every spec (DL-732 item 3).**
+  A red night is a card at once (DL-732 item 4). **At release and after it, every pull request runs
+  the full set (DL-732 item 6).**
+  In hosted CI, a test that passes only on Playwright's CI retry fails the job and is named "flaky"
   (`--fail-on-flaky-tests`, `E2E_FAIL_ON_FLAKY` in `xtask/src/ci_job.rs`); it is never green.
   A change the map cannot place runs everything.
 - **The recipe does the re-run itself** for `vitest-app`, `vitest-mobile`, `e2e` and the real-app
@@ -252,6 +282,10 @@ keeps the slot; queue output and timeout errors name the PIDs with that slot fil
     anchored full name; Playwright: a `--test-list` line naming config, project, file and titles,
     one line per test of its group), with its config's own arguments, up to twice. The first
     failed re-run ends it, and the step fails.
+  - **A Playwright re-run declares `E2E_PROTOCOL_CAPTURE=1`**, so a re-run that fails
+    keeps its browser protocol capture beside its trace (`app/tests/e2e/README.md`). The first
+    run declares nothing: the capture costs every test wall time, and a normal gate tier stays
+    off. The nightly `e2e-full.yml` declares it on its `Checks` step.
   - **Load is logged.** Every recipe step prints `gate-load: <step>: start|end: load1 … load5 …`,
     read by `cargo xtask gate-flakes load`. Each flake records the load at its first failure
     (sampled every 5 s through the first run) and at the start of each re-run, in the ledger, the
@@ -383,7 +417,9 @@ while any lane holds unmerged commits with no standing lease or keep, and names 
 **LAND THROUGH A PULL REQUEST (DL-675).** After `GATE_RESULT: PASS` on local main's exact head, run
 `python3 -B .claude/tools/land.py pr`. It refuses unless this recipe recorded a PASS for that exact
 commit, with a distinct `e2e-full` tier. Only a successful full local e2e command requested with
-`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
+`GATE_HEAVY=e2e` (or `all`) adds that tier; a light PASS does not. **That is what the tool does today, and it is stricter than DL-732 item 3. Until the tool requires the
+mapped tier, a batch that ran only its mapped specs passes `--e2e-waiver q-e2e-engine-2026-10-21`, the
+card holding his DL-732 words.** It pushes the batch branch `land/<sha12>` with `--no-verify` (DL-436
 item 2), opens one pull request into main, and waits, bounded by `--timeout`, until the check named
 `ci-result` has passed on that head SHA and no required check is pending or red. It then merges
 with `gh pr merge --merge --match-head-commit <sha>`, never `--auto` and never `--admin`, and
@@ -405,6 +441,15 @@ must cover the whole plan, e2e included, and its run must be on the exact head. 
 head still decides first. Every refusal comes before any push or `gh` call. Hosted CI on the pull
 request still runs in full.
 
+**A LOCAL E2E WAIVER ONLY WHERE THE DEVELOPER RULED ONE.** `land.py pr --e2e-waiver <card>` names
+the board card holding his ruling. It drops only the local full e2e requirement: the stamp's PASSes
+on the exact head, counting only those whose scope matches the plan's `GATE_STAMP_SCOPE`
+(environment aside), must still hold every tier `cargo xtask gate-plan --no-stamps` runs, and a
+chain is accepted without `--heavy e2e` but with every other tier. The working tree must be clean,
+since the plan reads it. The run prints `WAIVED: local e2e, by <card>`, the pull request body opens
+with the same line (a reused request gets it as one comment), and the hosted e2e job must be green
+before the merge. No agent uses it without that card.
+
 **THE LOCAL GATE IS LIGHT; THE PULL REQUEST'S CI RUNS THE HEAVY TIERS (DL-676).** One change map
 serves both.
 - Locally: format, clippy and unit tests of the changed crates, the changed area's front-end unit
@@ -422,9 +467,9 @@ Run the recipe on a quiet tree: no agent building and no other Cargo process.
 session's priority, and no hook changes it. Heavy runs wait their turn in `lanes.py run` instead.
 
 **`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
-under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
-it: one simulator at a time, booted only under the load limit. No ruling names the figure; it borrows
-DL-600 item 1's number, which rules the 5-minute load before a new lane starts. It waits, reporting, up to 30 minutes,
+under `sim_boot_load1_limit` (`lanes.py queue --sim-boot-load1-limit N`, no compiled value) and the
+run guards hold. The developer's ruling on board card c7effde4 governs it: one simulator at a time,
+booted only under the load limit. It waits, reporting, up to 30 minutes,
 then refuses with nothing created. A job with a simulator already booted is refused; `lanes.py
 release <job>` deletes it.
 
@@ -503,6 +548,7 @@ eval "$GATE_PLAN"
 # A tier the plan does not decide RUNS: only the map skips a tier, and each skip is named. Every tier
 # that runs is listed in GATE_RAN, which a passing gate records against GATE_TREE at the end.
 GATE_RAN=""
+GATE_REALAPP_SKIP_NOTE=""
 runs() {
   local run="GATE_RUN_${1//-/_}" why="GATE_WHY_${1//-/_}"
   if [ "${!run:-1}" != 0 ]; then GATE_RAN="${GATE_RAN:+$GATE_RAN,}$1"; return 0; fi
@@ -555,6 +601,7 @@ fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` and the weekly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
@@ -617,8 +664,15 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # home and checks the project, the thread and a new drop are all still there.
 # `real_app_board_specs` runs `app/tests/real-app/{board,board-send,compose,links,atpicker,board-control}.test.ts`, each on an
 # app of its own, one after another, then `links-relaunch-{before,after}.test.ts` on one app that
-# quits and relaunches under the same identity and data; the board specs' orchestrator writes through `hylla serve` on
-# that app's data dir, with the app binary as the CLI. `board-meaning.test.ts` is in no tier: it
+# quits and relaunches under the same identity and data, then `quit-flush-{before,after}.test.ts`
+# the same way, four times: a localStorage key and a comment draft's board copy written just before
+# an answered quit, each with a control quitting 3 s later; the board specs' orchestrator writes through `hylla serve` on
+# that app's data dir, with the app binary as the CLI. The gate excludes the standalone full-links,
+# Show N more and newest-first entries: the six-spec loop already runs their cases. Their standalone
+# entry points remain available for diagnosis and stay in nextest's painting-window group.
+# This removes the gate's repeated fresh-process and order contexts for those cases; it does not
+# prove order independence. Isolated and alternate-order real-app runs supply that separate evidence.
+# `board-meaning.test.ts` is in no tier: it
 # needs an embedding key in the app's environment, and this launcher passes environment through
 # `open`'s argv, where a secret never goes.
 # `real_app_board_control` holds two tests, each calling commands over the real IPC as the
@@ -652,7 +706,7 @@ runs mobile-test && step mobile-test env CARGO_TARGET_DIR="$GATE_MOBILE" cargo n
 # `shared` here, else `lane`. The map's xtask builds in the gate's own dir.
 GATE_BACKEND="$(env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-backend --checkout . --base "$GATE_BACKEND_COMMIT")" \
   || { echo "GATE_RESULT: FAIL (no backend decision)"; exit 1; }
-GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
+GATE_REALAPP_FILTER='test(real_app_files) | binary(real_app_terminals) | binary(real_app_type_look) | binary(real_app_terminal_drop) | binary(real_app_terminal_paste) | binary(real_app_card_drop) | binary(real_app_card_drop_entropy) | binary(real_app_board_control) | binary(real_app_board_specs) & not test(=real_app_board_column_readiness_passes_against_the_real_desktop) & not test(=real_app_links_pass_against_the_real_desktop) & not test(=real_app_links_show_more_passes_against_the_real_desktop) | binary(real_app_settings_request) | binary(real_app_update_keeps_shells) | binary(real_app_every_quit_asks) | binary(real_app_exit_failure_visual) | binary(real_app_private_webkit_call) | binary(real_app_parked_frames)'
 if runs real-app; then
   export HYLLA_REALAPP_SHOT_DIR="${HYLLA_REALAPP_SHOT_DIR:-$GATE_ROOT/hylla-evidence-exit-failure/$GATE_NAME}"
   step real-app-evidence mkdir -p "$HYLLA_REALAPP_SHOT_DIR"
@@ -661,9 +715,23 @@ if runs real-app; then
   # JUnit report, then re-runs only a timeout alone, twice, by its binary id and name. It is the
   # xtask the plan built in "$GATE_TARGET", so no xtask build lands in the Tauri dir.
   if [ "$GATE_BACKEND" = shared ]; then
+    GATE_REALAPP_SKIP_REPORT="$GATE_FLAKES/real-app-skipped.txt"
+    step real-app-skip-report mkdir -p "$GATE_FLAKES"
     step real-app-files env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier real-app --checkout . \
-      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" \
+      --base "$GATE_BACKEND_COMMIT" --filter "$GATE_REALAPP_FILTER" --embedded-tests "$GATE_REALAPP_EMBEDDED" --skip-report "$GATE_REALAPP_SKIP_REPORT" \
       -- "$GATE_XTASK" gate-flakes real-app --run "$GATE_FLAKES" --keep-in "$GATE_ROOT"
+    if [ ! -f "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_FAILURES="$GATE_FAILURES\n  FAILED: missing shared real-app skip report"
+    elif [ -s "$GATE_REALAPP_SKIP_REPORT" ]; then
+      GATE_RAN=",$GATE_RAN,"
+      GATE_RAN="${GATE_RAN/,real-app,/,real-app-shared-partial,}"
+      GATE_RAN="${GATE_RAN#,}"
+      GATE_RAN="${GATE_RAN%,}"
+      while IFS= read -r skipped; do
+        GATE_SKIPS="$GATE_SKIPS\n  $skipped"
+        GATE_REALAPP_SKIP_NOTE="$GATE_REALAPP_SKIP_NOTE [$skipped]"
+      done < "$GATE_REALAPP_SKIP_REPORT"
+    fi
   else
     step real-app-files env CARGO_TARGET_DIR="$GATE_TAURI" \
       HYLLA_REALAPP_BIN="$GATE_TAURI/debug/hylla-app" "$GATE_XTASK" gate-flakes real-app \
@@ -726,7 +794,7 @@ GATE_DONE=1
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
-  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE"
+  echo "GATE_RESULT: PASS$GATE_FLAKE_NOTE$GATE_REALAPP_SKIP_NOTE"
 fi
 ```
 
@@ -807,8 +875,12 @@ cache key equal to that of every job restoring it (ci.yml's test, changes and e2
 toolchain and CARGO*/RUST* env, never a workflow file, so every rust-cache step under the warm's
 shared key carries `prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}`: a
 change to the warm workflow then starts a new key on both sides (DL-716). `ci-job lint` refuses a
-step under that shared key, in any workflow, without exactly that prefix. The steps of `ci-job
-cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
+step under that shared key, in any workflow, without exactly that prefix. rust-cache also hashes the
+rustc of every toolchain in the rustup home, so each of those jobs installs the pin into its own
+home, `RUSTUP_HOME: /home/runner/.rustup-pinned` at job level, and the image's own `stable` never
+moves the key; `ci-job lint` refuses a job without it or a step that moves it. The warm builds the
+foundation ratchet's `-p hylla-foundation --all-features` as well, whose features differ from the
+workspace build's. The steps of `ci-job cache-warm` in `xtask/src/ci_job.rs` are not in the key. `security.yml` has its own `changes` job on the
 same map: `deps-security` runs on a pull request only when a path can change what it reads
 (`PATH_JOBS` in `xtask/src/gate_map.rs`: any `Cargo.toml`, `Cargo.lock`, `package.json`,
 `pnpm-lock.yaml` or `pnpm-workspace.yaml`, `osv-scanner.toml`, `deny.toml`, `.github/`, or a path

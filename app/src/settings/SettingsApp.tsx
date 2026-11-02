@@ -18,20 +18,22 @@ import {
   visibleSettingsTabs,
 } from "@/modules/settings/settingsSheet";
 import { useApplyFonts } from "@/modules/settings/useApplyFonts";
-import AiScanIcon from "@hugeicons/core-free-icons/AiScanIcon";
-import CommandLineIcon from "@hugeicons/core-free-icons/CommandLineIcon";
-import ComputerTerminal01Icon from "@hugeicons/core-free-icons/ComputerTerminal01Icon";
-import FolderTreeIcon from "@hugeicons/core-free-icons/FolderTreeIcon";
-import InformationCircleIcon from "@hugeicons/core-free-icons/InformationCircleIcon";
-import KanbanIcon from "@hugeicons/core-free-icons/KanbanIcon";
-import KeyboardIcon from "@hugeicons/core-free-icons/KeyboardIcon";
-import MessageProgrammingIcon from "@hugeicons/core-free-icons/MessageProgrammingIcon";
-import PaintBoardIcon from "@hugeicons/core-free-icons/PaintBoardIcon";
-import SecurityCheckIcon from "@hugeicons/core-free-icons/SecurityCheckIcon";
-import Settings01Icon from "@hugeicons/core-free-icons/Settings01Icon";
-import SmartPhone01Icon from "@hugeicons/core-free-icons/SmartPhone01Icon";
-import SourceCodeIcon from "@hugeicons/core-free-icons/SourceCodeIcon";
-import UserMultiple02Icon from "@hugeicons/core-free-icons/UserMultiple02Icon";
+import {
+  AiScanIcon,
+  CommandLineIcon,
+  ComputerTerminal01Icon,
+  FolderTreeIcon,
+  InformationCircleIcon,
+  KanbanIcon,
+  KeyboardIcon,
+  MessageProgrammingIcon,
+  PaintBoardIcon,
+  SecurityCheckIcon,
+  Settings01Icon,
+  SmartPhone01Icon,
+  SourceCodeIcon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {

@@ -5,8 +5,7 @@ import type { EditorPaneHandle } from "@/modules/editor";
 import { tabFontSurface } from "@/modules/settings/fontSettings";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
+import { Cancel01Icon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { SearchAddon } from "@xterm/addon-search";
 import {

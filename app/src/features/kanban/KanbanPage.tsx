@@ -58,9 +58,11 @@ import {
   dropOpenedQuestions,
 } from "@/modules/notices/bell";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
-import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
-import LayoutTwoColumnIcon from "@hugeicons/core-free-icons/LayoutTwoColumnIcon";
-import Search01Icon from "@hugeicons/core-free-icons/Search01Icon";
+import {
+  Add01Icon,
+  LayoutTwoColumnIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ReactElement,
@@ -92,6 +94,7 @@ import {
   SORT_LABEL,
   viewBoard,
 } from "./boardView";
+import { namesInWords } from "./Composer";
 import { type Landing, orderPosition } from "./cardDrag";
 import { KanbanBoardView } from "./KanbanBoardView";
 import {
@@ -104,6 +107,7 @@ import { keepScroll, scrolledFromTop, scrollToTop } from "./keepScroll";
 import { BOARD_DOWN, FEED_DOWN, LoadError } from "./LoadError";
 import { UnsentMarkup } from "./markup/PhoneMarkupViews";
 import { NewCardPanel } from "./NewCard";
+import { sentTo } from "./recipients";
 import {
   countCommentsOnce,
   forgetClosed,
@@ -631,12 +635,18 @@ export default function KanbanPage({
       .kanbanCardMove(card.id, card.version, landing.column, position)
       .then(
         () => {
-          // A pin keeps a card at the top and nowhere else (DL-619 item 3).
-          // Counted as the card's thread counts it, in the column's whole order.
+          // A card leaving the person's own column is sent, to whom it names
+          // (DL-720 item 2). A pin keeps a card at the top and nowhere else
+          // (DL-619 item 3). Counted as the card's thread counts it, in the
+          // column's whole order.
+          const own = (name: string) =>
+            board.columns.some((c) => c.name === name && c.private === true);
           const said =
-            card.pinned === true
-              ? `Moved “${card.title}” to ${where}. It is pinned, so it stays at the top.`
-              : `Moved “${card.title}” to place ${position + 1} in ${where}.`;
+            own(card.column) && !own(landing.column)
+              ? `Sent “${card.title}” to ${namesInWords(sentTo(card))}. It is in ${where} now.`
+              : card.pinned === true
+                ? `Moved “${card.title}” to ${where}. It is pinned, so it stays at the top.`
+                : `Moved “${card.title}” to place ${position + 1} in ${where}.`;
           setNotice(
             switched
               ? `${said} Showing ${SORT_LABEL.board}: a card stays where you put it until something new happens on it.`

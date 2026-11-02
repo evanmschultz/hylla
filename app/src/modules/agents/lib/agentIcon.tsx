@@ -1,7 +1,9 @@
-import ChatGptIcon from "@hugeicons/core-free-icons/ChatGptIcon";
-import ClaudeIcon from "@hugeicons/core-free-icons/ClaudeIcon";
-import GoogleGeminiIcon from "@hugeicons/core-free-icons/GoogleGeminiIcon";
-import RoboticIcon from "@hugeicons/core-free-icons/RoboticIcon";
+import {
+  ChatGptIcon,
+  ClaudeIcon,
+  GoogleGeminiIcon,
+  RoboticIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 
 function iconFor(agent: string): IconSvgElement {

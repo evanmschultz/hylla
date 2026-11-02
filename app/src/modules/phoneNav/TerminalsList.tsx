@@ -27,8 +27,7 @@ import {
   refreshTerminalNames,
   useTerminalNames,
 } from "@/modules/terminal/lib/terminalNames";
-import Add01Icon from "@hugeicons/core-free-icons/Add01Icon";
-import ComputerTerminal02Icon from "@hugeicons/core-free-icons/ComputerTerminal02Icon";
+import { Add01Icon, ComputerTerminal02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useSyncExternalStore } from "react";
 import { TERMINALS_VIEW } from "./usePhoneDrawer";

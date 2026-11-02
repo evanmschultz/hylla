@@ -1,13 +1,15 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import Edit02Icon from "@hugeicons/core-free-icons/Edit02Icon";
-import FileEditIcon from "@hugeicons/core-free-icons/FileEditIcon";
-import FilePlusIcon from "@hugeicons/core-free-icons/FilePlusIcon";
-import FolderAddIcon from "@hugeicons/core-free-icons/FolderAddIcon";
-import TerminalIcon from "@hugeicons/core-free-icons/TerminalIcon";
-import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
-import ToolsIcon from "@hugeicons/core-free-icons/ToolsIcon";
+import {
+  Cancel01Icon,
+  Edit02Icon,
+  FileEditIcon,
+  FilePlusIcon,
+  FolderAddIcon,
+  TerminalIcon,
+  Tick02Icon,
+  ToolsIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ToolUIPart } from "ai";
 import { memo } from "react";

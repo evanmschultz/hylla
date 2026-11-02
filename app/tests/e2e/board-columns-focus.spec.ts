@@ -1,5 +1,5 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * THE COLUMNS LIST GIVES FOCUS BACK WITH A RING THE PERSON CAN SEE (WCAG

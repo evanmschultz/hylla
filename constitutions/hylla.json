@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "digest": "de9fc2f715a525b61a28bb2e7dff8398f00c9ef67cc6e9ae8b140a4670193ec1",
+  "digest": "a136a87008c1ed423c165572e9a03c7c3bf456a5417242f073afcac4584999a1",
   "budget": {
     "max_tokens": 70000,
     "max_window_share": 0.15,
@@ -74,8 +74,8 @@
         {
           "id": "shared-never-work-around-a-refusal",
           "title": "shared: never work around a refusal",
-          "body": "Do not repeat a refused effect through another spelling, script, tool or agent. Report the exact attempted action and refusal. An honest-work refusal is a tooling defect; a correct refusal changes the work.\n\nAn out-of-allowlist denied attempt still fails the dispatch. A forbidden action that succeeds is an immediate stop and security finding. A permission's prerequisites run before the act; an exception cannot silently weaken its governing refusal.\n\nSource: HYLLA.md §4; preamble “NO AGENT WORKS AROUND TOOLING”; approved reviewer/guard map. No permission is granted by a delegate's report.",
-          "source": "card constitution-shared-refusal-draft"
+          "body": "Do not repeat a refused effect through another spelling, script, tool or agent. Report the exact attempted action and refusal. An honest-work refusal is a tooling defect; a correct refusal changes the work.\n\nAn out-of-allowlist denied attempt still fails the dispatch. A forbidden action that succeeds is an immediate stop and security finding. A permission's prerequisites run before the act; an exception cannot silently weaken its governing refusal.\n\nA refusal that only says the safety checker is unavailable judges nothing about the command. Retry the exact same command, unchanged, once, after a few minutes. If the second attempt is refused for any reason, stop and report it.\n\nSource: HYLLA.md §4; preamble “NO AGENT WORKS AROUND TOOLING”; approved reviewer/guard map; developer answer A on card e472aeb2 (checker unavailable, 2026-10-25). No permission is granted by a delegate's report.",
+          "source": "card constitution-shared-refusal-draft; card e472aeb2"
         },
         {
           "id": "shared-use-dedicated-file-io-in-the-assigned-root",

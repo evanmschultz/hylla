@@ -25,6 +25,8 @@
 //!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
+//!   feature-checks
+//!              cargo check hylla-fe-api with each declared feature alone, and none
 //!   unused-deps
 //!              cargo-shear over every Cargo graph: a declared but unused dependency fails
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
@@ -80,6 +82,11 @@
 //!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
 //!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
 //!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
+//!              launch the job's lane app in the background, open the declared terminal counts
+//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
+//!              IPC and render counters (each unreadable one with its reason), release the app
+//!              and write one JSON result. Run it through `lanes.py run <job> --` (perf_terminals)
 //! ```
 
 mod act;
@@ -98,6 +105,7 @@ mod doc_foundation;
 mod doctor;
 mod env_guard;
 mod exact_pins;
+mod feature_checks;
 mod fmt_gate;
 mod foundation;
 mod gate_flakes;
@@ -107,6 +115,7 @@ mod gate_stamp;
 mod licences;
 mod no_fonts;
 mod owned_pins;
+mod perf_terminals;
 mod prepush;
 mod reclaim;
 mod size;
@@ -147,6 +156,7 @@ fn main() -> Result<()> {
         Some("coverage") => coverage(),
         Some("doctests") => doctests(),
         Some("size") => size::size(&workspace_root()?),
+        Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
@@ -209,6 +219,10 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("perf-terminals") => perf_terminals::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("gate-run") => gate_run::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -216,7 +230,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
                  |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
                  |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
@@ -229,7 +243,8 @@ fn main() -> Result<()> {
                  |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
                  [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
                  [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
-                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]>",
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

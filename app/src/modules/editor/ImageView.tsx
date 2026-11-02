@@ -21,8 +21,7 @@ import {
 } from "@/components/ui/dialog";
 import { useViewZoom } from "@/lib/useViewZoom";
 import { cn } from "@/lib/utils";
-import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
-import FullScreenIcon from "@hugeicons/core-free-icons/FullScreenIcon";
+import { Cancel01Icon, FullScreenIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   createContext,

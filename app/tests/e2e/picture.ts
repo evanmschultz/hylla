@@ -1,8 +1,6 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-
 import type { Page, TestInfo } from "@playwright/test";
-
 import { transitionsDone } from "./a11y-ipc";
 
 /**

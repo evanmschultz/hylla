@@ -950,6 +950,8 @@ export interface KanbanCard {
   touched_seq?: number;
   /** As {@link KanbanFreeCard.thread_held}. */
   thread_held?: boolean;
+  /** As {@link KanbanFreeCard.thread_stale}. */
+  thread_stale?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -1460,6 +1462,49 @@ export interface CardAnswerOutcome {
 }
 
 /**
+ * Which draft — mirror of `hylla_fe_api::drafts::DraftTargetRequest`: the
+ * comment on a card, or the answer to one of its questions.
+ */
+export interface DraftTarget {
+  card_id: string;
+  question_id?: string;
+}
+
+/**
+ * The person's unsent comment or answer as every device reads it — mirror of
+ * `hylla_fe_api::drafts::KanbanDraft` (DL-738).
+ */
+export interface KanbanDraft extends DraftTarget {
+  text: string;
+  /** Whom they picked; may be no one. */
+  to: string[];
+  links?: LinkRequest[];
+  /** This version: the next save names it. */
+  version: string;
+  /** When it was saved, RFC 3339 in UTC. */
+  at: string;
+}
+
+/**
+ * What a draft save did — mirror of `hylla_fe_api::drafts::DraftSaveOutcome`.
+ * `stale`: another device saved or removed it since this one read it, and
+ * nothing was written; `current` is what is there now. `gone`: the card was
+ * deleted, so no draft for it is kept; nothing was written. `archived`: the
+ * card is archived, so nothing is written until it is unarchived; `message`
+ * is what the person reads.
+ */
+export type DraftSaveOutcome =
+  | { outcome: "saved"; draft: KanbanDraft }
+  | { outcome: "stale"; current?: KanbanDraft }
+  | { outcome: "gone" }
+  | { outcome: "archived"; message: string };
+
+/** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
+export type DraftClearOutcome =
+  | { outcome: "cleared" }
+  | { outcome: "stale"; current?: KanbanDraft };
+
+/**
  * A board card as a move or an archive left it — mirror of
  * `hylla_fe_api::CardChangeOutcome`.
  */
@@ -1762,6 +1807,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** The reader retained an earlier thread until a compatible whole read lands. */
+  thread_stale?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**

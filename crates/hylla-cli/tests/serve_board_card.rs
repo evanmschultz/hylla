@@ -280,6 +280,9 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     assert_eq!(cards.len(), 1, "{slim}");
     assert_eq!(cards[0]["questions"], json!([]), "{slim}");
     assert_eq!(cards[0]["counts"]["questions"], json!(1), "{slim}");
-    assert_eq!(slim["filtered"]["not_named"], json!(1), "{slim}");
+    // No other card was read, so the wire holds no count of the board.
+    for absent in ["on_board", "archived", "not_named"] {
+        assert!(slim["filtered"].get(absent).is_none(), "{absent}: {slim}");
+    }
     assert_eq!(slim["filtered"]["threads_omitted"], json!(true), "{slim}");
 }

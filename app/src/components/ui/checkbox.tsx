@@ -3,8 +3,7 @@ import { Checkbox as CheckboxPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import MinusSignIcon from "@hugeicons/core-free-icons/MinusSignIcon";
-import Tick02Icon from "@hugeicons/core-free-icons/Tick02Icon";
+import { MinusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 
 /**
  * The box's classes, exported so its contrast is measured in every theme.
