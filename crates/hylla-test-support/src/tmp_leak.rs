@@ -36,3 +36,39 @@ pub fn left_in_tmp(test: &str, ignored: bool) -> Vec<String> {
     left.sort();
     left
 }
+
+#[cfg(test)]
+mod tests {
+    use super::left_in_tmp;
+
+    /// Run only by the oracle's own check: it leaves one file behind.
+    #[test]
+    #[ignore = "run by left_in_tmp_finds_what_a_test_leaves"]
+    fn leaves_one_file() {
+        std::fs::write(std::env::temp_dir().join("left-behind"), b"x").expect("write");
+    }
+
+    /// Run only by the oracle's own check: everything it makes goes with it.
+    #[test]
+    #[ignore = "run by left_in_tmp_finds_nothing_after_a_clean_test"]
+    fn cleans_up_after_itself() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("inside"), b"x").expect("write");
+    }
+
+    #[test]
+    fn left_in_tmp_finds_what_a_test_leaves() {
+        assert_eq!(
+            left_in_tmp("tmp_leak::tests::leaves_one_file", true),
+            vec!["left-behind".to_owned()]
+        );
+    }
+
+    #[test]
+    fn left_in_tmp_finds_nothing_after_a_clean_test() {
+        assert_eq!(
+            left_in_tmp("tmp_leak::tests::cleans_up_after_itself", true),
+            Vec::<String>::new()
+        );
+    }
+}
