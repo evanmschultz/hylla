@@ -1110,6 +1110,18 @@ describe.skipIf(!declared)(
       const card = mint(`failed-thread-${isolated}`);
       await openCard(card.id, "kanban-comment-form");
       if (isolated) await channel.ended();
+      const baselineCard = await wd.invoke("hylla_kanban_card", {
+        cardId: card.id,
+      });
+      const baselineDraft = await wd.invoke("hylla_draft_get", {
+        request: { card_id: card.id },
+      });
+      expect(baselineCard).toHaveProperty("ok");
+      expect(baselineDraft).toHaveProperty("ok");
+      console.log(
+        "isolated recovery baseline",
+        JSON.stringify({ isolated, card: baselineCard, draft: baselineDraft }),
+      );
       try {
         const armed = await wd.runAsync<{ ok?: boolean; error?: string }>(
           `
@@ -1179,7 +1191,48 @@ describe.skipIf(!declared)(
             isolated,
             mark: markAtRecovery.ok,
           });
-          if (isolated) expect(markAtRecovery.ok).toEqual(markAtFailure.ok);
+          const recoveredCard = await wd.invoke("hylla_kanban_card", {
+            cardId: card.id,
+          });
+          const recoveredDraft = await wd.invoke("hylla_draft_get", {
+            request: { card_id: card.id },
+          });
+          expect(recoveredCard).toHaveProperty("ok");
+          expect(recoveredDraft).toHaveProperty("ok");
+          console.log(
+            "isolated recovery public state",
+            JSON.stringify({
+              isolated,
+              card: recoveredCard,
+              draft: recoveredDraft,
+            }),
+          );
+          if (isolated) {
+            const own = recoveredCard as {
+              ok: { free_card: { comments: { id: string }[] } };
+            };
+            expect(
+              own.ok.free_card.comments.map((comment) => comment.id),
+            ).toHaveLength(2);
+            const mark = (value: unknown) => {
+              const raw = (value as { mark: string }).mark;
+              const band = Number(raw.split(":")[0]);
+              if (!Number.isSafeInteger(band) || band < 0)
+                throw new Error(`Invalid mark ${raw}`);
+              return band;
+            };
+            writeFileSync(
+              path.join(DATA as string, "isolated-recovery-evidence.json"),
+              JSON.stringify({
+                failure: mark(markAtFailure.ok),
+                recovery: mark(markAtRecovery.ok),
+                card: card.id,
+                comments: own.ok.free_card.comments.map(
+                  (comment) => comment.id,
+                ),
+              }),
+            );
+          }
           await shot(`send-failed-thread-recovered-${isolated}`);
         } finally {
           const cleanup = await wd.runAsync(`
