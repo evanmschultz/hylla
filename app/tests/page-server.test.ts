@@ -1,13 +1,28 @@
 // @vitest-environment node
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { nestedEnv } from "./nested-runner";
 
+/** The folders this test made, removed when it ends, passed or failed. */
+const made: string[] = [];
+
+/** An empty folder of the test's own, named `prefix…`, gone after the test. */
+function ownDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of made.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
 function run(control: "healthy" | "exit") {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-server-"));
+  const dir = ownDir("hylla-page-server-");
   const report = path.join(dir, "report.json");
   const cause = path.join(dir, "failure.json");
   const env = nestedEnv(process.env);
@@ -66,7 +81,7 @@ it.each([
   "exit",
   "spawn-error",
 ])("records %s even without an abort line and joins the supervisor", (mode) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-cause-"));
+  const dir = ownDir("hylla-page-cause-");
   const cause = path.join(dir, "failure.json");
   const result = spawnSync(
     process.execPath,
@@ -92,7 +107,7 @@ it.each([
 });
 
 it("keeps the first cause and interrupts once when a child errors and then exits", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-once-"));
+  const dir = ownDir("hylla-page-once-");
   const cause = path.join(dir, "failure.json");
   const result = spawnSync(
     process.execPath,
@@ -116,7 +131,7 @@ it.each([
   ["owner-gone", false],
   ["owner-unreachable", true],
 ])("%s: says so only when the interrupt fails for another reason than the runner having gone", (mode, said) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-owner-"));
+  const dir = ownDir("hylla-page-owner-");
   const result = spawnSync(
     process.execPath,
     [
@@ -137,7 +152,7 @@ it.each([
 });
 
 it("hands the fast-API flag to the page server's own Node, and the tier's command names it", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-flag-"));
+  const dir = ownDir("hylla-page-flag-");
   const result = spawnSync(
     process.execPath,
     [
@@ -167,7 +182,7 @@ it("hands the fast-API flag to the page server's own Node, and the tier's comman
 });
 
 it("still interrupts its owner when saving the cause fails", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-write-"));
+  const dir = ownDir("hylla-page-write-");
   const result = spawnSync(
     process.execPath,
     ["tests/fixtures/page-server-exit/owner.mjs", "exit", dir],
@@ -188,7 +203,7 @@ it.each([
   "graceful",
   "graceful-int",
 ])("joins %s without reporting a crash", (mode) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-stop-"));
+  const dir = ownDir("hylla-page-stop-");
   const cause = path.join(dir, "failure.json");
   const result = spawnSync(
     process.execPath,
@@ -243,7 +258,7 @@ it.each([
   ["first-cause", "page server aborted: abort: first cause"],
   ["fatal", "page server aborted: FATAL ERROR: Reached heap limit"],
 ])("%s: names the first abort line as the cause", (mode, words) => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-cause-"));
+  const dir = ownDir("hylla-page-cause-");
   const cause = path.join(dir, "failure.json");
   const result = spawnSync(
     process.execPath,
@@ -292,7 +307,7 @@ it.each([
 });
 
 it("forwards complete stderr and keeps the final diagnostic bytes after a split abort line", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-tail-"));
+  const dir = ownDir("hylla-page-tail-");
   const cause = path.join(dir, "failure.json");
   const result = spawnSync(
     process.execPath,
