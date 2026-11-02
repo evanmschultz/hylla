@@ -6129,12 +6129,23 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            let decided = match &self.settings {
+                Some(settings) => {
+                    let sent = Default::default();
+                    let scan = (channel, names.as_slice(), &sent);
+                    crate::board_channel::decisions_a_scan_needs(work, &head, scan, settings)
+                        .await
+                        .map_err(|source| CardToolError::work(TOOL, source))?
+                }
+                None => DecisionsAhead::default(),
+            };
             let events = crate::board_channel::due_events(
                 &head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
+                &decided,
             )
             .map_err(|source| CardToolError::work(TOOL, source))?;
             items.extend(
