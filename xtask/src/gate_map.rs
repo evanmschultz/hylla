@@ -526,6 +526,24 @@ pub const RULES: &[Rule] = &[
         why: "the Playwright Vite entry warm-up",
     },
     Rule {
+        pat: Pat::File("app/tests/page-server.mjs"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the browser tier's page-server lifetime owner",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/page-server-exit/"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the page-server exit and normal-teardown controls",
+    },
+    Rule {
         pat: Pat::File("app/tests/owned-process.ts"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
         why: "the Playwright setup process owner",
@@ -3755,6 +3773,19 @@ mod tests {
         for file in ["app/tests/global-setup.ts", "app/tests/stale-setup.ts"] {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
+        }
+    }
+
+    #[test]
+    fn page_server_owner_changes_run_e2e() {
+        let pkgs = real();
+        for file in [
+            "app/tests/page-server.mjs",
+            "app/tests/fixtures/page-server-exit/server.mjs",
+        ] {
+            let plan = of(&pkgs, &[file]);
+            assert!(run_set(&plan).contains("e2e"), "{file}");
+            assert!(plan.everything.is_none());
         }
     }
 
