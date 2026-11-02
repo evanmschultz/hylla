@@ -314,6 +314,30 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                     lanes.launch_slot_child(['/external/sleeper'])
             launch.assert_not_called()
 
+    def test_launch_api_refuses_this_pid_under_another_start(self):
+        """A reused pid: the record names an earlier process that held this number. Catches: the
+        launch check keeping only the pid."""
+        context = {'root': str(self.root), 'job': 'external-owner', 'slot': 0,
+                   'token': 'run-one', 'fd': 9}
+        holder = {'job': 'external-owner', 'slot': 0, 'token': 'run-one'}
+        with mock.patch.object(subprocess, 'Popen') as launch, \
+             mock.patch.dict(os.environ, {lanes.RUN_CHILD_ENV: json.dumps(context)}), \
+             mock.patch.object(lanes, '_queue_held') as held, \
+             mock.patch.object(lanetest, 'identity', return_value=('this start', '/python')), \
+             mock.patch.object(lanetest, 'read_bound_command',
+                               return_value={'pid': os.getpid(),
+                                             'identity': ['an earlier start', '/python']}):
+            held.return_value.__enter__.return_value = {'holders': [holder]}
+            with self.assertRaisesRegex(lanes.LaneError, 'only the recorded queued command'):
+                lanes.launch_slot_child(['/external/sleeper'])
+        launch.assert_not_called()
+
+    def test_a_process_that_cannot_be_read_is_not_gone(self):
+        """`identity` gives None for a zombie or one past exit. Catches: `_gone` reading a field of
+        None, which raises out of a release instead of counting the process as running."""
+        with mock.patch.object(lanetest, 'identity', return_value=None):
+            self.assertFalse(lanes._gone(os.getpid(), ['a start', '/python']))
+
     def test_bound_external_signal_boundary_rechecks_all_evidence(self):
         pid = 2147482900
         now = ('Thu Jan  1 00:00:00 1970', '/external/sleeper')
