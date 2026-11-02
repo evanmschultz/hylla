@@ -812,7 +812,15 @@ describe("confirmation error ownership", () => {
     await waitFor(() =>
       expect(alerts(form).join()).toContain("Separate confirmation failed."),
     );
-    expect(form.textContent).toContain(
+    const confirmation = within(form)
+      .getAllByRole("alert")
+      .find(
+        (alert) =>
+          alert.querySelector('[data-slot="alert-title"]')?.textContent ===
+          "Comment confirmation failed",
+      );
+    expect(confirmation).toBeTruthy();
+    expect(confirmation?.textContent).toContain(
       "Hylla still cannot tell if an earlier comment was saved.",
     );
     broken = false;
@@ -827,7 +835,10 @@ describe("confirmation error ownership", () => {
     expect(d.sent()).toHaveLength(1);
   });
 
-  it("a confirmation read never replaces or clears the original send detail", async () => {
+  it.each([
+    "Original send detail.",
+    "",
+  ])("a confirmation read preserves original send detail %j", async (originalDetail) => {
     let broken = true;
     const read = vi.fn(() => {
       if (broken) throw "Read-only failure detail.";
@@ -840,27 +851,43 @@ describe("confirmation error ownership", () => {
         hylla_card_comment: () => {
           calls += 1;
           if (calls === 1) throw new RemoteError("disconnected", "reply lost");
-          throw { error: "Retry refused.", detail: "Original send detail." };
+          throw { error: "Retry refused.", detail: originalDetail };
         },
       },
     });
     const { form, redraw } = panel(d);
     await sendUnanswered(form, d, FIRST);
     await send(form, d);
-    fireEvent.click(within(form).getByRole("button", { name: /more/i }));
-    expect(form.textContent).toContain("Original send detail.");
+    const beforeMore = within(form).queryByRole("button", { name: /more/i });
+    if (beforeMore !== null) fireEvent.click(beforeMore);
+    expect(form.textContent).toContain(originalDetail);
     redraw(1);
     await waitFor(() =>
       expect(form.textContent).toContain("Read-only failure detail."),
     );
-    expect(form.textContent).toContain("Original send detail.");
+    const refusal = within(form)
+      .getAllByRole("alert")
+      .find((alert) => alert.textContent?.includes("No reply yet"));
+    if (beforeMore === null && refusal !== undefined)
+      fireEvent.click(within(refusal).getByRole("button", { name: /more/i }));
+    const detailText = refusal?.querySelector("[data-fold-body]")?.textContent;
+    expect(detailText).toContain(
+      originalDetail === ""
+        ? "Read-only failure detail."
+        : "Original send detail.\nRead-only failure detail.",
+    );
+    if (originalDetail === "")
+      expect(detailText).not.toContain("\n\nRead-only failure detail.");
+    expect(refusal?.querySelector("[data-fold-body]")?.textContent).not.toMatch(
+      /null|undefined/,
+    );
     broken = false;
     redraw(2);
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     await waitFor(() =>
       expect(form.textContent).not.toContain("Read-only failure detail."),
     );
-    expect(form.textContent).toContain("Original send detail.");
+    expect(form.textContent).toContain(originalDetail);
   });
   it("shows one error for its own alert and clears it after a good read", async () => {
     let broken = true;

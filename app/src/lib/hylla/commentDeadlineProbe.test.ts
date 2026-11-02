@@ -58,6 +58,16 @@ const hang = (signal: AbortSignal) =>
   });
 
 describe("the declaration and default comment payload", () => {
+  it("preserves a non-client preflight error without sending", async () => {
+    const { client, comments } = httpDesk(hang);
+    const failure = new TypeError("unexpected declaration decoder failure");
+    vi.spyOn(client, "boardSyncSettings").mockRejectedValueOnce(failure);
+    const { error } = await settled(
+      client.kanbanCardComment("card", "key", "words", ["lead"], []),
+    );
+    expect(error).toBe(failure);
+    expect(comments).not.toHaveBeenCalled();
+  });
   it.each([
     null,
     { ...decl(73_000), mark_poll_ms: 0 },
