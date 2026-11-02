@@ -114,6 +114,38 @@ describe.skipIf(!declared)(
       writeFileSync(path.join(SHOTS, `${name}.png`), await wd.screenshot());
     }
 
+    /**
+     * Ends the entrance of `selector`, its ancestors and the open dialog
+     * backdrop, then waits until the chain is opaque. A window parked behind
+     * others stops animating, so a fade left to end on its own never does,
+     * and a shot taken mid-fade shows a see-through surface the person never
+     * rests on. Finishing jumps to the state a person sees. A spinner, which
+     * never ends, is left running and does not block.
+     */
+    async function settled(selector: string, what: string): Promise<void> {
+      await wd.until(
+        `${what} settled and opaque`,
+        () =>
+          wd.run<true | null>(
+            `const el = document.querySelector(arguments[0]);
+             if (!el) return null;
+             const end = (as) => {
+               for (const a of as)
+                 if (a.effect?.getComputedTiming().iterations !== Infinity) a.finish();
+             };
+             end(el.getAnimations({ subtree: true }));
+             for (let n = el.parentElement; n; n = n.parentElement) end(n.getAnimations());
+             const overlay = document.querySelector('[data-slot="dialog-overlay"][data-state="open"]');
+             if (overlay) end(overlay.getAnimations({ subtree: true }));
+             for (let n = el; n; n = n.parentElement)
+               if (getComputedStyle(n).opacity !== "1") return null;
+             return true;`,
+            selector,
+          ),
+        10_000,
+      );
+    }
+
     /** axe's WCAG 2.2 AA rules on `selector`; `null` tags runs axe's own set. */
     async function axe(
       selector: string,
@@ -361,7 +393,10 @@ describe.skipIf(!declared)(
         card_id: key,
         author: ORCH,
         column: "backlog",
-        title: `At picker ${what} ${stamp}`,
+        // `what` leads: the card's header cuts the title to a few letters,
+        // and two fresh cards that differ only past the cut draw the same
+        // pixels, so their shots could not be told apart.
+        title: `${what[0]?.toUpperCase()}${what.slice(1)} at picker ${stamp}`,
         body: "Minted by atpicker.test.ts.",
         to,
       }) as { node_id: string };
@@ -489,12 +524,16 @@ describe.skipIf(!declared)(
         "NOT OBSERVED: Create card's drawn focus ring in the parked native page; focused-page composer coverage is required",
         { focusVisible: focusedAction.focusVisible },
       );
-      await shot("at-new-card-keyboard-action");
-      await wd.click(
-        await wd.until("Create card", () =>
-          wd.find(`${form} button[type="submit"]`),
-        ),
+      // Create card pressed by its own key, as a keyboard person presses it,
+      // and the shot taken once the form has gone: the state Return leads
+      // to, never the focused button again, which `at-new-card-after-tabs`
+      // already shows. No ring draws there: WebKit matches no `:focus` in
+      // the parked, inactive window (`links.test.ts` says the same).
+      await key("\r", KVK_RETURN);
+      await wd.until("the new card form gone after Return", async () =>
+        (await wd.find(form)) === null ? true : null,
       );
+      await shot("at-new-card-keyboard-action");
       const delivered = await wd.until(
         "the recipient receives the new card",
         async () => {
@@ -512,6 +551,23 @@ describe.skipIf(!declared)(
       expect(read.title).toBe(title);
       expect(read.to).toEqual([ORCH, PEER]);
       expect(read.body).toBe(`ask [@${PEER}](./ref/r1) `);
+      // The delivery line lives on the card, under "Made by": the card is
+      // opened and the line naming the peer, past pending, scrolled into
+      // view, so the shot shows what the person reads about delivery.
+      const madeId = `hylla.work@main/card/${delivered.meta.card_id}`;
+      await openCard(madeId);
+      const peerLine = `${DETAIL} [data-card-made-by] ~ [data-testid="delivery"] [data-delivery-state]:not([data-delivery-state="pending"])`;
+      await wd.until("the card's delivery line naming the peer", () =>
+        wd.run<true | null>(
+          `const l = [...document.querySelectorAll(arguments[0])]
+             .find((x) => JSON.parse(x.getAttribute("data-delivery-names") ?? "[]").includes(arguments[1]));
+           if (!l) return null;
+           l.scrollIntoView({ block: "center" });
+           return true;`,
+          peerLine,
+          PEER,
+        ),
+      );
       await shot("at-new-card-delivered");
     }, 240_000);
 
@@ -573,12 +629,29 @@ describe.skipIf(!declared)(
       expect(sent.marked).toEqual([
         { name: PEER, key: "r1", text: `@${PEER}` },
       ]);
+      // The sent comment with its delivery line to the peer in view, taken
+      // before the 800x600 head shot: the window already runs at 800x600, so
+      // a shot after it repeated the head shot byte for byte.
+      await wd.until("the comment's delivery line naming the peer", () =>
+        wd.run<true | null>(
+          `const e = [...document.querySelectorAll(arguments[0] + ' [data-entry-id]')]
+             .find((x) => (x.textContent ?? "").includes(arguments[1]));
+           const l = [...(e?.querySelectorAll('[data-delivery-state]:not([data-delivery-state="pending"])') ?? [])]
+             .find((x) => JSON.parse(x.getAttribute("data-delivery-names") ?? "[]").includes(arguments[2]));
+           if (!l) return null;
+           l.scrollIntoView({ block: "end" });
+           return true;`,
+          DETAIL,
+          "please look.",
+          PEER,
+        ),
+      );
+      await shot("at-4-sent-mention");
       // A mention draws the Rendered and Raw switch on the line: the fold
       // arrow leads the controls, so it never sits alone on a line of its own.
       const head = await headAt800("please look.");
       expect(head?.alone, JSON.stringify(head)).toBe(false);
       expect(head?.leads, JSON.stringify(head)).toBe(true);
-      await shot("at-4-sent-mention");
       expect(await axe(DETAIL)).toEqual([]);
 
       const read = await cardRead(card.id);
@@ -828,6 +901,15 @@ describe.skipIf(!declared)(
           ),
         );
       await tick(PEER);
+      // The dialog fades and zooms in; the shot waits for it to rest open.
+      await settled(
+        '[data-slot="dialog-content"][data-state="open"]:has(fieldset)',
+        "the Who gets this card dialog",
+      );
+      await settled(
+        '[data-slot="dialog-overlay"][data-state="open"]',
+        "the dialog's backdrop",
+      );
       await shot("to-1-editing");
       expect(await axe(DETAIL)).toEqual([]);
       await save();
@@ -1407,6 +1489,21 @@ describe.skipIf(!declared)(
         await tickInList(ORCH);
         await tickInList(ORCH);
         expect(await replyRowNow()).toEqual([WRITER, PEER, ORCH]);
+        // The reply typed now, before the card is reopened, so the kept
+        // draft is in every shot and the reopened one shows it came back.
+        const replyBox = `${ANSWER_FORM} textarea`;
+        const replyValue = () =>
+          wd.run<string | null>(
+            `return document.querySelector(arguments[0])?.value ?? null;`,
+            replyBox,
+          );
+        await wd.click(
+          await wd.until("the reply box", () => wd.find(replyBox)),
+        );
+        await typeKeys("yes ship");
+        await wd.until("the reply typed", async () =>
+          (await replyValue()) === "yes ship" ? true : null,
+        );
         await shot("reply-kept-1-picked");
         // "Change who gets this card" takes orchestrator off the card.
         await pressNamed(DETAIL, "Change who gets this card");
@@ -1449,14 +1546,14 @@ describe.skipIf(!declared)(
             return r !== null && r.length > 0 ? r : null;
           }),
         ).toEqual([WRITER, PEER]);
+        expect(
+          await wd.until("the kept reply back in the box", async () => {
+            const v = await replyValue();
+            return v !== null && v !== "" ? v : null;
+          }),
+        ).toBe("yes ship");
         await shot("reply-kept-3-reopened");
         expect(await axe(ANSWER_FORM)).toEqual([]);
-        await wd.click(
-          await wd.until("the reply box", () =>
-            wd.find(`${ANSWER_FORM} textarea`),
-          ),
-        );
-        await typeKeys("yes ship");
         await wd.click(
           await wd.until("Send reply", () =>
             wd.find(`${ANSWER_FORM} button[type="submit"]`),
