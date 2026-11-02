@@ -1766,6 +1766,9 @@ GUARD_FLAGS = {"load1_limit": "--load1-limit", "pressure_max": "--pressure-max",
                "free_memory_min_pct": "--free-memory-min-pct",
                "app_memory_limit_bytes": "--app-memory-limit-bytes"}
 GUARDS_COMMAND = "lanes.py queue " + " ".join(f"{flag} N" for flag in GUARD_FLAGS.values())
+SIM_BOOT_FILE = ".hylla-sim-boot-guard.json"
+SIM_BOOT_KEY = "sim_boot_load1_limit"
+SIM_BOOT_FLAG = "--sim-boot-load1-limit"
 # One file per stop, so a stop needs no lock: a machine out of memory must not wait on one to record
 # or end an app. Outside every test dir, since a release deletes the dir and the record is still
 # what a person reads hours later.
@@ -1802,6 +1805,30 @@ def read_guards(root):
         if problem:
             raise LaneTestError(f"{path}: {problem}")
     return guards
+
+
+def read_sim_boot_limit(root):
+    """The load1 a simulator boot holds at, declared at `root`; a LaneTestError says why not.
+
+    WHY A FILE OF ITS OWN: `read_guards` refuses a file with a key it does not know, and every lane
+    and running watch reads that file with its own copy of this code, so one more key there would
+    stop them all until each had merged. And a boot's limit stands apart from `load1_limit`: two
+    boots at once took load1 to about 700, so a boot holds far lower than a run is admitted."""
+    path = os.path.join(root, SIM_BOOT_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        raise LaneTestError(f"{path} is missing, so no boot limit is declared; declare it with: "
+                            f"lanes.py queue {SIM_BOOT_FLAG} N") from None
+    except (OSError, ValueError) as e:
+        raise LaneTestError(f"{path} cannot be read: {e}") from None
+    if not isinstance(value, dict) or set(value) != {SIM_BOOT_KEY}:
+        raise LaneTestError(f"{path} must declare exactly {SIM_BOOT_KEY}")
+    problem = guard_problem(SIM_BOOT_KEY, value[SIM_BOOT_KEY])
+    if problem:
+        raise LaneTestError(f"{path}: {problem}")
+    return value[SIM_BOOT_KEY]
 
 
 def run_guards(root=None):

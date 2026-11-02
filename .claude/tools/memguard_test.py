@@ -974,6 +974,12 @@ class SimBootWaitsOnTheGuards(QueueCase):
     """A direct `lanes.py sim` boot takes the queue's look at the machine, since a boot spikes load
     and memory like any run. One boot slot, the real guards file, a stand-in memory read."""
 
+    BOOT_LIMIT = 76.0
+
+    def setUp(self):
+        super().setUp()
+        lanes.write_sim_boot_limit(self.root, self.BOOT_LIMIT)
+
     def boot(self, looks, wait_s=3):
         seen = types.SimpleNamespace(entered=False, error=None, sleeps=0, said="")
 
@@ -1017,11 +1023,66 @@ class SimBootWaitsOnTheGuards(QueueCase):
         self.assertBootedAfter(seen, 1, "load1 over, then under")
         self.assertIn("load1", seen.said)
 
+    def test_the_boot_limit_holds_under_what_a_run_is_admitted_at(self):
+        """Two boots at once took load1 to about 700, so a boot holds lower than a run. Catches: a
+        boot judged by `load1_limit` alone."""
+        between = (self.BOOT_LIMIT + DECLARED["load1_limit"]) / 2
+        seen = self.boot([look(load1=between), look(load1=self.BOOT_LIMIT), look()])
+        self.assertBootedAfter(seen, 2, "over the boot limit, at it, then under")
+        self.assertIn("boot limit 76", seen.said)
+
+    def test_a_changed_boot_limit_counts_on_the_next_look(self):
+        """It may be raised while a boot waits, as the run guards may."""
+        calls = []
+
+        def declared_during_the_wait():
+            calls.append(1)
+            return (100.0, 0.0, 0.0)
+        with mock.patch.object(lanes, "read_memory_levels", create=True, return_value=(0, 90)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with lanes.sim_boot_slot(
+                    "memjob", self.root, load=declared_during_the_wait, wait_s=3, poll_s=1,
+                    sleep=lambda _s: lanes.write_sim_boot_limit(self.root, 110.0),
+                    clock=lambda: float(len(calls))):
+                pass
+        self.assertEqual(len(calls), 2)
+
     def test_load1_alone_is_compared_so_load5_holds_nothing(self):
         """The queue's `load_limit` is a 5-minute figure, and this was its 1-minute comparison.
         Catches: that limit still holding a boot, in either spelling."""
         lanes.show_queue(self.root, {"load_limit": 1.0}, out=noop)
         self.assertBootedAfter(self.boot([look(load1=50.0, load5=9999.0)]), 0, "load5 and load_limit")
+
+    def test_no_declared_boot_limit_boots_nothing_and_says_how(self):
+        """No value is compiled in. Catches: a missing or bad file read as no limit."""
+        path = os.path.join(self.root, lanetest.SIM_BOOT_FILE)
+        for label, body in (("missing", None), ("not json", "x"), ("other key", '{"a": 1}'),
+                            ("zero", '{"sim_boot_load1_limit": 0}'),
+                            ("text", '{"sim_boot_load1_limit": "76"}')):
+            with self.subTest(case=label):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(path)
+                if body is not None:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(body)
+                seen = self.boot([look()])
+                self.assertFalse(seen.entered, seen.said)
+                self.assertIn("boot limit unreadable", str(seen.error))
+        os.remove(path)
+        self.assertIn("--sim-boot-load1-limit", str(self.boot([look()]).error))
+
+    def test_the_queue_verb_declares_the_boot_limit(self):
+        """The refusal names this command, so it must work. Catches: a limit no one can set."""
+        done = subprocess.run([sys.executable, "-B", lanes.__file__, "queue",
+                               "--sim-boot-load1-limit=64"], capture_output=True, text=True,
+                              timeout=60, env=os.environ)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
+        bad = subprocess.run([sys.executable, "-B", lanes.__file__, "queue",
+                              "--sim-boot-load1-limit=0"], capture_output=True, text=True,
+                             timeout=60, env=os.environ)
+        self.assertNotEqual(bad.returncode, 0, bad.stdout)
+        self.assertEqual(lanetest.read_sim_boot_limit(self.root), 64.0)
 
     def test_pressure_over_its_maximum_holds_a_boot(self):
         seen = self.boot([look(pressure=DECLARED["pressure_max"] + 1), look()])
