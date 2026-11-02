@@ -1209,28 +1209,43 @@ def watch_recorded(pid, ident, role, job, root=None, child=None, sleep=None, pol
     """Polls one recorded process until it ends or is stopped over its memory limit. Returns
     MEMORY_STOPPED_EXIT when stopped. When it ended by itself, the exit of `child`, its Popen; with
     none, 0, saying so, since only the process that started it can read how it ended. A failed stop
-    stays loud and is tried again."""
+    stays loud and is tried again.
+
+    WHY `child` TRUSTS ITS PID: a Popen not yet reaped keeps its pid from being reused, which is the
+    only thing the identity check guards against. A program that re-execs keeps its pid and start
+    and changes its path, as Homebrew's python launcher does, so for a child a changed identity is
+    the same process: the guard and the record follow it, or the limit would lapse and `release`,
+    which ends only what its record matches, would leave it running."""
     guard = RecordedGuard(pid, f"recorded {role}", ident, job=job, root=root,
                           stop=lambda p, i: end_app(p, i, role))
+    on_record = ident
     while True:
-        if guard.poll() == "stopped":
-            return MEMORY_STOPPED_EXIT
         try:
-            if lanetest.identity(pid) != ident:
-                if child is None:
-                    print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process, exit "
-                          "unknown: this watch did not start it", flush=True)
-                    return 0
-                code = exit_as_a_shell_says(child.wait(timeout=lanetest.PS_TIMEOUT_S))
-                print(f"{_stamp()} pid {pid} (recorded {role}) ended by itself, exit {code}",
-                      flush=True)
-                return code
-        except subprocess.TimeoutExpired:
-            pass  # Its `ps` entry went before its exit could be read; the next poll asks again.
-        except (lanetest.LaneTestError, OSError) as e:
+            if child is not None:
+                ended = child.poll()
+                if ended is not None:
+                    code = exit_as_a_shell_says(ended)
+                    print(f"{_stamp()} pid {pid} (recorded {role}) ended by itself, exit {code}",
+                          flush=True)
+                    return code
+                now = lanetest.identity(pid)
+                if now is not None and now != on_record:
+                    print(f"{_stamp()} pid {pid} (recorded {role}) re-executed: now {now}",
+                          flush=True)
+                    guard.ident = now
+                    # A record that fails is tried again on the next look.
+                    lanetest.record(job, pid, role, root)
+                    on_record = now
+            elif lanetest.identity(pid) != ident:
+                print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process, exit "
+                      "unknown: this watch did not start it", flush=True)
+                return 0
+        except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
             # A slow `ps` says nothing of the process, and the footprint read needs no spawn, so the
             # limit still holds while `ps` cannot answer.
             print(f"{_stamp()} pid {pid} (recorded {role}): cannot tell if it runs: {e}", flush=True)
+        if guard.poll() == "stopped":
+            return MEMORY_STOPPED_EXIT
         (sleep or time.sleep)(poll_s)
 
 

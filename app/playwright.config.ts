@@ -217,6 +217,11 @@ const mintedRunId = process.env.HYLLA_E2E_RUN_ID === undefined;
 process.env.HYLLA_E2E_RUN_ID = runId;
 
 const runDir = path.join(runsRoot, runId);
+const pageServerRunnerPid = process.pid;
+process.env.XTASK_E2E_PAGE_SERVER_FAILURE ??= path.join(
+  runDir,
+  "page-server-failure.json",
+);
 
 /**
  * The one folder the devserver treats as open, as the desktop treats a folder
@@ -473,13 +478,16 @@ export default defineConfig({
       // that path ("Lazy deopt after a fast API call"), killing the server
       // mid-run. Card e2e-devserver-dies-under-load-2026-10-25. NODE_OPTIONS
       // refuses this V8 flag, hence the explicit node. Remove when V8 is fixed.
-      command: `node --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
+      // The supervisor makes any other death loud and named.
+      command: `${JSON.stringify(process.execPath)} tests/page-server.mjs ${JSON.stringify(process.execPath)} --no-turbo-fast-api-calls node_modules/vite/bin/vite.js --port ${VITE_PORT} --strictPort`,
+      name: "page-server",
       stdout: "pipe",
       url: `http://localhost:${VITE_PORT}`,
       // The browser's backend URL is baked at dev-server start, so it is
       // declared HERE rather than left to the compiled default — otherwise an
       // offset run serves a frontend pointing at the pinned devserver.
       env: {
+        XTASK_E2E_RUNNER_PID: String(pageServerRunnerPid),
         HYLLA_VITE_PORT: String(VITE_PORT),
         VITE_HYLLA_FE_API_URL: `http://${DEVSERVER_ADDR}`,
       },
