@@ -431,6 +431,31 @@ pub(crate) fn returned_rows<P: rusqlite::Params>(
     Ok(count)
 }
 
+/// Runs a write whose statement ends in `RETURNING node_id` and returns the
+/// identity of every row it wrote, one per row, so a caller can count them
+/// and act on exactly those rows.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if SQLite refuses the statement;
+/// [`SqliteError::CorruptRow`] if a returned `node_id` is unparseable.
+pub(crate) fn returned_node_ids<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<hylla_model::NodeId>, SqliteError> {
+    let mut stmt = conn.prepare(sql)?;
+    debug_assert!(
+        stmt.column_count() == 1,
+        "an identity-returning write must end in RETURNING node_id: {sql}"
+    );
+    let mut rows = stmt.query(params)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        ids.push(crate::reads::parse_node_id(&row.get::<_, String>(0)?)?);
+    }
+    Ok(ids)
+}
+
 /// What this crate's tests arrange and inspect a store with: single raw
 /// statements on the store's own connection, each waiting for the connection
 /// like any operation. They run on the calling thread, so their parameters may

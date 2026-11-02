@@ -108,6 +108,12 @@ fn invalid(refused: hylla_sqlite::InvalidLockPolicy) -> SqliteError {
 /// family. A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing
 /// in for a failed step's real one names no failure at all, so only a fresh
 /// attempt can learn it.
+/// Whether [`with_lock_retry`] would try `err` again: a held lock or a lost
+/// result code, never a fault in the data.
+pub(crate) fn retries(err: &SqliteError) -> bool {
+    !matches!(classify(err), Refusal::Final)
+}
+
 fn classify(err: &SqliteError) -> Refusal {
     match err {
         SqliteError::Backend(source) => match source.code().map(|code| code.primary) {

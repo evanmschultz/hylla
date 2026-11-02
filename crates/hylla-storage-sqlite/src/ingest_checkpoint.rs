@@ -2468,6 +2468,65 @@ mod tests {
         }
     }
 
+    /// The candidate route's re-version close: a candidate restating a node
+    /// with new content closes its prior window, and the candidate's sweep
+    /// closes that window's vector at the candidate. No eviction plan covers
+    /// this close, so only the sweep can retire the vector.
+    #[tokio::test]
+    async fn a_reversioning_candidate_closes_the_prior_generation_vector() {
+        let storage = SqliteStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(2).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let prior = eligible_node("changed", c1);
+        let first = digest('a');
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![prior.clone()],
+                vec![embedding_write(&prior, vec![1.0, 0.0])],
+                first.clone(),
+                digest('b'),
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, first, vec![1]))
+            .await
+            .expect("publish c1");
+
+        let mut next = eligible_node("changed", c2);
+        next.core.content = Some("changed content for c2".into());
+        storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(c1),
+                    c2,
+                    vec![next],
+                    Vec::new(),
+                    digest('c'),
+                    digest('d'),
+                ),
+                2,
+            ))
+            .await
+            .expect("a re-versioning candidate applies");
+        assert_eq!(
+            node_windows(&storage, "nodes", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value())), (c2.value(), None)],
+            "nodes: the candidate re-versioned the node"
+        );
+        assert_eq!(
+            node_windows(&storage, "node_embeddings", prior.core.id.as_str()).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "node_embeddings: the candidate that closed the window closed its vector"
+        );
+    }
+
     #[tokio::test]
     async fn candidate_file_eviction_rolls_back_with_checkpoint_failure_then_closes_vector_head() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

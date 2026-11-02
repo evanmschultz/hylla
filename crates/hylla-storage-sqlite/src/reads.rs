@@ -124,6 +124,16 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
 
+/// The one-node HEAD read [`SqliteStorage::get_node`] runs, named so a test
+/// can measure the statement the read itself runs.
+pub(crate) fn get_node_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS} FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND version_end IS NULL"
+    )
+}
+
 impl SqliteStorage {
     /// A change token comparable only across samples on this handle or its clones.
     ///
@@ -146,11 +156,7 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
-        let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND node_id = ?4 AND version_end IS NULL"
-        );
+        let sql = get_node_sql();
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
