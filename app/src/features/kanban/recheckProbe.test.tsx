@@ -4,6 +4,7 @@ import {
   answerAttachments,
   FakeAttachments,
 } from "@/features/attachments/attachmentBoundary.test-support";
+import { readFieldDraft } from "@/lib/fieldDraft";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanFreeCard } from "@/lib/hylla";
 import { RemoteError } from "@/lib/remote/rpcClient";
@@ -18,10 +19,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SendRefused } from "./Composer";
 import { type Answer, desktop } from "./desktop.test-support";
 import { commentDraftKey, KanbanCardDetail } from "./KanbanCardDetail";
-import { readFieldDraft } from "@/lib/fieldDraft";
-import { SendRefused } from "./Composer";
 import { openPinnedBox } from "./pinnedBox.test-support";
 
 await vi.hoisted(async () => {
@@ -811,6 +811,9 @@ describe("confirmation error ownership", () => {
     redraw(1);
     await waitFor(() =>
       expect(alerts(form).join()).toContain("Separate confirmation failed."),
+    );
+    expect(form.textContent).toContain(
+      "Hylla still cannot tell if an earlier comment was saved.",
     );
     broken = false;
     redraw(2);

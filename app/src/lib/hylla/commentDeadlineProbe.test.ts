@@ -57,6 +57,63 @@ const hang = (signal: AbortSignal) =>
     signal.addEventListener("abort", () => reject(new Error("aborted")));
   });
 
+describe("the declaration and default comment payload", () => {
+  it.each([
+    null,
+    { ...decl(73_000), mark_poll_ms: 0 },
+    { ...decl(73_000), archived_page_bytes: 0 },
+    { ...decl(73_000), comment_timeout_ms: 0 },
+  ])("refuses malformed board.sync with the offending value: %j", async (raw) => {
+    const { client } = httpDesk(hang, () => Promise.resolve(json(raw)));
+    const { error } = await settled(client.boardSyncSettings());
+    expect(error).toMatchObject({ kind: "decode" });
+    expect((error as Error).message).toContain("board.sync");
+    expect((error as Error).message).toContain(JSON.stringify(raw));
+    expect((error as Error).message).toContain(
+      "mark_poll_ms, archived_page_bytes, comment_timeout_ms",
+    );
+  });
+
+  it.each([
+    "http",
+    "tauri",
+  ] as const)("omits absent optional lists on %s", async (kind) => {
+    const requests: unknown[] = [];
+    if (kind === "tauri") {
+      mockIPC((command, args) => {
+        if (command === "hylla_board_sync_settings") return decl(73_000);
+        if (command === "hylla_card_comment") {
+          requests.push(args);
+          return { node_id: "saved", card_id: "card", attached: 0 };
+        }
+        throw new Error(`unexpected ${command}`);
+      });
+    } else {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: URL, init: RequestInit) => {
+          if (url.pathname === "/board_sync_settings")
+            return Promise.resolve(json(decl(73_000)));
+          if (url.pathname === "/card_comment") {
+            requests.push({ request: JSON.parse(init.body as string) });
+            return Promise.resolve(
+              json({ node_id: "saved", card_id: "card", attached: 0 }),
+            );
+          }
+          throw new Error(`unexpected ${url.pathname}`);
+        }),
+      );
+    }
+    const client = createHyllaClient({
+      transport: kind === "http" ? { kind, baseUrl: BASE } : { kind },
+    });
+    await client.kanbanCardComment("card", "key", "words", ["lead"], []);
+    expect(requests).toEqual([
+      { request: { card_id: "card", key: "key", text: "words", to: ["lead"] } },
+    ]);
+  });
+});
+
 describe("the declared wait on the HTTP leg", () => {
   it("D01 outlives the read deadline and reports its own", async () => {
     vi.useFakeTimers();

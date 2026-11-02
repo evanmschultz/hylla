@@ -592,6 +592,53 @@ describe("BoardReader", () => {
     w.stop();
   });
 
+  it("retries a failed held thread when only another card changes", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    b.failOnce("hylla_kanban_card", "transport unavailable");
+    b.write("k", "Changed after answer");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    expect(
+      w.last().board?.free_cards.find((c) => c.id === ID("k"))?.thread_stale,
+    ).toBe(true);
+    b.write("other", "Another card changed");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(3);
+    expect(
+      w.last().board?.free_cards.find((c) => c.id === ID("k"))?.comments[0]
+        .body,
+    ).toBe("the words of Changed after answer");
+    release();
+    w.stop();
+  });
+
+  it("a recovered held thread makes no further reads on unchanged polls", async () => {
+    const b = backend();
+    const reader = new BoardReader(b.client);
+    const w = watching(reader, POLL);
+    await vi.advanceTimersByTimeAsync(0);
+    const release = reader.hold(ID("k"));
+    await vi.advanceTimersByTimeAsync(0);
+    b.failOnce("hylla_kanban_card", "transport unavailable");
+    b.write("k", "Changed after answer");
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(b.cardReads()).toBe(3);
+    expect(w.last().board?.free_cards[0].comments[0].body).toBe(
+      "the words of Changed after answer",
+    );
+    await vi.advanceTimersByTimeAsync(POLL * 4);
+    expect(b.cardReads()).toBe(3);
+    release();
+    w.stop();
+  });
+
   it("retries a failed changed thread even when the next poll's mark is unchanged", async () => {
     const b = backend();
     const reader = new BoardReader(b.client);

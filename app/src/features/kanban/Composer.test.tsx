@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fitPinned,
@@ -467,6 +467,24 @@ describe("keeping the line being typed and Send in view", () => {
 });
 
 describe("a refused send", () => {
+  it("keeps distinct refusal message and detail separated in More", () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Original refusal.",
+          detail: "Read detail.",
+          unsure: true,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    const more = screen.getByRole("button", { name: "Show more" });
+    fireEvent.click(more);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Original refusal.\nRead detail.",
+    );
+  });
   it("gives its words the alert's whole width: Dismiss sits on the title's line only", () => {
     render(
       <SendRefused
