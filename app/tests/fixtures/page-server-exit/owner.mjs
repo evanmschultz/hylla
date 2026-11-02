@@ -37,7 +37,11 @@ const result = await supervise({
           ? `process.kill(process.ppid, "${mode === "graceful" ? "SIGTERM" : "SIGINT"}"); setTimeout(() => process.exit(91), 1000)`
           : mode === "diagnostics"
             ? 'process.stderr.write("PREFIX\\nabort: split "); setTimeout(() => process.stderr.write("cause\\n" + "x".repeat(20000) + "FINAL_MARKER\\n", () => process.exit(23)), 10)'
-            : "process.exit(23)",
+            : mode === "first-cause"
+              ? 'process.stderr.write("abort: first cause\\n"); setTimeout(() => process.stderr.write("more words\\n"), 50); setTimeout(() => process.stderr.write("abort: later cause\\n", () => process.exit(23)), 100)'
+              : mode === "fatal"
+                ? 'process.stderr.write("FATAL ERROR: Reached heap limit\\n", () => process.exit(23))'
+                : "process.exit(23)",
   ],
   // No real process: a number no process can hold, then a value `kill` refuses.
   ownerPid:

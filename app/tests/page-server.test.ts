@@ -240,12 +240,36 @@ it.each([
 });
 
 it.each([
+  ["first-cause", "page server aborted: abort: first cause"],
+  ["fatal", "page server aborted: FATAL ERROR: Reached heap limit"],
+])("%s: names the first abort line as the cause", (mode, words) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hylla-page-cause-"));
+  const cause = path.join(dir, "failure.json");
+  const result = spawnSync(
+    process.execPath,
+    ["tests/fixtures/page-server-exit/owner.mjs", mode, cause],
+    {
+      cwd: path.resolve(import.meta.dirname, ".."),
+      env: nestedEnv(process.env),
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(JSON.parse(readFileSync(cause, "utf8")).message).toBe(words);
+});
+
+it.each([
   "missing-path",
   "wrong-node",
 ])("refuses %s before starting a child", (mode) => {
+  // A pid no process holds: if the refusal ever stopped working, the
+  // supervisor would interrupt its owner, and the owner must never be this
+  // test runner.
   const env = {
     ...nestedEnv(process.env),
-    XTASK_E2E_RUNNER_PID: String(process.pid),
+    XTASK_E2E_RUNNER_PID: "2147483647",
   };
   if (mode === "wrong-node")
     Object.assign(env, { XTASK_E2E_PAGE_SERVER_FAILURE: "/not-used" });
