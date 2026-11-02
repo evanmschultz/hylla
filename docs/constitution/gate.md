@@ -601,6 +601,7 @@ fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` and the weekly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.
