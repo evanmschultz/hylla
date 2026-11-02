@@ -4,6 +4,7 @@ import { TEST_BOARD_SYNC } from "@/lib/boardSync.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanBoard, KanbanFreeCard } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
+import { setLinkStatus } from "@/lib/remote/linkStatus";
 import { RemoteNotConnected } from "@/mobile/ipc/routes";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -19,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordsOf } from "./CardText.test-support";
 import { pickCardAction } from "./cardActions.test-support";
 import {
+  type Answer,
   type AnswerDesk,
   type DeleteDesk,
   replyDesktop,
@@ -26,6 +28,7 @@ import {
 import { answerDraftKey, commentDraftKey } from "./KanbanCardDetail";
 import KanbanPage from "./KanbanPage";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import { forgetSessionSeen } from "./seen";
 
 /** The cadence the test desktop declares. */
 const POLL_INTERVAL_MS = TEST_BOARD_SYNC.mark_poll_ms;
@@ -51,6 +54,9 @@ await vi.hoisted(async () => {
 let kept: Storage;
 beforeEach(() => {
   kept = stubDraftStorage();
+  // A case that breaks the store leaves what it saw held in the session;
+  // each case reads only its own store, so its card starts unseen.
+  forgetSessionSeen();
 });
 
 /** How many typed texts the device keeps; the same store holds other things. */
@@ -175,15 +181,101 @@ function boardOf(cards: KanbanFreeCard[]): KanbanBoard {
   };
 }
 
-/** The page over a board the test changes; opens the card and types. */
-async function openAndType() {
+/** How the desktop answers a whole read of the card, which a test may change. */
+interface WholeReads {
+  /** A read waits on this, as it stands when the read is asked. */
+  held: Promise<void> | null;
+  /** The card as a read finds it once it is archived, off the board. */
+  archived?: KanbanFreeCard;
+  /** The read fails with these words. */
+  refuse?: string;
+  /**
+   * The read answers with the card as it stood when asked, as a desktop does
+   * whose answer is slow on the way back; else as it stands when it lands.
+   */
+  asOfAsk?: boolean;
+}
+
+/** One whole read of the card that the desktop was asked for. */
+interface WholeAsk {
+  /** Off the board, only the kept card asks: the board reader reads none. */
+  onBoard: boolean;
+  /** When it was asked, so a test can bound how often a read is asked. */
+  at: number;
+  /** Settles, never rejecting, once the desktop has answered it. */
+  done: Promise<unknown>;
+}
+
+/** The reads asked while the card was off the board. */
+function offBoard(asks: WholeAsk[]): WholeAsk[] {
+  return asks.filter((a) => !a.onBoard);
+}
+
+/**
+ * Real time passing, with the page's polls landing inside it. Outside `act`,
+ * so the page renders and runs its effects as each poll lands.
+ */
+async function pollsPass(n: number): Promise<void> {
+  await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS * n));
+}
+
+/**
+ * Waits until the answer to `ask` has run its whole chain on the page. The
+ * desktop's answer reaches the page through promises only, so once it has
+ * settled, one later timer turn finds every step after it done.
+ */
+async function settled(ask: WholeAsk): Promise<void> {
+  await act(async () => {
+    await ask.done;
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+/**
+ * The page over a board the test changes; opens the card and types. A whole
+ * read of the card answers as `wholeReads` says, and each one asked is in
+ * `asks`. `more` answers other desktop commands in the test's own way.
+ */
+async function openAndType(
+  wholeReads: WholeReads = { held: null },
+  more: Record<string, Answer> = {},
+) {
   const world = { cards: [freeCard()] };
   // The desktop's side of each command, which a test may change.
   const read = vi.fn<() => unknown>(() => boardOf(world.cards));
   const answer = vi.fn<AnswerDesk>();
   const remove = vi.fn<DeleteDesk>();
+  const asks: WholeAsk[] = [];
   const { client, wrote } = replyDesktop(answer, remove, {
+    ...more,
     hylla_kanban_board: () => read(),
+    hylla_kanban_card: ({ cardId }) => {
+      // Not through `read`: some tests count its calls as board reads.
+      const onBoard = world.cards.some((c) => c.id === cardId);
+      const found = () =>
+        (read() as KanbanBoard).free_cards.find((c) => c.id === cardId) ??
+        wholeReads.archived ??
+        null;
+      const asAsked = wholeReads.asOfAsk === true ? found() : undefined;
+      const held = wholeReads.held;
+      const answered = (async () => {
+        await held;
+        if (wholeReads.refuse !== undefined) throw wholeReads.refuse;
+        return {
+          card: null,
+          free_card: asAsked === undefined ? found() : asAsked,
+        };
+      })();
+      asks.push({
+        onBoard,
+        at: Date.now(),
+        done: answered.then(
+          () => undefined,
+          () => undefined,
+        ),
+      });
+      return answered;
+    },
   });
   render(<KanbanPage client={client} />);
   fireEvent.click(
@@ -205,7 +297,7 @@ async function openAndType() {
     world.cards = next === null ? [] : [next];
     wrote();
   };
-  return { panel, box, change, world, read, answer, remove, wrote };
+  return { panel, box, change, world, read, answer, remove, wrote, asks };
 }
 
 describe("a card open while somebody else changes the board", () => {
@@ -1174,6 +1266,641 @@ describe("a card open while somebody else changes the board", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(false);
+  }, 15_000);
+
+  /**
+   * The notice says sending waits for the latest thread. The board reader
+   * never shows a read of a card off the board, so its read can neither end
+   * the wait nor be waited for: a read the kept card asks for itself does.
+   * Here that read finds the card deleted.
+   */
+  it.each([
+    "still on its way",
+    "landed once the card had left",
+  ])("a card that left the board stops waiting for a thread read %s", async (which) => {
+    let land = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, change, answer } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      land = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    const send = () =>
+      within(panel).getByRole("button", { name: "Send reply" });
+    expect(send().getAttribute("aria-disabled")).toBe("true");
+
+    // The reader's read waits on the promise it already holds; the kept card's
+    // own read, asked after this, does not.
+    if (which === "still on its way") wholeReads.held = null;
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    if (which !== "still on its way") {
+      // Both reads still wait, so nothing yet says the card is deleted.
+      expect(send().getAttribute("aria-disabled")).toBe("true");
+      wholeReads.held = null;
+      await act(async () => {
+        land();
+      });
+    }
+
+    expect(screen.getByTestId("kanban-card-gone").textContent).toContain(
+      "An archived card can still save a reply.",
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("kanban-thread-stale")).toBe(null),
+    );
+    expect(send().getAttribute("aria-disabled")).toBe(null);
+    answer.mockResolvedValue({
+      answer_id: "hylla.work@main/answer/k1-q1",
+      run_id: null,
+      step_key: null,
+      run_status: null,
+    });
+    await act(async () => {
+      fireEvent.click(send());
+    });
+    expect(answer).toHaveBeenCalledWith(CARD, Q, TYPED, ["orchestrator"]);
+  }, 15_000);
+
+  /**
+   * Archived, a card still reads whole, with a thread later than the one kept.
+   * Sending before that thread shows would press against a question already
+   * closed, whose refusal says the card shows the answer.
+   */
+  it("a card archived with a later thread keeps Send waiting, then shows that thread", async () => {
+    let land = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, box, change, answer } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      land = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    const closedLater = withdrawn({ ...freeCard(), version: "v3" });
+    if (closedLater === null) throw new Error("withdrawn keeps the card");
+    wholeReads.archived = closedLater;
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    expect(screen.queryByTestId("kanban-thread-stale")).not.toBe(null);
+    expect(
+      within(panel)
+        .getByRole("button", { name: "Send reply" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(panel.textContent).not.toContain("Withdrawn.");
+
+    wholeReads.held = null;
+    await act(async () => {
+      land();
+    });
+
+    await screen.findByTestId("kanban-answer-closed");
+    expect(panel.textContent).toContain("Withdrawn.");
+    expect(screen.queryByTestId("kanban-thread-stale")).toBe(null);
+    expect(screen.getByTestId("kanban-card-gone")).toBeTruthy();
+    expect(box.value).toBe(TYPED);
+    expect(answer).not.toHaveBeenCalled();
+  }, 15_000);
+
+  /** A failed read says nothing of the card, so Send waits for one that lands. */
+  it("a failed read of a card off the board keeps Send waiting, until a later read lands", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let land = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, box, change, wrote } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      land = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    const send = () =>
+      within(panel).getByRole("button", { name: "Send reply" });
+
+    wholeReads.held = null;
+    wholeReads.refuse = "the desktop could not read the card";
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() =>
+      expect(
+        warned.mock.calls.some((call) =>
+          String(call[0]).includes("off the board, could not be read"),
+        ),
+      ).toBe(true),
+    );
+    // Said on the card, with the desktop's words: the console alone leaves
+    // the person facing a wait with no reason.
+    const failed = await within(panel).findByTestId(
+      "kanban-card-thread-failed",
+    );
+    expect(failed.getAttribute("role")).toBe("alert");
+    expect(failed.getAttribute("data-tone")).toBe("error");
+    expect(failed.textContent).toBe(
+      "This card's thread could not be read.the desktop could not read the card — retrying…",
+    );
+    expect(send().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByTestId("kanban-thread-stale")).not.toBe(null);
+    expect(box.value).toBe(TYPED);
+
+    wholeReads.refuse = undefined;
+    wrote();
+    await waitFor(
+      () => expect(screen.queryByTestId("kanban-thread-stale")).toBe(null),
+      NEXT_READ,
+    );
+    expect(send().getAttribute("aria-disabled")).toBe(null);
+    expect(screen.queryByTestId("kanban-card-thread-failed")).toBe(null);
+    land();
+    warned.mockRestore();
+  }, 15_000);
+
+  /**
+   * A quiet board brings no read and no miss, so a failed read must be asked
+   * again on its own; else Send waits for good, said only to the console.
+   * Asked again at the poll's pace, never in a tight loop, and no more once
+   * a read lands.
+   */
+  it("a failed read of a card off the board is asked again while the board stays quiet", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let land = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, change, asks } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      land = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    const send = () =>
+      within(panel).getByRole("button", { name: "Send reply" });
+
+    wholeReads.held = null;
+    wholeReads.refuse = "the desktop could not read the card";
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() =>
+      expect(
+        warned.mock.calls.some((call) =>
+          String(call[0]).includes("off the board, could not be read"),
+        ),
+      ).toBe(true),
+    );
+    expect(send().getAttribute("aria-disabled")).toBe("true");
+    const failed = await within(panel).findByTestId(
+      "kanban-card-thread-failed",
+    );
+    expect(failed.getAttribute("role")).toBe("alert");
+    expect(failed.getAttribute("data-tone")).toBe("error");
+    expect(failed.textContent).toContain(
+      "the desktop could not read the card — retrying…",
+    );
+
+    // Still refused: at most one new ask per poll interval since the first.
+    const firstAt = offBoard(asks)[0]?.at ?? Date.now();
+    await pollsPass(2);
+    const refusedAsks = offBoard(asks).length;
+    expect(
+      refusedAsks - 1,
+      "gap 1: a failed read is asked again at most once per poll interval",
+    ).toBeLessThanOrEqual(Math.ceil((Date.now() - firstAt) / POLL_INTERVAL_MS));
+
+    // The desktop can read the card again; nobody writes to the board. The
+    // retry must come within the window this waits, three poll intervals: a
+    // fix that waits longer between tries fails here.
+    wholeReads.refuse = undefined;
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByTestId("kanban-thread-stale"),
+          "gap 1: a failed read of a card off the board is asked again on a quiet board",
+        ).toBe(null),
+      NEXT_READ,
+    );
+    expect(send().getAttribute("aria-disabled")).toBe(null);
+    expect(screen.queryByTestId("kanban-card-thread-failed")).toBe(null);
+
+    // Once a read lands, nothing more is asked.
+    const landedAsks = offBoard(asks).length;
+    await pollsPass(2);
+    expect(
+      offBoard(asks).length,
+      "gap 1: asks stop once a read of the card off the board lands",
+    ).toBe(landedAsks);
+    land();
+    warned.mockRestore();
+  }, 15_000);
+
+  /**
+   * With no cadence known the board does not poll, so a failed read is not
+   * asked again. Send then waits for good, so the card says that, with the
+   * reason, and never promises a retry.
+   */
+  it("a failed read of a card off the board, with no poll cadence known, says it is not read again", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const wholeReads: WholeReads = { held: null };
+      const { panel, box, change, asks } = await openAndType(wholeReads, {
+        hylla_board_sync_settings: () => {
+          throw "the poll cadence is not declared";
+        },
+      });
+      const send = () =>
+        within(panel).getByRole("button", { name: "Send reply" });
+
+      wholeReads.refuse = "the desktop could not read the card";
+      change(() => null);
+      // No poll comes, so the link coming up is the read that sees it leave.
+      act(() => setLinkStatus("connecting"));
+      act(() => setLinkStatus("live"));
+      const ask = await screen.findByRole(
+        "alertdialog",
+        { name: "This card is no longer on the board" },
+        NEXT_READ,
+      );
+      fireEvent.click(
+        within(ask).getByRole("button", { name: "Keep it open" }),
+      );
+      const failed = await within(panel).findByTestId(
+        "kanban-card-thread-failed",
+        undefined,
+        NEXT_READ,
+      );
+      expect(failed.getAttribute("role")).toBe("alert");
+      expect(failed.getAttribute("data-tone")).toBe("error");
+      expect(failed.textContent).toBe(
+        "This card's thread could not be read.the desktop could not read the card. It will not be read again, so sending stays off. Your text stays here.",
+      );
+      expect(failed.textContent).not.toContain("retrying");
+      expect(send().getAttribute("aria-disabled")).toBe("true");
+      expect(screen.queryByTestId("kanban-thread-stale")).not.toBe(null);
+      expect(box.value).toBe(TYPED);
+      expect(offBoard(asks).length).toBe(1);
+
+      // Nothing asks again, and what is said stays said.
+      await pollsPass(2);
+      expect(offBoard(asks).length).toBe(1);
+      expect(screen.queryByTestId("kanban-card-thread-failed")).not.toBe(null);
+      expect(send().getAttribute("aria-disabled")).toBe("true");
+    } finally {
+      act(() => setLinkStatus("connecting"));
+      warned.mockRestore();
+    }
+  }, 15_000);
+
+  /**
+   * A thread write and the archive can land between two polls: the card left
+   * holding a thread that matched its last read, yet the archived card holds a
+   * later one. Shown as kept, its question reads open when it is closed.
+   */
+  it("a card that left without a stale thread still shows the thread it was archived with", async () => {
+    const wholeReads: WholeReads = { held: null };
+    const { panel, box, change, answer, asks } = await openAndType(wholeReads);
+    const closedLater = withdrawn({ ...freeCard(), version: "v2" });
+    if (closedLater === null) throw new Error("withdrawn keeps the card");
+    wholeReads.archived = closedLater;
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+
+    await waitFor(
+      () =>
+        expect(
+          panel.textContent,
+          "gap 2: a card that left without a stale thread reads its archived thread",
+        ).toContain("Withdrawn."),
+      NEXT_READ,
+    );
+    expect(screen.getByTestId("kanban-card-gone")).toBeTruthy();
+    expect(box.value).toBe(TYPED);
+    expect(answer).not.toHaveBeenCalled();
+    // One ask for the leave, however many polls land after it.
+    await pollsPass(2);
+    expect(
+      offBoard(asks).length,
+      "gap 2: one read per leave, never one per poll",
+    ).toBe(1);
+  }, 15_000);
+
+  /**
+   * Until the read of a card that left without a stale thread lands, the kept
+   * thread may be older than the archived one, so Send waits for it too.
+   */
+  it("a card that left without a stale thread keeps Send waiting until its read lands", async () => {
+    let land = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, box, change, answer, asks } = await openAndType(wholeReads);
+    const closedLater = withdrawn({ ...freeCard(), version: "v2" });
+    if (closedLater === null) throw new Error("withdrawn keeps the card");
+    wholeReads.archived = closedLater;
+    wholeReads.held = new Promise((resolve) => {
+      land = resolve;
+    });
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    const send = () =>
+      within(panel).getByRole("button", { name: "Send reply" });
+    expect(
+      send().getAttribute("aria-disabled"),
+      "gap 2: Send waits while the read of a card that left is on its way",
+    ).toBe("true");
+    expect(panel.textContent).not.toContain("Withdrawn.");
+
+    wholeReads.held = null;
+    const leave = offBoard(asks)[0];
+    if (leave === undefined) throw new Error("gap 2: the leave asks no read");
+    land();
+    await settled(leave);
+
+    await screen.findByTestId("kanban-answer-closed");
+    expect(panel.textContent).toContain("Withdrawn.");
+    expect(screen.queryByTestId("kanban-thread-stale")).toBe(null);
+    expect(box.value).toBe(TYPED);
+    expect(answer).not.toHaveBeenCalled();
+    expect(offBoard(asks).length).toBe(1);
+  }, 15_000);
+
+  /**
+   * A read asked when the card first left answers for that leaving only. The
+   * card came back and left again with a later thread, so it asks again, and
+   * the first read, landing last, never takes its place.
+   */
+  it("a card that returns and leaves again reads its thread anew, whatever an earlier read brings late", async () => {
+    let landFirst = () => {};
+    let landSecond = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, change, asks } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      landFirst = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+
+    // Left once: its read answers with the card as it stood then, late.
+    wholeReads.asOfAsk = true;
+    wholeReads.archived = { ...freeCard(), version: "v2" };
+    change(() => null);
+    const first = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(
+      within(first).getByRole("button", { name: "Keep it open" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    wholeReads.asOfAsk = false;
+
+    // Back on the board, its question closed.
+    const closedLater = withdrawn({ ...freeCard(), version: "v3" });
+    if (closedLater === null) throw new Error("withdrawn keeps the card");
+    wholeReads.held = null;
+    change(() => closedLater);
+    await waitFor(
+      () => expect(screen.queryByTestId("kanban-card-gone")).toBe(null),
+      NEXT_READ,
+    );
+    await waitFor(
+      () => expect(panel.textContent).toContain("Withdrawn."),
+      NEXT_READ,
+    );
+
+    // A later comment the board has not read whole, then it leaves again.
+    wholeReads.held = new Promise((resolve) => {
+      landSecond = resolve;
+    });
+    change((c) => ({
+      ...c,
+      version: "v4",
+      comments: [{ id: "c9", author: "builder", body: "A later note." }],
+    }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    wholeReads.archived = {
+      ...closedLater,
+      version: "v4",
+      comments: [{ id: "c9", author: "builder", body: "A later note." }],
+    };
+    wholeReads.held = null;
+    change(() => null);
+    const again = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(
+      within(again).getByRole("button", { name: "Keep it open" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+
+    await waitFor(
+      () =>
+        expect(
+          panel.textContent,
+          "gap 3: a card that leaves again reads its thread anew",
+        ).toContain("A later note."),
+      NEXT_READ,
+    );
+    const leaveOne = offBoard(asks)[0];
+    if (leaveOne === undefined) throw new Error("the first leave asks a read");
+    landFirst();
+    await settled(leaveOne);
+    expect(
+      panel.textContent,
+      "gap 3: an earlier leave's late answer never takes the later thread's place",
+    ).toContain("A later note.");
+    expect(screen.queryByTestId("kanban-thread-stale")).toBe(null);
+    landSecond();
+  }, 15_000);
+
+  /**
+   * The first leave's answer can land while the second leave's read is still
+   * on its way. It answers for a leaving that is over, so it neither ends the
+   * wait nor shows its thread; only the second read does.
+   */
+  it("a card that returns and leaves again ignores the first leave's answer landing before the second's", async () => {
+    let landFirst = () => {};
+    let landSecond = () => {};
+    let landLeaveTwo = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, change, asks } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      landFirst = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+
+    // Left once: its read answers with the card as it stood then, late.
+    wholeReads.asOfAsk = true;
+    wholeReads.archived = { ...freeCard(), version: "v2" };
+    change(() => null);
+    const first = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(
+      within(first).getByRole("button", { name: "Keep it open" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    wholeReads.asOfAsk = false;
+
+    // Back on the board, its question closed.
+    const closedLater = withdrawn({ ...freeCard(), version: "v3" });
+    if (closedLater === null) throw new Error("withdrawn keeps the card");
+    wholeReads.held = null;
+    change(() => closedLater);
+    await waitFor(
+      () => expect(screen.queryByTestId("kanban-card-gone")).toBe(null),
+      NEXT_READ,
+    );
+    await waitFor(
+      () => expect(panel.textContent).toContain("Withdrawn."),
+      NEXT_READ,
+    );
+
+    // A later comment the board has not read whole, then it leaves again,
+    // and the second leave's read is held too.
+    wholeReads.held = new Promise((resolve) => {
+      landSecond = resolve;
+    });
+    const later = {
+      ...closedLater,
+      version: "v4",
+      comments: [{ id: "c9", author: "builder", body: "A later note." }],
+    };
+    change(() => later);
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    wholeReads.archived = later;
+    wholeReads.held = new Promise((resolve) => {
+      landLeaveTwo = resolve;
+    });
+    change(() => null);
+    const again = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(
+      within(again).getByRole("button", { name: "Keep it open" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    // The question is closed already, so Send is held for that reason too:
+    // the stale mark, not Send, is what says the thread read still waits.
+    expect(screen.queryByTestId("kanban-thread-stale")).not.toBe(null);
+
+    // The first leave's answer lands; the second's is still held.
+    const leaveOne = offBoard(asks)[0];
+    if (leaveOne === undefined) throw new Error("the first leave asks a read");
+    landFirst();
+    await settled(leaveOne);
+    expect(
+      screen.queryByTestId("kanban-thread-stale"),
+      "gap 3: an earlier leave's late answer never ends the later leave's wait",
+    ).not.toBe(null);
+    expect(panel.textContent).not.toContain("A later note.");
+
+    // Only now does the second leave's read land.
+    wholeReads.held = null;
+    const leaveTwo = offBoard(asks)[1];
+    if (leaveTwo === undefined)
+      throw new Error("gap 3: the second leave asks no read of its own");
+    landLeaveTwo();
+    await settled(leaveTwo);
+    expect(panel.textContent).toContain("A later note.");
+    expect(screen.queryByTestId("kanban-thread-stale")).toBe(null);
+    expect(offBoard(asks).length, "one read per leave").toBe(2);
+    landSecond();
+  }, 15_000);
+
+  /**
+   * A read that finds the card with less of its thread was taken while it was
+   * being deleted: nothing later will come, so it ends the wait, and the kept
+   * thread stays shown.
+   */
+  it("a kept card whose read finds it being deleted stops waiting and keeps its thread", async () => {
+    let landBoard = () => {};
+    let landKept = () => {};
+    const wholeReads: WholeReads = { held: null };
+    const { panel, box, change, asks } = await openAndType(wholeReads);
+    wholeReads.held = new Promise((resolve) => {
+      landBoard = resolve;
+    });
+    change((c) => ({ ...c, version: "v2" }));
+    await screen.findByTestId("kanban-thread-stale", undefined, NEXT_READ);
+    const deleting = threadless({ ...freeCard(), version: "v3" });
+    if (deleting === null) throw new Error("threadless keeps the card");
+    wholeReads.archived = deleting;
+    wholeReads.held = new Promise((resolve) => {
+      landKept = resolve;
+    });
+
+    change(() => null);
+    const ask = await screen.findByRole(
+      "alertdialog",
+      { name: "This card is no longer on the board" },
+      NEXT_READ,
+    );
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep it open" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBe(null));
+    const send = () =>
+      within(panel).getByRole("button", { name: "Send reply" });
+    expect(send().getAttribute("aria-disabled")).toBe("true");
+
+    const leave = offBoard(asks)[0];
+    if (leave === undefined) throw new Error("the leave asks no read");
+    wholeReads.held = null;
+    landKept();
+    await settled(leave);
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByTestId("kanban-thread-stale"),
+          "a read of a card being deleted ends the wait",
+        ).toBe(null),
+      NEXT_READ,
+    );
+    expect(
+      send().getAttribute("aria-disabled"),
+      "a read of a card being deleted no longer holds Send",
+    ).toBe(null);
+    expect(panel.textContent).toContain("Which name?");
+    expect(box.value).toBe(TYPED);
+    expect(screen.getByTestId("kanban-card-gone")).toBeTruthy();
+    landBoard();
   }, 15_000);
 
   it("an answer an archived card saves is shown as sent, and its question no longer reads Open", async () => {

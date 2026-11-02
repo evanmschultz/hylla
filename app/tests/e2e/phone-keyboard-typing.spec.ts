@@ -1,9 +1,8 @@
-import { BACKEND_URL } from "./backend";
-import { clearCardDrafts } from "./board-drafts";
+import { measureCard, ownLongCard } from "./board-own-card";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
-import { expect, type Page, type TestInfo, test } from "./protocol-capture";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * Typing a board answer on the phone with the on-screen keyboard up, against
@@ -19,8 +18,9 @@ import { expect, type Page, type TestInfo, test } from "./protocol-capture";
  * the spec shrinks, which is what WebKit on iOS does when the keyboard opens:
  * the layout viewport keeps its height and only the visual one shortens.
  *
- * SEED CONTRACT — reads the long card `fixtures/e2e-seed-board.json` writes
- * for this project's size, and never sends, as `board-long-question.spec.ts`.
+ * SEED CONTRACT — each case types on its own copy of a card
+ * `fixtures/e2e-seed-board.json` declares (`ownLongCard`), or, to name the
+ * header's keys, on a card seeded for it alone (`measureCard`), and never sends.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -28,27 +28,6 @@ const HEADLINE = "Which way should long board questions be shown?";
 
 interface FreeCard {
   id: string;
-  questions: { answers: unknown[] }[];
-}
-
-async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-  // A draft outlives its test: the box starts empty only once it is cleared.
-  await clearCardDrafts(page.request, card.id);
-  return card;
 }
 
 /** A visual viewport the spec can shorten, installed before the app loads. */
@@ -307,7 +286,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     const { detail, box } = await openOnPhone(page, card);
     const height = page.viewportSize()?.height ?? 0;
 
@@ -351,7 +330,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       "sets its own phone size; one project per engine runs it",
     );
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     const zoomed = {
       width: Math.round(402 / 1.5),
       height: Math.round(874 / 1.5),
@@ -417,16 +396,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       "sets its own phone size; one project per engine runs it",
     );
     const errors = collectBrowserErrors(page);
-    const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-    expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-    const card = (
-      (await res.json()) as { free_cards: FreeCard[] }
-    ).free_cards.find((c) => c.id.endsWith("/e2e-shorttall-mobile-375x667"));
-    if (card === undefined)
-      throw new Error("no short-question card seeded; run with --seed-board");
-    expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-    // Each engine's phone project types on this one card.
-    await clearCardDrafts(page.request, card.id);
+    const card = await measureCard(page, testInfo, "wrap");
     await page.setViewportSize({
       width: Math.round(402 / 1.5),
       height: Math.round(874 / 1.5),
@@ -578,7 +548,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
         "sets its own phone size; one project per engine runs it",
       );
       const errors = collectBrowserErrors(page);
-      const card = await longCard(page, testInfo);
+      const card = await ownLongCard(page, testInfo);
       await page.setViewportSize({
         width: Math.round(phone.w / phone.zoom),
         height: Math.round(phone.h / phone.zoom),
@@ -651,7 +621,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     const viewport = testInfo.project.use.viewport;
     if (viewport == null) throw new Error("no viewport");
     const { box } = await openOnPhone(page, card);
@@ -727,7 +697,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
       "turned sideways only where the project is portrait",
     );
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     if (viewport == null) throw new Error("no viewport");
     await page.setViewportSize({
       width: viewport.height,
@@ -765,7 +735,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     );
     if (viewport == null) throw new Error("no viewport");
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     await page.setViewportSize({
       width: viewport.height,
       height: viewport.width,
@@ -913,7 +883,7 @@ test.describe("typing on the phone with the keyboard up (live devserver)", () =>
     );
     if (viewport == null) throw new Error("no viewport");
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     await page.setViewportSize({
       width: viewport.height,
       height: viewport.width,

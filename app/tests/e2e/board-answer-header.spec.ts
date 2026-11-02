@@ -4,6 +4,7 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { clearCardDrafts } from "./board-drafts";
+import { measureCard, ownLongCard } from "./board-own-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -22,8 +23,11 @@ import { workWrite, workWrites } from "./work-writes";
  *
  * The keyboard is a stand-in (`fake-keyboard.ts` says what it cannot show).
  *
- * SEED CONTRACT — reads the long card `fixtures/e2e-seed-board.json` writes
- * for this project's size. It never sends and never confirms a delete.
+ * SEED CONTRACT — a case that only reads uses the long card
+ * `fixtures/e2e-seed-board.json` writes for this project's size. A case that
+ * types uses its own copy of that card (`ownLongCard`), or, to measure the room
+ * above the question, a card seeded for it alone (`measureCard`). It never
+ * sends and never confirms a delete.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -248,7 +252,7 @@ test.describe("answering a board question (live devserver)", () => {
         "sets its own phone size; one project per engine runs it",
       );
       const errors = collectBrowserErrors(page);
-      const card = await longCard(page, testInfo);
+      const card = await measureCard(page, testInfo, `header-${phone.name}`);
       await page.setViewportSize({ width: phone.width, height: phone.height });
       const { detail, question, box } = await open(page, card, true);
       const shot = (step: string) =>
@@ -457,7 +461,7 @@ test.describe("answering a board question (live devserver)", () => {
           "one phone project per engine runs each zoom",
         );
         const errors = collectBrowserErrors(page);
-        let card = await longCard(page, testInfo);
+        let card: FreeCard;
         const names = [
           "e2e-accessibility-review-team",
           "e2e-frontend-build-team",
@@ -503,6 +507,8 @@ test.describe("answering a board question (live devserver)", () => {
             column: "backlog",
             questions: [{ answers: [] }],
           };
+        } else {
+          card = await ownLongCard(page, testInfo);
         }
         await page.setViewportSize({
           width: Math.round(402 / zoom),
@@ -825,7 +831,6 @@ test.describe("answering a board question (live devserver)", () => {
       page,
     }, testInfo) => {
       const errors = collectBrowserErrors(page);
-      const card = await longCard(page, testInfo);
       const viewport = testInfo.project.use.viewport;
       if (viewport == null) throw new Error("project has no viewport");
       const phone = viewport.width < 768;
@@ -833,6 +838,7 @@ test.describe("answering a board question (live devserver)", () => {
         extraPhone && !phone,
         "390 control runs only in phone projects",
       );
+      const card = await ownLongCard(page, testInfo);
       if (extraPhone) await page.setViewportSize({ width: 390, height: 844 });
       const { detail, box } = await open(page, card, phone);
       if (phone) await showKeyboard(page, 304);
@@ -1058,7 +1064,7 @@ test.describe("answering a board question (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     const { detail, box } = await open(page, card, false);
     const typed = "Half an answer,\nwritten before the link dropped.";
     const oneLine = (await box.boundingBox())?.height ?? 0;

@@ -20,6 +20,8 @@ export interface KanbanBoardState extends BoardReadState {
   refresh: () => Promise<boolean>;
   /** Reads card `id`'s whole thread, and keeps it read; returns the release. */
   hold: (id: string) => () => void;
+  /** How often the board is polled now; null while no cadence is known. */
+  pollMs: () => number | null;
 }
 
 /**
@@ -41,5 +43,6 @@ export function useKanbanBoard(
 
   const refresh = useCallback(() => reader.refresh(), [reader]);
   const hold = useCallback((id: string) => reader.hold(id), [reader]);
-  return { ...state, refresh, hold };
+  const pollMs = useCallback(() => reader.pollMs, [reader]);
+  return { ...state, refresh, hold, pollMs };
 }

@@ -3214,6 +3214,9 @@ interface Turn {
  *   card's scrolling part; null where the read is fine or where the link's
  *   own band already says so
  * @param feedFailed the same for the workflow runs feed
+ * @param threadFailed why the thread of a card kept open off the board could
+ *   not be read, and whether it is read again; null while no read failed.
+ *   Sending waits on that read, so the wait is said with its reason.
  * @param focusQuestionId the question or comment a tapped push opened; focus
  *   lands on it
  */
@@ -3234,6 +3237,7 @@ export function KanbanCardDetail({
   boardError = null,
   loadFailed = null,
   feedFailed = null,
+  threadFailed = null,
   writesOff = null,
   focusQuestionId = null,
   columns = NO_COLUMNS,
@@ -3283,6 +3287,7 @@ export function KanbanCardDetail({
   boardError?: string | null;
   loadFailed?: string | null;
   feedFailed?: string | null;
+  threadFailed?: string | null;
   focusQuestionId?: string | null;
 }): ReactElement | null {
   // The pinned box's text box, whichever question or comment it is on.
@@ -3721,6 +3726,9 @@ export function KanbanCardDetail({
     const tall = el !== null && el.offsetHeight > cardBody.clientHeight;
     el?.scrollIntoView?.({ block: tall ? "start" : "nearest" });
   });
+  // Only which question is answered moves the heading kept in view; a new
+  // object for the same question must not restart the observer.
+  const replyId = replyTo?.id ?? null;
   useEffect(() => {
     const dock = panel?.querySelector<HTMLElement>("[data-card-dock]");
     if (
@@ -3730,10 +3738,10 @@ export function KanbanCardDetail({
     )
       return;
     const heading =
-      replyTo === null
+      replyId === null
         ? null
         : ([...cardBody.querySelectorAll<HTMLElement>("[data-question-id]")]
-            .find((el) => el.dataset.questionId === replyTo.id)
+            .find((el) => el.dataset.questionId === replyId)
             ?.querySelector("h3") ?? null);
     const measure = () => {
       const body = cardBody.getBoundingClientRect();
@@ -3780,7 +3788,7 @@ export function KanbanCardDetail({
       observer.disconnect();
       cardBody.removeEventListener("scroll", onScroll);
     };
-  }, [panel, cardBody, replyTo?.id]);
+  }, [panel, cardBody, replyId]);
   const head = useCardHeader(panel, cardId);
   useTouchOutsidePutsKeyboardAway(panel);
   useLayoutEffect(() => {
@@ -4270,6 +4278,16 @@ export function KanbanCardDetail({
               title={FEED_DOWN}
               error={feedFailed}
             />
+            {threadFailed !== null && (
+              <Alert
+                variant="destructive"
+                data-tone="error"
+                data-testid="kanban-card-thread-failed"
+              >
+                <AlertTitle>This card's thread could not be read.</AlertTitle>
+                <AlertDescription>{threadFailed}</AlertDescription>
+              </Alert>
+            )}
             {left && (
               // A notice, not an error: nothing here failed. An archived
               // card's questions still take an answer and a deleted card's

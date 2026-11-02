@@ -528,6 +528,42 @@ const threaded = () =>
     ],
   });
 
+describe("a card whose thread is being read again", () => {
+  it("keeps showing its outcome's words", async () => {
+    const WORDS = "The words of the outcome.";
+    const entry = { id: "hylla.work@main/outcome/thread", author: "planner" };
+    const whole = boardCard({
+      ...threaded(),
+      outcomes: [{ ...entry, body: WORDS }],
+    });
+    // The light list as the desktop sends it: entries with no bodies.
+    const light = {
+      ...whole,
+      thread_held: false,
+      comments: whole.comments.map((c) => ({ ...c, body: "" })),
+      outcomes: [{ ...entry, body: "" }],
+    };
+    const desk = readerDesk(whole);
+    desk.world.read = light;
+    await desk.read();
+    await desk.holdOpen();
+    const showCard = mountCard(desk.shown(), desk.d.client);
+    await screen.findByText(WORDS);
+
+    const moved = { touched_seq: 9, updated_seq: 9 };
+    desk.world.card = { ...whole, ...moved };
+    desk.world.read = { ...light, ...moved };
+    desk.holdWhole();
+    await desk.read();
+    expect(desk.shown().thread_stale).toBe(true);
+    showCard(desk.shown());
+    expect(screen.getByTestId("kanban-thread-stale")).toBeTruthy();
+    expect(screen.getByText(THREAD_WORDS)).toBeTruthy();
+    expect(desk.shown().outcomes).toEqual([{ ...entry, body: WORDS }]);
+    expect(await screen.findByText(WORDS)).toBeTruthy();
+  });
+});
+
 describe("an editor opened through the real board reader", () => {
   it("sends each version in turn across a move, a held whole read and its late landing", async () => {
     const desk = readerDesk(threaded());

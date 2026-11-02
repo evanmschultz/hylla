@@ -280,6 +280,7 @@ export default function KanbanPage({
     misses,
     refresh,
     hold,
+    pollMs,
     stale,
     savedAt,
     keepProblem,
@@ -390,8 +391,75 @@ export default function KanbanPage({
     if (lastOpen !== null) setLastOpen(null);
   } else if (onBoard !== null && onBoard !== lastOpen) setLastOpen(onBoard);
   const kept = lastOpen?.id === openCardId ? lastOpen : null;
-  const openCard = onBoard ?? kept;
   const openCardGone = board !== null && onBoard === null && kept !== null;
+  // The board reader lays threads only over cards on the board, and an archived
+  // card can hold a later thread than the one kept, even one the last read
+  // matched: a write and the archive can land between two polls. So each
+  // leave asks once, and Send waits until that answer lands.
+  const goneId = openCardGone && kept !== null ? kept.id : null;
+  const [goneRead, setGoneRead] = useState<{
+    id: string;
+    card: DetailCard | null;
+  } | null>(null);
+  if (goneId === null && goneRead !== null) setGoneRead(null);
+  // Send waits on that read, so a failed one is said on the card with its
+  // reason: in the console alone, the wait would look endless and unexplained.
+  const [goneFailed, setGoneFailed] = useState<{
+    id: string;
+    why: string;
+  } | null>(null);
+  if (goneId === null && goneFailed !== null) setGoneFailed(null);
+  // A quiet board brings no read and no miss, so a failed ask is asked again
+  // on its own, at the pace the board polls.
+  const [goneRetry, setGoneRetry] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: goneRetry is when to ask again
+  useEffect(() => {
+    if (goneId === null || goneRead?.id === goneId) return;
+    // An answer is for this leave only: once the card returns, closes or
+    // another opens, a late one would show an older thread as the latest.
+    let live = true;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    void seam.kanbanCard(goneId).then(
+      (answer) => {
+        if (!live) return;
+        setGoneFailed(null);
+        setGoneRead({ id: goneId, card: answer.free_card ?? answer.card });
+      },
+      (err: unknown) => {
+        if (!live) return;
+        const ms = pollMs();
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `board: the thread of ${goneId}, off the board, could not be read: ${reason}${ms === null ? "; with no poll cadence known, it is not asked again" : ""}`,
+        );
+        // Off the board, a closed card cannot be opened again from it, so
+        // reopening is not offered as the way to read it again.
+        setGoneFailed({
+          id: goneId,
+          why:
+            ms === null
+              ? `${reason}. It will not be read again, so sending stays off. Your text stays here.`
+              : `${reason} — retrying…`,
+        });
+        if (ms !== null)
+          retry = setTimeout(() => setGoneRetry((n) => n + 1), ms);
+      },
+    );
+    return () => {
+      live = false;
+      if (retry !== null) clearTimeout(retry);
+    };
+  }, [goneId, goneRead, seam, pollMs, goneRetry]);
+  const keptOpen = useMemo<DetailCard | null>(() => {
+    if (kept === null || goneId === null) return kept;
+    if (goneRead?.id !== goneId) return { ...kept, thread_stale: true };
+    // No card, or less of its thread, means it is deleted or being deleted:
+    // nothing later will come, and the kept thread stays what is shown.
+    return goneRead.card === null || lostThread(kept, goneRead.card)
+      ? { ...kept, thread_stale: false }
+      : goneRead.card;
+  }, [kept, goneId, goneRead]);
+  const openCard = onBoard ?? keptOpen;
   const shownId = openCard?.id ?? null;
 
   // A card is shown in the board's own place (DL-460). The board stays mounted
@@ -1405,6 +1473,11 @@ export default function KanbanPage({
           boardError={boardError}
           loadFailed={boardDown}
           feedFailed={feedDown}
+          threadFailed={
+            goneFailed !== null && goneFailed.id === goneId
+              ? goneFailed.why
+              : null
+          }
           writesOff={writesOff}
         />
       </div>

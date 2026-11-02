@@ -226,8 +226,10 @@ mod tests {
     /// the board reads back linked to its original, a card holding one long
     /// question, a card to delete with no thread, a card the board-poll spec
     /// deletes while the board is open, a card linking to files, and a card
-    /// linking to one file of its own to be asked about; and, for the phone
-    /// only, a short question under a title that wraps.
+    /// linking to one file of its own to be asked about; for the phone only, a
+    /// short question under a title that wraps; and one card per phone project
+    /// per layout case that types, since a draft follows the person across
+    /// browsers and a test that measures needs the seeded shape.
     #[tokio::test]
     async fn the_shipped_fixture_reads_back_as_board_cards_with_a_follow_up() {
         let (work, settings) = stores().await;
@@ -246,7 +248,7 @@ mod tests {
         let board = hylla_fe_api::work_board::kanban_board(&work, &settings, None)
             .await
             .expect("board");
-        assert_eq!(board.free_cards.len(), 31, "{:?}", board.free_cards);
+        assert_eq!(board.free_cards.len(), 37, "{:?}", board.free_cards);
         assert_eq!(
             board
                 .free_cards
@@ -280,6 +282,40 @@ mod tests {
             ),
             (3, 3, 3, 3, 1)
         );
+        // What these cards exist to measure is their shape: an agent's card
+        // that goes to no one and has no text, so no extra header key or
+        // delivery line takes the room.
+        let measured = with_prefix("/e2e-measure-");
+        for key in [
+            "header-390x844-mobile-375x667",
+            "header-375x667-mobile-375x667",
+            "header-390x844-webkit-375x667",
+            "header-375x667-webkit-375x667",
+            "wrap-mobile-375x667",
+            "wrap-webkit-375x667",
+        ] {
+            let suffix = format!("/e2e-measure-{key}");
+            assert_eq!(
+                measured.iter().filter(|c| c.id.ends_with(&suffix)).count(),
+                1,
+                "{key}"
+            );
+        }
+        assert_eq!(measured.len(), 6, "{measured:?}");
+        for card in &measured {
+            assert_eq!(
+                (
+                    card.author.as_str(),
+                    card.body.as_str(),
+                    card.column.as_str(),
+                    card.questions.len()
+                ),
+                ("e2e-orchestrator", "", "waiting_on_human", 1),
+                "{card:?}"
+            );
+            assert!(card.to.is_empty(), "{card:?}");
+            assert!(card.comments.is_empty(), "{card:?}");
+        }
         // One card each to move and to archive per viewport, WebKit's too,
         // with no thread, so each project changes ITS OWN card.
         for prefix in ["/e2e-move-", "/e2e-archive-"] {

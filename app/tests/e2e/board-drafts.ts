@@ -3,10 +3,12 @@ import { BACKEND_URL } from "./backend";
 
 /**
  * The person's drafts live on the server and follow them to every device, so
- * words one test leaves in a seeded card's box come back in the next test's
- * box, in this spec or another. A test that types on a card the
- * whole run shares calls {@link clearCardDrafts} first, so it starts from an
- * empty box as a person opening the card for the first time would.
+ * a clear reaches any test holding the same card, in any engine: its saved
+ * words leave its box too. A test that types therefore makes its own card
+ * (`ownSeedCopy`, or `measureCard` where the card's shape is measured).
+ * {@link clearCardDrafts} is for a test that needs a seeded card's box empty:
+ * one that only measures a card the whole run shares, or one holding a seeded
+ * card no other test types on.
  *
  * Through the routes the app itself calls, never a store of the test's own:
  * a clear the server refuses is a failure to say, not to step around.

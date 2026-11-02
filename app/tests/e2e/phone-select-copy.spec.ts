@@ -1,6 +1,6 @@
-import type { Page, TestInfo } from "@playwright/test";
-import { BACKEND_ADDR, BACKEND_URL } from "./backend";
-import { clearCardDrafts } from "./board-drafts";
+import type { Page } from "@playwright/test";
+import { BACKEND_ADDR } from "./backend";
+import { ownLongCard } from "./board-own-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
@@ -24,37 +24,13 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * Those are seen on the simulator; this is the gate that keeps the page from
  * refusing them.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * size keyed `e2e-long-<device>-<width>x<height>`. This spec only reads it and
- * never answers, so every engine at that size, and a retry, finds it as seeded.
+ * SEED CONTRACT — the card case pastes into its own copy of the long card
+ * `fixtures/e2e-seed-board.json` declares for this size (`ownLongCard`), and
+ * never answers.
  */
 
 const KANBAN_URL = "/kanban.html";
 const HEADLINE = "Which way should long board questions be shown?";
-
-interface FreeCard {
-  id: string;
-  questions: { answers: unknown[] }[];
-}
-
-async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  // A draft outlives its test: the box starts empty only once it is cleared.
-  await clearCardDrafts(page.request, card.id);
-  return card;
-}
 
 /** Loaded as the phone entry loads them; Vite serves the modules as source. */
 async function loadPhoneEntry(page: Page): Promise<void> {
@@ -220,7 +196,7 @@ test.describe("phone: text selects and copies (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await ownLongCard(page, testInfo);
     await page.goto(KANBAN_URL);
     const opener = page.locator(`[data-board-card-id="${card.id}"]`);
     await expect(opener).toBeVisible({ timeout: 30_000 });

@@ -195,6 +195,15 @@ export class BoardReader {
   }
 
   /**
+   * How often the board is polled now: the shortest cadence a watcher asked
+   * for, else the desktop's declared one; null while neither is known. A
+   * read the board does not make can be asked again at the same pace.
+   */
+  get pollMs(): number | null {
+    return this.timerMs;
+  }
+
+  /**
    * Keeps `onState` told of every change, polling while anyone watches: at
    * `intervalMs` when given, else at the desktop's declared cadence. Returns
    * the way to stop.
@@ -325,6 +334,11 @@ export class BoardReader {
         ...c,
         questions: w.questions,
         comments: w.comments,
+        // The light list says which outcomes exist, and the earlier read has
+        // the words: replaced whole, a new one would read as no outcome at all.
+        outcomes: c.outcomes.map(
+          (o) => w.outcomes.find((e) => e.id === o.id) ?? o,
+        ),
         thread_held: w.thread_held,
         thread_stale: true,
       };
