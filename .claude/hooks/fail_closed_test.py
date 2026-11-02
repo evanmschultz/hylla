@@ -398,8 +398,17 @@ def stalled_run(directory, stdin, env, stall, late=0):
             out, err = p.communicate(timeout=SLACK_S)
             return None, out, "the stall guard never ran: %s" % err
         time.sleep(stall)
-        os.killpg(p.pid, signal.SIGCONT)
-        out, err = p.communicate(timeout=TIMEOUT_S + SLACK_S)
+        # Sent until the verdict comes: the mark goes down before the stop does, so under load a
+        # single continue can arrive first, and then nothing would ever wake the guard.
+        verdict_by = time.monotonic() + TIMEOUT_S + SLACK_S
+        while True:
+            os.killpg(p.pid, signal.SIGCONT)
+            try:
+                out, err = p.communicate(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= verdict_by:
+                    raise
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
