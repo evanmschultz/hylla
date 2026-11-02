@@ -118,6 +118,8 @@ lanes.end_leftovers = end_with_stale_witness
 class QueuedDescendantOwnershipTest(unittest.TestCase):
     setUp = external_fixture.QueuedExternalOwnershipTest.setUp
     wait_for = external_fixture.QueuedExternalOwnershipTest.wait_for
+    start_wrapper = external_fixture.QueuedExternalOwnershipTest.start_wrapper
+    wrapper_said = external_fixture.QueuedExternalOwnershipTest.wrapper_said
 
     def test_bound_parent_exit_stops_closed_fd_grandchild(self):
         self.descendant_run()
@@ -157,13 +159,13 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         pids = []
         try:
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
-            wrapper = subprocess.Popen(
+            wrapper = self.start_wrapper(
                 [sys.executable, '-B', '-c', runner, str(Path(__file__).parent),
-                 str(self.root), str(exe), str(sleeper), COMMAND],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 str(self.root), str(exe), str(sleeper), COMMAND])
             self.wait_for(lambda: all((self.root / name).exists() for name in
                                      ('launched', 'parent', 'grandchild', 'detached')),
-                          'bound parent, closed-fd grandchild and detached control ready')
+                          'bound parent, closed-fd grandchild and detached control ready',
+                          wrapper=wrapper)
             parent, detached = json.loads((self.root / 'launched').read_text())
             grandchild = int((self.root / 'grandchild').read_text())
             pids = [parent, grandchild, detached]
@@ -191,11 +193,13 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             for pid in (grandchild, detached, bystander.pid):
                 self.assertNotIn(pid, holders)
             (self.root / 'parent-go').touch()
-            self.wait_for(lambda: lanetest.identity(parent) is None, 'bound parent exited')
+            self.wait_for(lambda: lanetest.identity(parent) is None, 'bound parent exited',
+                          wrapper=wrapper)
             self.assertEqual(lanetest.identity(grandchild), identities[grandchild],
                              'grandchild must outlive its bound parent before queue cleanup')
             (self.root / 'command-go').touch()
-            stdout, stderr = wrapper.communicate(timeout=30)
+            wrapper.wait(timeout=30)
+            stdout, stderr = self.wrapper_said()
             self.assertEqual(wrapper.returncode, 0, (stdout, stderr))
             self.assertIsNone(lanetest.identity(record['pid']))
             for pid in (detached, bystander.pid):
@@ -217,7 +221,7 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             for name in ('parent-go', 'command-go', 'owned-stop', 'stop'):
                 (self.root / name).touch()
             if wrapper is not None:
-                wrapper.communicate(timeout=90)
+                wrapper.wait(timeout=90)
             self.assertEqual(bystander.wait(timeout=65), 0)
             # Read ready files even when a setup assertion fails before the launch list is read.
             for name in ('parent', 'grandchild', 'detached'):

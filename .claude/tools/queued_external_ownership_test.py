@@ -151,10 +151,28 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
         lanes.show_queue(str(self.root), {'slots': 1, 'load_limit': 1000000.,
                                         'poll_s': .02, 'wait_s': 5.}, out=lambda _: None)
 
-    def wait_for(self, check, label):
+    def start_wrapper(self, argv):
+        """Its output goes to files, never a PIPE: the run's keeper inherits a PIPE, so reading one
+        can block after the wrapper has gone, and a live wrapper's words could not be read at all."""
+        with open(self.box / 'wrapper.out', 'w') as out, open(self.box / 'wrapper.err', 'w') as err:
+            return subprocess.Popen(argv, stdout=out, stderr=err)
+
+    def wrapper_said(self):
+        return ((self.box / 'wrapper.out').read_text(), (self.box / 'wrapper.err').read_text())
+
+    def wait_for(self, check, label, wrapper=None):
+        """`wrapper` is for a wait that only a live wrapper can satisfy. Leave it out of a wait that
+        runs after the wrapper has rightly ended."""
         deadline = time.monotonic() + 15
         while not check():
-            self.assertLess(time.monotonic(), deadline, label)
+            if wrapper is not None and wrapper.poll() is not None:
+                if check():
+                    return
+                self.fail(f'{label}: wrapper exited {wrapper.returncode} first; '
+                          f'stdout and stderr: {self.wrapper_said()}')
+            if time.monotonic() >= deadline:
+                said = f'; live wrapper stdout and stderr: {self.wrapper_said()}' if wrapper else ''
+                self.fail(f'{label}: not within 15 s{said}')
             time.sleep(.02)
 
     def external_run(self, desired_cleanup=False):
@@ -169,14 +187,13 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
         children = []
         try:
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
-            wrapper = subprocess.Popen(
+            wrapper = self.start_wrapper(
                 [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
                  str(self.root), 'external-owner', str(exe), COMMAND,
-                 'bound' if desired_cleanup else 'unbound'],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                 'bound' if desired_cleanup else 'unbound'])
             self.wait_for(lambda: all((self.root / name).exists()
                                      for name in ('children', 'inherited', 'closed')),
-                          'both executable children ready')
+                          'both executable children ready', wrapper=wrapper)
             children = json.loads((self.root / 'children').read_text())
             inherited, closed = children
             self.assertEqual(int((self.root / 'inherited').read_text()), inherited)
@@ -191,7 +208,7 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             self.assertEqual(holder['pid'], wrapper.pid)
             self.assertEqual(holder['job'], 'external-owner')
             command_record = Path(lanes.slot_command_path(str(self.root), holder['slot']))
-            self.wait_for(command_record.exists, 'queued command identity recorded')
+            self.wait_for(command_record.exists, 'queued command identity recorded', wrapper=wrapper)
             record = json.loads(command_record.read_text())
             self.assertEqual(record['token'], holder['token'])
             self.assertEqual(lanetest.identity(record['pid']), tuple(record['identity']))
@@ -209,7 +226,8 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             self.assertTrue(all(call.args[1] == 0 for call in self.signals.call_args_list))
             self.signals.reset_mock()
             (self.root / 'command-go').touch()
-            stdout, stderr = wrapper.communicate(timeout=30)
+            wrapper.wait(timeout=30)
+            stdout, stderr = self.wrapper_said()
             self.assertEqual(wrapper.returncode, 0, (stdout, stderr))
             self.assertIsNone(lanetest.identity(record['pid']))
             report = {'kept': [], 'failed': [], 'killed': []}
@@ -243,7 +261,7 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             (self.root / 'stop').touch()
             (self.root / 'owned-stop').touch()
             if wrapper is not None:
-                wrapper.communicate(timeout=90)
+                wrapper.wait(timeout=90)
             self.assertEqual(bystander.wait(timeout=65), 0)
             for pid in children:
                 self.wait_for(lambda pid=pid: lanetest.identity(pid) is None,
@@ -251,6 +269,27 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
 
     def test_a_wrapper_gone_before_readiness_is_named_at_once(self):
         assert_early_exit_is_named(self, sys.modules[__name__], self.external_run, 7)
+
+    def test_a_live_wrapper_past_the_deadline_is_read_out(self):
+        """A true slow start: the wrapper is alive, so only its own words can say what it waits on.
+        Catches: the words kept to the early exit."""
+        stop = self.root / 'wrapper-stop'
+        wrapper = self.start_wrapper([sys.executable, '-B', '-c', (
+            "import pathlib, sys, time\n"
+            "print('still waiting on the queue', flush=True)\n"
+            "deadline = time.monotonic() + 60\n"
+            "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(.02)\n"), str(stop)])
+        try:
+            self.wait_for(lambda: 'still waiting' in self.wrapper_said()[0], 'wrapper spoke',
+                          wrapper=wrapper)
+            with self.assertRaises(AssertionError) as caught:
+                self.wait_for(lambda: False, 'never ready', wrapper=wrapper)
+            self.assertIn('never ready: not within 15 s', str(caught.exception))
+            self.assertIn('still waiting on the queue', str(caught.exception))
+        finally:
+            stop.touch()
+            wrapper.wait(timeout=65)
 
     def test_new_external_launch_kept_closed_fds_and_bystander_unclaimed(self):
         self.external_run()
