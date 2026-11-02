@@ -675,6 +675,10 @@ impl Storage for StorageAdapter {
         self.0.get_node(scope, id).await
     }
 
+    async fn get_mutation_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        self.0.get_mutation_node(scope, id).await
+    }
+
     async fn get_node_at(
         &self,
         scope: &Scope,

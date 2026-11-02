@@ -91,10 +91,9 @@ pub struct ImplementsEdges {
     /// it was never asked: named, because no edge from it is an absence of
     /// evidence rather than evidence of absence.
     pub unsupported_languages: Vec<String>,
-    /// Served languages whose declared rules class nothing implementable, so
-    /// the server was asked nothing at all. Named for the same reason: zero
-    /// edges from a language nobody queried is evidence about the declaration,
-    /// never about the code.
+    /// Served languages with no query and no proof that the parsed artifact
+    /// has no applicable declaration. An unnamed applicable declaration or
+    /// absent parsed evidence must not authorize an empty result.
     pub unqueried_languages: Vec<String>,
 }
 
@@ -175,7 +174,7 @@ pub async fn build(
         EmbeddingUnits::is_implementable as symbols::Select,
     )?;
     let (queries, unnamed_declarations) = symbols::plan(&mut by_language);
-    let unqueried_languages = unqueried(&served, &queries);
+    let unqueried_languages = unqueried(&served, &queries, units, nodes)?;
 
     let by_language = Arc::new(by_language);
     let queries = Arc::new(queries);
@@ -276,25 +275,48 @@ pub async fn build(
     })
 }
 
-/// Served languages this pass asks nothing at all, sorted.
-///
-/// A language whose declared rules class no declaration implementable — Go,
-/// whose `type_declaration` is a `unit` — yields an empty plan, and an empty
-/// plan is indistinguishable at the edge set from "the server found nothing".
-/// Naming it is what keeps zero edges evidence about the declaration rather
-/// than a silent absence.
-fn unqueried(served: &HashSet<String>, queries: &BTreeMap<String, Plan>) -> Vec<String> {
-    let mut unqueried: Vec<String> = served
-        .iter()
-        .filter(|language| {
-            queries
-                .get(*language)
-                .is_none_or(|plan| plan.queries.is_empty())
-        })
-        .cloned()
-        .collect();
+/// An empty plan is authoritative only when declared applicability was checked
+/// against parsed nodes. A declaration with no implementable kind cannot prove
+/// absence, nor can an applicable declaration whose name could not be queried.
+fn unqueried(
+    served: &HashSet<String>,
+    queries: &BTreeMap<String, Plan>,
+    units: &EmbeddingUnits,
+    nodes: &[Node],
+) -> Result<Vec<String>, SymbolError> {
+    let mut unqueried = Vec::new();
+    for language in served {
+        let declares_applicability = units.language(language).is_some_and(|rules| {
+            rules.iter().any(|(kind, class)| {
+                kind != hylla_model::node::SOURCE_FILE_KIND
+                    && class == hylla_model::UnitClass::Container
+            })
+        });
+        let mut witnessed = false;
+        let mut applicable = false;
+        for node in nodes {
+            if crate::router::node_language(&node.core) != Some(language.as_str()) {
+                continue;
+            }
+            // Classify even unselected kinds: a missing row is not evidence
+            // that the parser produced no implementable declarations.
+            units
+                .is_unit(&node.core)
+                .map_err(|e| SymbolError::Units(Box::new(e)))?;
+            applicable |= units
+                .is_implementable(&node.core)
+                .map_err(|e| SymbolError::Units(Box::new(e)))?;
+            witnessed = true;
+        }
+        let asked = queries
+            .get(language)
+            .is_some_and(|plan| !plan.queries.is_empty());
+        if !asked && (!declares_applicability || !witnessed || applicable) {
+            unqueried.push(language.clone());
+        }
+    }
     unqueried.sort();
-    unqueried
+    Ok(unqueried)
 }
 
 /// Runs on the blocking pool: gate, then every query of one language, each
@@ -462,7 +484,122 @@ mod tests {
             },
         );
         // Python: not in `queries` at all — no selected node of that language.
-        assert_eq!(unqueried(&served, &queries), ["go", "python"]);
+        assert_eq!(
+            unqueried(&served, &queries, &EmbeddingUnits::default(), &[]).unwrap(),
+            ["go", "python"]
+        );
+    }
+
+    async fn parsed_nodes(text: &str) -> (EmbeddingUnits, Vec<Node>, HashMap<NodeId, u64>) {
+        let artifact = ArtifactRef::new("example/applicability", "main").unwrap();
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let base =
+            crate::StorageNodeLookup::read(&storage, &Scope::Artifact(artifact.clone()), None)
+                .await
+                .unwrap();
+        let units = crate::testing::shipped_embedding_units();
+        let parsed = crate::parser::FileParser::new()
+            .parse_bytes(Utf8Path::new("lib.rs"), text.as_bytes())
+            .unwrap();
+        let out = crate::builder::CodeBuilder::new(&base, units.language("rust").unwrap())
+            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+            .await
+            .unwrap();
+        (units, out.nodes, out.name_starts.into_iter().collect())
+    }
+
+    #[tokio::test]
+    async fn parsed_function_only_artifact_has_authoritative_applicable_empty_plan() {
+        let (units, nodes, _) = parsed_nodes("pub fn area() -> i32 { 1 }\n").await;
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "code.function_item")
+        );
+        let served = HashSet::from(["rust".to_owned()]);
+        assert!(
+            unqueried(&served, &BTreeMap::new(), &units, &nodes)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            unqueried(&served, &BTreeMap::new(), &units, &[]).unwrap(),
+            ["rust"]
+        );
+        assert!(
+            unqueried(
+                &served,
+                &BTreeMap::new(),
+                &EmbeddingUnits::default(),
+                &nodes
+            )
+            .is_err()
+        );
+        let incomplete = EmbeddingUnits::new([hylla_model::UnitRules::new(
+            "rust",
+            [("trait_item".into(), hylla_model::UnitClass::Container)],
+        )
+        .unwrap()])
+        .unwrap();
+        assert!(unqueried(&served, &BTreeMap::new(), &incomplete, &nodes).is_err());
+        let no_applicability = EmbeddingUnits::new([hylla_model::UnitRules::new(
+            "rust",
+            units.language("rust").unwrap().iter().map(|(kind, class)| {
+                (
+                    kind.to_owned(),
+                    if class == hylla_model::UnitClass::Container {
+                        hylla_model::UnitClass::Unit
+                    } else {
+                        class
+                    },
+                )
+            }),
+        )
+        .unwrap()])
+        .unwrap();
+        assert_eq!(
+            unqueried(&served, &BTreeMap::new(), &no_applicability, &nodes).unwrap(),
+            ["rust"]
+        );
+    }
+
+    #[tokio::test]
+    async fn parsed_applicable_container_requires_its_grammar_name_query() {
+        let text = "pub trait Shape { fn area(&self) -> i32; }\n";
+        let (units, nodes, names) = parsed_nodes(text).await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        std::fs::write(root.join("lib.rs"), text).unwrap();
+        let documents = Documents::new(Arc::new(crate::source::SourceTree::dir(root)));
+        let served = HashSet::from(["rust".to_owned()]);
+        let depth = symbols::ContainmentDepth::default();
+        for named in [true, false] {
+            let empty = HashMap::new();
+            let mut symbols = symbols::collect(
+                &served,
+                &units,
+                &documents,
+                if named { &names } else { &empty },
+                &nodes,
+                &depth,
+                EmbeddingUnits::is_named_declaration,
+                EmbeddingUnits::is_implementable,
+            )
+            .unwrap();
+            let (queries, unnamed) = symbols::plan(&mut symbols);
+            let gaps = unqueried(&served, &queries, &units, &nodes).unwrap();
+            if named {
+                assert!(unnamed.is_empty());
+                assert!(!queries["rust"].queries.is_empty());
+                assert!(gaps.is_empty());
+            } else {
+                assert!(!unnamed.is_empty());
+                assert_eq!(gaps, ["rust"]);
+            }
+        }
     }
 
     #[test]

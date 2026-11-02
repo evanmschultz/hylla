@@ -173,6 +173,23 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
+        self.head_node(scope, id, true).await
+    }
+
+    /// Keeps stored mutation identity separate from serving placement.
+    ///
+    /// # Errors
+    /// Missing identity or a storage failure.
+    pub async fn get_mutation_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
+        self.head_node(scope, id, false).await
+    }
+
+    async fn head_node(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        project: bool,
+    ) -> Result<Node, SqliteError> {
         let (mut clauses, mut params) = node_predicates(&NodeQuery {
             scope: Some(scope.clone()),
             ..NodeQuery::default()
@@ -193,7 +210,12 @@ impl SqliteStorage {
                 match rows.next()? {
                     Some(row) => {
                         count_payload(&payload_rows);
-                        row_to_node(row)
+                        let node = row_to_node(row)?;
+                        if project {
+                            crate::projection::point_node_on(conn, node, None)
+                        } else {
+                            Ok(node)
+                        }
                     }
                     None => Err(SqliteError::NodeNotFound {
                         scope: scope.clone(),
@@ -831,7 +853,7 @@ impl SqliteStorage {
                     id: id.clone(),
                 })?;
                 count_payload(&payload_rows);
-                row_to_node(row)
+                crate::projection::point_node_on(conn, row_to_node(row)?, Some(at))
             })
             .await
     }

@@ -253,6 +253,107 @@ impl ReadPoint<'_> {
     }
 }
 
+/// Point-serving projection leaves raw hydration available to CAS and reconstruction.
+pub(crate) fn point_node_on(
+    conn: &Connection,
+    mut node: hylla_model::Node,
+    at: Option<Snapshot>,
+) -> std::result::Result<hylla_model::Node, SqliteError> {
+    let Some(artifact) = node.core.scope.artifact() else {
+        return Ok(node);
+    };
+    if (!node.core.kind.as_str().starts_with("code.")
+        && node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND)
+        || !node.version.version_start.is_committed()
+        || at.is_some_and(|pin| !pin.is_committed())
+    {
+        return Ok(node);
+    }
+    let file_path = node
+        .core
+        .locator
+        .as_ref()
+        .map(|locator| locator.file_path.as_str());
+    let at = match at {
+        Some(at) => at,
+        None => Snapshot::new(conn.query_row(
+            "SELECT MAX(point) FROM (SELECT version_start AS point FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND (version_start < ?3 OR version_start % ?3=0) AND NOT EXISTS (SELECT 1 FROM ingest_checkpoints p WHERE p.artifact_id=?1 AND p.branch=?2 AND p.state='applied' AND p.candidate_snapshot=nodes.version_start) UNION ALL SELECT snapshot_start AS point FROM placement_geometry g WHERE artifact_id=?1 AND branch=?2 AND NOT EXISTS (SELECT 1 FROM ingest_checkpoints p WHERE p.artifact_id=?1 AND p.branch=?2 AND p.state='applied' AND p.candidate_snapshot=g.snapshot_start))",
+            params![artifact.artifact_id.as_str(), artifact.branch.as_str(), Snapshot::SCALE],
+            |row| row.get(0),
+        )?),
+    };
+    // Management belongs to the selected byte-owner generation. A source's
+    // contract applies only to units born with that published source, not older
+    // legacy units which happen to share its path.
+    let managed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM nodes selected JOIN nodes owner
+           ON owner.scope_kind=selected.scope_kind AND owner.artifact_id=selected.artifact_id
+           AND owner.branch=selected.branch AND owner.node_id=selected.node_id
+           AND owner.version_start=COALESCE(selected.content_source_version,selected.version_start)
+         WHERE selected.scope_kind='artifact' AND selected.artifact_id=?1 AND selected.branch=?2
+           AND selected.node_id=?3 AND selected.version_start=?4
+           AND EXISTS(SELECT 1 FROM placement_geometry g
+             WHERE g.artifact_id=owner.artifact_id AND g.branch=owner.branch
+               AND (?6 IS NULL OR g.snapshot_start<=?5)
+               AND NOT EXISTS(SELECT 1 FROM ingest_checkpoints p WHERE p.artifact_id=g.artifact_id
+                 AND p.branch=g.branch AND p.state='applied' AND p.candidate_snapshot=g.snapshot_start)
+               AND (g.content_uuid=owner.uuid OR EXISTS(SELECT 1 FROM nodes source
+                 JOIN nodes bytes ON bytes.scope_kind=source.scope_kind
+                   AND bytes.artifact_id=source.artifact_id AND bytes.branch=source.branch
+                   AND bytes.node_id=source.node_id
+                   AND bytes.version_start=COALESCE(source.content_source_version,source.version_start)
+                 WHERE source.scope_kind='artifact' AND source.artifact_id=owner.artifact_id
+                   AND source.branch=owner.branch AND source.kind='file.Source' AND source.file_path=?6
+                   AND source.version_start<=owner.version_start
+                   AND (source.version_end IS NULL OR source.version_end>owner.version_start)
+                   AND (source.version_start < ?7 OR source.version_start % ?7=0)
+                   AND bytes.uuid=g.content_uuid AND g.snapshot_start<=owner.version_start
+                   AND g.snapshot_end>owner.version_start))))",
+        params![artifact.artifact_id.as_str(), artifact.branch.as_str(), node.core.id.as_str(),
+            node.version.version_start.value(), at.value(), file_path, Snapshot::SCALE],
+        |row| row.get(0),
+    )?;
+    if !managed {
+        return Ok(node);
+    }
+    if node.core.locator.is_none() {
+        return Err(SqliteError::PlacementConflict(
+            "managed point has no stored locator".into(),
+        ));
+    }
+    let projection = ReadPoint {
+        conn,
+        artifact,
+        id: &node.core.id,
+        at,
+    }
+    .read()
+    .map_err(|error| SqliteError::PlacementConflict(error.to_string()))?;
+    let PlacementSelection::Selected(selected) = projection.placement else {
+        return Err(SqliteError::PlacementConflict(
+            "addressable point has no geometry".into(),
+        ));
+    };
+    let source_locator: String = conn.query_row(
+        "SELECT locator_json FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND uuid=?3 AND kind='file.Source'",
+        params![artifact.artifact_id.as_str(), artifact.branch.as_str(), selected.source_generation.as_str()],
+        |row| row.get(0),
+    )?;
+    let source_locator: Locator = serde_json::from_str(&source_locator)?;
+    let locator = node.core.locator.as_mut().expect("addressable");
+    let geometry = selected.geometry;
+    locator.file_path = geometry.file_path;
+    locator.start_byte = geometry.start_byte;
+    locator.end_byte = geometry.end_byte;
+    locator.start_line = geometry.start_line;
+    locator.start_col = geometry.start_col;
+    locator.end_line = geometry.end_line;
+    locator.end_col = geometry.end_col;
+    locator.file_raw_hash = source_locator.file_raw_hash;
+    locator.file_norm_hash = source_locator.file_norm_hash;
+    Ok(node)
+}
+
 impl SqliteStorage {
     /// Read one explicit committed point without a stored-locator or HEAD fallback.
     ///

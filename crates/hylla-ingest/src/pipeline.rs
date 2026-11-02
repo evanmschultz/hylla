@@ -2454,6 +2454,13 @@ where
                     );
                 }
             }
+            tracing::trace!(
+                target: "hylla_ingest::retention_diagnostics",
+                artifact = %artifact,
+                reason = "unresolved_imports",
+                unresolved_count = imports.unresolved.len(),
+                "global outbound completeness input"
+            );
             incomplete_pass |= !imports.unresolved.is_empty();
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
@@ -2486,9 +2493,8 @@ where
                 tracing::info!(
                     artifact = %artifact,
                     languages = ?implements.unqueried_languages,
-                    "implementation: served languages whose declared rules class no declaration \
-                     implementable were asked nothing, so zero `implements` edges of theirs is \
-                     evidence about the declaration, never about the code"
+                    "implementation: served languages with no query lack proof of an \
+                     applicable-empty artifact; their empty edge sets are not authoritative"
                 );
             }
             if !implements.unnamed_declarations.is_empty() {
@@ -2501,6 +2507,17 @@ where
             }
             // Implementation answers point from implementors, not the queried declaration.
             // Without source attribution, no existing source is safe to declare complete.
+            tracing::trace!(
+                target: "hylla_ingest::retention_diagnostics",
+                artifact = %artifact,
+                reason = "implements",
+                unsupported_language_count = implements.unsupported_languages.len(),
+                unqueried_language_count = implements.unqueried_languages.len(),
+                unsupported_languages = ?implements.unsupported_languages,
+                unqueried_languages = ?implements.unqueried_languages,
+                unnamed_declaration_count = implements.unnamed_declarations.len(),
+                "global outbound completeness input"
+            );
             incomplete_pass |= !implements.unsupported_languages.is_empty()
                 || !implements.unqueried_languages.is_empty()
                 || !implements.unnamed_declarations.is_empty();
@@ -2540,6 +2557,13 @@ where
                     "re-exports: statements left with no edge to what they expose"
                 );
             }
+            tracing::trace!(
+                target: "hylla_ingest::retention_diagnostics",
+                artifact = %artifact,
+                reason = "re_exports",
+                gap_count = re_exports.gaps.len(),
+                "global outbound completeness input"
+            );
             incomplete_pass |= !re_exports.gaps.is_empty();
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
@@ -2675,6 +2699,13 @@ where
                     known_key_equal = node.core.own_content_fingerprint.is_some()
                         && node.core.own_content_fingerprint == prior.core.own_content_fingerprint,
                     content_equal = node.core.content == prior.core.content,
+                    kind_equal = node.core.kind == prior.core.kind,
+                    name_equal = node.core.name == prior.core.name,
+                    veracity_equal = node.core.veracity == prior.core.veracity,
+                    embedding_rejected_equal = node.core.embedding_rejected == prior.core.embedding_rejected,
+                    external_calls_equal = node.core.external_calls == prior.core.external_calls,
+                    split_label_equal = node.core.split_label == prior.core.split_label,
+                    structural_only_equal = node.core.structural_only == prior.core.structural_only,
                     core_equal = node.core == prior.core,
                     core_equal_without_locator = candidate_without_locator == prior_without_locator,
                     prior_locator_present = prior.core.locator.is_some(),
@@ -2701,6 +2732,30 @@ where
                 );
             }
         }
+        let candidate_geometry: Vec<_> = cs
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.core.kind.as_str().starts_with("code.")
+                    || node.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND
+            })
+            .filter_map(|node| {
+                node.core.locator.as_ref().map(|locator| {
+                    (
+                        node.core.id.clone(),
+                        hylla_storage::PlacementCoordinates {
+                            file_path: locator.file_path.to_string(),
+                            start_byte: locator.start_byte,
+                            end_byte: locator.end_byte,
+                            start_line: locator.start_line,
+                            start_col: locator.start_col,
+                            end_line: locator.end_line,
+                            end_col: locator.end_col,
+                        },
+                    )
+                })
+            })
+            .collect();
         let (unchanged, retained_nodes, authoritative_outbound_sources) = match &kept_against {
             Some(base) if base.keeps_vectors_under(&declaration) => {
                 crate::unchanged::keep_candidate_unchanged(
@@ -2786,34 +2841,38 @@ where
                 .map_err(|source| IngestError::CheckpointDigest {
                     detail: source.to_string(),
                 })?;
-        let geometry_effects: Vec<_> = cs
-            .nodes
-            .iter()
-            .filter_map(|node| {
-                if !node.core.kind.as_str().starts_with("code.")
-                    && node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND
-                {
-                    return None;
-                }
-                let locator = node.core.locator.as_ref()?;
-                Some(hylla_storage::CandidatePlacementEffect {
-                    target: hylla_storage::CandidatePlacementTarget::CandidateNew(
-                        node.core.id.clone(),
-                    ),
-                    expected: None,
-                    coordinates: hylla_storage::PlacementCoordinates {
-                        file_path: locator.file_path.to_string(),
-                        start_byte: locator.start_byte,
-                        end_byte: locator.end_byte,
-                        start_line: locator.start_line,
-                        start_col: locator.start_col,
-                        end_line: locator.end_line,
-                        end_col: locator.end_col,
-                    },
-                    valid_during: geometry_window,
-                })
-            })
-            .collect();
+        let mut geometry_effects = Vec::new();
+        for (id, coordinates) in candidate_geometry {
+            let (target, expected) = if cs.nodes.iter().any(|node| node.core.id == id) {
+                (
+                    hylla_storage::CandidatePlacementTarget::CandidateNew(id),
+                    None,
+                )
+            } else if let Some(guard) = authoritative_outbound_sources
+                .iter()
+                .find(|g| g.node_id == id)
+            {
+                let expected = self
+                    .storage
+                    .candidate_placement(&artifact, guard)
+                    .await
+                    .map_err(crate::unchanged::CandidatePlanError::from)?;
+                // A legacy identical row is kept without inventing geometry history.
+                let Some(expected) = expected else { continue };
+                (
+                    hylla_storage::CandidatePlacementTarget::Existing(guard.clone()),
+                    Some(expected),
+                )
+            } else {
+                continue;
+            };
+            geometry_effects.push(hylla_storage::CandidatePlacementEffect {
+                target,
+                expected,
+                coordinates,
+                valid_during: geometry_window,
+            });
+        }
         let expected_base = request_base;
         let digest_phase = PhaseClock::start(timings, &artifact, "digest");
         // Mutation epoch is deliberately NOT part of logical request identity.
@@ -6979,6 +7038,79 @@ while True:
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         (storage, outcome)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn function_only_pipeline_accepts_applicable_empty_implements_with_real_adapter() {
+        let scripts = TempDir::new().unwrap();
+        let artifact = ArtifactRef::new("example/applicable-empty", "main").unwrap();
+        // Muting implementation makes any accidental query fail at the wire.
+        let servers = loading_server(
+            &scripts,
+            std::time::Duration::ZERO,
+            "textDocument/implementation",
+        );
+        let (storage, result) = ingest_lib_with_server(
+            LOADING_LIB,
+            servers,
+            session_bounds(std::time::Duration::from_secs(10)),
+            &artifact,
+        )
+        .await;
+        let report = result.expect("no applicable declaration requires no implementation request");
+        assert!(report.implements_gaps.is_empty(), "{report:?}");
+        let rows: Vec<_> = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .collect()
+            .await;
+        assert!(
+            rows.into_iter()
+                .map(Result::unwrap)
+                .any(|node| node.core.kind.as_str() == "code.function_item")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn applicable_container_pipeline_keeps_unsupported_server_gap_with_real_adapter() {
+        let scripts = TempDir::new().unwrap();
+        let servers = loading_server(&scripts, std::time::Duration::ZERO, "");
+        let body = LOADING_SERVER.replace(
+            "\"implementationProvider\": True",
+            "\"implementationProvider\": False",
+        );
+        assert_ne!(body, LOADING_SERVER);
+        std::fs::write(scripts.path().join("loading_server.py"), body).unwrap();
+        let artifact = ArtifactRef::new("example/unsupported-implements", "main").unwrap();
+        let (storage, result) = ingest_lib_with_server(
+            "pub trait Shape { fn area(&self) -> i32; }\n",
+            servers,
+            session_bounds(std::time::Duration::from_secs(10)),
+            &artifact,
+        )
+        .await;
+        let report = result.expect("unsupported capability is reported, never authoritative");
+        assert_eq!(
+            report.implements_gaps,
+            [crate::report::ImplementsGap {
+                language: "rust".into(),
+                reason: crate::report::ImplementsGapReason::ServerCannotAnswer,
+            }]
+        );
+        let rows: Vec<_> = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .collect()
+            .await;
+        assert!(
+            rows.into_iter()
+                .map(Result::unwrap)
+                .any(|node| node.core.kind.as_str() == "code.trait_item")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

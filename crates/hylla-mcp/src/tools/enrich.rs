@@ -240,6 +240,17 @@ impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
         self.0.get_node(scope, id).await
     }
 
+    async fn get_mutation_node(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Node, hylla_enrich::handlers::context::HandlerError<Self::Error>> {
+        self.0
+            .get_mutation_node(scope, id)
+            .await
+            .map_err(hylla_enrich::handlers::context::HandlerError::Store)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
         self.0.nodes(q)
     }

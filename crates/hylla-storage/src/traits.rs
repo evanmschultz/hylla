@@ -2016,6 +2016,21 @@ pub trait Storage: Send + Sync {
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
+    /// Published open geometry for an exact selected generation. A summary-linked
+    /// generation resolves to its original byte owner, never to another path row.
+    /// Absence denotes legacy history, not permission to retain changed placement.
+    ///
+    /// # Errors
+    /// Refuses unsupported adapters, stale generations and invalid ownership/history.
+    async fn candidate_placement(
+        &self,
+        artifact: &ArtifactRef,
+        guard: &CandidateGenerationGuard,
+    ) -> Result<Option<crate::StoredPlacement>, StorageError> {
+        let _ = (artifact, guard);
+        Err(StorageError::SnapshotTimesUnsupported)
+    }
+
     /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
     /// score itself.
@@ -2824,6 +2839,15 @@ pub trait Storage: Send + Sync {
     /// Returns [`StorageError::NodeNotFound`] if no row matches — never a
     /// default-constructed node.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError>;
+
+    /// Reads the stored HEAD core and enrichment together for an exact mutation anchor.
+    /// Serving placement must not replace the stored locator in this read.
+    ///
+    /// # Errors
+    /// Missing identity, storage failure, or an adapter without raw anchor reads.
+    async fn get_mutation_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
 
     /// Streams request question identities with no answer at the pin, without bodies.
     fn work_pending_request_ids(

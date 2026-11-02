@@ -49,6 +49,26 @@ pub trait EnrichmentStore: Send + Sync {
     /// Reads one node by id within `scope` at HEAD.
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error>;
 
+    /// Reads the stored core and prior enrichment, never a serving locator.
+    /// The stream fallback preserves the same row's fingerprint and enrichment.
+    async fn get_mutation_node(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Node, HandlerError<Self::Error>> {
+        let mut rows = self.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = rows.next().await {
+            let node = row.map_err(HandlerError::Store)?;
+            if &node.core.id == id {
+                return Ok(node);
+            }
+        }
+        Err(HandlerError::NotFound { id: id.clone() })
+    }
+
     /// Streams every node matching `q`, cursor-drained — the default,
     /// unbounded read shape.
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>>;
@@ -333,10 +353,8 @@ async fn require_fresh_child<S: EnrichmentStore>(
     Ok(())
 }
 
-/// Resolves each id in `children` to its full [`ChildStatus`], one
-/// `get_node` per id — `hylla_storage::Storage` has no batch-by-ids read
-/// (only single `get_node` plus unbounded streams), so this is the smallest
-/// correct implementation over what the port actually exposes today.
+/// Resolves each child's stored mutation state so serving placement cannot
+/// change the fingerprint used by a parent's atomic completeness check.
 pub async fn resolve_children<S: EnrichmentStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
@@ -345,10 +363,7 @@ pub async fn resolve_children<S: EnrichmentStore>(
 ) -> Result<Vec<ChildStatus>, HandlerError<S::Error>> {
     let mut out = Vec::with_capacity(children.len());
     for id in children {
-        let node = store
-            .get_node(scope, id)
-            .await
-            .map_err(HandlerError::Store)?;
+        let node = store.get_mutation_node(scope, id).await?;
         // HEAD has no temporal ceiling: every recorded invalidation applies.
         require_fresh_child(store, policy, &node, Snapshot::new(i64::MAX)).await?;
         out.push(child_status(policy, node)?);
@@ -631,6 +646,16 @@ mod tests {
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
             SqliteStorage::get_node(self, scope, id).await
+        }
+
+        async fn get_mutation_node(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+        ) -> Result<Node, HandlerError<Self::Error>> {
+            SqliteStorage::get_mutation_node(self, scope, id)
+                .await
+                .map_err(HandlerError::Store)
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {

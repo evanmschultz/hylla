@@ -479,6 +479,12 @@ impl Storage for CommittedOnlyReads<'_> {
         })
     }
 
+    async fn get_mutation_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "get_mutation_node",
+        })
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         // The trait's point read carries no query type, so the pin cannot ride on
         // it. Answered through this view's OWN pinned `nodes` stream instead of

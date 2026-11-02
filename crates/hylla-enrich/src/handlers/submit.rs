@@ -218,10 +218,7 @@ async fn submit_one<S: EnrichmentSubmitStore>(
     scope: &Scope,
     item: SummarySubmission,
 ) -> Result<(), HandlerError<S::Error>> {
-    let node = store
-        .get_node(scope, &item.node_id)
-        .await
-        .map_err(HandlerError::Store)?;
+    let node = store.get_mutation_node(scope, &item.node_id).await?;
 
     // Keep target eligibility ahead of every containment read. The context
     // constructor intentionally permits non-bookkeeping ineligible targets so

@@ -583,19 +583,60 @@ async fn case(edit: Edit) {
     );
 }
 
+/// Keeps fixture diagnostics scoped to retention decisions, without provider payloads.
+struct RetentionDiagnostics;
+
+impl tracing::Subscriber for RetentionDiagnostics {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "hylla_ingest::retention_diagnostics"
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !self.enabled(event.metadata()) {
+            return;
+        }
+        let mut fields = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                use std::fmt::Write;
+                write!(&mut fields, " {}={value:?};", field.name()).unwrap();
+            },
+        );
+        eprintln!("retention_diagnostics{fields}");
+    }
+}
+
 #[tokio::test]
 async fn source_frozen_change_a_retain_b_delete_c() {
-    case(Edit::ChangeAndDelete).await;
+    use tracing::instrument::WithSubscriber;
+    case(Edit::ChangeAndDelete)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]
 async fn source_frozen_insertion_moves_b_locator_and_containment_not_own_window() {
-    case(Edit::InsertAbove).await;
+    use tracing::instrument::WithSubscriber;
+    case(Edit::InsertAbove)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]
 async fn source_frozen_equal_length_a_edit_updates_b_file_hash_not_geometry_or_own_window() {
-    case(Edit::EqualLength).await;
+    use tracing::instrument::WithSubscriber;
+    case(Edit::EqualLength)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 const FILE_HISTORY_S1: &str = "fn a() { \"é\"; b(); }\r\nfn b() {}\r\n";
@@ -1026,7 +1067,10 @@ async fn file_history_source_holder_revises_on_equal_length_utf8_edit_control() 
 
 #[tokio::test]
 async fn file_history_unchanged_b_retains_generation_and_vector_across_file_edits() {
-    file_history_case(true).await;
+    use tracing::instrument::WithSubscriber;
+    file_history_case(true)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]

@@ -61,8 +61,25 @@ fn generation_at_base(
     }
 }
 
-/// Complete outbound evidence can change without replacing a known content generation.
-/// Placement and every other core field must still match exactly.
+fn same_known_content(prior: &Node, node: &Node) -> bool {
+    if node.core.own_content_fingerprint.is_none()
+        || prior.core.own_content_fingerprint != node.core.own_content_fingerprint
+    {
+        return false;
+    }
+    let mut before = prior.core.clone();
+    let mut after = node.core.clone();
+    match (&before.locator, &after.locator) {
+        (Some(a), Some(b)) if a.file_path == b.file_path && a.region_hash == b.region_hash => {}
+        (None, None) => return before == after,
+        _ => return false,
+    }
+    before.locator = None;
+    after.locator = None;
+    before == after
+}
+
+/// Complete outbound evidence and guarded geometry may change independently of bytes.
 pub async fn keep_candidate_unchanged<S: Storage + ?Sized>(
     storage: &S,
     base: Option<Snapshot>,
@@ -88,14 +105,27 @@ pub async fn keep_candidate_unchanged<S: Storage + ?Sized>(
             let Some(prior) = previous.get(&node.core.id) else {
                 continue;
             };
-            if node.core.scope != cs.scope
-                || prior.core != node.core
-                || node.core.own_content_fingerprint.is_none()
-            {
+            if node.core.scope != cs.scope || !same_known_content(prior, node) {
                 continue;
             }
             let windows = storage.node_windows(&cs.scope, &node.core.id).await?;
-            sources.push(generation_at_base(prior, base, &windows)?);
+            let guard = generation_at_base(prior, base, &windows)?;
+            if prior.core.locator != node.core.locator {
+                let supported = node.core.kind.as_str().starts_with("code.")
+                    || node.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND;
+                let Some(artifact) = cs.scope.artifact() else {
+                    continue;
+                };
+                if !supported
+                    || storage
+                        .candidate_placement(artifact, &guard)
+                        .await?
+                        .is_none()
+                {
+                    continue;
+                }
+            }
+            sources.push(guard);
         }
     }
     sources.sort_by(|a, b| a.node_id.cmp(&b.node_id));
@@ -232,10 +262,13 @@ fn keep_unchanged_inner(
         .nodes
         .iter()
         .map(|node| {
-            previous
-                .get(&node.core.id)
-                .is_some_and(|prior| prior.core == node.core)
-                && (authorized.contains(&node.core.id) || same_outbound(&node.core.id))
+            previous.get(&node.core.id).is_some_and(|prior| {
+                if authorized.contains(&node.core.id) {
+                    same_known_content(prior, node)
+                } else {
+                    prior.core == node.core
+                }
+            }) && (authorized.contains(&node.core.id) || same_outbound(&node.core.id))
         })
         .collect();
 
@@ -625,6 +658,58 @@ mod tests {
                 nodes[&node.core.id].core.own_content_fingerprint.clone();
         }
         cs
+    }
+
+    #[tokio::test]
+    async fn candidate_changed_bytes_or_nonplacement_fields_are_not_retained() {
+        let (storage, nodes, edges) = guarded_prior().await;
+        for mutation in 0..4 {
+            let mut cs = known_candidate(&nodes);
+            let changed = cs
+                .nodes
+                .iter_mut()
+                .find(|n| n.core.id == id("b.rs/g"))
+                .unwrap();
+            match mutation {
+                0 => {
+                    changed.core.content = Some("fn g() { 1 }".into());
+                    changed.core.own_content_fingerprint = Some(
+                        hylla_model::OwnContentFingerprint::from_unit_bytes(b"fn g() { 1 }"),
+                    );
+                }
+                // Even a stale or forged key cannot authorize replacing stored bytes.
+                1 => changed.core.content = Some("fn g() { 1 }".into()),
+                2 => changed.core.name = "renamed".into(),
+                3 => changed.core.structural_only = true,
+                _ => unreachable!(),
+            }
+            let (_, retained, sources) = keep_candidate_unchanged(
+                &storage,
+                Some(Snapshot::new(1)),
+                &mut cs,
+                &nodes,
+                &edges,
+                &HashSet::new(),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+            assert!(cs.nodes.iter().any(|n| n.core.id == id("b.rs/g")));
+            assert!(!sources.iter().any(|g| g.node_id == id("b.rs/g")));
+            assert!(
+                !retained
+                    .iter()
+                    .any(|g| g.generation.node_id == id("b.rs/g"))
+            );
+            assert_eq!(
+                storage
+                    .get_node(&Scope::Artifact(artifact()), &id("b.rs/g"))
+                    .await
+                    .unwrap()
+                    .core,
+                nodes[&id("b.rs/g")].core
+            );
+        }
     }
 
     #[tokio::test]

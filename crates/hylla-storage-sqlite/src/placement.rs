@@ -113,6 +113,61 @@ impl SqliteStorage {
     }
 }
 
+/// The selected generation is the concurrency guard; its original row owns bytes.
+pub(crate) fn selected_owner_on(
+    conn: &Connection,
+    artifact: &ArtifactRef,
+    guard: &hylla_storage::CandidateGenerationGuard,
+) -> Result<GenerationId, SqliteError> {
+    let selected: Option<(Option<i64>, Option<Vec<u8>>)> = conn.query_row(
+        "SELECT content_source_version, CAST(content AS BLOB) FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND uuid=?4 AND version_start=?5 AND version_end IS NULL",
+        params![artifact.artifact_id.as_str(), artifact.branch.as_str(), guard.node_id.as_str(), guard.expected_uuid, guard.expected_version_start.value()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    let (owner_start, local) =
+        selected.ok_or_else(|| invalid("selected geometry generation drifted"))?;
+    let Some(owner_start) = owner_start else {
+        return generation(guard.expected_uuid.clone());
+    };
+    if local.is_some() || owner_start >= guard.expected_version_start.value() {
+        return Err(invalid("invalid original geometry ownership"));
+    }
+    let owner: Option<String> = conn.query_row(
+        "SELECT uuid FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 AND content_source_version IS NULL",
+        params![artifact.artifact_id.as_str(), artifact.branch.as_str(), guard.node_id.as_str(), owner_start],
+        |row| row.get(0),
+    ).optional()?;
+    generation(owner.ok_or_else(|| invalid("original geometry owner absent or linked"))?)
+}
+
+impl SqliteStorage {
+    /// Reads geometry through an exact live selected-generation guard.
+    ///
+    /// # Errors
+    /// Refuses stale generations, linked owners and inconsistent geometry history.
+    pub async fn candidate_placement(
+        &self,
+        artifact: &ArtifactRef,
+        guard: &hylla_storage::CandidateGenerationGuard,
+    ) -> Result<Option<StoredPlacement>, SqliteError> {
+        let (artifact, guard) = (artifact.clone(), guard.clone());
+        self.conn
+            .with_read(move |conn| {
+                let owner = selected_owner_on(conn, &artifact, &guard)?;
+                Ok(history_on(conn, &artifact, &guard.node_id, &owner, true)?
+                    .into_iter()
+                    .find(|row| {
+                        row.placement
+                            .valid_during
+                            .as_snapshot()
+                            .version_end
+                            .is_none()
+                    }))
+            })
+            .await
+    }
+}
+
 /// Guards run before any candidate effect, including summary invalidations.
 pub(crate) fn validate(
     conn: &Connection,
@@ -148,7 +203,6 @@ pub(crate) fn validate(
                     .map_err(|error| invalid(error.to_string()))?
             }
             CandidatePlacementTarget::Existing(guard) => {
-                let content = generation(guard.expected_uuid.clone())?;
                 if request
                     .expected_base
                     .is_none_or(|base| guard.expected_version_start > base)
@@ -157,16 +211,10 @@ pub(crate) fn validate(
                 {
                     return Err(invalid("invalid existing geometry generation guard"));
                 }
-                let owns: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND uuid=?4 AND version_start=?5 AND version_end IS NULL AND content_source_version IS NULL)",
-                    params![request.artifact.artifact_id.as_str(), request.artifact.branch.as_str(), id.as_str(), content.as_str(), guard.expected_version_start.value()], |row| row.get(0))?;
-                if !owns {
-                    return Err(invalid(
-                        "existing geometry generation absent, foreign, closed or linked",
-                    ));
-                }
+                let content = selected_owner_on(conn, &request.artifact, guard)?;
                 let path: Option<String> = conn.query_row(
                     "SELECT file_path FROM nodes WHERE uuid=?1",
-                    [content.as_str()],
+                    [guard.expected_uuid.as_str()],
                     |row| row.get(0),
                 )?;
                 let retired = request.changes.evict_file_paths.iter().any(|evict| {
@@ -223,7 +271,13 @@ const OPEN_GEOMETRY_OWNERS_SQL: &str = "SELECT n.uuid, n.version_start, g.snapsh
            AND n.uuid=g.content_uuid
            AND n.artifact_id=g.artifact_id AND n.branch=g.branch
            AND n.scope_kind='artifact' AND n.artifact_id=?1 AND n.branch=?2
-           AND n.version_end IS NULL AND n.content_source_version IS NULL";
+           AND n.content_source_version IS NULL
+           AND EXISTS (SELECT 1 FROM nodes live
+               WHERE live.scope_kind=n.scope_kind AND live.artifact_id=n.artifact_id
+                 AND live.branch=n.branch AND live.node_id=n.node_id
+                 AND live.version_end IS NULL
+                 AND (live.version_start < ?3 OR live.version_start % ?3=0)
+                 AND COALESCE(live.content_source_version, live.version_start)=n.version_start)";
 
 /// Only owners open before this batch can contribute a new retirement.
 pub(crate) fn open_geometry_owners(
@@ -236,7 +290,7 @@ pub(crate) fn open_geometry_owners(
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(OPEN_GEOMETRY_OWNERS_SQL)?;
-    let mut rows = stmt.query(params![artifact, branch])?;
+    let mut rows = stmt.query(params![artifact, branch, Snapshot::SCALE])?;
     let mut owners = Vec::new();
     while let Some(row) = rows.next()? {
         let owner_start = Snapshot::new(row.get(1)?);
@@ -260,14 +314,22 @@ pub(crate) fn close_newly_retired_geometry(
     for owner in owners {
         let end: Option<i64> = conn
             .query_row(
-                "SELECT n.version_end FROM nodes n
+                "SELECT selected.version_end FROM nodes n
+             JOIN nodes selected ON selected.scope_kind=n.scope_kind
+               AND selected.artifact_id=n.artifact_id AND selected.branch=n.branch
+               AND selected.node_id=n.node_id
+               AND COALESCE(selected.content_source_version, selected.version_start)=n.version_start
              WHERE n.scope_kind='artifact' AND n.artifact_id=?1 AND n.branch=?2
                AND n.uuid=?3 AND n.content_source_version IS NULL
-               AND NOT EXISTS (SELECT 1 FROM nodes linked
-                   WHERE linked.scope_kind=n.scope_kind AND linked.artifact_id=n.artifact_id
-                     AND linked.branch=n.branch AND linked.node_id=n.node_id
-                     AND linked.content_source_version=n.version_start)",
-                params![artifact, branch, owner],
+               AND (selected.version_start < ?4 OR selected.version_start % ?4=0)
+               AND NOT EXISTS (SELECT 1 FROM nodes live
+                   WHERE live.scope_kind=n.scope_kind AND live.artifact_id=n.artifact_id
+                     AND live.branch=n.branch AND live.node_id=n.node_id
+                     AND COALESCE(live.content_source_version, live.version_start)=n.version_start
+                     AND live.version_end IS NULL
+                     AND (live.version_start < ?4 OR live.version_start % ?4=0))
+             ORDER BY selected.version_start DESC LIMIT 1",
+                params![artifact, branch, owner, Snapshot::SCALE],
                 |row| row.get(0),
             )
             .optional()?
@@ -307,9 +369,9 @@ pub(crate) fn write(conn: &Connection, request: &IngestCandidateApply) -> Result
         let content = match &effect.target {
             CandidatePlacementTarget::CandidateNew(_) => generation(conn.query_row("SELECT uuid FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_start=?4 AND version_end IS NULL AND content_source_version IS NULL",
                 params![artifact, branch, id.as_str(), candidate], |row| row.get(0))?)?,
-            CandidatePlacementTarget::Existing(guard) => generation(guard.expected_uuid.clone())?,
+            CandidatePlacementTarget::Existing(guard) => selected_owner_on(conn, &request.artifact, guard)?,
         };
-        let alive: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND uuid=?4 AND version_end IS NULL AND content_source_version IS NULL)", params![artifact, branch, id.as_str(), content.as_str()], |row| row.get(0))?;
+        let alive: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND node_id=?3 AND version_end IS NULL AND (uuid=?4 OR content_source_version=(SELECT version_start FROM nodes owner WHERE owner.uuid=?4 AND owner.scope_kind='artifact' AND owner.artifact_id=?1 AND owner.branch=?2 AND owner.node_id=?3 AND owner.content_source_version IS NULL)))", params![artifact, branch, id.as_str(), content.as_str()], |row| row.get(0))?;
         if !alive {
             return Err(invalid("geometry target retired by candidate"));
         }
@@ -471,7 +533,9 @@ mod tests {
         let plan: Vec<String> = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_GEOMETRY_OWNERS_SQL}"))
             .expect("query plan")
-            .query_map(params![artifact_id, branch], |row| row.get(3))
+            .query_map(params![artifact_id, branch, Snapshot::SCALE], |row| {
+                row.get(3)
+            })
             .expect("plan rows")
             .collect::<Result<_, _>>()
             .expect("drain plan");
@@ -482,7 +546,7 @@ mod tests {
             .expect("production SQL");
         let started = Instant::now();
         let observed: Vec<(String, i64, i64)> = statement
-            .query_map(params![artifact_id, branch], |row| {
+            .query_map(params![artifact_id, branch, Snapshot::SCALE], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .expect("owners")

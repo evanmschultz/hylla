@@ -49,6 +49,253 @@ fn selected(projection: hylla_model::NodeProjection) -> hylla_model::SelectedPla
     selected
 }
 
+async fn publish_moved_retained_b(s: &SqliteStorage) {
+    let scope = Scope::Artifact(artifact());
+    let windows = s.node_windows(&scope, &id("b")).await.unwrap();
+    let live = windows.iter().find(|w| w.end.is_none()).unwrap();
+    let guard = hylla_storage::CandidateGenerationGuard {
+        node_id: id("b"), expected_uuid: live.uuid.clone(),
+        expected_version_start: s.get_mutation_node(&scope, &id("b")).await.unwrap().version.version_start,
+    };
+    let expected = s.candidate_placement(&artifact(), &guard).await.unwrap().unwrap();
+    let mut changes = located_simple(at(2));
+    changes.nodes.retain(|n| n.core.id != id("b"));
+    for node in &mut changes.nodes {
+        let l = node.core.locator.as_mut().unwrap();
+        l.file_raw_hash = hash("xabcd");
+        l.file_norm_hash = normalized_hash(b"xabcd");
+        if node.core.id == id("file") {
+            l.end_byte = 5; l.end_col = 5;
+            l.region_hash = normalized_hash(b"xabcd");
+        } else {
+            node.core.content = Some("xab".into());
+            l.end_byte = 3; l.end_col = 3;
+            l.region_hash = normalized_hash(b"xab");
+        }
+    }
+    changes.edges = vec![edge("file", "a", 0, 0..3, at(2)), edge("file", "b", 1, 3..5, at(2))];
+    let mut request = candidate(s, Some(at(1)), at(2), changes).await;
+    for n in &request.changes.nodes {
+        let l = n.core.locator.as_ref().unwrap();
+        request.geometry_effects.push(CandidatePlacementEffect {
+            target: CandidatePlacementTarget::CandidateNew(n.core.id.clone()), expected: None,
+            coordinates: PlacementCoordinates { file_path: l.file_path.to_string(),
+                start_byte: l.start_byte, end_byte: l.end_byte, start_line: l.start_line,
+                start_col: l.start_col, end_line: l.end_line, end_col: l.end_col },
+            valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(at(2))).unwrap(),
+        });
+    }
+    request.geometry_effects.push(CandidatePlacementEffect {
+        target: CandidatePlacementTarget::Existing(guard), expected: Some(expected),
+        coordinates: PlacementCoordinates { file_path: "src/lib.rs".into(), start_byte: 3, end_byte: 5,
+            start_line: 1, start_col: 3, end_line: 1, end_col: 5 },
+        valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(at(2))).unwrap(),
+    });
+    s.apply_ingest_candidate(request).await.unwrap();
+    finalize(s, at(2)).await;
+}
+
+#[tokio::test]
+async fn moved_retained_target_and_child_use_stored_cas_anchors_and_refuse_real_drift() {
+    use std::collections::BTreeMap;
+    use hylla_storage::{CasExpectation, CasIntent};
+    let s = projection_store().await;
+    publish_moved_retained_b(&s).await;
+    let scope = Scope::Artifact(artifact());
+    let served = s.get_node(&scope, &id("b")).await.unwrap();
+    let raw = s.get_mutation_node(&scope, &id("b")).await.unwrap();
+    assert_eq!(served.core.locator.as_ref().unwrap().start_byte, 3);
+    assert_eq!(raw.core.locator.as_ref().unwrap().start_byte, 2);
+    assert_ne!(served.core.content_fingerprint(), raw.core.content_fingerprint());
+    submit_summary(&s, &raw).await;
+    let a = s.get_mutation_node(&scope, &id("a")).await.unwrap();
+    submit_summary(&s, &a).await;
+    let parent = s.get_mutation_node(&scope, &id("file")).await.unwrap();
+    let mut completed = parent.clone();
+    completed.enrichment = s.get_mutation_node(&scope, &id("b")).await.unwrap().enrichment;
+    let mut children = BTreeMap::new();
+    for name in ["a", "b"] {
+        let child = s.get_mutation_node(&scope, &id(name)).await.unwrap();
+        children.insert(child.core.id.clone(), hylla_storage::traits::EnrichmentChildAnchor {
+            expected_version_start: child.version.version_start,
+            expected_content_hash: child.core.content_fingerprint(),
+            expected_prior_enrichment: child.enrichment,
+        });
+    }
+    let expectation = CasExpectation { node_id: id("file"), expected_version_start: parent.version.version_start,
+        intent: CasIntent::EnrichmentSubmit { expected_content_fingerprint: parent.core.content_fingerprint(),
+            expected_prior_enrichment: parent.enrichment.clone(), children } };
+    let changes = ChangeSet { scope: scope.clone(), nodes: vec![completed], edges: vec![], evict_file_paths: vec![] };
+    s.apply_enrichment_submit(changes.clone(), expectation.clone(), vec![0.8, 0.1, 0.2]).await.unwrap();
+    assert!(s.apply_enrichment_submit(changes, expectation, vec![0.8, 0.1, 0.2]).await.is_err(),
+        "a concurrent summary must still drift the exact prior enrichment");
+    let stale = s.get_mutation_node(&scope, &id("b")).await.unwrap();
+    let next = Snapshot::committed(s.get_artifact(&artifact()).await.unwrap().latest_version.band() + 1).unwrap();
+    let mut replacement = stale.clone();
+    replacement.version = SnapshotWindow::open(next);
+    replacement.core.content = Some("ce".into());
+    replacement.core.locator.as_mut().unwrap().region_hash = normalized_hash(b"ce");
+    s.apply(ChangeSet { scope: scope.clone(), nodes: vec![replacement], edges: vec![], evict_file_paths: vec![] }).await.unwrap();
+    let mut updated = stale.clone();
+    updated.enrichment.as_mut().unwrap().summary = "stale summary".into();
+    assert!(s.apply_enrichment_submit(ChangeSet { scope, nodes: vec![updated], edges: vec![], evict_file_paths: vec![] },
+        CasExpectation { node_id: id("b"), expected_version_start: stale.version.version_start,
+            intent: CasIntent::EnrichmentSubmit { expected_content_fingerprint: stale.core.content_fingerprint(),
+                expected_prior_enrichment: stale.enrichment, children: BTreeMap::new() } }, vec![0.8, 0.1, 0.2]).await.is_err());
+}
+
+#[tokio::test]
+async fn legacy_point_remains_readable_after_geometry_backed_replacement() {
+    let s = SqliteStorage::open_in_memory().await.unwrap();
+    s.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap()).unwrap();
+    s.ensure_schema().await.unwrap();
+    let first = candidate(&s, None, at(1), located_simple(at(1))).await;
+    s.apply_ingest_candidate(first).await.unwrap();
+    finalize(&s, at(1)).await;
+    let scope = Scope::Artifact(artifact());
+    let legacy = s.get_node_at(&scope, &id("b"), at(1)).await.unwrap();
+    publish(&s, Some(at(1)), at(2), located_simple(at(2))).await;
+    assert_eq!(s.get_node_at(&scope, &id("b"), at(1)).await.unwrap().core, legacy.core);
+    assert_eq!(s.get_node_at(&scope, &id("b"), at(2)).await.unwrap().version.version_start, at(2));
+    s.get_node(&scope, &id("b")).await.unwrap();
+    corrupt(&s, "DELETE FROM placement_geometry WHERE node_id LIKE '%/b'").await;
+    assert!(s.get_node_at(&scope, &id("b"), at(2)).await.is_err());
+    assert!(s.get_node(&scope, &id("b")).await.is_err());
+    assert_eq!(s.get_node_at(&scope, &id("b"), at(1)).await.unwrap().core, legacy.core);
+}
+
+#[tokio::test]
+async fn repeated_summary_owner_geometry_retires_on_delete_or_content_replacement() {
+    for replace in [false, true] {
+        let s = projection_store().await;
+        let (base, _, original) = linked_summary_successor(&s).await;
+        let next = Snapshot::committed(base.band() + 1).unwrap();
+        let scope = Scope::Artifact(artifact());
+        if replace {
+            let mut changes = located_simple(next);
+            for node in &mut changes.nodes {
+                let l = node.core.locator.as_mut().unwrap();
+                l.file_raw_hash = hash("abce");
+                l.file_norm_hash = normalized_hash(b"abce");
+                if node.core.id == id("b") {
+                    node.core.content = Some("ce".into());
+                    l.region_hash = normalized_hash(b"ce");
+                } else if node.core.id == id("file") {
+                    l.region_hash = normalized_hash(b"abce");
+                }
+            }
+            publish(&s, Some(base), next, changes).await;
+            let new = selected(s.node_projection_at(&artifact(), &id("b"), next).await.unwrap());
+            assert_ne!(new.geometry.content_generation, original.geometry.content_generation);
+            assert_eq!(s.get_node(&scope, &id("b")).await.unwrap().core.content.as_deref(), Some("ce"));
+        } else {
+            let request = candidate(&s, Some(base), next, ChangeSet {
+                scope: scope.clone(), nodes: vec![], edges: vec![],
+                evict_file_paths: vec!["src/lib.rs".into()],
+            }).await;
+            s.apply_ingest_candidate(request).await.unwrap();
+            finalize(&s, next).await;
+            assert!(s.get_node(&scope, &id("b")).await.is_err());
+        }
+        let owner = original.geometry.content_generation.as_str().to_owned();
+        let endpoints: Vec<i64> = s.conn.with_read(move |c| {
+            let mut stmt = c.prepare("SELECT snapshot_end FROM placement_geometry WHERE content_uuid=?1 ORDER BY snapshot_start")?;
+            Ok(stmt.query_map([owner.as_str()], |r| r.get(0))?.collect::<std::result::Result<Vec<_>, _>>()?)
+        }).await.unwrap();
+        assert_eq!(endpoints.last(), Some(&next.value()));
+        assert!(!endpoints.contains(&i64::MAX));
+        let historical = selected(s.node_projection_at(&artifact(), &id("b"), base).await.unwrap());
+        assert_eq!(historical.geometry.content_generation, original.geometry.content_generation);
+    }
+}
+
+#[tokio::test]
+async fn repeated_summary_latest_working_close_does_not_retire_geometry() {
+    for working_close in [true, false] {
+        let s = projection_store().await;
+        let (base, _, original) = linked_summary_successor(&s).await;
+        let scope = Scope::Artifact(artifact());
+        let prior = s.get_node(&scope, &id("b")).await.unwrap();
+        let invalidated_at = Snapshot::committed(base.band() + 1).unwrap();
+        let mut request = candidate(&s, Some(base), invalidated_at, ChangeSet {
+            scope: scope.clone(), nodes: vec![], edges: vec![], evict_file_paths: vec![],
+        }).await;
+        request.retained_summary_invalidations.push(hylla_storage::RetainedSummaryInvalidation {
+            node_id: prior.core.id.clone(), expected_version_start: prior.version.version_start,
+            expected_content_fingerprint: prior.core.content_fingerprint(),
+        });
+        s.apply_ingest_candidate(request).await.unwrap();
+        finalize(&s, invalidated_at).await;
+        let pending = s.get_node(&scope, &id("b")).await.unwrap();
+        submit_summary(&s, &pending).await;
+        let current = s.get_node(&scope, &id("b")).await.unwrap();
+        assert!(current.version.version_start > prior.version.version_start);
+        let base = s.get_artifact(&artifact()).await.unwrap().latest_version;
+        let next = Snapshot::committed(base.band() + 1).unwrap();
+        let end = if working_close {
+            Snapshot::working(base.band(), 1).unwrap()
+        } else {
+            next
+        };
+        let owner = original.geometry.content_generation.as_str().to_owned();
+        s.conn.with_conn(move |c| {
+            let a = artifact();
+            let owners = crate::placement::open_geometry_owners(
+                c, "artifact", a.artifact_id.as_str(), a.branch.as_str(),
+            )?;
+            assert!(owners.contains(&owner));
+            let prior_ends: i64 = c.query_row(
+                "SELECT COUNT(*) FROM nodes WHERE node_id=?1 AND version_end IS NOT NULL AND version_end<?2",
+                rusqlite::params![id("b").as_str(), end.value()], |r| r.get(0),
+            )?;
+            assert!(prior_ends >= 2, "earlier committed summary endpoints must be present");
+            assert_eq!(c.execute(
+                "UPDATE nodes SET version_end=?1 WHERE node_id=?2 AND version_end IS NULL",
+                rusqlite::params![end.value(), id("b").as_str()],
+            )?, 1);
+            crate::placement::close_newly_retired_geometry(
+                c, a.artifact_id.as_str(), a.branch.as_str(), std::slice::from_ref(&owner),
+            )?;
+            let observed: i64 = c.query_row(
+                "SELECT snapshot_end FROM placement_geometry WHERE content_uuid=?1",
+                [owner.as_str()], |r| r.get(0),
+            )?;
+            assert_eq!(observed, if working_close { i64::MAX } else { next.value() });
+            Ok::<_, SqliteError>(())
+        }).await.unwrap();
+        let historical = selected(s.node_projection_at(&artifact(), &id("b"), base).await.unwrap());
+        assert_eq!(historical.geometry.content_generation, original.geometry.content_generation);
+    }
+}
+
+#[tokio::test]
+async fn serving_points_refuse_missing_managed_locator_but_accept_geometryless_legacy() {
+    let scope = Scope::Artifact(artifact());
+    let s = projection_store().await;
+    let valid = s.get_node(&scope, &id("b")).await.unwrap();
+    assert_eq!(s.get_node_at(&scope, &id("b"), at(1)).await.unwrap().core, valid.core);
+    assert_eq!(valid.core.locator.as_ref().unwrap().start_byte, 2);
+    corrupt(&s, "UPDATE nodes SET locator_json=NULL WHERE node_id LIKE '%/b'").await;
+    assert!(matches!(s.get_node(&scope, &id("b")).await, Err(SqliteError::PlacementConflict(_))));
+    assert!(matches!(s.get_node_at(&scope, &id("b"), at(1)).await, Err(SqliteError::PlacementConflict(_))));
+
+    let legacy = SqliteStorage::open_in_memory().await.unwrap();
+    legacy.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap()).unwrap();
+    legacy.ensure_schema().await.unwrap();
+    let mut changes = located_simple(at(1));
+    changes.nodes.iter_mut().find(|n| n.core.id == id("b")).unwrap().core.locator = None;
+    let request = candidate(&legacy, None, at(1), changes).await;
+    legacy.apply_ingest_candidate(request).await.unwrap();
+    finalize(&legacy, at(1)).await;
+    for served in [
+        legacy.get_node(&scope, &id("b")).await.unwrap(),
+        legacy.get_node_at(&scope, &id("b"), at(1)).await.unwrap(),
+    ] {
+        assert!(served.core.locator.is_none());
+        assert_eq!(served.core.content.as_deref(), Some("cd"));
+    }
+}
+
 #[tokio::test]
 async fn first_publication_preserves_request_source_uuid_and_exact_geometry() {
     let s = projection_store().await;
@@ -80,10 +327,15 @@ async fn missing_locator_with_out_of_point_published_geometry_is_not_nonaddressa
     ] {
         let s = projection_store().await;
         s.node_projection_at(&artifact(), &id("b"), at(1)).await.unwrap();
+        let scope = Scope::Artifact(artifact());
+        s.get_node(&scope, &id("b")).await.unwrap();
+        s.get_node_at(&scope, &id("b"), pin).await.unwrap();
         corrupt(&s, sql).await;
         assert!(matches!(s.node_projection_at(&artifact(), &id("b"), pin).await,
             Err(ProjectionError::History { artifact: bad_artifact, id: bad_id, at: bad_pin, part: "original locator", .. })
                 if bad_artifact == artifact() && bad_id == id("b") && bad_pin == pin));
+        assert!(matches!(s.get_node(&scope, &id("b")).await, Err(SqliteError::PlacementConflict(_))));
+        assert!(matches!(s.get_node_at(&scope, &id("b"), pin).await, Err(SqliteError::PlacementConflict(_))));
     }
 }
 
@@ -194,6 +446,50 @@ async fn linked_summary_successor(s: &SqliteStorage) -> (Snapshot, Snapshot, hyl
         Ok(())
     }).await.unwrap();
     (pin, owner_start, control)
+}
+
+#[tokio::test]
+async fn existing_geometry_guards_selected_summary_generation_not_closed_byte_owner() {
+    let s = projection_store().await;
+    let (base, _, original) = linked_summary_successor(&s).await;
+    let scope = Scope::Artifact(artifact());
+    let current = s.get_node(&scope, &id("b")).await.unwrap();
+    let windows = s.node_windows(&scope, &id("b")).await.unwrap();
+    let live = windows.iter().find(|row| row.end.is_none()).unwrap();
+    let guard = hylla_storage::CandidateGenerationGuard {
+        node_id: id("b"), expected_uuid: live.uuid.clone(),
+        expected_version_start: current.version.version_start,
+    };
+    let expected = s.candidate_placement(&artifact(), &guard).await.unwrap().unwrap();
+    assert_eq!(expected.placement.geometry.content_generation, original.geometry.content_generation);
+    let next = Snapshot::committed(base.value() / Snapshot::SCALE + 1).unwrap();
+    let mut request = candidate(&s, Some(base), next, ChangeSet {
+        scope: scope.clone(), nodes: vec![], edges: vec![], evict_file_paths: vec![],
+    }).await;
+    let g = &expected.placement.geometry;
+    request.geometry_effects.push(CandidatePlacementEffect {
+        target: CandidatePlacementTarget::Existing(guard.clone()),
+        coordinates: PlacementCoordinates {
+            file_path: g.file_path.to_string(), start_byte: g.start_byte, end_byte: g.end_byte,
+            start_line: g.start_line, start_col: g.start_col, end_line: g.end_line, end_col: g.end_col,
+        }, expected: Some(expected.clone()),
+        valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(next)).unwrap(),
+    });
+    let before = s.get_node(&scope, &id("b")).await.unwrap();
+    let epoch = s.artifact_mutation_epoch(&artifact()).await.unwrap();
+    let mut stale = request.clone();
+    if let CandidatePlacementTarget::Existing(stale_guard) = &mut stale.geometry_effects[0].target {
+        stale_guard.expected_uuid = original.geometry.content_generation.as_str().into();
+    }
+    assert!(s.apply_ingest_candidate(stale).await.is_err());
+    assert_eq!(s.artifact_mutation_epoch(&artifact()).await.unwrap(), epoch);
+    assert_eq!(s.get_node(&scope, &id("b")).await.unwrap(), before);
+    assert_eq!(s.candidate_placement(&artifact(), &guard).await.unwrap(), Some(expected.clone()));
+    s.apply_ingest_candidate(request).await.unwrap();
+    finalize(&s, next).await;
+    assert_eq!(s.candidate_placement(&artifact(), &guard).await.unwrap(), Some(expected));
+    assert_eq!(s.node_windows(&scope, &id("b")).await.unwrap(), windows);
+    assert_eq!(s.get_node_at(&scope, &id("b"), next).await.unwrap(), before);
 }
 
 #[tokio::test]
@@ -346,6 +642,22 @@ async fn equal_geometry_new_source_then_moved_geometry_keeps_original_owner() {
         assert_ne!(current.source_generation, first.source_generation);
         assert_eq!((current.geometry.start_byte, current.geometry.end_byte), (cut, cut + 2));
         assert_eq!(current.selected_at.as_snapshot(), pin);
+        let scope = Scope::Artifact(artifact());
+        for served in [
+            s.get_node_at(&scope, &id("b"), pin).await.unwrap(),
+            s.get_node(&scope, &id("b")).await.unwrap(),
+        ] {
+            let locator = served.core.locator.as_ref().unwrap();
+            assert_eq!((locator.start_byte, locator.end_byte), (cut, cut + 2));
+            assert_eq!(locator.file_raw_hash, hash(text));
+            assert_eq!(locator.file_norm_hash, normalized_hash(text.as_bytes()));
+            assert_eq!(served.core.content.as_deref(), Some("cd"));
+            assert_eq!(served.version.version_start, at(1));
+        }
+        let historical_node = s.get_node_at(&scope, &id("b"), at(1)).await.unwrap();
+        let locator = historical_node.core.locator.as_ref().unwrap();
+        assert_eq!((locator.start_byte, locator.end_byte), (2, 4));
+        assert_eq!(locator.file_raw_hash, hash("abcd"));
         let historical = selected(s.node_projection_at(&artifact(), &id("b"), at(1)).await.unwrap());
         assert_eq!(historical.geometry, first.geometry);
         assert_eq!(historical.source_generation, first.source_generation);

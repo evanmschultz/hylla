@@ -1753,6 +1753,16 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
+    async fn candidate_placement(
+        &self,
+        artifact: &ArtifactRef,
+        guard: &hylla_storage::CandidateGenerationGuard,
+    ) -> Result<Option<hylla_storage::StoredPlacement>, StorageError> {
+        SqliteStorage::candidate_placement(self, artifact, guard)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
         SqliteStorage::record_external_facts(self, facts)
             .await
@@ -1931,6 +1941,12 @@ impl Storage for SqliteStorage {
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         SqliteStorage::get_node(self, scope, id)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn get_mutation_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        SqliteStorage::get_mutation_node(self, scope, id)
             .await
             .map_err(StorageError::from)
     }
