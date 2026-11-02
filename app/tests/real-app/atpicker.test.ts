@@ -318,9 +318,39 @@ describe.skipIf(!declared)(
     }
 
     async function send(): Promise<void> {
-      await wd.click(
-        await wd.until("Send", () => wd.find(`${FORM} button[type="submit"]`)),
-      );
+      const hold = () =>
+        wd.run(
+          `const f = document.querySelector(arguments[0]);
+           const b = f?.querySelector('button[type="submit"]');
+           return {
+             disabled: b?.disabled ?? null,
+             ariaDisabled: b?.getAttribute('aria-disabled') ?? null,
+             describedBy: b?.getAttribute('aria-describedby') ?? null,
+             notices: [...(f?.querySelectorAll('[role="alert"], [role="status"], [data-composer-alerts]') ?? [])].map(e => e.textContent),
+             threadNotices: [...document.querySelectorAll('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]')].map(e => e.textContent),
+           };`,
+          FORM,
+        );
+      console.log(`comment Send before wait: ${JSON.stringify(await hold())}`);
+      try {
+        await wd.click(
+          await wd.until("Send sendable", () =>
+            wd.find(
+              `${FORM} button[type="submit"]:not([aria-disabled="true"]):not(:disabled)`,
+            ),
+          ),
+        );
+      } catch (error) {
+        try {
+          console.log(`comment Send failed: ${JSON.stringify(await hold())}`);
+        } catch (diagnosticError) {
+          throw new AggregateError(
+            [error, diagnosticError],
+            "Send failed and its hold state could not be read",
+          );
+        }
+        throw error;
+      }
     }
 
     /** The thread entry holding `words`, marked, or null until it shows. */
