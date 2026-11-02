@@ -62,6 +62,7 @@ import { More } from "@/components/ui/fold-more";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useAttachmentPlace } from "@/features/attachments/AddFiles";
+import { sentWithInk } from "@/features/ink/keptInk";
 import { useBack } from "@/lib/back";
 import {
   clearFieldDraft,
@@ -881,6 +882,7 @@ function AnswerForm({
     inFlight.current = true;
     setDeciding(decision ?? null);
     setState({ kind: "sending" });
+    const sentFiles = files.map((f) => f.path);
     try {
       const outcome =
         decision !== undefined
@@ -891,16 +893,19 @@ function AnswerForm({
               text,
               to,
             )
-          : files.length === 0 && linksInText(text, links).length === 0
+          : sentFiles.length === 0 && linksInText(text, links).length === 0
             ? await client.kanbanCardAnswer(cardId, question.id, text, to)
             : await client.kanbanCardAnswer(
                 cardId,
                 question.id,
                 text,
                 to,
-                files.map((f) => f.path),
+                sentFiles,
                 linksInText(text, links),
               );
+      // First, so nothing after the landing can skip the iPad's copy going.
+      // A decision carries no files.
+      if (decision === undefined) void sentWithInk(sentFiles);
       // Sent: the one moment the kept copy goes, and the text with it, so
       // the answered question never reads as still holding text to send.
       draftSent();
@@ -1865,16 +1870,19 @@ function CommentForm({
     setFailure(null);
     onSending();
     const sentTo = [...to];
+    const sentFiles = files.map((f) => f.path);
     try {
       const made = await client.kanbanCardComment(
         cardId,
         key,
         text,
         sentTo,
-        files.map((f) => f.path),
+        sentFiles,
         [],
         linksInText(text, links),
       );
+      // First, so nothing after the landing can skip the iPad's copy going.
+      void sentWithInk(sentFiles);
       draftSent();
       void board.sent();
       setText("");

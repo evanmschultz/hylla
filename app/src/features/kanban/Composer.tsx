@@ -37,7 +37,6 @@ import {
 } from "@/features/attachments/AddFiles";
 import { HandwritingButton } from "@/features/ink/HandwritingButton";
 import {
-  discardKeptInk,
   handwritingName,
   type InkTarget,
   readKeptInk,
@@ -53,8 +52,8 @@ import {
   PICTURE_NOT_CONFIRMED,
   PICTURE_SAVING,
   PICTURE_WAITS,
-  pictureNotRemoved,
 } from "@/features/ink/InkSays";
+import { holdKeptInk } from "@/features/ink/keptInk";
 import { leaveInk } from "@/features/ink/leftInk";
 import {
   type HyllaClient,
@@ -2016,7 +2015,7 @@ export function Composer({
   pictureHost.current = { setFiles, withoutFiles, closed };
   const fileSaver = useRef<FileSaver | null>(null);
   // Bumped by every end of a try, so a late answer to one the person gave up on
-  // adds no file and deletes no copy.
+  // adds no file and holds no copy.
   const pictureTry = useRef(0);
   const savePicture = useCallback(
     async (path: string, name: string): Promise<void> => {
@@ -2049,7 +2048,8 @@ export function Composer({
         return;
       }
       if (stale()) return;
-      // Any doubt keeps the iPad's copy: only the same hash lets it go.
+      // Any doubt leaves the picture unattached: only the same hash attaches
+      // it, and only an attached picture's iPad copy can ever go.
       if (saved.sha256 !== read.sha256) {
         refuse(PICTURE_NOT_CONFIRMED, true);
         return;
@@ -2064,12 +2064,9 @@ export function Composer({
       );
       pictureTry.current += 1;
       setKeptPicture(null);
-      // The file is attached whatever this does, so it holds nothing up.
-      try {
-        await discardKeptInk(path);
-      } catch (e) {
-        leaveInk({ says: pictureNotRemoved(refusalOf(e).message) });
-      }
+      // Attached is not sent: the desktop's copy may yet be swept as unsent,
+      // so the iPad's copy goes only once the host's send carrying it lands.
+      holdKeptInk(saved.path, path);
     },
     [setKeptPicture],
   );

@@ -4,10 +4,27 @@ import {
   answerAttachments,
   FakeAttachments,
 } from "@/features/attachments/attachmentBoundary.test-support";
-import { INK_AVAILABLE, INK_WRITE } from "@/features/ink/handwriting";
+import { INK_DISCARD, INK_READ } from "@/features/ink/handwriting";
 import { PICTURE_HOLDS_SEND } from "@/features/ink/InkSays";
+import { resetKeptInkForTests } from "@/features/ink/keptInk";
+import {
+  attachedPicture,
+  freshInkPath,
+  KEPT_PNG,
+  keptInkAnswers,
+  later,
+  longEnoughToHash,
+  onAnIpad,
+  writeByHand,
+} from "@/features/ink/keptInk.test-support";
+import { useLeftInk } from "@/features/ink/leftInk";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
-import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
+import {
+  type HyllaClient,
+  HyllaClientError,
+  type KanbanColumn,
+} from "@/lib/hylla";
+import { RemoteError } from "@/lib/remote/rpcClient";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -42,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearMocks();
+  resetKeptInkForTests();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   useWorkingFolder.getState().set(null);
@@ -690,36 +708,22 @@ describe("a new card", () => {
 // Save draft lives in the panel, outside the box's own hold, so nothing but the
 // box telling the panel can stop a draft going without the person's picture.
 describe("a kept picture waiting on a new card", () => {
-  const INK_READ = "plugin:hylla-markup|ink_read";
-  const INK_DISCARD = "plugin:hylla-markup|ink_discard";
   const PNG = Uint8Array.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
   ]);
 
   /** The panel on an iPad, its pen pressed and the picture on its way back. */
   async function withPicture(read: Answer) {
-    vi.stubEnv("MODE", "mobile");
-    vi.stubGlobal(
-      "navigator",
-      Object.create(window.navigator, {
-        platform: { value: "iPad" },
-        maxTouchPoints: { value: 5 },
-      }),
+    onAnIpad();
+    const d = desk(
+      undefined,
+      keptInkAnswers({ pictures: [freshInkPath("waiting")], read }),
     );
-    const d = desk(undefined, {
-      [INK_AVAILABLE]: () => true,
-      [INK_WRITE]: () => ({ text: "written", inkPath: "/data/ink/ink-1.png" }),
-      [INK_READ]: read,
-      [INK_DISCARD]: () => null,
-      hylla_handwriting_settings: () => ({ keep_ink: true }),
-    });
     const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
     fireEvent.change(within(form).getByLabelText("Title"), {
       target: { value: "An idea" },
     });
-    fireEvent.click(
-      await within(form).findByRole("button", { name: /write by hand/i }),
-    );
+    await writeByHand(form);
     await waitFor(() => expect(d.calls(INK_READ)).toHaveLength(1));
     const save = within(form).getByRole("button", { name: "Save draft" });
     return { d, form, save };
@@ -791,5 +795,301 @@ describe("a kept picture waiting on a new card", () => {
         },
       ]),
     );
+  });
+});
+
+// The iPad's copy goes only once a card that carries the picture is saved:
+// until then the desktop's copy may still be swept as unsent, and the iPad's
+// is the one sure to last.
+describe("the iPad's copy of a picture on a new card", () => {
+  afterEach(() => {
+    useLeftInk.setState({ left: [] });
+  });
+
+  const FILES = "kanban-new-card-files";
+  const CARD_MADE = {
+    node_id: "hylla.work@main/card/new",
+    card_id: "hylla.work@main/card/new",
+    attached: 1,
+  };
+
+  /** The panel on an iPad with one picture attached, past every check. */
+  async function withAttached(picture: {
+    create?: Answer;
+    discard?: Answer;
+    pictures?: readonly string[];
+    read?: Answer;
+    order?: string[];
+  }) {
+    const inkPath = picture.pictures?.[0] ?? freshInkPath("new-card");
+    onAnIpad();
+    const d = desk(
+      picture.create,
+      keptInkAnswers({
+        pictures: picture.pictures ?? [inkPath],
+        read: picture.read,
+        discard: picture.discard,
+        order: picture.order,
+      }),
+    );
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "An idea" },
+    });
+    await writeByHand(form);
+    const remove = await attachedPicture(form, FILES);
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    await waitFor(() => expect(save.hasAttribute("aria-disabled")).toBe(false));
+    const create = within(form).getByRole("button", { name: "Create card" });
+    return { d, form, save, create, remove, onCreated, inkPath };
+  }
+
+  /** A create that answers only when the test lets it, noting when it did. */
+  function heldCreate(order: string[]) {
+    const made = later();
+    const create: Answer = async () => {
+      await made.promise;
+      order.push("card saved");
+      return CARD_MADE;
+    };
+    return { create, land: () => made.resolve() };
+  }
+
+  const sentPaths = (d: ReturnType<typeof desk>, at = 0): string[] =>
+    (
+      d.calls("hylla_card_create")[at] as {
+        request: { attachments?: string[] };
+      }
+    ).request.attachments ?? [];
+
+  // One per way the panel sends, so a send route that forgets the landing
+  // is caught: Save draft never passes through the box's own Send.
+  it.each([
+    { how: "Create card", press: "create" as const },
+    { how: "Save draft", press: "save" as const },
+  ])("$how: the iPad's copy goes only after the card carrying it is saved", async ({
+    press,
+  }) => {
+    const order: string[] = [];
+    const held = heldCreate(order);
+    const p = await withAttached({ create: held.create, order });
+    fireEvent.click(p[press]);
+    await waitFor(() => expect(p.d.calls("hylla_card_create")).toHaveLength(1));
+    expect(sentPaths(p.d)).toEqual([
+      expect.stringMatching(/\/\.hylla\/attachments\/Handwriting .*\.png$/),
+    ]);
+    await longEnoughToHash();
+    // Sent is not saved: nothing may go before the card is.
+    expect(order).toEqual([]);
+    await act(async () => held.land());
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(order).toEqual(["card saved", `discard ${p.inkPath}`]),
+    );
+    expect(p.d.calls(INK_DISCARD)).toEqual([{ path: p.inkPath }]);
+  });
+
+  // The card is saved before the host hears of it, so a host that throws must
+  // not leave a landed picture's iPad copy behind for ever.
+  it("a host that throws once the card is saved still lets the iPad's copy go", async () => {
+    const p = await withAttached({ create: async () => CARD_MADE });
+    p.onCreated.mockImplementation(() => {
+      throw new Error("the host broke after the card was saved");
+    });
+    fireEvent.click(p.create);
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    // The panel's own catch holds the throw: it shows, it is not unhandled.
+    const alert = await within(p.form).findByRole("alert");
+    expect(alert.textContent).toContain(
+      "the host broke after the card was saved",
+    );
+    expect(p.d.calls("hylla_card_create")).toHaveLength(1);
+    expect(sentPaths(p.d)).toEqual([
+      expect.stringMatching(/\/\.hylla\/attachments\/Handwriting .*\.png$/),
+    ]);
+    await waitFor(() =>
+      expect(p.d.calls(INK_DISCARD)).toEqual([{ path: p.inkPath }]),
+    );
+  });
+
+  // Route C: the desktop swept its copy while the box stayed open, so the
+  // send is refused; the iPad's copy is then the only one left.
+  it("a card refused because its picture's file is gone keeps the iPad's copy", async () => {
+    const p = await withAttached({
+      create: () => {
+        throw {
+          error: "Hylla will not attach this file: no file exists there.",
+          detail: "The attachment is not on the disk.",
+        };
+      },
+    });
+    fireEvent.click(p.save);
+    const alert = await within(p.form).findByRole("alert");
+    expect(alert.textContent).toContain("Card not saved");
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([]);
+  });
+
+  // Route B: no answer, or a refusal as already saved, proves nothing about
+  // which files a landed card carries, so neither lets the copy go.
+  it.each([
+    {
+      how: "the send timed out",
+      fail: (): never => {
+        throw new HyllaClientError(
+          "tauri",
+          "invoke hylla_card_create timed out after 60000ms",
+          { timeoutMs: 60_000 },
+        );
+      },
+      title: "No reply yet",
+    },
+    {
+      how: "the link dropped after the send left",
+      fail: (): never => {
+        throw new RemoteError("disconnected", "reply lost after commit");
+      },
+      title: "No reply yet",
+    },
+    {
+      how: "the desktop says it was already saved",
+      fail: (): never => {
+        throw {
+          error:
+            "This was already saved. Check the board before sending it again.",
+        };
+      },
+      title: "Card not saved",
+    },
+  ])("when $how, the iPad's copy stays", async ({ fail, title }) => {
+    const p = await withAttached({ create: fail });
+    fireEvent.click(p.save);
+    const alert = await within(p.form).findByRole("alert");
+    expect(alert.textContent).toContain(title);
+    expect(p.onCreated).not.toHaveBeenCalled();
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([]);
+  });
+
+  // The same key sent again and saved is the landing the first try never had.
+  it("a send with no reply keeps the copy; sent again and saved, it goes", async () => {
+    let tries = 0;
+    const p = await withAttached({
+      create: () => {
+        tries += 1;
+        if (tries === 1) {
+          throw new HyllaClientError(
+            "tauri",
+            "invoke hylla_card_create timed out after 60000ms",
+            { timeoutMs: 60_000 },
+          );
+        }
+        return CARD_MADE;
+      },
+    });
+    fireEvent.click(p.save);
+    await within(p.form).findByRole("alert");
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([]);
+    fireEvent.click(p.save);
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    const keys = p.d
+      .calls("hylla_card_create")
+      .map((c) => (c.request as { key: string }).key);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(sentPaths(p.d, 1)).toHaveLength(1);
+    await waitFor(() =>
+      expect(p.d.calls(INK_DISCARD)).toEqual([{ path: p.inkPath }]),
+    );
+  });
+
+  // A file taken off is not in what lands, so its copy has not gone anywhere.
+  it("a picture taken off before the card is saved stays on the iPad", async () => {
+    const p = await withAttached({});
+    fireEvent.click(p.remove);
+    expect(within(p.form).queryByTestId(FILES)).toBeNull();
+    fireEvent.click(p.save);
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    expect(sentPaths(p.d)).toEqual([]);
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([]);
+  });
+
+  // What lands decides, path by path, never "every picture this box held".
+  it("of two pictures, only the one the saved card carries leaves the iPad", async () => {
+    const first = freshInkPath("first");
+    const second = freshInkPath("second");
+    // Two pictures are two files: the desktop takes bytes that begin a file
+    // already saved for this send as that file again.
+    const secondPng = Uint8Array.from([...KEPT_PNG.slice(0, 8), 9, 8, 7]);
+    const p = await withAttached({
+      pictures: [first, second],
+      read: ({ path }) =>
+        (path === second ? secondPng : KEPT_PNG).slice().buffer,
+    });
+    await writeByHand(p.form);
+    await waitFor(() =>
+      expect(
+        within(within(p.form).getByTestId(FILES)).getAllByRole("button", {
+          name: /^Do not send Handwriting /,
+        }),
+      ).toHaveLength(2),
+    );
+    expect(p.d.calls(INK_READ)).toEqual([{ path: first }, { path: second }]);
+    fireEvent.click(p.remove);
+    fireEvent.click(p.save);
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    expect(sentPaths(p.d)).toHaveLength(1);
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([{ path: second }]);
+  });
+
+  // By then the card is made, so the delete can neither hold it up nor read
+  // as the card having failed.
+  it("a refused delete after the card is saved says so once, and the card is made", async () => {
+    const order: string[] = [];
+    const held = heldCreate(order);
+    const p = await withAttached({
+      create: held.create,
+      order,
+      discard: () => {
+        throw {
+          code: "inkNotRemoved",
+          message: "Hylla could not remove the kept picture: busy",
+        };
+      },
+    });
+    fireEvent.click(p.save);
+    await waitFor(() => expect(p.d.calls("hylla_card_create")).toHaveLength(1));
+    await longEnoughToHash();
+    expect(useLeftInk.getState().left).toEqual([]);
+    await act(async () => held.land());
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(useLeftInk.getState().left.map((l) => l.says)).toEqual([
+        expect.stringContaining("could not remove the kept picture: busy"),
+      ]),
+    );
+    expect(order).toEqual(["card saved", `discard ${p.inkPath}`]);
+    expect(within(p.form).queryByRole("alert")).toBeNull();
+  });
+
+  it("a delete that never answers after the card is saved holds nothing up", async () => {
+    const order: string[] = [];
+    const held = heldCreate(order);
+    const p = await withAttached({
+      create: held.create,
+      order,
+      discard: () => new Promise(() => {}),
+    });
+    fireEvent.click(p.create);
+    await waitFor(() => expect(p.d.calls("hylla_card_create")).toHaveLength(1));
+    await longEnoughToHash();
+    expect(p.d.calls(INK_DISCARD)).toEqual([]);
+    await act(async () => held.land());
+    await waitFor(() => expect(p.onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(p.d.calls(INK_DISCARD)).toHaveLength(1));
+    expect(order).toEqual(["card saved", `discard ${p.inkPath}`]);
   });
 });

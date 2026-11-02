@@ -18,6 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { sentWithInk } from "@/features/ink/keptInk";
 import { useBack } from "@/lib/back";
 import { fieldDraftKey, useFieldDraft } from "@/lib/fieldDraft";
 import type { HyllaClient, KanbanColumn, SavedAttachment } from "@/lib/hylla";
@@ -152,6 +153,7 @@ export function NewCardPanel({
     inFlight.current = true;
     setSending(true);
     setFailure(null);
+    const attachments = files.map((f) => f.path);
     try {
       const made = await client.kanbanCardCreate({
         key,
@@ -159,9 +161,11 @@ export function NewCardPanel({
         body: details,
         column: into,
         to,
-        attachments: files.map((f) => f.path),
+        attachments,
         links: linksInText(details, links),
       });
+      // First, so nothing after the landing can skip the iPad's copy going.
+      void sentWithInk(attachments);
       titleSent();
       detailsSent();
       setLinks([]);

@@ -452,13 +452,19 @@ describe("a link in card text", () => {
       name: "Link to",
     })) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "There" } });
-    await waitFor(() =>
+    // Return waits for the list the typed words asked for. This desktop lists
+    // "There" for every query, so the row alone does not say that list landed.
+    const list = within(form).getByRole("listbox", {
+      name: "What you can link",
+    });
+    await waitFor(() => {
+      expect(list.hasAttribute("aria-busy")).toBe(false);
       expect(
         document.getElementById(
           input.getAttribute("aria-activedescendant") ?? "",
         )?.textContent,
-      ).toContain("There"),
-    );
+      ).toContain("There");
+    });
     fireEvent.keyDown(input, { key: "Enter" });
     // The box shows the link as its words, marked; the text sent keeps the link.
     await waitFor(() =>

@@ -10,6 +10,7 @@ import {
   INK_WRITE,
 } from "@/features/ink/handwriting";
 import { LeftInkAlerts, PICTURE_HOLDS_SEND } from "@/features/ink/InkSays";
+import { resetKeptInkForTests, sentWithInk } from "@/features/ink/keptInk";
 import { useLeftInk } from "@/features/ink/leftInk";
 import type { LinkRequest, SavedAttachment } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
@@ -74,6 +75,7 @@ afterEach(() => {
   clearMocks();
   useWorkingFolder.getState().set(null);
   useLeftInk.setState({ left: [] });
+  resetKeptInkForTests();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -377,6 +379,16 @@ async function settle(): Promise<void> {
     for (let round = 0; round < 3; round++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
+  });
+}
+
+/**
+ * A send carrying `paths` has landed. The box never learns of a landing, so
+ * the test reports it as the box's host does.
+ */
+async function landed(paths: readonly string[]): Promise<void> {
+  await act(async () => {
+    await sentWithInk(paths);
   });
 }
 
@@ -1248,14 +1260,15 @@ describe("the declared start of the keep switch", () => {
     expect(reads).toBe(2);
     await waitFor(() => expect(sendHeld()).toBe(false));
     expect(screen.queryByRole("alert")).toBeNull();
-    await waitFor(() =>
-      expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
+    await settle();
+    expect(d.calls(INK_DISCARD)).toEqual([]);
+    await landed(held.files.map((f) => f.path));
+    expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
   // The whole point of keeping the picture: it goes with the words, and nothing
   // is left for the person to decide. The iPad's copy goes only once the desktop
-  // holds the same bytes.
+  // holds the same bytes and a send carrying them has landed.
   it("a kept picture on a host that takes files is one file waiting to go, with no alert", async () => {
     const { d, held, heard, onSend } = await landKeptPicture(false, {
       read: () => PNG.slice().buffer,
@@ -1267,17 +1280,19 @@ describe("the declared start of the keep switch", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByTestId("composer-held")).toBeNull();
     await waitFor(() => expect(sendHeld()).toBe(false));
-    await waitFor(() =>
-      expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
+    expect(useLeftInk.getState().left).toEqual([]);
+    expect((await pen()).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(d.calls(INK_DISCARD)).toEqual([]);
+    await landed(held.files.map((f) => f.path));
+    expect(d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
     expect(heard.indexOf("hylla_attachment_save")).toBeGreaterThan(-1);
     expect(heard.indexOf("hylla_attachment_save")).toBeLessThan(
       heard.indexOf(INK_DISCARD),
     );
     expect(useLeftInk.getState().left).toEqual([]);
-    expect((await pen()).getAttribute("aria-disabled")).toBeNull();
-    fireEvent.click(sendButton());
-    expect(onSend).toHaveBeenCalledTimes(1);
   });
 
   it("dropping the kept picture releases Send and keeps the text", async () => {

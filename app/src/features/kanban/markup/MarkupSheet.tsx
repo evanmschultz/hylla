@@ -17,6 +17,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { sentWithInk } from "@/features/ink/keptInk";
 import { openPdf, type PdfEngine } from "@/features/kanban/pdf/pdfEngine";
 import { useFieldDraft } from "@/lib/fieldDraft";
 import type {
@@ -258,6 +259,7 @@ export function MarkupSheet({
     inFlight.current = true;
     setSending(true);
     setFailure(null);
+    const sentFiles = files.map((f) => f.path);
     try {
       uploaded.current ??= await upload();
       const made = await client.kanbanCardComment(
@@ -265,10 +267,12 @@ export function MarkupSheet({
         markupId,
         text,
         [...to],
-        files.map((f) => f.path),
+        sentFiles,
         uploaded.current,
         linksInText(text, links),
       );
+      // First, so nothing after the landing can skip the iPad's copy going.
+      void sentWithInk(sentFiles);
       draftSent();
       onSent(made.node_id);
     } catch (err) {

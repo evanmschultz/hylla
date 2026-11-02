@@ -16,6 +16,13 @@ import {
   PICTURE_NOT_CONFIRMED,
   PICTURE_WAITS,
 } from "@/features/ink/InkSays";
+import { resetKeptInkForTests, sentWithInk } from "@/features/ink/keptInk";
+import {
+  freshInkPath,
+  later,
+  longEnoughToHash,
+  onAnIpad,
+} from "@/features/ink/keptInk.test-support";
 import { useLeftInk } from "@/features/ink/leftInk";
 import {
   HyllaClientError,
@@ -89,6 +96,7 @@ afterEach(() => {
   clearMocks();
   useWorkingFolder.getState().set(null);
   useLeftInk.setState({ left: [] });
+  resetKeptInkForTests();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -125,15 +133,6 @@ interface SavePart {
 }
 
 const dir = (name: string): FakeEntry => ({ name, kind: "dir" });
-
-/** A later answer a test gives when the box has had its chance to go wrong. */
-function later<T = void>() {
-  let resolve: (value: T) => void = () => {};
-  const promise = new Promise<T>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
-}
 
 /** Answers before whatever is already installed, by `invoke`'s own arguments. */
 function inFront(
@@ -177,14 +176,7 @@ function open({
   beforeSave,
   savePart,
 }: Opening = {}) {
-  vi.stubEnv("MODE", "mobile");
-  vi.stubGlobal(
-    "navigator",
-    Object.create(window.navigator, {
-      platform: { value: "iPad" },
-      maxTouchPoints: { value: 5 },
-    }),
-  );
+  onAnIpad();
   useWorkingFolder.getState().set(folder);
   let endPad: (written: { text: string; inkPath?: string }) => void = () => {};
   const d = desktop(
@@ -332,6 +324,20 @@ async function settle(): Promise<void> {
   });
 }
 
+/**
+ * A send carrying `paths` has landed. The box never learns of a landing, so
+ * the test reports it as the box's host does.
+ */
+async function landed(paths: readonly string[]): Promise<void> {
+  await act(async () => {
+    await sentWithInk(paths);
+  });
+}
+
+/** Every desktop path the box now holds, as its host sends them. */
+const filesOf = (opened: ReturnType<typeof open>): string[] =>
+  opened.held.files.map((f) => f.path);
+
 /** The pad opened, left open until the test ends it. */
 async function padOpen(opened: ReturnType<typeof open>): Promise<void> {
   fireEvent.click(
@@ -341,10 +347,13 @@ async function padOpen(opened: ReturnType<typeof open>): Promise<void> {
 }
 
 /** The person pressed Use text with the keep switch on. */
-async function backWithPicture(opened: ReturnType<typeof open>): Promise<void> {
+async function backWithPicture(
+  opened: ReturnType<typeof open>,
+  inkPath: string = INK_PATH,
+): Promise<void> {
   await padOpen(opened);
   await act(async () => {
-    opened.endPad({ text: "written", inkPath: INK_PATH });
+    opened.endPad({ text: "written", inkPath });
   });
   await waitFor(() => expect(opened.held.text).toContain("written"));
 }
@@ -365,16 +374,6 @@ function savedAnswer(header: SavePart["header"], hash?: string) {
       media_type: "image/png",
     },
   };
-}
-
-/**
- * Long enough for a discard that comes late to be seen: a box that hashes the
- * bytes first answers after the hash does, which can outlast `settle`.
- */
-async function longEnoughToHash(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  });
 }
 
 /** Bytes that do not compress, as a dense page of ink nearly does not. */
@@ -405,9 +404,9 @@ describe("a kept picture attached to the box", () => {
     expect(opened.place.parts.map((p) => p.dir)).toEqual(["/work/hylla/app"]);
   });
 
-  // The iPad's copy goes only once the desktop confirms the same bytes by hash,
-  // so this answer reports the hash of exactly what the pad's file served.
-  it("ink_discard is called only after attachmentSave resolved", async () => {
+  // The iPad's copy is held only once the desktop confirms the same bytes by
+  // hash, so this answer reports the hash of exactly what the pad's file served.
+  it("ink_discard is called only after attachmentSave resolved and the send carrying it landed", async () => {
     const saving = later();
     const opened = open({
       beforeSave: () => saving.promise,
@@ -422,10 +421,11 @@ describe("a kept picture attached to the box", () => {
     await act(async () => {
       saving.resolve();
     });
-    await waitFor(() =>
-      expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
-    expect(opened.held.files).toHaveLength(1);
+    await waitFor(() => expect(opened.held.files).toHaveLength(1));
+    await settle();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
   it("a refused save leaves the iPad's copy alone and holds Send, and Try again saves it", async () => {
@@ -444,24 +444,27 @@ describe("a kept picture attached to the box", () => {
     refusing = false;
     tapNoClick(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(opened.held.files).toHaveLength(1));
-    await waitFor(() =>
-      expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
     expect(screen.queryByRole("alert")).toBeNull();
     expect(sendHeld()).toBe(false);
+    await settle();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
   // `mobile/main.tsx` mounts the app this way, and a second run of the landing
   // would save the picture twice.
-  it("under StrictMode reads, saves and discards once", async () => {
+  it("under StrictMode reads, saves and holds once, and its landing discards once", async () => {
     const opened = open({ strict: true });
     await backWithPicture(opened);
     await waitFor(() => expect(opened.held.files).toHaveLength(1));
-    await waitFor(() => expect(opened.d.calls(INK_DISCARD)).toHaveLength(1));
     await settle();
     expect(opened.d.calls(INK_READ)).toHaveLength(1);
     expect(opened.place.saved).toHaveLength(1);
-    expect(opened.d.calls(INK_DISCARD)).toHaveLength(1);
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 });
 
@@ -495,6 +498,9 @@ describe("a save that does not confirm the same bytes", () => {
     await longEnoughToHash();
     expect(opened.onSend).not.toHaveBeenCalled();
     expect(opened.held.files).toEqual([]);
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    // Not attached, so not held: even a send carrying that path lets nothing go.
+    await landed([savedAnswer(opened.parts[0].header).saved.path]);
     expect(opened.d.calls(INK_DISCARD)).toEqual([]);
   }
 
@@ -569,11 +575,15 @@ describe("a save that does not confirm the same bytes", () => {
     expect(opened.held.files).toEqual([place.saved[1]]);
     // One picture has one name: the desktop numbers the second copy itself.
     expect(new Set(opened.parts.map((p) => p.header.name)).size).toBe(1);
-    await waitFor(() =>
-      expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
     expect(screen.queryByRole("alert")).toBeNull();
     expect(sendHeld()).toBe(false);
+    await settle();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    // Only the file the box holds carries the picture; the first copy does not.
+    await landed([place.saved[0].path]);
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
   // The desktop answered, in its own words, so there is no doubt to speak of.
@@ -630,6 +640,9 @@ describe("a save that does not confirm the same bytes", () => {
     // A discard reaches the plugin only after the answering layers yield.
     await longEnoughToHash();
     expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    expect(opened.place.saved).toHaveLength(1);
+    await landed(opened.place.saved.map((f) => f.path));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
   });
 
   it("the save never answers: no discard, Send is held, and the person is told", async () => {
@@ -656,36 +669,57 @@ describe("a save that does not confirm the same bytes", () => {
   });
 });
 
-// By then the desktop holds the same bytes and the file is attached, so the delete
-// can neither hold Send up nor read as the picture having failed.
-describe("the iPad's copy going once the desktop confirmed it", () => {
-  it("a refused delete leaves the file attached and Send free, and says so once", async () => {
-    const opened = open({
-      discard: () => {
-        throw {
-          code: "inkNotRemoved",
-          message: "Hylla could not remove the kept picture: busy",
-        };
-      },
-    });
-    await backWithPicture(opened);
+// The desktop's copy of a file saved for a send is swept if that send never
+// lands, so until a send carrying it has landed the iPad's copy is the only
+// one sure to last. The box alone never learns of a landing: only its host
+// does, so nothing the box does on its own may let the copy go.
+describe("a kept picture attached and not yet sent", () => {
+  /** Attached: in the box's files, hashed, past every check of the save. */
+  async function attached(opened: ReturnType<typeof open>, inkPath: string) {
+    await backWithPicture(opened, inkPath);
     await waitFor(() => expect(opened.held.files).toHaveLength(1));
-    await waitFor(() =>
-      expect(useLeftInk.getState().left.map((l) => l.says)).toEqual([
-        expect.stringContaining("could not remove the kept picture: busy"),
-      ]),
-    );
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(sendHeld()).toBe(false);
+    expect(opened.d.calls(INK_READ)).toEqual([{ path: inkPath }]);
+  }
+
+  it("stays on the iPad while the box holds it", async () => {
+    const inkPath = freshInkPath("attached");
+    const opened = open();
+    await attached(opened, inkPath);
+    await longEnoughToHash();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    expect(opened.onSend).not.toHaveBeenCalled();
   });
 
-  it("a delete that never answers holds nothing up", async () => {
-    const opened = open({ discard: () => new Promise(() => {}) });
-    await backWithPicture(opened);
-    await waitFor(() => expect(opened.d.calls(INK_DISCARD)).toHaveLength(1));
-    await waitFor(() => expect(opened.held.files).toHaveLength(1));
+  // Route A: the box is left unsent, and the desktop later sweeps its copy.
+  it("left with the picture attached and unsent, the iPad's copy stays", async () => {
+    const inkPath = freshInkPath("left");
+    const opened = open();
+    await attached(opened, inkPath);
+    opened.unmount();
+    await longEnoughToHash();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+  });
+
+  // Route D: a closed question sends nothing, so its file is swept unsent.
+  it("a card closing after the picture is attached keeps the iPad's copy", async () => {
+    const inkPath = freshInkPath("closed");
+    const opened = open();
+    await attached(opened, inkPath);
+    act(() => opened.host.setClosed(true));
+    await longEnoughToHash();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+  });
+
+  // Send in the box is only the host's cue: the box cannot know it landed.
+  it("Send pressed in the box lets nothing go: only the host knows it landed", async () => {
+    const inkPath = freshInkPath("pressed");
+    const opened = open();
+    await attached(opened, inkPath);
     await waitFor(() => expect(sendHeld()).toBe(false));
-    expect(screen.queryByTestId("composer-held")).toBeNull();
+    fireEvent.click(sendButton());
+    expect(opened.onSend).toHaveBeenCalledTimes(1);
+    await longEnoughToHash();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
   });
 });
 
@@ -749,6 +783,9 @@ describe("while a picture is saving", () => {
     await settle();
     expect(opened.held.files).toEqual([]);
     expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    expect(opened.place.saved).toHaveLength(1);
+    await landed(opened.place.saved.map((f) => f.path));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
   });
 
   // The person ended the picture, so its refusal has no one left to answer it.
@@ -803,9 +840,9 @@ describe("while a picture is saving", () => {
     await longEnoughToHash();
     expect(opened.place.parts).toHaveLength(1);
     expect(opened.held.files.map((f) => f.sha256)).toEqual([sha256(SECOND)]);
-    await waitFor(() =>
-      expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: SECOND_PATH }]),
-    );
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: SECOND_PATH }]);
   });
 
   // Files clear with what was sent, so one added during a send would go nowhere.
@@ -843,6 +880,7 @@ describe("a picture with nowhere yet to go", () => {
       }),
       picker: "project-picker",
       pick: "Open this project",
+      opens: "/work/hylla",
     },
     {
       how: "the project has no folder for files",
@@ -852,6 +890,7 @@ describe("a picture with nowhere yet to go", () => {
       }),
       picker: "attachment-folder-picker",
       pick: "Use this folder",
+      opens: null,
     },
     {
       how: "the project has gone from the disk",
@@ -870,23 +909,59 @@ describe("a picture with nowhere yet to go", () => {
       },
       picker: "project-picker",
       pick: "Open this project",
+      opens: "/work/hylla",
     },
   ];
+
+  /**
+   * Presses the chooser's choice once it means `opens`. The project picker
+   * learns its folder from the desktop after it shows, and its choice is
+   * disabled until then. On the iPad its list then shows the home folder for
+   * one render before it moves down to where the desktop started: a press in
+   * that render opens the home folder, which the desktop refuses, and the
+   * chooser stays open.
+   */
+  async function choose(
+    chooser: HTMLElement,
+    picker: string,
+    pick: string,
+    opens: string | null,
+  ): Promise<void> {
+    const button = within(chooser).getByRole("button", { name: pick });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    if (opens !== null) {
+      await waitFor(() => {
+        const listed = Array.from(
+          chooser.querySelectorAll("[data-fs-path]"),
+          (row) => row.getAttribute("data-fs-path") ?? "",
+        );
+        expect(listed.length).toBeGreaterThan(0);
+        expect(listed.filter((p) => !p.startsWith(`${opens}/`))).toEqual([]);
+        expect(within(chooser).getByTestId(`${picker}-path`).textContent).toBe(
+          opens,
+        );
+      });
+    }
+    fireEvent.click(button);
+  }
 
   it.each(cases)("when $how, asks, and the choice attaches it", async ({
     setUp,
     picker,
     pick,
+    opens,
   }) => {
     const opened = open(setUp());
     await backWithPicture(opened);
     const chooser = await screen.findByTestId(picker);
     expect(sendHeld()).toBe(true);
-    fireEvent.click(within(chooser).getByRole("button", { name: pick }));
+    await choose(chooser, picker, pick, opens);
     await waitFor(() => expect(opened.held.files).toHaveLength(1));
     await waitFor(() => expect(sendHeld()).toBe(false));
-    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
     expect(screen.queryByText("Your picture is not attached")).toBeNull();
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
   it.each(
@@ -895,6 +970,7 @@ describe("a picture with nowhere yet to go", () => {
     setUp,
     picker,
     pick,
+    opens,
   }) => {
     const opened = open(setUp());
     await backWithPicture(opened);
@@ -907,9 +983,11 @@ describe("a picture with nowhere yet to go", () => {
 
     tapNoClick(again);
     const second = await screen.findByTestId(picker);
-    fireEvent.click(within(second).getByRole("button", { name: pick }));
+    await choose(second, picker, pick, opens);
     await waitFor(() => expect(opened.held.files).toHaveLength(1));
     await waitFor(() => expect(sendHeld()).toBe(false));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
     expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   });
 
@@ -973,6 +1051,8 @@ describe("the box going while a picture saves", () => {
     await settle();
     expect(leftSays()).toEqual([PICTURE_LEFT]);
     expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(opened.place.saved.map((f) => f.path));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
   });
 });
 
@@ -1018,9 +1098,9 @@ describe("a real page of handwriting", () => {
     expect(offset).toBe(size);
     expect(new Set(opened.parts.map((p) => p.header.upload)).size).toBe(1);
     expect(sha256(whole)).toBe(sha256(picture));
-    await waitFor(() =>
-      expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]),
-    );
+    expect(opened.d.calls(INK_DISCARD)).toEqual([]);
+    await landed(filesOf(opened));
+    expect(opened.d.calls(INK_DISCARD)).toEqual([{ path: INK_PATH }]);
   }, 60_000);
 
   // The limit is the desktop's declared one: the person is told in its words,
