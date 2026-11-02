@@ -8,12 +8,14 @@
 //! when it ends, so a session that restarts, or never reads, cannot leave a
 //! timed shape in force past its end.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::change_set::{DecidedRequest, SettingsChangeSet, ShownChange, SqlRow, SqlValue};
 use crate::seed::{SeedRow, seed_set};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
@@ -316,6 +318,221 @@ pub struct ChannelShapeNow {
     pub until: Option<OffsetDateTime>,
 }
 
+/// What the person and the session that asked read when a yes comes after the
+/// time the ask named. Shape time starts at the ask, so a late yes would write an
+/// end already past, and that write would end any shape still running.
+pub const TIMED_ASK_ENDED: &str =
+    "This asked for a time that has ended, so nothing changed. Ask again.";
+
+/// What a shape reads as inside a sentence, when the default cannot be read.
+const DEFAULT_WORDS: &str = "what the default holds";
+
+fn is_shape_key(key: &str) -> bool {
+    key == BOARD_CHANNEL_SHAPE_KEY || key.starts_with(BOARD_CHANNEL_SHAPE_KEY_PREFIX)
+}
+
+/// Whether `setting`, as a change names it, is a `board.channel_shape` row.
+fn is_shape_setting(setting: &str) -> bool {
+    setting
+        .strip_prefix("settings · ")
+        .is_some_and(is_shape_key)
+}
+
+/// How many changes `shown` is to a person: a shape row is one setting, however
+/// many of its fields move.
+#[must_use]
+pub fn changes_counted(shown: &[ShownChange]) -> usize {
+    let mut rows = BTreeSet::new();
+    let mut others = 0;
+    for line in shown {
+        if is_shape_setting(&line.setting) {
+            rows.insert(line.setting.as_str());
+        } else {
+            others += 1;
+        }
+    }
+    others + rows.len()
+}
+
+/// Whether `decided`, on a request showing `shown`, is a yes refused because the
+/// time it asked for had ended. Such a decision says so, and never "denied": the
+/// person pressed Approve.
+#[must_use]
+pub fn timed_ask_refused(decided: &DecidedRequest, shown: &[ShownChange]) -> bool {
+    !decided.approved
+        && decided.comment.as_deref() == Some(TIMED_ASK_ENDED)
+        && shown.iter().any(|line| is_shape_setting(&line.setting))
+}
+
+/// A shape inside a sentence: "whole items", or "first line only, up to 200
+/// characters".
+fn shape_words(shape: ChannelShape) -> String {
+    match shape {
+        ChannelShape::Full => "whole items".to_owned(),
+        ChannelShape::Preview { preview_chars } if preview_chars.get() == 1 => {
+            "first line only, up to 1 character".to_owned()
+        }
+        ChannelShape::Preview { preview_chars } => {
+            format!("first line only, up to {preview_chars} characters")
+        }
+    }
+}
+
+/// A length of time with nothing rounded: whole minutes read as minutes, and any
+/// other length in seconds, so 90 seconds never reads as 2 minutes.
+fn length_words(seconds: u64) -> String {
+    match seconds {
+        1 => "1 second".to_owned(),
+        60 => "1 minute".to_owned(),
+        s if s.is_multiple_of(60) => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+/// One `board.channel_shape` row a request changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelShapeAsk {
+    key: String,
+    before: Option<BoardChannelShape>,
+    after: Option<BoardChannelShape>,
+}
+
+impl ChannelShapeAsk {
+    /// The setting as a change names it.
+    #[must_use]
+    pub fn setting(&self) -> String {
+        format!("settings · {}", self.key)
+    }
+
+    /// The timed shape this request writes. One the row already held is not
+    /// asked for, so its end says nothing about this request.
+    fn asked_timed(&self) -> Option<TimedShape> {
+        let before = self.before.and_then(|row| row.timed);
+        self.after
+            .and_then(|row| row.timed)
+            .filter(|timed| before != Some(*timed))
+    }
+
+    /// Whether the time this request asked for is over at `now`.
+    fn ended_at(&self, now: OffsetDateTime) -> bool {
+        self.asked_timed().is_some_and(|timed| now >= timed.until)
+    }
+
+    /// The shape asked for, read from the row alone; for the record of a
+    /// request already decided, when what held then is no longer known.
+    #[must_use]
+    pub fn asked_words(&self) -> String {
+        self.after
+            .and_then(|row| row.timed.map(|timed| timed.shape).or(row.base))
+            .map_or_else(|| DEFAULT_WORDS.to_owned(), shape_words)
+    }
+}
+
+/// How long a timed ask holds, in parts, so each screen can say the end in the
+/// reader's own time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimedAskWords {
+    /// The session that asked.
+    pub session: String,
+    /// The length in plain words: "10 minutes".
+    pub length: String,
+    /// The end, RFC 3339 in UTC.
+    pub until: String,
+    /// The shape that returns at the end, in words.
+    pub returns_to: String,
+}
+
+impl TimedAskWords {
+    /// The whole line for a surface with no clock of the reader's, so it says UTC.
+    #[must_use]
+    pub fn line_in_utc(&self) -> String {
+        format!(
+            "For {} from when {} asked, until {}. Then it goes back to {}.",
+            self.length,
+            self.session,
+            crate::labels::value_words(crate::labels::ValueWords::Moment, &self.until),
+            self.returns_to
+        )
+    }
+}
+
+/// One shape row of a request, as the person deciding reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelShapeAskWords {
+    /// The setting as a change names it.
+    pub setting: String,
+    /// The setting's name.
+    pub name: String,
+    /// What holds now, in words.
+    pub now: String,
+    /// What the request would make it, in words.
+    pub would_be: String,
+    /// How long, for a timed ask.
+    pub timed: Option<TimedAskWords>,
+}
+
+impl ChannelShapeAskWords {
+    /// "Now: whole items. Would be: first line only, up to 200 characters."
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        format!("Now: {}. Would be: {}.", self.now, self.would_be)
+    }
+}
+
+/// The row a change holds, as its type.
+fn stored_row(key: &str, row: &SqlRow) -> Result<BoardChannelShape, SettingsError> {
+    let Some(SqlValue::Text(text)) = row.get("value") else {
+        return Err(corrupt_row(key, "it holds no JSON value"));
+    };
+    let value = serde_json::from_str(text).map_err(|e| corrupt_row(key, e))?;
+    parse_row(key, value)
+}
+
+/// Every `board.channel_shape` row `changes` writes; no other setting is read.
+///
+/// # Errors
+/// [`SettingsError::CorruptRow`] for a row the request would write that does not
+/// parse. A row it replaces may be damaged: replacing it is the repair.
+pub fn channel_shape_asks(
+    changes: &SettingsChangeSet,
+) -> Result<Vec<ChannelShapeAsk>, SettingsError> {
+    let mut asks = Vec::new();
+    for change in &changes.rows {
+        if change.table != "settings" {
+            continue;
+        }
+        let Some(SqlValue::Text(key)) = change.key.get("key") else {
+            continue;
+        };
+        if !is_shape_key(key) {
+            continue;
+        }
+        asks.push(ChannelShapeAsk {
+            key: key.clone(),
+            before: change
+                .before
+                .as_ref()
+                .and_then(|row| stored_row(key, row).ok()),
+            after: change
+                .after
+                .as_ref()
+                .map(|row| stored_row(key, row))
+                .transpose()?,
+        });
+    }
+    Ok(asks)
+}
+
+/// Whether `changes` asks for a timed shape whose time is over at `now`.
+pub(crate) fn asks_an_ended_time(
+    changes: &SettingsChangeSet,
+    now: OffsetDateTime,
+) -> Result<bool, SettingsError> {
+    Ok(channel_shape_asks(changes)?
+        .iter()
+        .any(|ask| ask.ended_at(now)))
+}
+
 /// The shipped default, parsed and checked; a malformed seed is a build defect
 /// surfaced as a typed error.
 ///
@@ -518,6 +735,74 @@ impl SettingsDb {
             }
         }
         Ok(removed)
+    }
+
+    /// [`Self::channel_shape_ask_words`] at this moment.
+    ///
+    /// # Errors
+    /// As [`Self::channel_shape_ask_words`].
+    pub async fn channel_shape_ask_words_now(
+        &self,
+        ask: &ChannelShapeAsk,
+        seconds: Option<u64>,
+    ) -> Result<ChannelShapeAskWords, SettingsError> {
+        self.channel_shape_ask_words(ask, seconds, OffsetDateTime::now_utc())
+            .await
+    }
+
+    /// `ask` as the person deciding reads it at `now`; `seconds` is how long the
+    /// ask named. A row that cannot be read says so in the words: this text is
+    /// how the person reaches Deny, so it never stops the card.
+    ///
+    /// # Errors
+    /// A malformed `board.aliases` row or a driver failure reading it; an end no
+    /// stored date can say.
+    pub async fn channel_shape_ask_words(
+        &self,
+        ask: &ChannelShapeAsk,
+        seconds: Option<u64>,
+        now: OffsetDateTime,
+    ) -> Result<ChannelShapeAskWords, SettingsError> {
+        let session = ask.key.strip_prefix(BOARD_CHANNEL_SHAPE_KEY_PREFIX);
+        let names = match session {
+            Some(name) => self.board_names().await?.all_names_of(name),
+            None => Vec::new(),
+        };
+        let held = self.board_channel_shape_of(&names, now).await.map_or_else(
+            |_| "cannot be read".to_owned(),
+            |read| shape_words(read.shape),
+        );
+        let default = match self.board_channel_shape_row(BOARD_CHANNEL_SHAPE_KEY).await {
+            Ok(Some(BoardChannelShape {
+                base: Some(base), ..
+            })) => shape_words(base),
+            _ => DEFAULT_WORDS.to_owned(),
+        };
+        let base = ask.after.and_then(|row| row.base).map(shape_words);
+        let would_be = ask
+            .after
+            .and_then(|row| row.timed.map(|timed| timed.shape).or(row.base))
+            .map_or_else(|| default.clone(), shape_words);
+        let timed = ask
+            .asked_timed()
+            .map(|timed| {
+                Ok::<_, SettingsError>(TimedAskWords {
+                    session: session.unwrap_or("the session").to_owned(),
+                    length: seconds.map_or_else(|| "a set time".to_owned(), length_words),
+                    until: timed.until.format(&Rfc3339).map_err(|_| {
+                        refused("the end of the time asked for falls outside any stored date")
+                    })?,
+                    returns_to: base.unwrap_or_else(|| default.clone()),
+                })
+            })
+            .transpose()?;
+        Ok(ChannelShapeAskWords {
+            setting: ask.setting(),
+            name: crate::labels::settings_key_words(&ask.key),
+            now: held,
+            would_be,
+            timed,
+        })
     }
 
     /// Returns the default row to what Hylla ships, never to no row: with none
@@ -1168,6 +1453,280 @@ mod tests {
                 .shape,
             preview(200)
         );
+    }
+
+    /// A write goes on the current name's row, and an older name's row stays.
+    #[tokio::test]
+    async fn a_write_lands_on_the_current_name_and_leaves_the_older_row() {
+        let db = seeded().await;
+        let old = BoardChannelShape {
+            base: Some(preview(200)),
+            timed: None,
+        };
+        db.setting_set(
+            "board.channel_shape.orchestrator",
+            &serde_json::to_value(old).expect("row"),
+        )
+        .await
+        .expect("old row");
+        db.board_channel_shape_set(
+            &names(&["orch", "orchestrator"]),
+            ChannelShapeWrite::Timed(timed(preview(80), LATER)),
+        )
+        .await
+        .expect("timed");
+        let written = db
+            .board_channel_shape_row("board.channel_shape.orch")
+            .await
+            .expect("read")
+            .expect("a new row");
+        assert_eq!(written.base, Some(preview(200)));
+        assert_eq!(
+            db.board_channel_shape_row("board.channel_shape.orchestrator")
+                .await
+                .expect("read"),
+            Some(old)
+        );
+    }
+
+    /// Lengths read as a person says them, with nothing rounded.
+    #[test]
+    fn a_length_reads_in_minutes_only_when_it_is_whole_minutes() {
+        for (seconds, words) in [
+            (1, "1 second"),
+            (45, "45 seconds"),
+            (59, "59 seconds"),
+            (60, "1 minute"),
+            (90, "90 seconds"),
+            (120, "2 minutes"),
+            (600, "10 minutes"),
+            (3_601, "3601 seconds"),
+        ] {
+            assert_eq!(length_words(seconds), words, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn a_shape_reads_in_words_with_its_unit() {
+        assert_eq!(shape_words(ChannelShape::Full), "whole items");
+        assert_eq!(
+            shape_words(preview(200)),
+            "first line only, up to 200 characters"
+        );
+        assert_eq!(
+            shape_words(preview(1)),
+            "first line only, up to 1 character"
+        );
+    }
+
+    fn line(setting: &str, field: &str) -> ShownChange {
+        ShownChange {
+            setting: setting.to_owned(),
+            field: field.to_owned(),
+            from: None,
+            to: None,
+        }
+    }
+
+    /// One shape row is one setting to a person, however many fields move. Every
+    /// other line still counts as it did.
+    #[test]
+    fn a_shape_row_counts_once_and_other_lines_count_each() {
+        const ROW: &str = "settings · board.channel_shape.orch";
+        let shape = [
+            line(ROW, "value.timed.mode"),
+            line(ROW, "value.timed.preview_chars"),
+            line(ROW, "value.timed.until"),
+        ];
+        assert_eq!(changes_counted(&shape), 1);
+        assert_eq!(
+            changes_counted(&[
+                line("settings · board.attachment_limits", "value.max_bytes"),
+                line("settings · board.attachment_limits", "value.other"),
+            ]),
+            2
+        );
+        let mut both = shape.to_vec();
+        both.push(line(
+            "settings · board.channel_shape.planner",
+            "value.base.mode",
+        ));
+        both.push(line("agent routes · summarize", "argv"));
+        assert_eq!(changes_counted(&both), 3);
+    }
+
+    fn decided(approved: bool, comment: Option<&str>) -> DecidedRequest {
+        DecidedRequest {
+            request: "q".to_owned(),
+            approved,
+            comment: comment.map(str::to_owned),
+            changed: 0,
+            decided_at: NOW.to_owned(),
+            recipients: None,
+        }
+    }
+
+    /// Only a refused yes on a shape row reads as one. A person who types the
+    /// same words on another setting has denied that setting.
+    #[test]
+    fn only_a_refused_yes_on_a_shape_row_reads_as_refused() {
+        let shape = [line(
+            "settings · board.channel_shape.orch",
+            "value.timed.mode",
+        )];
+        let other = [line(
+            "settings · board.attachment_limits",
+            "value.max_bytes",
+        )];
+        let refusal = Some("This asked for a time that has ended, so nothing changed. Ask again.");
+        assert!(timed_ask_refused(&decided(false, refusal), &shape));
+        assert!(!timed_ask_refused(&decided(false, refusal), &other));
+        assert!(!timed_ask_refused(&decided(false, Some("No.")), &shape));
+        assert!(!timed_ask_refused(&decided(true, refusal), &shape));
+    }
+
+    fn ask(before: Option<BoardChannelShape>, after: Option<BoardChannelShape>) -> ChannelShapeAsk {
+        ChannelShapeAsk {
+            key: "board.channel_shape.orch".to_owned(),
+            before,
+            after,
+        }
+    }
+
+    /// The end is exclusive, as it is for the shape itself: at the end the time is
+    /// over. A timed shape the row already held is not what this request asks.
+    #[test]
+    fn an_ask_has_ended_from_its_end_on_and_only_for_a_time_it_asks() {
+        let row = BoardChannelShape {
+            base: None,
+            timed: Some(timed(preview(80), LATER)),
+        };
+        let asked = ask(None, Some(row));
+        assert!(!asked.ended_at(at(NOW)));
+        assert!(!asked.ended_at(at("2026-11-01T12:59:59Z")));
+        assert!(asked.ended_at(at(LATER)));
+        assert!(asked.ended_at(at("2026-11-01T13:00:01Z")));
+        let base_only = BoardChannelShape {
+            base: Some(preview(5)),
+            ..row
+        };
+        assert!(!ask(Some(row), Some(base_only)).ended_at(at(LATER)));
+        assert!(!ask(Some(row), None).ended_at(at(LATER)));
+        assert!(
+            !ask(
+                None,
+                Some(BoardChannelShape {
+                    base: Some(preview(5)),
+                    timed: None,
+                })
+            )
+            .ended_at(at(LATER))
+        );
+    }
+
+    /// What the person reads for a timed ask: what holds, what it would be, and
+    /// what comes back at the end, from the row's base or else the default.
+    #[tokio::test]
+    async fn the_person_reads_what_holds_what_would_and_what_returns() {
+        let db = seeded().await;
+        let timed_row = |base| BoardChannelShape {
+            base,
+            timed: Some(timed(preview(200), LATER)),
+        };
+        let words = db
+            .channel_shape_ask_words(&ask(None, Some(timed_row(None))), Some(600), at(NOW))
+            .await
+            .expect("words");
+        assert_eq!(words.setting, "settings · board.channel_shape.orch");
+        assert_eq!(words.name, "How board items reach orch");
+        assert_eq!(
+            words.sentence(),
+            "Now: whole items. Would be: first line only, up to 200 characters."
+        );
+        assert_eq!(
+            words.timed,
+            Some(TimedAskWords {
+                session: "orch".to_owned(),
+                length: "10 minutes".to_owned(),
+                until: LATER.to_owned(),
+                returns_to: "whole items".to_owned(),
+            })
+        );
+        assert_eq!(
+            words.timed.expect("timed").line_in_utc(),
+            "For 10 minutes from when orch asked, until 2026-11-01 13:00:00 UTC. Then it goes \
+             back to whole items."
+        );
+
+        let base = db
+            .channel_shape_ask_words(
+                &ask(None, Some(timed_row(Some(preview(40))))),
+                Some(45),
+                at(NOW),
+            )
+            .await
+            .expect("words")
+            .timed
+            .expect("timed");
+        assert_eq!(base.returns_to, "first line only, up to 40 characters");
+        assert_eq!(base.length, "45 seconds");
+
+        db.setting_set(
+            BOARD_CHANNEL_SHAPE_KEY,
+            &serde_json::json!({"base": {"mode": "preview", "preview_chars": 33}}),
+        )
+        .await
+        .expect("edit the default");
+        let default = db
+            .channel_shape_ask_words(&ask(None, Some(timed_row(None))), None, at(NOW))
+            .await
+            .expect("words");
+        assert_eq!(
+            default.sentence(),
+            "Now: first line only, up to 33 characters. Would be: first line only, up to 200 \
+             characters."
+        );
+        let default = default.timed.expect("timed");
+        assert_eq!(default.returns_to, "first line only, up to 33 characters");
+        assert_eq!(default.length, "a set time");
+    }
+
+    /// What holds is walked as the wire walks it: the older name's row counts,
+    /// and an ask for good says no end.
+    #[tokio::test]
+    async fn the_person_reads_an_older_names_row_and_no_end_on_an_ask_for_good() {
+        let db = seeded().await;
+        db.setting_set(
+            "board.channel_shape.orchestrator",
+            &serde_json::json!({"base": {"mode": "preview", "preview_chars": 7}}),
+        )
+        .await
+        .expect("old row");
+        db.setting_set(
+            "board.aliases",
+            &serde_json::json!({"aliases": {"orchestrator": "orch"}}),
+        )
+        .await
+        .expect("aliases");
+        let words = db
+            .channel_shape_ask_words(
+                &ask(
+                    None,
+                    Some(BoardChannelShape {
+                        base: Some(ChannelShape::Full),
+                        timed: None,
+                    }),
+                ),
+                None,
+                at(NOW),
+            )
+            .await
+            .expect("words");
+        assert_eq!(
+            words.sentence(),
+            "Now: first line only, up to 7 characters. Would be: whole items."
+        );
+        assert_eq!(words.timed, None);
     }
 
     /// The row a person reads in a request is flat, and it reads back as what

@@ -1903,7 +1903,9 @@ impl From<CardAnswerError> for SettingsHttpError {
                 SettingsHttpError::Bad(crate::card_write::card_write_refusal(&inner).error)
             }
             // The settings moved since the request was asked: the state refuses it.
-            CardAnswerError::SettingsChanged { .. } => SettingsHttpError::Conflict(e.to_string()),
+            CardAnswerError::SettingsChanged { .. } | CardAnswerError::TimedAskEnded => {
+                SettingsHttpError::Conflict(e.to_string())
+            }
             // The declaration the request writes cannot be used here: the
             // same refusal the Settings window gives, before anything lands.
             CardAnswerError::NotReady { .. } => SettingsHttpError::Bad(e.to_string()),
@@ -2113,6 +2115,7 @@ impl IntoResponse for SettingsHttpError {
                     // A settings request whose settings changed since it was
                     // asked, or that was already decided: the state refuses it.
                     | SettingsError::ChangeStale { .. }
+                    | SettingsError::TimedAskEnded
                     | SettingsError::RequestDecided { .. } => StatusCode::CONFLICT,
                     // A request naming what settings.db lacks: no write the
                     // person can make applies it.

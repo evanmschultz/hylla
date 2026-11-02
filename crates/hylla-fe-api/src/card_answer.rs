@@ -130,6 +130,10 @@ pub enum CardAnswerError {
         /// The setting, by the name the Settings window gives it.
         setting: String,
     },
+    /// A yes came after the end of the time the request asked for. Nothing was
+    /// applied, and the session that asked gets the same words as its answer.
+    #[error("{}", hylla_settings::TIMED_ASK_ENDED)]
+    TimedAskEnded,
     /// `settings.db` refused or failed the decision; nothing was applied.
     #[error("the decision could not be recorded, so nothing was applied: {0}")]
     Decision(String),
@@ -610,7 +614,8 @@ impl CardAnswerRunner {
     ///
     /// # Errors
     /// [`CardAnswerError::NotASettingsRequest`],
-    /// [`CardAnswerError::SettingsChanged`], [`CardAnswerError::Decision`],
+    /// [`CardAnswerError::SettingsChanged`],
+    /// [`CardAnswerError::TimedAskEnded`], [`CardAnswerError::Decision`],
     /// or as [`answer`](Self::answer).
     pub async fn decide(
         &self,
@@ -692,6 +697,7 @@ impl CardAnswerRunner {
                 SettingsError::ChangeStale { setting } => {
                     CardAnswerError::SettingsChanged { setting }
                 }
+                SettingsError::TimedAskEnded => CardAnswerError::TimedAskEnded,
                 SettingsError::RequestDecided { .. } => CardAnswerError::AlreadyAnswered {
                     question_id: question_id.to_owned(),
                 },

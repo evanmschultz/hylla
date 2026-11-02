@@ -7,7 +7,7 @@ use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFA
 use hylla_settings::{
     DecidedRequest, SettingsChangeSet, SettingsDb, SettingsDecision, SettingsError, ShownChange,
 };
-use hylla_work::settings_request::{decide, decision_words};
+use hylla_work::settings_request::{asked_seconds, decide, decision_words, outcome_words};
 use hylla_work::{
     AskedChange, Author, DeclaredColumns, NewCard, NewQuestion, SettingsApproval, SettingsCall,
     WorkError, WorkGraph, WorkLimits, WorkNode,
@@ -314,6 +314,121 @@ fn a_denial_names_settings_in_the_persons_words() {
     assert!(
         !words.contains("board.") && !words.contains("value."),
         "{words}"
+    );
+}
+
+/// A yes refused because the time had ended says so to the session that asked,
+/// and never "Approved" or "Denied": the person pressed Approve and nothing
+/// changed. The same words typed on another setting stay that person's no.
+#[test]
+fn a_late_yes_reads_as_the_refusal_and_a_shape_counts_once() {
+    const REFUSAL: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
+    let line = |setting: &str, field: &str| ShownChange {
+        setting: setting.to_owned(),
+        field: field.to_owned(),
+        from: None,
+        to: Some("1".to_owned()),
+    };
+    let shape = vec![
+        line("settings · board.channel_shape.orch", "value.timed.mode"),
+        line(
+            "settings · board.channel_shape.orch",
+            "value.timed.preview_chars",
+        ),
+        line("settings · board.channel_shape.orch", "value.timed.until"),
+    ];
+    let other = vec![line("settings · board.sessions", "value.shown_days")];
+    let decided = |approved, comment: Option<&str>| DecidedRequest {
+        request: "q".to_owned(),
+        approved,
+        comment: comment.map(str::to_owned),
+        changed: 0,
+        decided_at: "2026-10-13T00:00:00Z".to_owned(),
+        recipients: None,
+    };
+    let late = decided(false, Some(REFUSAL));
+    assert_eq!(decision_words(&late, &shape), REFUSAL);
+    assert_eq!(outcome_words(&late, &shape), REFUSAL);
+    assert_eq!(
+        decision_words(&late, &other),
+        format!("Denied. Nothing was changed: Sessions listed for.\n\n{REFUSAL}")
+    );
+    assert_eq!(outcome_words(&late, &other), "Denied: nothing changed.");
+    assert_eq!(
+        decision_words(&decided(true, None), &shape),
+        "Approved. 1 change applied."
+    );
+    assert_eq!(
+        outcome_words(&decided(true, None), &shape),
+        "Approved: 1 change applied."
+    );
+}
+
+/// How long is read from what the agent asked, the last ask winning, as the
+/// last write wins on the row.
+#[test]
+fn how_long_comes_from_the_asked_seconds() {
+    let call = |arguments: serde_json::Value| SettingsCall {
+        tool: "hylla_settings_board_channel_shape_set".to_owned(),
+        arguments,
+    };
+    assert_eq!(asked_seconds(&[]), None);
+    assert_eq!(
+        asked_seconds(&[call(serde_json::json!({"shape": "full"}))]),
+        None
+    );
+    assert_eq!(
+        asked_seconds(&[
+            call(serde_json::json!({"for_seconds": 30})),
+            call(serde_json::json!({"for_seconds": 600})),
+        ]),
+        Some(600)
+    );
+}
+
+/// The session that asked hears a late yes through the same call that refused
+/// it, and the request is closed with no setting changed.
+#[tokio::test]
+async fn a_late_yes_is_answered_on_the_board_and_changes_nothing() {
+    const REFUSAL: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
+    let w = world().await;
+    let changes = asked_change(
+        &w.settings,
+        "board.channel_shape.orch",
+        serde_json::json!({"timed": {
+            "mode": "preview", "preview_chars": 100, "until": "2000-01-01T00:00:00Z",
+        }}),
+    )
+    .await;
+    let question = ask(&w, "q1", changes).await;
+    let refused = decide(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        vec!["orchestrator".to_owned()],
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(WorkError::SettingsDecision(e)) if matches!(**e, SettingsError::TimedAskEnded)),
+        "{refused:?}"
+    );
+    assert!(
+        w.settings
+            .setting_get("board.channel_shape.orch")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let answer = w.work.answer_id_of(&question.id).await.unwrap();
+    assert_eq!(
+        w.work
+            .node(&answer)
+            .await
+            .expect("the refusal is on the board")
+            .body,
+        REFUSAL
     );
 }
 

@@ -15,13 +15,17 @@ import { openPinnedBox } from "@/features/kanban/pinnedBox.test-support";
 import {
   ASKER,
   DECIDED,
+  LATE_YES,
+  lateYesCard,
   SETTINGS_CARD,
   SETTINGS_QUESTION,
   settingsCard,
+  shapeRequest,
   staleRequest,
 } from "@/features/kanban/settingsRequest.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import { createHyllaClient } from "@/lib/hylla";
+import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
 import {
   type DesktopSocket,
   desktopSocket,
@@ -31,6 +35,7 @@ import { createRpcClient } from "@/lib/remote/rpcClient";
 import type { PhoneFrame } from "@/lib/remote/rpcFrames";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -41,6 +46,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installRpcLink } from "./ipc/link";
 import { forgetDesktopListeners, setRemoteInvoker } from "./ipc/routes";
+
+/** What a command answers when the desktop took the call and its reply is lost. */
+const NO_REPLY = Symbol("no reply");
 
 /**
  * The desktop behind the phone's link: each call is answered by its command,
@@ -79,7 +87,9 @@ function linkedDesktop(
         return;
       }
       try {
-        desk.deliver({ kind: "OK_JSON", id: call.id, value: answer(call) });
+        const value = answer(call);
+        if (value === NO_REPLY) return;
+        desk.deliver({ kind: "OK_JSON", id: call.id, value });
       } catch (e) {
         desk.deliver({ kind: "ERR", id: call.id, message: String(e) });
       }
@@ -208,6 +218,79 @@ describe("a settings request answered from the phone", () => {
     expect(
       note.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it("says a channel shape in one sentence and how long, in the phone's own time", () => {
+    linkedDesktop({});
+    panel(settingsCard(shapeRequest("2099-11-01T19:49:55Z")));
+    const line = screen.getByTestId("kanban-settings-how-long").textContent;
+    expect(line).toMatch(/^For 10 minutes from when orch asked, until /);
+    expect(line).toMatch(/\. Then it goes back to whole items\.$/);
+    expect(line).not.toContain("UTC");
+    expect(
+      screen.getByText(
+        "Now: whole items. Would be: first line only, up to 200 characters.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says no change would happen once the time is over", () => {
+    linkedDesktop({});
+    panel(settingsCard(shapeRequest("2000-01-01T00:00:00Z")));
+    const shown = screen.getByTestId("kanban-settings-request").textContent;
+    for (const old of [
+      "would change",
+      "Nothing changes until you approve",
+      "Would be",
+    ])
+      expect(shown).not.toContain(old);
+    expect(shown).toContain("Now: whole items.");
+    expect(shown).toContain("Approve will change nothing.");
+  });
+
+  it("says the desktop's refusal of a late yes in its plain words", async () => {
+    linkedDesktop({
+      hylla_card_answer: () => {
+        throw "This asked for a time that has ended, so nothing changed. Ask again.";
+      },
+    });
+    const form = panel(settingsCard(shapeRequest("2000-01-01T00:00:00Z")));
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "This asked for a time that has ended, so nothing changed. Ask again.",
+    );
+    expect(within(alert).getByText("The time had ended")).toBeTruthy();
+    expect(within(alert).queryByText("Nothing was decided")).toBeNull();
+  });
+
+  describe("when the desktop's reply is lost", () => {
+    // The client's own deadline runs on these timers; real time still flows.
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("says the refusal of a late yes, never denied", async () => {
+      linkedDesktop({
+        hylla_card_answer: () => NO_REPLY,
+        hylla_kanban_card: () => ({ card: null, free_card: lateYesCard() }),
+      });
+      const form = panel(settingsCard(shapeRequest("2000-01-01T00:00:00Z")));
+      fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toContain(LATE_YES),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
+        /denied/i,
+      );
+    });
   });
 
   it("says the desktop's refusal and keeps the words", async () => {

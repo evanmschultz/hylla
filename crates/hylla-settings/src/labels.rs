@@ -310,19 +310,19 @@ const BOARD_CHANNEL_SHAPE_FIELDS: &[FieldLabel] = &[
     FieldLabel {
         id: "boardChannelTimedForm",
         field: "value.timed.mode",
-        name: "form for a stated time",
+        name: "form for now",
         value: ValueWords::ChannelForm,
     },
     FieldLabel {
         id: "boardChannelTimedChars",
         field: "value.timed.preview_chars",
-        name: "first line length for a stated time",
+        name: "first line length for now",
         value: ValueWords::Plain,
     },
     FieldLabel {
         id: "boardChannelTimedUntil",
         field: "value.timed.until",
-        name: "stated time ends",
+        name: "for now ends",
         value: ValueWords::Moment,
     },
 ];
@@ -456,7 +456,7 @@ pub fn millis_words(ms: u64) -> String {
     }
 }
 
-fn value_words(form: ValueWords, raw: &str) -> String {
+pub(crate) fn value_words(form: ValueWords, raw: &str) -> String {
     match form {
         ValueWords::Millis => raw.parse().map_or_else(|_| raw.to_owned(), millis_words),
         ValueWords::Plain => raw.to_owned(),
@@ -1001,7 +1001,7 @@ mod tests {
         assert_eq!(
             form,
             ChangeWords {
-                name: "How board items reach orch · form for a stated time".to_owned(),
+                name: "How board items reach orch · form for now".to_owned(),
                 tab: None,
                 place: None,
                 from: None,

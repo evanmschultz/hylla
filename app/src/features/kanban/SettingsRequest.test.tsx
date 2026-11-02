@@ -15,6 +15,7 @@ import type {
   KanbanSettingsRequest,
 } from "@/lib/hylla";
 import { HTTP_TIMEOUT_MS } from "@/lib/hylla/transport";
+import { RemoteError } from "@/lib/remote/rpcClient";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
@@ -30,13 +31,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Answer, desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
+import { decidedAs, howLongLine, untilWords } from "./SettingsRequest";
 import {
   ASKER,
   DECIDED,
+  LATE_YES,
+  lateYesCard,
   SETTINGS_CARD,
   SETTINGS_QUESTION,
   SETTINGS_REQUEST,
+  secondAskRequest,
   settingsCard,
+  shapeRequest,
   staleRequest,
 } from "./settingsRequest.test-support";
 
@@ -89,6 +95,75 @@ function panel(c: HyllaClient, card: KanbanFreeCard = boardCard()) {
 function desk(answer: Answer = () => ANSWERED) {
   return desktop({ hylla_card_answer: answer });
 }
+
+describe("how long a timed ask holds", () => {
+  const WHERE = { locale: "en-US", timeZone: "America/Los_Angeles" };
+  const END = "2026-11-01T19:49:55Z";
+  const HOW = {
+    session: "orch",
+    length: "10 minutes",
+    until: END,
+    returns_to: "whole items",
+  };
+
+  it("says the end in the reader's own time", () => {
+    expect(untilWords(END, new Date("2026-11-01T19:40:00Z"), WHERE)).toBe(
+      "11:49 AM",
+    );
+    expect(
+      untilWords(END, new Date("2026-11-01T19:40:00Z"), {
+        locale: "en-US",
+        timeZone: "Asia/Tokyo",
+      }),
+    ).toBe("4:49 AM");
+  });
+
+  it("names the day when the end is not today", () => {
+    expect(untilWords(END, new Date("2026-10-31T19:40:00Z"), WHERE)).toBe(
+      "Sun, Nov 1, 11:49 AM",
+    );
+  });
+
+  it("shows an end it cannot read as it came", () => {
+    expect(untilWords("soon", new Date(), WHERE)).toBe("soon");
+  });
+
+  it("reads as one plain line", () => {
+    expect(howLongLine(HOW, new Date("2026-11-01T19:40:00Z"), WHERE)).toBe(
+      "For 10 minutes from when orch asked, until 11:49 AM. Then it goes back to whole items.",
+    );
+  });
+
+  it("says the time is over from its end on, and not a moment before", () => {
+    const line = (now: string) => howLongLine(HOW, new Date(now), WHERE);
+    expect(line("2026-11-01T19:49:54Z")).toMatch(/^For 10 minutes/);
+    expect(line(END)).toBe(
+      "This asked for a time that ended at 11:49 AM. Approve will change nothing. orch can ask again.",
+    );
+  });
+});
+
+describe("what a decision found by reading says", () => {
+  it("says a late yes in the refusal's words, whichever button was pressed", () => {
+    expect(decidedAs("approve", false, 1, LATE_YES)).toBe(LATE_YES);
+    expect(decidedAs("deny", false, 1, LATE_YES)).toBe(LATE_YES);
+  });
+
+  it("keeps a real no as a no, the same words typed as its reason included", () => {
+    expect(decidedAs("approve", false, 1, "Denied. Nothing was changed.")).toBe(
+      "This was already denied: nothing changed.",
+    );
+    // A denial's body starts with its own line, whatever the person typed.
+    expect(
+      decidedAs(
+        "approve",
+        false,
+        1,
+        `Denied. Nothing was changed: Largest attachment.\n\n${LATE_YES}`,
+      ),
+    ).toBe("This was already denied: nothing changed.");
+  });
+});
 
 describe("a settings request on a card", () => {
   it("says why and how many, and shows every setting from and to", () => {
@@ -376,6 +451,241 @@ describe("a settings request on a card", () => {
     ).toBe("kept");
   });
 
+  it("says a channel shape as one setting, in one sentence, and how long", async () => {
+    const d = desk();
+    panel(d.client, boardCard(shapeRequest("2099-11-01T19:49:55Z")));
+    const shown = screen.getByTestId("kanban-settings-request");
+    expect(within(shown).getByText(/1 setting would change\./)).toBeTruthy();
+    const lines = within(
+      within(shown).getByRole("list", { name: "Every change" }),
+    ).getAllByRole("listitem");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe(
+      "How board items reach orchNow: whole items. Would be: first line only, up to 200 characters.",
+    );
+    const line = screen.getByTestId("kanban-settings-how-long").textContent;
+    expect(line).toMatch(/^For 10 minutes from when orch asked, until /);
+    expect(line).toMatch(/\. Then it goes back to whole items\.$/);
+    for (const hard of [
+      "stated time",
+      "not set",
+      "UTC",
+      "3 settings",
+      "value.",
+    ])
+      expect(shown.textContent).not.toContain(hard);
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(
+        "Approved: 1 change applied.",
+      ),
+    );
+  });
+
+  it("says the time is over before Approve, once it is", () => {
+    panel(desk().client, boardCard(shapeRequest("2000-01-01T00:00:00Z")));
+    const line = screen.getByTestId("kanban-settings-how-long").textContent;
+    expect(line).toMatch(/^This asked for a time that ended at /);
+    expect(line).toMatch(/Approve will change nothing\. orch can ask again\.$/);
+    expect(line).not.toContain("Then it goes back");
+    // The whole card: nothing else on it says a change would happen.
+    const card = screen.getByTestId("kanban-card-detail").textContent;
+    for (const old of [
+      "would change",
+      "Nothing changes until you approve",
+      "Would be",
+    ])
+      expect(card).not.toContain(old);
+    const shown = screen.getByTestId("kanban-settings-request");
+    expect(within(shown).getByText("Asked to change 1 setting.")).toBeTruthy();
+    expect(
+      within(
+        within(shown).getByRole("list", { name: "Every change" }),
+      ).getByRole("listitem").textContent,
+    ).toBe("How board items reach orchNow: whole items.");
+    // Approve stays, so the person hears the desktop's refusal.
+    expect(
+      within(screen.getByTestId("kanban-answer-form")).getByRole("button", {
+        name: "Approve",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("says a moved row and an ended time together, each truly", () => {
+    panel(desk().client, boardCard(secondAskRequest("2000-01-01T00:00:00Z")));
+    const shown = screen.getByTestId("kanban-settings-request");
+    expect(screen.getByTestId("kanban-settings-stale").textContent).toBe(
+      "A setting changed since this was asked.Approve will not apply it. Deny it, and the agent can ask again.",
+    );
+    expect(
+      within(screen.getByRole("list", { name: "Every change" })).getByRole(
+        "listitem",
+      ).textContent,
+    ).toBe(
+      "How board items reach orchNow: first line only, up to 50 characters.Changed since asked: now first line only, up to 50 characters",
+    );
+    expect(screen.getByTestId("kanban-settings-how-long").textContent).toMatch(
+      /Approve will change nothing\. orch can ask again\.$/,
+    );
+    expect(within(shown).getByText("Asked to change 1 setting.")).toBeTruthy();
+    for (const old of ["would change", "Would be"])
+      expect(shown.textContent).not.toContain(old);
+  });
+
+  // The question closes on the reply sent from here, while the request it holds
+  // is still the live read, until the next read brings the record.
+  it.each([
+    [
+      "Deny",
+      "after the end",
+      "2000-01-01T00:00:00Z",
+      "Denied: nothing changed.",
+    ],
+    [
+      "Deny",
+      "before the end",
+      "2099-11-01T19:49:55Z",
+      "Denied: nothing changed.",
+    ],
+    [
+      "Approve",
+      "before the end",
+      "2099-11-01T19:49:55Z",
+      "Approved: 1 change applied.",
+    ],
+  ])("says what was asked, never what would be, once %s %s has gone", async (button, _when, until, said) => {
+    panel(desk().client, boardCard(shapeRequest(until)));
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: button }));
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(said),
+    );
+    expect(
+      within(screen.getByRole("list", { name: "Every change" })).getByRole(
+        "listitem",
+      ).textContent,
+    ).toBe(
+      "How board items reach orchAsked for: first line only, up to 200 characters.",
+    );
+    const shown = screen.getByTestId("kanban-settings-request").textContent;
+    for (const old of ["Would be", "Now:", "would change"])
+      expect(shown).not.toContain(old);
+  });
+
+  it("reads a second ask by the first shape, once the first landed", () => {
+    panel(desk().client, boardCard(secondAskRequest("2099-11-01T19:49:55Z")));
+    const note = screen.getByTestId("kanban-settings-stale");
+    expect(note.textContent).toBe(
+      "A setting changed since this was asked.Approve will not apply it. Deny it, and the agent can ask again.",
+    );
+    const line = within(
+      screen.getByRole("list", { name: "Every change" }),
+    ).getByRole("listitem");
+    expect(line.textContent).toBe(
+      "How board items reach orchNow: first line only, up to 50 characters. Would be: first line only, up to 200 characters.Changed since asked: now first line only, up to 50 characters",
+    );
+    expect(screen.getByTestId("kanban-settings-how-long").textContent).toMatch(
+      /\. Then it goes back to whole items\.$/,
+    );
+    const shown = screen.getByTestId("kanban-settings-request");
+    expect(within(shown).getByText(/1 setting would change\./)).toBeTruthy();
+  });
+
+  it("says nothing of how long once the request is decided", () => {
+    const card = boardCard(shapeRequest("2099-11-01T19:49:55Z"));
+    card.questions[0].answers = [
+      {
+        id: ANSWERED.answer_id,
+        author: "developer",
+        body: "Approved. 1 change applied.",
+        settings_decision: { approved: true, comment: null, changed: 1 },
+      },
+    ];
+    panel(desk().client, card);
+    expect(screen.queryByTestId("kanban-settings-how-long")).toBeNull();
+  });
+
+  it("says the desktop's refusal of a late yes in its plain words", async () => {
+    const d = desk(() => {
+      throw "409 /card_answer: This asked for a time that has ended, so nothing changed. Ask again.";
+    });
+    panel(d.client, boardCard(shapeRequest("2000-01-01T00:00:00Z")));
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "This asked for a time that has ended, so nothing changed. Ask again.",
+    );
+    expect(alert.textContent).not.toContain("Approved");
+    // The refusal is recorded as the decision, so the title never says none was.
+    expect(within(alert).getByText("The time had ended")).toBeTruthy();
+    expect(within(alert).queryByText("Nothing was decided")).toBeNull();
+  });
+
+  it("titles a late yes the same when the desktop's words come as a JSON body", async () => {
+    const d = desk(() => {
+      throw `409 /card_answer: ${JSON.stringify({ error: LATE_YES })}`;
+    });
+    panel(d.client, boardCard(shapeRequest("2000-01-01T00:00:00Z")));
+    const form = screen.getByTestId("kanban-answer-form");
+    fireEvent.click(within(form).getByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("The time had ended")).toBeTruthy();
+    expect(within(alert).getByText(LATE_YES)).toBeTruthy();
+  });
+
+  it("says the refusal, never denied, when a late yes's link drops under it", async () => {
+    const d = desktop({
+      hylla_card_answer: () => {
+        throw new RemoteError(
+          "disconnected",
+          "link to the desktop closed (1006)",
+        );
+      },
+      hylla_kanban_card: () => ({ card: null, free_card: lateYesCard() }),
+    });
+    panel(d.client, boardCard(shapeRequest("2000-01-01T00:00:00Z")));
+    fireEvent.click(
+      within(screen.getByTestId("kanban-answer-form")).getByRole("button", {
+        name: "Approve",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toContain(LATE_YES),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
+      /denied/i,
+    );
+    expect(screen.queryByTestId("kanban-answer-sent")).toBeNull();
+  });
+
+  it("says Sent for a decision that stands, found the same way", async () => {
+    const denied = lateYesCard();
+    denied.questions[0].answers[0].body = "Denied. Nothing was changed.";
+    const d = desktop({
+      hylla_card_answer: () => {
+        throw new RemoteError(
+          "disconnected",
+          "link to the desktop closed (1006)",
+        );
+      },
+      hylla_kanban_card: () => ({ card: null, free_card: denied }),
+    });
+    panel(d.client, boardCard(shapeRequest("2000-01-01T00:00:00Z")));
+    fireEvent.click(
+      within(screen.getByTestId("kanban-answer-form")).getByRole("button", {
+        name: "Approve",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-answer-sent").textContent).toBe(
+        "Sent. Your decision is on the board.",
+      ),
+    );
+  });
+
   it("names the asker one way: Made by, asked by, its words and To", () => {
     panel(desk().client);
     const detail = screen.getByTestId("kanban-card-detail");
@@ -523,6 +833,20 @@ describe("a settings request on a card", () => {
         ),
       );
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("says the refusal, never denied, when a late yes's reply is lost", async () => {
+      await pressUnanswered("Approve", () => ({
+        card: null,
+        free_card: lateYesCard(),
+      }));
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toContain(LATE_YES),
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByTestId("kanban-card-detail").textContent).not.toMatch(
+        /denied/i,
+      );
     });
 
     it("says no decision is shown yet when the card holds none, and keeps the words", async () => {

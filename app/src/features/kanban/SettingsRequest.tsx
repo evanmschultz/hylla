@@ -8,6 +8,7 @@
 import { More } from "@/components/ui/fold-more";
 import type {
   CardDecision,
+  KanbanHowLong,
   KanbanSettingChange,
   KanbanSettingsRequest,
 } from "@/lib/hylla";
@@ -34,9 +35,12 @@ function valueText(value: string | null | undefined, absent: string): string {
 function ChangeLine({
   change,
   open,
+  over,
 }: {
   change: KanbanSettingChange;
   open: boolean;
+  /** The time the request asked for is over, so nothing would change. */
+  over: boolean;
 }): ReactElement {
   const label = change.words;
   const from = valueText(label.from, "not set");
@@ -57,16 +61,28 @@ function ChangeLine({
           {label.place}
         </span>
       )}
-      {/* Heard as "from … to …"; seen as "… → …". */}
-      <span className="text-body break-words">
-        <span className="sr-only">from </span>
-        <span data-setting-from="">{from}</span>
-        <span aria-hidden="true"> → </span>
-        <span className="sr-only"> to </span>
-        <span data-setting-to="" className="font-bold">
-          {to}
+      {label.sentence != null ? (
+        <span data-setting-sentence="" className="text-body break-words">
+          {/* Once decided, a live sentence would still say what "would be",
+              before a board read brings the record's own words. */}
+          {!open
+            ? `Asked for: ${to}.`
+            : over
+              ? `Now: ${from}.`
+              : label.sentence}
         </span>
-      </span>
+      ) : (
+        // Heard as "from … to …"; seen as "… → …".
+        <span className="text-body break-words">
+          <span className="sr-only">from </span>
+          <span data-setting-from="">{from}</span>
+          <span aria-hidden="true"> → </span>
+          <span className="sr-only"> to </span>
+          <span data-setting-to="" className="font-bold">
+            {to}
+          </span>
+        </span>
+      )}
       {open && change.asked_from != null && (
         <span data-setting-changed="" className="text-body break-words">
           {changedSince(from)}
@@ -87,6 +103,58 @@ function anyChangedSince(request: KanbanSettingsRequest): boolean {
 }
 
 /**
+ * A moment in the reader's own time, since a reader should never have to
+ * convert one: "11:49 AM", with the day when it is not today. `where` is for a
+ * test; a person's screen uses its own locale and zone.
+ */
+export function untilWords(
+  until: string,
+  now: Date,
+  where: { locale?: string; timeZone?: string } = {},
+): string {
+  const at = new Date(until);
+  if (Number.isNaN(at.getTime())) return until;
+  const { locale, timeZone } = where;
+  const time = at.toLocaleTimeString(locale, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  });
+  const day = (d: Date) => d.toLocaleDateString(locale, { timeZone });
+  const said =
+    day(at) === day(now)
+      ? time
+      : `${at.toLocaleDateString(locale, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          timeZone,
+        })}, ${time}`;
+  // Some engines put a narrow no-break space before AM, which reads as no space.
+  return said.replace(/ /g, " ");
+}
+
+/** Whether the time a timed ask named is over at `now`: its end is exclusive. */
+function timeIsOver(how: KanbanHowLong, now: Date): boolean {
+  return new Date(how.until).getTime() <= now.getTime();
+}
+
+/**
+ * How long a timed ask holds, whole and in plain words. Once its time is over it
+ * says so instead, since Approve then changes nothing.
+ */
+export function howLongLine(
+  how: KanbanHowLong,
+  now: Date,
+  where: { locale?: string; timeZone?: string } = {},
+): string {
+  const until = untilWords(how.until, now, where);
+  return timeIsOver(how, now)
+    ? `This asked for a time that ended at ${until}. Approve will change nothing. ${how.session} can ask again.`
+    : `For ${how.length} from when ${how.session} asked, until ${until}. Then it goes back to ${how.returns_to}.`;
+}
+
+/**
  * The request as the person reads it before deciding. `ofId` names the
  * question, so the fold says which request it opens.
  */
@@ -103,10 +171,21 @@ export function SettingsRequestView({
   const n = request.changes.length;
   const reason = request.reason?.trim() ?? "";
   const stale = open && anyChangedSince(request);
+  // The desktop refuses a yes once the time is over, so the card stops saying
+  // that a change would happen.
+  const over =
+    open &&
+    request.how_long != null &&
+    timeIsOver(request.how_long, new Date());
   const list = (
     <ul aria-label="Every change" className="flex flex-col gap-1.5">
       {request.changes.map((c) => (
-        <ChangeLine key={`${c.setting}\n${c.field}`} change={c} open={open} />
+        <ChangeLine
+          key={`${c.setting}\n${c.field}`}
+          change={c}
+          open={open}
+          over={over}
+        />
       ))}
     </ul>
   );
@@ -126,7 +205,7 @@ export function SettingsRequestView({
       )}
       {reason !== "" && <p className="text-body break-words">{reason}</p>}
       <p className="text-body">
-        {open ? (
+        {open && !over ? (
           <>
             {settingsCount(n)} would change.
             <br />
@@ -136,6 +215,14 @@ export function SettingsRequestView({
           `Asked to change ${settingsCount(n)}.`
         )}
       </p>
+      {open && request.how_long != null && (
+        <p
+          data-testid="kanban-settings-how-long"
+          className="text-body break-words"
+        >
+          {howLongLine(request.how_long, new Date())}
+        </p>
+      )}
       <More
         title={`Every change (${n})`}
         ofId={ofId}
@@ -181,15 +268,27 @@ export function decidedMessage(decision: CardDecision, shown: number): string {
 }
 
 /**
+ * The desktop's words for a yes that came after the time it asked for
+ * (`hylla_settings::TIMED_ASK_ENDED`). No typed field carries that case: the
+ * decision records it as not approved, and these words are the answer's whole
+ * body only when the desktop judged it so.
+ */
+export const TIMED_ASK_ENDED =
+  "This asked for a time that has ended, so nothing changed. Ask again.";
+
+/**
  * What the card says when the decision it holds was found by reading it,
  * after the person's own `asked` got no response: the outcome, and whether
- * it was theirs.
+ * it was theirs. `body` is the answer's words. A late yes says its refusal,
+ * since the person pressed Approve and nobody denied it.
  */
 export function decidedAs(
   asked: CardDecision,
   approved: boolean,
   shown: number,
+  body: string,
 ): string {
+  if (body === TIMED_ASK_ENDED) return TIMED_ASK_ENDED;
   const held: CardDecision = approved ? "approve" : "deny";
   if (held === asked) return decidedMessage(held, shown);
   return approved

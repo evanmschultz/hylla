@@ -238,6 +238,7 @@ import {
   decidedMessage,
   decisionBody,
   SettingsRequestView,
+  TIMED_ASK_ENDED,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
@@ -945,7 +946,7 @@ function AnswerForm({
           },
           decided.answer.body,
           decided.answer.to ?? [],
-          decidedAs(decision, decided.approved, shown),
+          decidedAs(decision, decided.approved, shown, decided.answer.body),
         );
         onStale?.();
         return;
@@ -1001,7 +1002,11 @@ function AnswerForm({
             : state.unsure
               ? "No response yet"
               : asks
-                ? "Nothing was decided"
+                ? // The desktop records a late yes as the decision, so "Nothing
+                  // was decided" would be false of it.
+                  refusalReason(state.message).endsWith(TIMED_ASK_ENDED)
+                  ? "The time had ended"
+                  : "Nothing was decided"
                 : "Reply refused"}
         </AlertTitle>
         <AlertDescription>
@@ -1698,22 +1703,25 @@ function QuestionItem({
         {/* Under the question, so the eye that was on it sees the reply went.
           The header's status line says it to a screen reader; this one is
           not a live region, so it is not heard twice. */}
-        {sent !== null && (
-          <p
-            ref={sentLine}
-            data-testid="kanban-answer-sent"
-            className="flex items-center gap-1.5 text-body"
-          >
-            <HugeiconsIcon
-              icon={Tick02Icon}
-              aria-hidden="true"
-              className="size-4 shrink-0"
-            />
-            {settings === undefined
-              ? "Sent. Your reply is on the board."
-              : "Sent. Your decision is on the board."}
-          </p>
-        )}
+        {/* A late yes was refused, so "Sent" would stand beside the refusal
+          as if the decision had gone through. */}
+        {sent !== null &&
+          !(settings !== undefined && sent.body === TIMED_ASK_ENDED) && (
+            <p
+              ref={sentLine}
+              data-testid="kanban-answer-sent"
+              className="flex items-center gap-1.5 text-body"
+            >
+              <HugeiconsIcon
+                icon={Tick02Icon}
+                aria-hidden="true"
+                className="size-4 shrink-0"
+              />
+              {settings === undefined
+                ? "Sent. Your reply is on the board."
+                : "Sent. Your decision is on the board."}
+            </p>
+          )}
         {open &&
           (replying ? (
             // One of several questions says which the box answers; the

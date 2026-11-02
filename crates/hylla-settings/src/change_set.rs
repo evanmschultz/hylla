@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::board_channel_shape::{TIMED_ASK_ENDED, asks_an_ended_time};
 use crate::db::{Connection, Query, TransactionBehavior, Value};
 use crate::retry::{begin_with_lock_retry, commit_with_lock_retry};
 use crate::{SealDriverError, SettingsDb, SettingsError, util};
@@ -845,7 +846,9 @@ impl SettingsDb {
     /// decision; [`SettingsError::ChangeStale`] naming a setting that changed
     /// since the request was made; [`SettingsError::ChangeSetRefused`] for a
     /// change naming what the file lacks; driver failures. On any error
-    /// nothing is written.
+    /// nothing is written, except [`SettingsError::TimedAskEnded`]: a yes after
+    /// the end of a timed shape it asks for changes no setting, and its refusal is
+    /// recorded as the decision, so the session that asked is told.
     pub async fn settings_request_decide(
         &self,
         request: &str,
@@ -874,6 +877,7 @@ impl SettingsDb {
         let request = request.to_owned();
         let changes = changes.clone();
         let now = util::now_rfc3339()?;
+        let moment = time::OffsetDateTime::now_utc();
         let recipients_json = recipients.as_ref().map(serde_json::to_string).transpose()?;
         self.conn()
             .with_conn(move |conn| {
@@ -891,6 +895,12 @@ impl SettingsDb {
                 let (approved, comment) = match decision {
                     SettingsDecision::Approve => (true, None),
                     SettingsDecision::Deny { comment } => (false, comment),
+                };
+                let ended = approved && asks_an_ended_time(&changes, moment)?;
+                let (approved, comment) = if ended {
+                    (false, Some(TIMED_ASK_ENDED.to_owned()))
+                } else {
+                    (approved, comment)
                 };
                 let changed = if approved {
                     apply_rows(&tx, &changes)?
@@ -912,6 +922,9 @@ impl SettingsDb {
                 )
                 .seal()?;
                 commit_with_lock_retry(tx)?;
+                if ended {
+                    return Err(SettingsError::TimedAskEnded);
+                }
                 Ok(DecidedRequest {
                     request,
                     approved,
@@ -1062,6 +1075,121 @@ mod tests {
             .await
             .expect("write the copy");
         copy.changes().await.expect("compare")
+    }
+
+    const SHAPE_ROW: &str = "board.channel_shape.orch";
+    /// A timed shape row whose end is long past, and one whose end is far off.
+    fn timed_until(until: &str) -> serde_json::Value {
+        serde_json::json!({"timed": {"mode": "preview", "preview_chars": 200, "until": until}})
+    }
+    const PAST: &str = "2000-01-01T00:00:00Z";
+    const FAR: &str = "9000-01-01T00:00:00Z";
+
+    /// A yes after the end of the time asked for writes no setting and records
+    /// the refusal, so the session that asked hears it.
+    #[tokio::test]
+    async fn a_yes_after_the_end_changes_nothing_and_records_the_refusal() {
+        let base = db().await;
+        let set = change(&base, SHAPE_ROW, timed_until(PAST)).await;
+        let refused = base
+            .settings_request_decide("late", SettingsDecision::Approve, &set)
+            .await
+            .expect_err("a late yes");
+        assert!(matches!(refused, SettingsError::TimedAskEnded), "{refused}");
+        assert_eq!(
+            refused.to_string(),
+            "This asked for a time that has ended, so nothing changed. Ask again."
+        );
+        assert!(base.setting_get(SHAPE_ROW).await.unwrap().is_none());
+        let held = base
+            .settings_request_decision("late")
+            .await
+            .unwrap()
+            .expect("the refusal is recorded");
+        assert!(!held.approved);
+        assert_eq!(held.changed, 0);
+        assert_eq!(
+            held.comment.as_deref(),
+            Some("This asked for a time that has ended, so nothing changed. Ask again.")
+        );
+    }
+
+    /// The whole request is refused: another setting asked beside the ended
+    /// shape does not land alone.
+    #[tokio::test]
+    async fn a_yes_after_the_end_applies_nothing_else_in_the_request() {
+        let base = db().await;
+        let copy = base.scratch_copy().await.unwrap();
+        copy.db()
+            .setting_set(SHAPE_ROW, &timed_until(PAST))
+            .await
+            .unwrap();
+        copy.db()
+            .setting_set("probe.beside", &serde_json::json!(1))
+            .await
+            .unwrap();
+        let set = copy.changes().await.unwrap();
+        assert!(matches!(
+            base.settings_request_decide("late", SettingsDecision::Approve, &set)
+                .await,
+            Err(SettingsError::TimedAskEnded)
+        ));
+        assert!(base.setting_get("probe.beside").await.unwrap().is_none());
+    }
+
+    /// The control: inside the period the yes lands.
+    #[tokio::test]
+    async fn a_yes_inside_the_period_applies() {
+        let base = db().await;
+        let set = change(&base, SHAPE_ROW, timed_until(FAR)).await;
+        let decided = base
+            .settings_request_decide("q", SettingsDecision::Approve, &set)
+            .await
+            .expect("inside the period");
+        assert!(decided.approved);
+        assert_eq!(decided.comment, None);
+        assert_eq!(
+            base.setting_get(SHAPE_ROW).await.unwrap().unwrap().value,
+            timed_until(FAR)
+        );
+    }
+
+    /// The same value on any other key is no shape: the check does not reach it.
+    #[tokio::test]
+    async fn a_yes_on_another_setting_holding_a_past_time_applies() {
+        let base = db().await;
+        let set = change(&base, "probe.timed", timed_until(PAST)).await;
+        let decided = base
+            .settings_request_decide("q", SettingsDecision::Approve, &set)
+            .await
+            .expect("not a shape row");
+        assert!(decided.approved);
+        assert_eq!(
+            base.setting_get("probe.timed")
+                .await
+                .unwrap()
+                .unwrap()
+                .value,
+            timed_until(PAST)
+        );
+    }
+
+    /// A no stays the person's own no, in their words, after the end too.
+    #[tokio::test]
+    async fn a_no_after_the_end_keeps_the_persons_words() {
+        let base = db().await;
+        let set = change(&base, SHAPE_ROW, timed_until(PAST)).await;
+        let decided = base
+            .settings_request_decide(
+                "q",
+                SettingsDecision::Deny {
+                    comment: Some("Too short.".to_owned()),
+                },
+                &set,
+            )
+            .await
+            .expect("a no is a decision");
+        assert_eq!(decided.comment.as_deref(), Some("Too short."));
     }
 
     /// The real file moving while a request is tried is no part of the

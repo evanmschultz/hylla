@@ -202,6 +202,12 @@ pub enum SettingsError {
         setting: String,
     },
 
+    /// A yes came after the end of the timed shape it would write. Nothing of
+    /// the request was applied. Its decision is recorded with these words, so the
+    /// session that asked is told.
+    #[error("{}", crate::TIMED_ASK_ENDED)]
+    TimedAskEnded,
+
     /// A settings request takes one decision, and it has one.
     #[error("this settings request was already {decision}; nothing more was done")]
     RequestDecided {
@@ -879,6 +885,7 @@ impl SettingsError {
             | Self::CorruptRow(_)
             // The person's decision, not a value the caller declared.
             | Self::ChangeStale { .. }
+            | Self::TimedAskEnded
             | Self::RequestDecided { .. }
             | Self::ChangeSetRefused(_)
             // A STORED row, refused on read: no write of the caller's caused it.

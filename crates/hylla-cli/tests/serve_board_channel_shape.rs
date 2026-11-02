@@ -54,15 +54,13 @@ const READ_CARD: &str = "hylla_card_get with this card_id and include_threads fa
                          hylla_board_get with card_ids [this card_id], include_threads false, \
                          include_archived true";
 /// Words of the set tool's description that must stay true of a late approval.
-const LATE_APPROVAL_WORDS: [&str; 4] = [
+const LATE_APPROVAL_WORDS: [&str; 2] = [
     "The time starts at this call, not at the approval.",
-    "An approval after the end still writes that lapsed value, and the answer still says \
-     approved: it replaces any live timed shape, so its base is in force, or the default if it \
-     holds none.",
-    "With no row of this session's own, that write leaves a row holding no base, which follows \
-     the default",
-    "with only an older name's row, it leaves a new row holding that row's base.",
+    "An approval after the end changes nothing: it is refused, and the answer says the time has \
+     ended, so ask again.",
 ];
+/// What a late yes reads to the person and to the session that asked.
+const LATE_YES: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -812,44 +810,37 @@ async fn a_timed_shape_set_waits_for_approval_then_takes_effect_and_reverts() {
 }
 
 /// Asks for one second of a preview, waits past that second, then says yes.
-/// Time only moves forward, so nothing here races. Orch's answer is the one
-/// judged at the ask, so it still reads as if the shape took effect.
+/// Time only moves forward, so nothing here races. The person and orch both read
+/// the refusal, and orch never reads approved.
 async fn approve_after_the_end(fixture: &Fixture, serve: &mut Serve) {
     let asked = serve.call(
         SET,
         json!({"shape": "preview", "preview_chars": 100, "for_seconds": 1}),
     );
-    waiting(&asked);
+    let request = waiting(&asked);
     tokio::time::sleep(Duration::from_millis(1_200)).await;
-    let once = approve_async(&fixture.data_dir, &asked).await;
-    assert_eq!(
-        once["source"], "name_timed",
-        "the answer is as of the ask: {once}"
-    );
+    let refused = decide(&fixture.data_dir, &request, CardDecision::Approve, "")
+        .await
+        .expect_err("a late yes is refused");
+    assert_eq!(refused.to_string(), LATE_YES);
     let (answer, text) = serve.next_text();
     assert_eq!(answer["meta"]["kind"], "answer", "{answer}");
-    assert!(
-        text.contains("Approved."),
-        "orch still reads approved: {text}"
-    );
+    assert!(text.ends_with(LATE_YES), "orch reads the refusal: {text}");
+    assert!(!text.contains("Approved"), "{text}");
+    assert!(!text.contains("Denied"), "{text}");
 }
 
-/// LIMIT, until Q1 rules the fix for a lapsed change: a late yes writes the
-/// lapsed value over a live timed shape, so that shape ends at once and the row's
-/// base is in force, while orch reads approved. The tool's words must say so.
+/// A late yes over a live timed shape leaves that shape running to its own end,
+/// and writes nothing to the row. The tool's words say so.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_approval_over_a_live_timed_shape_ends_it_limit() {
+async fn a_late_yes_over_a_live_timed_shape_leaves_it_running() {
     let fixture = Fixture::new();
     let live_end = in_seconds(3600);
-    fixture
-        .set_row(
-            OWN_ROW,
-            json!({
-                "base": {"mode": "preview", "preview_chars": 200},
-                "timed": {"mode": "preview", "preview_chars": 50, "until": live_end},
-            }),
-        )
-        .await;
+    let row = json!({
+        "base": {"mode": "preview", "preview_chars": 200},
+        "timed": {"mode": "preview", "preview_chars": 50, "until": live_end},
+    });
+    fixture.set_row(OWN_ROW, row.clone()).await;
     let mut serve = Serve::channel(&fixture.data_dir, ASKER);
     let tools = serve.tools();
     let said = tools
@@ -869,66 +860,24 @@ async fn a_late_approval_over_a_live_timed_shape_ends_it_limit() {
 
     approve_after_the_end(&fixture, &mut serve).await;
 
-    let stored = fixture.row(OWN_ROW).await.expect("the row stays");
     assert_eq!(
-        stored["timed"]["preview_chars"], 100,
-        "the lapsed value: {stored}"
+        fixture.row(OWN_ROW).await,
+        Some(row),
+        "the shape keeps running"
     );
-    assert_eq!(stored["base"]["preview_chars"], 200, "{stored}");
     let read = serve.call(GET, json!({}));
     let read = structured(&read);
     assert_eq!(read["row"], OWN_ROW, "{read}");
-    assert_eq!(read["preview_chars"], 200, "{read}");
-    assert_eq!(read["source"], "name_base", "{read}");
-    assert_eq!(read["until"], Value::Null, "{read}");
+    assert_eq!(read["preview_chars"], 50, "{read}");
+    assert_eq!(read["source"], "name_timed", "{read}");
+    assert_eq!(read["until"], json!(live_end), "{read}");
     serve.finish();
 }
 
-/// LIMIT, until Q1 rules the fix for a lapsed change: a late yes over a live
-/// timed shape on a row with no base ends that shape at once, and the default is
-/// in force, while orch reads approved.
+/// With no row, a late yes leaves no row: the session goes on following the
+/// default, and items still go whole.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_approval_over_a_live_timed_shape_with_no_base_follows_the_default_limit() {
-    let fixture = Fixture::new();
-    fixture
-        .set_row(
-            DEFAULT_ROW,
-            json!({"base": {"mode": "preview", "preview_chars": 33}}),
-        )
-        .await;
-    fixture
-        .set_row(
-            OWN_ROW,
-            json!({"timed": {"mode": "preview", "preview_chars": 50, "until": in_seconds(3600)}}),
-        )
-        .await;
-    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
-    let before = serve.call(GET, json!({}));
-    assert_eq!(structured(&before)["source"], "name_timed", "{before}");
-    assert_eq!(structured(&before)["preview_chars"], 50, "{before}");
-
-    approve_after_the_end(&fixture, &mut serve).await;
-
-    let stored = fixture.row(OWN_ROW).await.expect("the row stays");
-    assert_eq!(
-        stored["timed"]["preview_chars"], 100,
-        "the lapsed value: {stored}"
-    );
-    assert_eq!(stored.get("base"), None, "{stored}");
-    let read = serve.call(GET, json!({}));
-    let read = structured(&read);
-    assert_eq!(read["row"], OWN_ROW, "{read}");
-    assert_eq!(read["preview_chars"], 33, "{read}");
-    assert_eq!(read["source"], "default_base", "{read}");
-    assert_eq!(read["until"], Value::Null, "{read}");
-    serve.finish();
-}
-
-/// LIMIT, until Q1 rules the fix for a lapsed change: with no row, a late yes
-/// leaves a row holding no base and a lapsed value. The session follows the
-/// default, a later change to it included, and the read names the new row.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_late_approval_with_no_row_leaves_a_row_with_no_base_limit() {
+async fn a_late_yes_with_no_row_leaves_no_row() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
     let on = card(&work, CARD, ASKER, &[], "").await;
@@ -936,11 +885,10 @@ async fn a_late_approval_with_no_row_leaves_a_row_with_no_base_limit() {
 
     approve_after_the_end(&fixture, &mut serve).await;
 
-    let stored = fixture.row(OWN_ROW).await.expect("the yes applied it");
-    assert_eq!(stored.get("base"), None, "{stored}");
+    assert_eq!(fixture.row(OWN_ROW).await, None, "no row was written");
     let read = serve.call(GET, json!({}));
     let read = structured(&read);
-    assert_eq!(read["row"], OWN_ROW, "{read}");
+    assert_eq!(read["row"], Value::Null, "{read}");
     assert_eq!(read["shape"], "full", "{read}");
     assert_eq!(read["source"], "default_base", "{read}");
     assert_eq!(read["until"], Value::Null, "{read}");
@@ -950,25 +898,13 @@ async fn a_late_approval_with_no_row_leaves_a_row_with_no_base_limit() {
         text.ends_with("whole-tail") && !text.contains(CUT),
         "{text}"
     );
-
-    fixture
-        .set_row(
-            DEFAULT_ROW,
-            json!({"base": {"mode": "preview", "preview_chars": 33}}),
-        )
-        .await;
-    let read = serve.call(GET, json!({}));
-    let read = structured(&read);
-    assert_eq!(read["preview_chars"], 33, "it follows the default: {read}");
-    assert_eq!(read["source"], "default_base", "{read}");
     serve.finish();
 }
 
-/// LIMIT, until Q1 rules the fix for a lapsed change: with only an older name's
-/// row, a late yes leaves a new row under the current name holding that row's
-/// base. The shape does not move, and the older row is left alone.
+/// With only an older name's row, a late yes leaves that row as it was and makes
+/// no row under the current name.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_approval_with_only_an_alias_row_copies_its_base_limit() {
+async fn a_late_yes_with_only_an_alias_row_leaves_it() {
     const ALIAS_ROW: &str = "board.channel_shape.orchestrator";
     let fixture = Fixture::new();
     let old = json!({"base": {"mode": "preview", "preview_chars": 200}});
@@ -979,15 +915,333 @@ async fn a_late_approval_with_only_an_alias_row_copies_its_base_limit() {
 
     approve_after_the_end(&fixture, &mut serve).await;
 
-    let stored = fixture.row(OWN_ROW).await.expect("a new row");
-    assert_eq!(stored["base"], old["base"], "{stored}");
+    assert_eq!(fixture.row(OWN_ROW).await, None, "no new row");
     assert_eq!(fixture.row(ALIAS_ROW).await, Some(old));
     let read = serve.call(GET, json!({}));
     let read = structured(&read);
-    assert_eq!(read["row"], OWN_ROW, "{read}");
+    assert_eq!(read["row"], ALIAS_ROW, "{read}");
     assert_eq!(read["preview_chars"], 200, "{read}");
     assert_eq!(read["source"], "name_base", "{read}");
     assert_eq!(read["until"], Value::Null, "{read}");
+    serve.finish();
+}
+
+/// The control: a yes inside the period lands, and orch reads one change for one
+/// setting, whatever parts of the row moved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_inside_the_period_lands_and_counts_one_change() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let asked = serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 100, "for_seconds": 600}),
+    );
+    approve_async(&fixture.data_dir, &asked).await;
+    let (answer, text) = serve.next_text();
+    assert_eq!(answer["meta"]["kind"], "answer", "{answer}");
+    assert!(text.ends_with("Approved. 1 change applied."), "{text}");
+    let stored = fixture.row(OWN_ROW).await.expect("the yes landed");
+    assert_eq!(stored["timed"]["preview_chars"], 100, "{stored}");
+    let read = serve.call(GET, json!({}));
+    assert_eq!(structured(&read)["source"], "name_timed", "{read}");
+    serve.finish();
+}
+
+/// The open card, as every screen reads it: one setting, one sentence, and how
+/// long in parts. No stored name, no count of fields, no "not set".
+#[tokio::test(flavor = "multi_thread")]
+async fn the_card_says_one_setting_in_one_sentence_and_how_long() {
+    let fixture = Fixture::new();
+    fixture
+        .set_row(
+            OWN_ROW,
+            json!({"base": {"mode": "preview", "preview_chars": 40}}),
+        )
+        .await;
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let asked = serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 200, "for_seconds": 600}),
+    );
+    let request = waiting(&asked);
+    let settings = fixture.settings().await;
+    let work = fixture.work().await;
+    let read = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card)
+        .await
+        .expect("read the card");
+    let card = read.free_card.expect("the request's card");
+    let question = &card.questions[0];
+    let shown = question.settings_request.as_ref().expect("a request");
+    assert_eq!(shown.changes.len(), 1, "{shown:?}");
+    let words = &shown.changes[0].words;
+    assert_eq!(words.name, "How board items reach orch");
+    assert_eq!(
+        words.sentence.as_deref(),
+        Some(
+            "Now: first line only, up to 40 characters. Would be: first line only, up to 200 \
+             characters."
+        )
+    );
+    let how_long = shown.how_long.as_ref().expect("how long");
+    assert_eq!(how_long.session, "orch");
+    assert_eq!(how_long.length, "10 minutes");
+    assert_eq!(how_long.returns_to, "first line only, up to 40 characters");
+    let until = OffsetDateTime::parse(&how_long.until, &Rfc3339).expect("an end");
+    assert!(until > OffsetDateTime::now_utc(), "{}", how_long.until);
+    assert!(
+        question
+            .body
+            .starts_with("1 setting would change. Nothing changes until you approve."),
+        "{}",
+        question.body
+    );
+    assert!(
+        question
+            .body
+            .contains("For 10 minutes from when orch asked, until "),
+        "{}",
+        question.body
+    );
+    assert!(
+        question
+            .body
+            .ends_with("Then it goes back to first line only, up to 40 characters."),
+        "{}",
+        question.body
+    );
+    for said in ["stated time", "not set", "board.channel_shape"] {
+        assert!(!question.body.contains(said), "{said}: {}", question.body);
+    }
+    serve.finish();
+}
+
+/// The settings request on `card`, as every screen reads it now.
+async fn open_request(fixture: &Fixture, card: &str) -> hylla_fe_api::KanbanSettingsRequest {
+    let settings = fixture.settings().await;
+    let work = fixture.work().await;
+    hylla_fe_api::work_board::kanban_card_now(&work, &settings, card)
+        .await
+        .expect("read the card")
+        .free_card
+        .expect("the request's card")
+        .questions
+        .into_iter()
+        .next()
+        .expect("its question")
+        .settings_request
+        .expect("a request")
+}
+
+/// A timed ask beside a row that names no time keeps its How long, whichever row
+/// the request reads last. Clearing an older name's row, then asking, gives rows
+/// orch then orchestrator, so the row with no time comes last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timed_ask_beside_a_row_with_no_time_still_says_how_long() {
+    const ALIAS_ROW: &str = "board.channel_shape.orchestrator";
+    let fixture = Fixture::new();
+    fixture
+        .set_row(
+            ALIAS_ROW,
+            json!({"base": {"mode": "preview", "preview_chars": 40}}),
+        )
+        .await;
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let asked = serve.call(
+        "hylla_settings_request",
+        json!({
+            "calls": [
+                {"tool": SET, "arguments": {"shape": "default"}},
+                {"tool": SET, "arguments": {
+                    "shape": "preview", "preview_chars": 200, "for_seconds": 600,
+                }},
+            ],
+        }),
+    );
+    let request = waiting(&asked);
+    let read = open_request(&fixture, &request.card).await;
+    let rows: Vec<&str> = read.changes.iter().map(|c| c.setting.as_str()).collect();
+    assert_eq!(
+        rows,
+        [
+            "settings · board.channel_shape.orch",
+            "settings · board.channel_shape.orchestrator",
+        ],
+        "the row with no time comes last"
+    );
+    let how_long = read
+        .how_long
+        .as_ref()
+        .expect("the time asked for survives a later row with none");
+    assert_eq!(how_long.session, "orch");
+    assert_eq!(how_long.length, "10 minutes");
+    serve.finish();
+}
+
+/// One session's reset of its own row and an older name's row still counts as two
+/// settings, on the card, in the answer and on the card's body. A limit, not a
+/// rule: counting reads only the changes, and which names are one session lives
+/// in `settings.db`. This pins today's count, so a fix has to change this test.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_over_an_older_names_row_counts_each_row_limit() {
+    const ALIAS_ROW: &str = "board.channel_shape.orchestrator";
+    let fixture = Fixture::new();
+    let row = json!({"base": {"mode": "preview", "preview_chars": 40}});
+    fixture.set_row(OWN_ROW, row.clone()).await;
+    fixture.set_row(ALIAS_ROW, row).await;
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let asked = serve.call(SET, json!({"shape": "default"}));
+    let request = waiting(&asked);
+    let settings = fixture.settings().await;
+    let work = fixture.work().await;
+    let card = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card)
+        .await
+        .expect("read the card")
+        .free_card
+        .expect("the request's card");
+    let question = &card.questions[0];
+    let read = question.settings_request.as_ref().expect("a request");
+    assert_eq!(read.changes.len(), 2, "{read:?}");
+    assert!(
+        question
+            .body
+            .starts_with("2 settings would change. Nothing changes until you approve."),
+        "{}",
+        question.body
+    );
+    approve_async(&fixture.data_dir, &asked).await;
+    let (answer, text) = serve.next_text();
+    assert_eq!(answer["meta"]["kind"], "answer", "{answer}");
+    assert!(text.ends_with("Approved. 2 changes applied."), "{text}");
+    assert_eq!(fixture.row(OWN_ROW).await, None, "the yes landed");
+    assert_eq!(fixture.row(ALIAS_ROW).await, None, "the yes landed");
+    let decided = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card)
+        .await
+        .expect("read the card")
+        .free_card
+        .expect("the request's card");
+    assert_eq!(decided.body, "Approved: 2 changes applied.");
+    serve.finish();
+}
+
+/// A second ask, read before and after a first one lands. Before, nothing moved.
+/// After, Now names the first shape, still running, the row says it moved, How
+/// long still reads, and a yes is refused as stale with the first shape kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_second_ask_reads_the_live_first_shape_and_says_it_moved() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let first = serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 50, "for_seconds": 600}),
+    );
+    let second = waiting(&serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 200, "for_seconds": 600}),
+    ));
+
+    let before = open_request(&fixture, &second.card).await;
+    let line = &before.changes[0];
+    assert!(
+        line.asked_from.is_none(),
+        "nothing has moved yet: {before:?}"
+    );
+    assert_eq!(
+        line.words.sentence.as_deref(),
+        Some("Now: whole items. Would be: first line only, up to 200 characters.")
+    );
+
+    approve_async(&fixture.data_dir, &first).await;
+    let (answer, _) = serve.next_text();
+    assert_eq!(answer["meta"]["kind"], "answer", "{answer}");
+
+    let after = open_request(&fixture, &second.card).await;
+    assert_eq!(after.changes.len(), 1, "{after:?}");
+    let line = &after.changes[0];
+    let moved = line.asked_from.as_ref().expect("the row moved since asked");
+    assert_eq!(moved.from, None, "a shape row has no one value to name");
+    assert_eq!(moved.words, None, "a shape row has no one value to name");
+    assert_eq!(
+        line.words.from.as_deref(),
+        Some("first line only, up to 50 characters")
+    );
+    assert_eq!(
+        line.words.sentence.as_deref(),
+        Some(
+            "Now: first line only, up to 50 characters. Would be: first line only, up to 200 \
+             characters."
+        )
+    );
+    let how_long = after
+        .how_long
+        .as_ref()
+        .expect("how long, on the second ask");
+    assert_eq!(how_long.length, "10 minutes");
+    assert_eq!(how_long.returns_to, "whole items");
+
+    let refused = decide(&fixture.data_dir, &second, CardDecision::Approve, "").await;
+    assert!(
+        matches!(
+            refused,
+            Err(hylla_fe_api::card_answer::CardAnswerError::SettingsChanged { .. })
+        ),
+        "{refused:?}"
+    );
+    let stored = fixture.row(OWN_ROW).await.expect("the first shape holds");
+    assert_eq!(stored["timed"]["preview_chars"], 50, "{stored}");
+    serve.finish();
+}
+
+/// A late yes on a row that also moved since it was asked hears the time refusal,
+/// never that the setting changed: asking again is what helps. The card's answer
+/// holds the refusal as its whole words, which is how the app knows a late yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_yes_on_a_moved_row_gets_the_time_refusal() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let first = serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 50, "for_seconds": 600}),
+    );
+    let second = waiting(&serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 200, "for_seconds": 1}),
+    ));
+    approve_async(&fixture.data_dir, &first).await;
+    let (answer, _) = serve.next_text();
+    assert_eq!(answer["meta"]["kind"], "answer", "{answer}");
+    let moved = open_request(&fixture, &second.card).await;
+    assert!(
+        moved.changes[0].asked_from.is_some(),
+        "the row moved since asked: {moved:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+    let refused = decide(&fixture.data_dir, &second, CardDecision::Approve, "").await;
+    assert!(
+        matches!(
+            refused,
+            Err(hylla_fe_api::card_answer::CardAnswerError::TimedAskEnded)
+        ),
+        "{refused:?}"
+    );
+    let (_, text) = serve.next_text();
+    assert!(text.ends_with(LATE_YES), "orch reads the refusal: {text}");
+    let stored = fixture.row(OWN_ROW).await.expect("the first shape holds");
+    assert_eq!(stored["timed"]["preview_chars"], 50, "{stored}");
+
+    let settings = fixture.settings().await;
+    let work = fixture.work().await;
+    let card = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &second.card)
+        .await
+        .expect("read the card")
+        .free_card
+        .expect("the request's card");
+    let said = &card.questions[0].answers[0];
+    assert_eq!(said.body, LATE_YES);
+    let decided = said.settings_decision.as_ref().expect("a decision");
+    assert!(!decided.approved, "{decided:?}");
+    assert_eq!(decided.comment.as_deref(), Some(LATE_YES));
+    assert_eq!(card.body, LATE_YES);
     serve.finish();
 }
 

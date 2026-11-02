@@ -367,7 +367,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_settings_board_channel_shape_set",
-        summary: "Orch-only: changes how board items reach this session over its channel, on its own row only. shape full sends each item whole; preview sends its first line, cut at preview_chars, how much is unseen and a one-call read of the rest; default removes this session's row so it follows the default. for_seconds makes a full or preview shape hold for a stated time, then the earlier shape returns by itself. The time starts at this call, not at the approval. An approval after the end still writes that lapsed value, and the answer still says approved: it replaces any live timed shape, so its base is in force, or the default if it holds none. With no row of this session's own, that write leaves a row holding no base, which follows the default; with only an older name's row, it leaves a new row holding that row's base. Read what holds with hylla_settings_board_channel_shape_get.",
+        summary: "Orch-only: changes how board items reach this session over its channel, on its own row only. shape full sends each item whole; preview sends its first line, cut at preview_chars, how much is unseen and a one-call read of the rest; default removes this session's row so it follows the default. for_seconds makes a full or preview shape hold for a stated time, then the earlier shape returns by itself. The time starts at this call, not at the approval. An approval after the end changes nothing: it is refused, and the answer says the time has ended, so ask again. Read what holds with hylla_settings_board_channel_shape_get.",
         category: ToolCategory::Settings,
         mutating: true,
         authority: AuthorityClass::Sm,
