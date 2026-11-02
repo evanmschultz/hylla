@@ -775,6 +775,13 @@ pub async fn hylla_card_comment(
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
     #[cfg(feature = "wdio")]
+    if crate::wdio_fault::drop_comment_before_write(&request.card_id).await {
+        return Err(AttachmentSaveRefusal {
+            error: "wdio transport response dropped before write".to_owned(),
+            ..Default::default()
+        });
+    }
+    #[cfg(feature = "wdio")]
     let fault_card = request.card_id.clone();
     let saved = card_comment_impl(&state, &registry, request).await?;
     #[cfg(feature = "wdio")]

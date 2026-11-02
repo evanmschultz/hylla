@@ -32,6 +32,212 @@ const ORCH = "e2e-orchestrator";
 const ASKED = "Ship the board today?";
 const SENT = "Sent. Your reply is on the board.";
 
+test("uncertain send safety scrolls by keyboard without hiding its title", async ({
+  page,
+}, info) => {
+  const key = `keyboard-safety-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: key,
+    body: "Owned keyboard safety fixture.",
+  }) as { node_id: string };
+  // This standalone board has no sidebar: match the native narrow panel's
+  // content width, rather than giving the fixture the entire desktop width.
+  await page.setViewportSize({ width: 220, height: 480 });
+  await page.goto(KANBAN_URL);
+  await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+  const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
+  const form = detail.getByTestId("kanban-comment-form");
+  const box = form.locator("textarea");
+  await box.fill(key);
+  // Only the transport fails; card and draft handling use the real backend.
+  await page.route(`${BACKEND_URL}/card_comment`, (route) =>
+    route.abort("failed"),
+  );
+  try {
+    await form
+      .getByRole("button", { name: "Send comment", exact: true })
+      .click();
+    await expect(form.getByText("No reply yet", { exact: true })).toBeVisible();
+    const safety = form.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    await expect(safety).toHaveAttribute("tabindex", "0");
+    console.log(
+      "keyboard safety before keys",
+      JSON.stringify(
+        await safety.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          rect: el.getBoundingClientRect().toJSON(),
+          maxHeight: getComputedStyle(el).maxHeight,
+          overflow: getComputedStyle(el).overflowY,
+        })),
+      ),
+    );
+    await expect
+      .poll(() => safety.evaluate((el) => el.scrollHeight - el.clientHeight), {
+        message:
+          "the keyboard fixture must exercise an overflowing safety region",
+      })
+      .toBeGreaterThan(0);
+    const keyGeometry = async (phase: string) => {
+      console.log(
+        "keyboard safety geometry",
+        JSON.stringify({
+          phase,
+          measure: await safety.evaluate((el) => {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            const ranges = [];
+            while (walker.nextNode()) {
+              if (
+                !walker.currentNode.textContent?.includes(
+                  "Retry unchanged: saved once.",
+                )
+              )
+                continue;
+              const range = document.createRange();
+              range.selectNodeContents(walker.currentNode);
+              ranges.push({
+                text: walker.currentNode.textContent,
+                rects: [...range.getClientRects()].map((r) => r.toJSON()),
+              });
+            }
+            return {
+              scrollTop: el.scrollTop,
+              clientHeight: el.clientHeight,
+              scrollHeight: el.scrollHeight,
+              region: el.getBoundingClientRect().toJSON(),
+              clientTop: el.clientTop,
+              active: {
+                tag: document.activeElement?.tagName,
+                label: document.activeElement?.getAttribute("aria-label"),
+              },
+              ranges,
+            };
+          }),
+        }),
+      );
+    };
+    const press = async (key: string) => {
+      await keyGeometry(`before ${key}`);
+      await safety.press(key);
+      await keyGeometry(`after ${key}`);
+    };
+    await page.evaluate(() => {
+      const events: unknown[] = [];
+      Object.assign(window, { safetyKeyEvents: events });
+      for (const kind of ["keydown", "keyup"]) {
+        document.addEventListener(kind, (event) => {
+          const e = event as KeyboardEvent;
+          const target = e.target as HTMLElement;
+          queueMicrotask(() =>
+            events.push({
+              kind,
+              key: e.key,
+              code: e.code,
+              prevented: e.defaultPrevented,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+              target: target?.tagName,
+              label: target?.getAttribute("aria-label"),
+            }),
+          );
+        });
+      }
+    });
+    await safety.focus();
+    await expect(safety).toBeFocused();
+    await press("Home");
+    await expect.poll(() => safety.evaluate((el) => el.scrollTop)).toBe(0);
+    await press("End");
+    await expect
+      .poll(() =>
+        safety.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBe(0);
+    console.log(
+      "keyboard safety after End",
+      JSON.stringify(
+        await safety.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          text: el.textContent,
+        })),
+      ),
+    );
+    // End reaches the later More control; use line navigation to read the
+    // retry statement in the middle, rather than requiring it at the foot.
+    await press("Home");
+    await expect.poll(() => safety.evaluate((el) => el.scrollTop)).toBe(0);
+    await keyGeometry("Home reached zero");
+    await press("ArrowDown");
+    try {
+      await expect
+        .poll(() => safety.evaluate((el) => el.scrollTop), {
+          message:
+            "one ArrowDown must scroll the focused safety region after Home settles",
+        })
+        .toBeGreaterThan(0);
+    } finally {
+      console.log(
+        "safety key events",
+        JSON.stringify(
+          await page.evaluate(
+            () =>
+              (window as unknown as { safetyKeyEvents: unknown[] })
+                .safetyKeyEvents,
+          ),
+        ),
+      );
+    }
+    await expect
+      .poll(async () => {
+        const visible = await safety.evaluate((el) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            if (
+              !walker.currentNode.textContent?.includes(
+                "Retry unchanged: saved once.",
+              )
+            )
+              continue;
+            const range = document.createRange();
+            range.selectNodeContents(walker.currentNode);
+            const outer = el.getBoundingClientRect();
+            return [...range.getClientRects()].every(
+              (r) => r.top >= outer.top && r.bottom <= outer.bottom,
+            );
+          }
+          return false;
+        });
+        await keyGeometry("single ArrowDown visibility observation");
+        return visible;
+      })
+      .toBe(true);
+    await expect(
+      form.getByText("No reply yet", { exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toHaveValue(key);
+    await expect(
+      form.getByRole("button", { name: "Send comment", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: info.outputPath("uncertain-safety-keyboard.png"),
+    });
+  } finally {
+    await page.unroute(`${BACKEND_URL}/card_comment`);
+  }
+});
+
 interface Minted {
   nodeId: string;
   questionId: string;

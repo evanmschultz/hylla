@@ -183,7 +183,13 @@ describe.skipIf(!declared)(
       return wd.runAsync<unknown[]>(
         `const done = arguments[arguments.length - 1];
        window.axe.run(document.querySelector(arguments[0]), { runOnly: { type: "tag", values: arguments[1] } })
-         .then((r) => done(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.html) }))))
+         .then((r) => done(r.violations.map((v) => ({
+           id: v.id, help: v.help, helpUrl: v.helpUrl,
+           nodes: v.nodes.map((n) => ({
+             html: n.html, target: n.target, failureSummary: n.failureSummary,
+             any: n.any, all: n.all, none: n.none
+           }))
+         }))))
          .catch((e) => done([{ id: "axe failed", nodes: [String(e)] }]));`,
         selector,
         WCAG,
@@ -428,6 +434,155 @@ describe.skipIf(!declared)(
       console.log(`send-to-event ms: ${JSON.stringify(timings)}`);
     });
 
+    it("keeps a long refused-retry reason in the native safety scroll region", async () => {
+      // UI handling of uncertain transport, not commit uncertainty: the armed first call writes nothing.
+      const card = mint("long-retry-reason");
+      const text = `Long native retry ${stamp}`;
+      const names = Array.from(
+        { length: 80 },
+        (_, i) => `missing-native-person-${i}`,
+      );
+      const original = await wd.invoke("hylla_board_sync_settings");
+      if (!("ok" in original)) throw new Error(JSON.stringify(original));
+      const setSync = async (value: unknown) => {
+        const result = (await channel.call("tools/call", {
+          name: "hylla_settings_board_sync_set",
+          arguments: value,
+        })) as {
+          structuredContent?: Record<string, unknown>;
+          content?: { text?: string }[];
+        };
+        const proposal =
+          result.structuredContent ??
+          JSON.parse(result.content?.[0]?.text ?? "null");
+        expect(proposal.status).toBe("waiting_for_approval");
+        const answer = await wd.invoke("hylla_card_answer", {
+          request: {
+            card_id: proposal.card_node_id,
+            question_id: proposal.question_id,
+            decision: "approve",
+            text: "Approve owned transport layout fixture only.",
+            to: [ORCH],
+          },
+        });
+        expect(answer).toHaveProperty("ok");
+        expect(await wd.invoke("hylla_board_sync_settings")).toEqual({
+          ok: value,
+        });
+      };
+      const size = await wd.size();
+      const failures: unknown[] = [];
+      try {
+        await setSync({
+          ...(original.ok as Record<string, unknown>),
+          comment_timeout_ms: 100,
+        });
+        expect(
+          await wd.invoke("hylla_draft_save", {
+            request: { card_id: card.id, text, to: names, links: [] },
+          }),
+        ).toHaveProperty("ok");
+        await openCard(card.id, "kanban-comment-form");
+        expect(
+          await wd.runAsync(
+            `
+          const done = arguments[arguments.length - 1], card = arguments[0];
+          const id = window.__TAURI_INTERNALS__.transformCallback(() => done(true), true);
+          window.__TAURI_INTERNALS__.invoke('plugin:event|listen', { event: 'wdio-comment-transport-armed', target: {kind:'Any'}, handler: id })
+            .then(listener => { window.__transportFaultListener = listener; return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'wdio-drop-comment-before-write', payload: card }); })
+            .catch(e => done({error:String(e)}));
+        `,
+            card.id,
+          ),
+        ).toBe(true);
+        const clickSend = async () =>
+          wd.click(
+            await wd.until("native retry Send ready", () =>
+              wd.find(
+                '[data-testid="kanban-comment-form"] button[type="submit"]:not([aria-disabled="true"])',
+              ),
+            ),
+          );
+        await clickSend();
+        await wd.until("uncertain transport shown", () =>
+          wd.find("[data-composer-safety]"),
+        );
+        const beforeRetry = await wd.invoke("hylla_kanban_card", {
+          cardId: card.id,
+        });
+        expect(JSON.stringify(beforeRetry)).not.toContain(text);
+        await clickSend();
+        await wd.until("real long retry refusal", async () =>
+          (
+            await wd.run<string>(
+              "return document.querySelector('[data-composer-first-safety]')?.textContent ?? ''",
+            )
+          ).includes("missing-native-person-79")
+            ? true
+            : null,
+        );
+        await wd.setSize(640, 480);
+        await wd.until("long native reason fitted", async () =>
+          wd
+            .run<boolean>(`
+          const form = document.querySelector('[data-testid="kanban-comment-form"]');
+          const region = form.querySelector('[data-composer-safety]');
+          const button = form.querySelector('button[type="submit"]');
+          const visible = el => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            let top = 0, bottom = innerHeight;
+            for (let p = el.parentElement; p; p = p.parentElement) {
+              if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(p).overflowY)) {
+                const q = p.getBoundingClientRect(); top = Math.max(top, q.top+p.clientTop); bottom = Math.min(bottom,q.top+p.clientTop+p.clientHeight);
+              }
+            }
+            return r.height > 0 && r.top >= top && r.bottom <= bottom && el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+          };
+          const range = document.createRange(); range.selectNodeContents(form.querySelector('[data-composer-first-safety]'));
+          const line = [...range.getClientRects()][0], outer = region.getBoundingClientRect();
+          return innerWidth === 640 && region.tabIndex === 0 && region.scrollHeight > region.clientHeight &&
+            line.top >= outer.top && line.bottom <= outer.bottom &&
+            [button, form.querySelector('textarea'), form.querySelector('[data-testid="composer-to-folded"]'), form.querySelector('[data-slot="alert-title"]')].every(visible);
+        `)
+            .then((ok) => (ok ? true : null)),
+        );
+        const reason = await wd.run<string>(
+          "return document.querySelector('[data-composer-first-safety]').textContent",
+        );
+        for (const name of names) expect(reason).toContain(name);
+        await shot("send-long-native-retry-reason-640x480");
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        for (const cleanup of [
+          () => setSync(original.ok),
+          () => wd.setSize(size.width, size.height),
+          async () => {
+            expect(
+              await wd.runAsync(`
+              const done = arguments[arguments.length - 1];
+              if (window.__transportFaultListener === undefined) return done(true);
+              window.__TAURI_INTERNALS__.invoke('plugin:event|unlisten', { event: 'wdio-comment-transport-armed', eventId: window.__transportFaultListener })
+                .then(() => done(true), e => done({ error: String(e) }));
+            `),
+            ).toBe(true);
+          },
+        ]) {
+          try {
+            await cleanup();
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      }
+      if (failures.length > 0)
+        throw new AggregateError(
+          failures,
+          "Native long retry reason and cleanup",
+        );
+    }, 180_000);
+
     it("keeps an uncertain comment while its thread read is held and recovers on release", async () => {
       const card = mint("uncertain-retry");
       await openCard(card.id, "kanban-comment-form");
@@ -592,9 +747,20 @@ describe.skipIf(!declared)(
           elapsedMs: Date.now() - heldAt,
           ...held,
         });
+        const more = await wd.until("confirmation More", () =>
+          wd.find(
+            '[data-testid="kanban-comment-form"] button[aria-label="Show more"]',
+          ),
+        );
+        await wd.click(more);
+        await wd.until("confirmation details open", () =>
+          wd.find('[aria-label="Send confirmation details"]'),
+        );
         await shot("send-held-thread-before-release");
         for (const [width, height] of [
           [originalSize.width, originalSize.height],
+          [640, 480],
+          [420, 280],
           [360, 640],
           [640, 360],
         ]) {
@@ -614,25 +780,184 @@ describe.skipIf(!declared)(
           });
           await wd.until("held guidance layout settles", async () => {
             const before = await wd.run<string>(
-              "return document.querySelector('[data-testid=kanban-comment-form]')?.getBoundingClientRect().toJSON ? JSON.stringify(document.querySelector('[data-testid=kanban-comment-form]').getBoundingClientRect().toJSON()) : ''",
+              "const f = document.querySelector('[data-testid=kanban-comment-form]'); return f ? JSON.stringify({ compact: f.hasAttribute('data-composer-compact-safety'), scroll: f.parentElement.scrollTop, parts: [f, ...f.querySelectorAll('[data-composer-to], [data-slot=alert-title], textarea, button[type=submit]')].map(el => el.getBoundingClientRect().toJSON()) }) : ''",
             );
             await new Promise((resolve) => setTimeout(resolve, 250));
             const after = await wd.run<string>(
-              "return JSON.stringify(document.querySelector('[data-testid=kanban-comment-form]')?.getBoundingClientRect().toJSON())",
+              "const f = document.querySelector('[data-testid=kanban-comment-form]'); return f ? JSON.stringify({ compact: f.hasAttribute('data-composer-compact-safety'), scroll: f.parentElement.scrollTop, parts: [f, ...f.querySelectorAll('[data-composer-to], [data-slot=alert-title], textarea, button[type=submit]')].map(el => el.getBoundingClientRect().toJSON()) }) : ''",
             );
             return before === after && before !== "" ? true : null;
           });
+          const detailSize = await wd.run<{
+            height: number;
+            maxHeight: number;
+            focusable: boolean;
+          }>(`
+            const details = document.querySelector('[aria-label="Send confirmation details"]');
+            if (!details) throw new Error('confirmation details missing');
+            return { height: details.clientHeight, maxHeight: parseFloat(getComputedStyle(details).maxHeight), focusable: details.tabIndex === 0 };
+          `);
+          expect(detailSize.focusable).toBe(true);
+          expect(detailSize.height).toBeLessThanOrEqual(detailSize.maxHeight);
           await shot(`send-held-thread-${width}x${height}`);
+          if (
+            (width === 800 && height === 600) ||
+            (width === 640 && height === 480)
+          ) {
+            const visibilityScript = `
+              const form = document.querySelector('[data-testid="kanban-comment-form"]');
+              const visible = el => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                let top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
+                for (let node = el.parentElement; node; node = node.parentElement) {
+                  if (/(hidden|clip|auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+                    const p = node.getBoundingClientRect();
+                    top = Math.max(top, p.top + node.clientTop);
+                    bottom = Math.min(bottom, p.top + node.clientTop + node.clientHeight);
+                  }
+                }
+                return r.height > 0 && bottom - top >= r.height - 1 &&
+                  el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+              };
+              return { to: visible(form.querySelector('[data-testid="composer-to-folded"]')),
+                text: visible(form.querySelector('textarea')),
+                send: visible(form.querySelector('button[type="submit"]')),
+                title: visible(form.querySelector('[data-slot="alert-title"]')) };
+            `;
+            let simultaneous = await wd.run<unknown>(visibilityScript);
+            const measure = () =>
+              wd.run<unknown>(`
+              const form = document.querySelector('[data-testid="kanban-comment-form"]');
+              const detail = form.querySelector('[data-composer-detail]');
+              const alert = form.querySelector('[role="alert"]');
+              const box = form.querySelector('textarea');
+              const send = form.querySelector('[data-composer-body]');
+              return { width: form.clientWidth, area: form.parentElement.clientHeight,
+                guidance: alert.getBoundingClientRect().height - (detail?.getBoundingClientRect().height ?? 0),
+                detail: detail?.getBoundingClientRect().height ?? 0,
+                box: box.getBoundingClientRect().height,
+                body: send.getBoundingClientRect().height,
+                dockSiblings: JSON.stringify([...form.parentElement.children].map(el => ({ test: el.getAttribute('data-testid'), rect: el.getBoundingClientRect().toJSON(), order: getComputedStyle(el).order }))),
+                alertVisible: form.querySelector('[data-composer-safety]')?.clientHeight,
+                alertContent: form.querySelector('[data-composer-safety]')?.scrollHeight,
+                childHeights: JSON.stringify([...send.children].map(el => ({ height: el.getBoundingClientRect().height, text: el.textContent }))),
+                areaRect: form.parentElement.getBoundingClientRect().toJSON(),
+                sendRect: form.querySelector('button[type="submit"]').getBoundingClientRect().toJSON(),
+                children: [...send.children].map(el => ({ tag: el.tagName,
+                  test: el.getAttribute('data-testid'), height: el.getBoundingClientRect().height,
+                  text: el.textContent })),
+                to: form.querySelector('[data-testid="composer-to-folded"]')?.getBoundingClientRect().toJSON(),
+                parts: JSON.stringify([...form.children].map(el => ({ tag: el.tagName, height: el.getBoundingClientRect().height,
+                  top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
+                  display: getComputedStyle(el).display, position: getComputedStyle(el).position }))),
+                firstSafety: form.querySelector('[data-composer-first-safety]')?.getBoundingClientRect().toJSON(),
+                titleRect: form.querySelector('[data-slot="alert-title"]')?.getBoundingClientRect().toJSON() };
+            `);
+            console.log("held-thread allocation before expansion", {
+              width,
+              height,
+              measure: await measure(),
+            });
+            if (
+              process.env.HYLLA_PROBE_UNCERTAIN_EXPAND === "1" &&
+              width === 640 &&
+              height === 480
+            ) {
+              const expand = await wd.until(
+                "visible Expand board beside uncertainty",
+                () => wd.find('aside button[aria-label="Expand board"]'),
+              );
+              expect(
+                await wd.run<boolean>(`
+                const el = document.querySelector('aside button[aria-label="Expand board"]');
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight &&
+                  el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+              `),
+              ).toBe(true);
+              await wd.click(expand);
+              await wd.until("uncertain composer in expanded board", () =>
+                wd.find(
+                  '[data-main-view="board"] [data-testid="kanban-comment-form"]',
+                ),
+              );
+              console.log(
+                "held-thread allocation immediately after expansion",
+                {
+                  width,
+                  height,
+                  measure: await measure(),
+                  visibility: await wd.run<unknown>(visibilityScript),
+                  state: await wd.run<unknown>(`
+                  const forms = [...document.querySelectorAll('[data-testid="kanban-comment-form"]')];
+                  return forms.map(form => ({ inMain: !!form.closest('[data-main-view="board"]'),
+                    text: form.querySelector('textarea')?.value,
+                    uncertain: form.textContent.includes('No reply yet'),
+                    attachment: form.querySelector('[data-testid="kanban-comment-files"]')?.textContent,
+                    ancestors: (() => { const rows = []; for (let el = form; el; el = el.parentElement) {
+                      const r = el.getBoundingClientRect();
+                      rows.push({ tag: el.tagName, main: el.dataset.mainView, width: r.width,
+                        height: r.height, left: r.left, top: r.top });
+                    } return rows; })() }));
+                `),
+                },
+              );
+              await shot("send-held-thread-immediately-expanded-640x480");
+              await wd.until(
+                "expanded uncertainty controls visible together",
+                async () => {
+                  simultaneous = await wd.run<unknown>(visibilityScript);
+                  const seen = simultaneous as {
+                    to: boolean;
+                    text: boolean;
+                    send: boolean;
+                  };
+                  return seen.to && seen.text && seen.send ? true : null;
+                },
+              );
+              expect(
+                await wd.run<string>(
+                  "return document.querySelector('[data-testid=kanban-comment-form] textarea').value",
+                ),
+              ).toBe(text);
+              expect(
+                await wd.run<string>(
+                  "return document.querySelector('[data-testid=kanban-comment-form]').textContent",
+                ),
+              ).toContain("No reply yet");
+              expect(
+                await wd.run<string>(
+                  "return document.querySelector('[data-testid=kanban-comment-files]').textContent",
+                ),
+              ).toContain("retry-native");
+              console.log("held-thread allocation after expansion", {
+                width,
+                height,
+                measure: await measure(),
+              });
+              await shot("send-held-thread-expanded-640x480");
+            }
+            console.log("held-thread simultaneous visibility", {
+              width,
+              height,
+              simultaneous,
+            });
+            expect(simultaneous).toEqual({
+              to: true,
+              text: true,
+              send: true,
+              title: true,
+            });
+          }
           const guidance = await wd.run<
-            { text: string; visibleLines: number }[]
+            { text: string; visibleLines: number; totalLines?: number }[]
           >(`
           const form = document.querySelector('[data-testid="kanban-comment-form"]');
           const paragraphs = [...(form?.querySelectorAll('[role="alert"] [data-slot="alert-description"]') ?? [])];
           return paragraphs.map(p => {
             const range = document.createRange();
-            const sentence = [...p.childNodes].find(node =>
-              node.nodeType === Node.TEXT_NODE && node.textContent?.includes('Hylla cannot tell if it was saved.')
-            );
+            const sentence = p.querySelector('[data-composer-first-safety]');
             if (!sentence) return { text: p.textContent ?? '', visibleLines: 0 };
             range.selectNodeContents(sentence);
             const lines = [...range.getClientRects()];
@@ -652,13 +977,44 @@ describe.skipIf(!declared)(
               }
               return right > left && bottom - top >= line.height - 1;
             }).length;
-            return { text: p.textContent ?? '', visibleLines };
+            return { text: p.textContent ?? '', visibleLines, totalLines: lines.length };
           });
         `);
           console.log("held-thread guidance visibility", guidance);
           expect(
             guidance.some((p) => p.text.trim() !== "" && p.visibleLines > 0),
           ).toBe(true);
+          if (
+            (width === 800 && height === 600) ||
+            (width === 640 && height === 480)
+          ) {
+            expect(
+              guidance.some(
+                (p) =>
+                  p.totalLines !== undefined &&
+                  p.totalLines > 0 &&
+                  p.visibleLines === p.totalLines,
+              ),
+            ).toBe(true);
+            const safety = await wd.run<{
+              focusable: boolean;
+              bothWhole: boolean;
+              cue: boolean;
+            }>(`
+              const region = document.querySelector('[data-composer-safety]');
+              const description = region.querySelector('[data-slot="alert-description"]');
+              const walker = document.createTreeWalker(description, NodeFilter.SHOW_TEXT);
+              let retry; while (walker.nextNode()) if (walker.currentNode.textContent.includes('Retry unchanged: saved once.')) { retry = walker.currentNode; break; }
+              const range = document.createRange(); range.selectNodeContents(retry);
+              const outer = region.getBoundingClientRect();
+              return { focusable: region.tabIndex === 0,
+                bothWhole: [...range.getClientRects()].every(r => r.top >= outer.top && r.bottom <= outer.bottom),
+                cue: !document.querySelector('[data-composer-scroll-cue]').hidden };
+            `);
+            expect(safety.focusable).toBe(true);
+            if (width === 800) expect(safety.bothWhole).toBe(true);
+            else expect(safety.cue).toBe(true);
+          }
           expect(await axe('[data-testid="kanban-comment-form"]')).toEqual([]);
           const reachable = await wd.run<boolean>(`
             const button = document.querySelector('[data-testid="kanban-comment-form"] button[type="submit"]');
@@ -840,6 +1196,143 @@ describe.skipIf(!declared)(
           const live = await channel.call("tools/list", {});
           expect(live).toHaveProperty("tools");
         }
+      }
+    }, 180_000);
+
+    it("keeps a long definite refusal capped with Send reachable", async () => {
+      const card = mint("long-refusal");
+      const text = `Retained definite refusal ${stamp}`;
+      const unknownNames = Array.from(
+        { length: 40 },
+        (_, i) => `missing-fixture-person-${i}`,
+      );
+      const seeded = await wd.invoke("hylla_draft_save", {
+        request: {
+          card_id: card.id,
+          text,
+          to: unknownNames,
+          links: [],
+        },
+      });
+      expect(seeded).toMatchObject({
+        ok: { outcome: "saved", draft: { text, to: unknownNames } },
+      });
+      await openCard(card.id, "kanban-comment-form");
+      const originalSize = await wd.size();
+      const layout = () =>
+        wd.run<string>(`
+        const form = document.querySelector('[data-testid="kanban-comment-form"]');
+        const parts = [form, ...form.querySelectorAll('[data-composer-said-edge], textarea, button[type="submit"]')];
+        return JSON.stringify(parts.map(el => ({ rect: el.getBoundingClientRect().toJSON(),
+          maxHeight: el.style.maxHeight, scrollTop: el.scrollTop, scrollHeight: el.scrollHeight })));
+      `);
+      const settled = async () => {
+        await wd.until("long refusal layout settles", async () => {
+          const before = await layout();
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          return before === (await layout()) ? true : null;
+        });
+      };
+      try {
+        await wd.until("stored recipient choices restored", async () =>
+          wd
+            .run<boolean>(
+              `
+          const form = document.querySelector('[data-testid="kanban-comment-form"]');
+          return form?.querySelector('textarea')?.value === arguments[0] && form.textContent.includes('missing-fixture-person-39');
+        `,
+              text,
+            )
+            .then((ok) => (ok ? true : null)),
+        );
+        await wd.click(
+          await wd.until("restored draft Send ready", () =>
+            wd.find(
+              '[data-testid="kanban-comment-form"] button[type="submit"]:not([aria-disabled="true"])',
+            ),
+          ),
+        );
+        await wd.until("long definite refusal", async () =>
+          wd
+            .run<boolean>(`
+          const form = document.querySelector('[data-testid="kanban-comment-form"]');
+          return !!form?.querySelector('[role="alert"]') && form.textContent.includes('Comment not saved');
+        `)
+            .then((ok) => (ok ? true : null)),
+        );
+        for (const [width, height] of [
+          [800, 600],
+          [640, 480],
+          [420, 280],
+          [360, 640],
+          [640, 360],
+        ]) {
+          await wd.setSize(width, height);
+          await wd.until("refusal viewport arrives", async () =>
+            wd
+              .run<boolean>(
+                "return innerWidth === arguments[0] && innerHeight === arguments[1]",
+                width,
+                height,
+              )
+              .then((ok) => (ok ? true : null)),
+          );
+          await wd.until("long refusal capped", async () =>
+            wd
+              .run<boolean>(`
+            const form = document.querySelector('[data-testid="kanban-comment-form"]');
+            const edge = form?.querySelector('[data-composer-said-edge]');
+            return !!edge && edge.style.maxHeight !== '' &&
+              !!form.querySelector('[role="region"][aria-label="What went wrong"]');
+          `)
+              .then((ok) => (ok ? true : null)),
+          );
+          await settled();
+          const retained = await wd.run<string>(
+            "return document.querySelector('[data-testid=kanban-comment-form] textarea')?.value ?? ''",
+          );
+          expect(retained).toBe(text);
+          await shot(`send-long-definite-${width}x${height}`);
+          const reachable = await wd.run<boolean>(`
+            const button = document.querySelector('[data-testid="kanban-comment-form"] button[type="submit"]');
+            button.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const r = button.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight && button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+          `);
+          expect(reachable).toBe(true);
+          await settled();
+          await shot(`send-long-definite-reachable-${width}x${height}`);
+          const beforeAxe = await layout();
+          const violations = await axe('[data-testid="kanban-comment-form"]');
+          const afterAxe = await layout();
+          console.log(
+            "long refusal axe layout",
+            JSON.stringify({ width, height, beforeAxe, afterAxe }),
+          );
+          if (violations.length > 0) {
+            const geometry = await wd.run<unknown>(`
+              const box = document.querySelector('[data-testid="kanban-comment-form"] textarea');
+              const rect = el => {
+                const r = el.getBoundingClientRect();
+                const style = getComputedStyle(el);
+                return { tag: el.tagName, slot: el.dataset.slot, top: r.top, bottom: r.bottom,
+                  left: r.left, right: r.right, width: r.width, height: r.height,
+                  overflowX: style.overflowX, overflowY: style.overflowY,
+                  scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight };
+              };
+              const ancestors = [];
+              for (let el = box; el; el = el.parentElement) ancestors.push(rect(el));
+              return { viewport: { width: innerWidth, height: innerHeight }, ancestors };
+            `);
+            console.log(
+              "long definite refusal axe",
+              JSON.stringify({ width, height, violations, geometry }),
+            );
+          }
+          expect(violations).toEqual([]);
+        }
+      } finally {
+        await wd.setSize(originalSize.width, originalSize.height);
       }
     }, 180_000);
 

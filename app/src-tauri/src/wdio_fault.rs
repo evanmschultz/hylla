@@ -22,6 +22,24 @@ const RELEASE_COMMENT_EVENT: &str = "wdio-release-comment-confirmation";
 static COMMENT_CARD: Mutex<Option<String>> = Mutex::new(None);
 static COMMENT_RESPONSE: AtomicBool = AtomicBool::new(false);
 static FAIL_CARD_READ: Mutex<Option<String>> = Mutex::new(None);
+static DROP_COMMENT: Mutex<Option<String>> = Mutex::new(None);
+
+pub async fn drop_comment_before_write(card: &str) -> bool {
+    let matches = {
+        let mut armed = DROP_COMMENT.lock().expect("comment transport fault lock");
+        if armed.as_deref() == Some(card) {
+            *armed = None;
+            true
+        } else {
+            false
+        }
+    };
+    if matches {
+        // The client's short deadline expires while card reads remain available.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    matches
+}
 static CARD_READ_FAILURE_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 
 pub fn card_read_fails(card: &str) -> bool {
@@ -68,6 +86,26 @@ static FAIL_NEXT_SHELLS_READ: AtomicBool = AtomicBool::new(false);
 
 /// Listens for the page's arming for the life of the app.
 pub fn install(app: &AppHandle) {
+    let transport_app = app.clone();
+    app.listen_any("wdio-drop-comment-before-write", move |event| {
+        let card = match serde_json::from_str::<String>(event.payload()) {
+            Ok(card) if !card.is_empty() => card,
+            _ => {
+                log::error!("wdio transport fault requires a card");
+                return;
+            }
+        };
+        let mut armed = DROP_COMMENT.lock().expect("comment transport fault lock");
+        if armed.is_some() {
+            log::error!("wdio transport fault already armed");
+            return;
+        }
+        *armed = Some(card.clone());
+        if let Err(error) = transport_app.emit("wdio-comment-transport-armed", card) {
+            *armed = None;
+            log::error!("wdio transport acknowledgment failed: {error}");
+        }
+    });
     *CARD_READ_FAILURE_APP.lock().expect("card read app lock") = Some(app.clone());
     let read_app = app.clone();
     app.listen_any("wdio-fail-next-card-read", move |event| {

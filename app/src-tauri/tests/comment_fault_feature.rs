@@ -10,6 +10,9 @@ fn comment_confirmation_fault_events_follow_the_wdio_feature() {
         "wdio-fail-next-card-read",
         "wdio-card-read-failure-armed",
         "wdio-card-read-failed",
+        "wdio-drop-comment-before-write",
+        "wdio-comment-transport-armed",
+        "wdio transport response dropped before write",
     ] {
         let present = binary
             .windows(event.len())

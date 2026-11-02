@@ -546,9 +546,9 @@ describe("retry outcomes retain only live uncertainty", () => {
     for (const folded of openAlert.querySelectorAll("[data-fold-body]"))
       folded.remove();
     expect(openAlert.textContent).toContain(
-      "This retry was refused: The linked file is no longer available.",
+      "Retry refused: The linked file is no longer available.",
     );
-    expect(form.textContent).not.toContain("Send it again as it is");
+    expect(form.textContent).not.toContain("Retry unchanged: saved once.");
     redraw(1);
     await waitFor(() => expect(onAnswered).toHaveBeenCalledTimes(1));
     await savedClean(form);
@@ -619,10 +619,10 @@ describe("remaining mutation controls", () => {
     const d = commentDesk();
     const { form } = panel(d);
     await sendUnanswered(form, d, FIRST);
-    expect(form.textContent).toContain(
-      "Send it again as it is and it is saved once.",
-    );
-    expect(form.textContent).not.toContain("This retry was refused");
+    expect(form.textContent).toContain("Retry unchanged: saved once.");
+    expect(form.textContent).not.toContain("Retry refused");
+    expect(form.textContent).toContain("Edit first: both may be saved.");
+    fireEvent.click(within(form).getByRole("button", { name: "Show more" }));
     expect(form.textContent).toContain("Your text is kept.");
   });
 
