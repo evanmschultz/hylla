@@ -149,9 +149,26 @@ describe("GddTrustPrompt", () => {
       const said = screen.getByTestId("trust-persist-error");
       expect(said.getAttribute("role")).toBe("alert");
       expect(said.getAttribute("data-tone")).toBe("error");
+      expect(said.className).toContain("destructive");
       expect(said.textContent).toContain("Couldn't save your answer");
       expect(said.textContent).toContain("settings.db is read only");
       expect(said.textContent).not.toContain("Can't check");
+    });
+
+    it("a refusal whose words say timed out still reads as a refusal", async () => {
+      const { client } = desktopWith([REPO], {
+        hylla_trust_set: () => {
+          throw "the settings store timed out after 5s";
+        },
+      });
+      await act(async () => {
+        render(<GddTrustPrompt client={client} pollMs={POLL_MS} />);
+      });
+      await press("trust-folder");
+      const said = screen.getByTestId("trust-persist-error");
+      expect(said.textContent).toContain("Couldn't save your answer");
+      expect(said.textContent).toContain("timed out after 5s");
+      expect(said.textContent).not.toContain("may not have been saved");
     });
 
     it("stays in the open dialog, with no toast, and it can answer again", async () => {
@@ -219,7 +236,11 @@ describe("GddTrustPrompt", () => {
         fireEvent.click(trust);
       });
       expect(d.calls("hylla_trust_set")).toHaveLength(1);
-      expect(trust.disabled).toBe(true);
+      for (const id of ["trust-folder", "trust-deny", "trust-later"]) {
+        expect((screen.getByTestId(id) as HTMLButtonElement).disabled).toBe(
+          true,
+        );
+      }
     });
 
     it("the next folder in line can be answered too", async () => {
