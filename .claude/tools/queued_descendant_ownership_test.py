@@ -115,6 +115,21 @@ lanes.end_leftovers = end_with_stale_witness
 """
 
 
+# A command read before its interpreter re-execs itself is recorded under the name it had then.
+# The wrapper has no way to time this, so the record is made stale on purpose.
+STALE_NAME = """
+original_record = lanes.record_slot_command
+def record_before_reexec(root, slot, pid, token, job=None, witness=None):
+    original_record(root, slot, pid, token, job, witness=witness)
+    path = pathlib.Path(lanes.slot_command_path(root, slot))
+    record = json.loads(path.read_text())
+    if record['pid'] != record['witness']['pid']:
+        record['identity'][1] = '/name/before/its/re-exec'
+        path.write_text(json.dumps(record))
+lanes.record_slot_command = record_before_reexec
+"""
+
+
 class QueuedDescendantOwnershipTest(unittest.TestCase):
     setUp = external_fixture.QueuedExternalOwnershipTest.setUp
     wait_for = external_fixture.QueuedExternalOwnershipTest.wait_for
@@ -130,6 +145,30 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
     def test_real_witness_start_mismatch_sends_no_signals(self):
         self.descendant_run('mismatch')
 
+    def test_a_command_recorded_before_its_reexec_runs_and_ends_as_usual(self):
+        """Exec keeps the pid and the start and changes the name. Catches: the name compared, which
+        refuses the run's own launch, and reads a live command as ended."""
+        self.descendant_run(stale_name=True)
+
+    def test_a_live_command_under_another_name_is_not_gone(self):
+        """A real live process. Catches: `_gone` comparing the name, which lets a release take a live
+        run as ended."""
+        stop = self.root / 'live-stop'
+        live = subprocess.Popen([sys.executable, '-B', '-c', (
+            "import pathlib, sys, time\n"
+            "deadline = time.monotonic() + 60\n"
+            "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(.02)\n"), str(stop)])
+        try:
+            start, name = lanetest.identity(live.pid)
+            self.assertFalse(lanes._gone(live.pid, [start, name]))
+            self.assertFalse(lanes._gone(live.pid, [start, '/name/before/its/re-exec']))
+            # Another start is another process that took the number.
+            self.assertTrue(lanes._gone(live.pid, ['Thu Jan  1 00:00:00 1970', name]))
+        finally:
+            stop.touch()
+            live.wait(timeout=65)
+
     def test_a_wrapper_refused_before_readiness_is_named_at_once(self):
         external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
                                                     self.descendant_run, 7)
@@ -139,12 +178,13 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
                                                     self.descendant_run, 0)
 
-    def descendant_run(self, mode=None):
+    def descendant_run(self, mode=None, stale_name=False):
         runner = RUNNER
+        anchor = "with mock.patch.object(os, 'kill', side_effect=no_signal)"
         if mode:
-            runner = runner.replace("with mock.patch.object(os, 'kill', side_effect=no_signal)",
-                                    f'MODE = {mode!r}\n' + TAMPER +
-                                    "\nwith mock.patch.object(os, 'kill', side_effect=no_signal)")
+            runner = runner.replace(anchor, f'MODE = {mode!r}\n' + TAMPER + '\n' + anchor)
+        if stale_name:
+            runner = runner.replace(anchor, STALE_NAME + '\n' + anchor)
         self.enterContext(mock.patch.object(os, 'killpg',
                                            side_effect=AssertionError('no group signals')))
         external = self.box / 'external'
