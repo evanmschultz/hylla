@@ -88,6 +88,45 @@ with mock.patch.object(os, 'kill', side_effect=no_signal), \\
 """
 
 
+EARLY_EXIT_RUNNER = """
+import sys
+print('words on stdout')
+print('words on stderr', file=sys.stderr)
+sys.exit({code})
+"""
+
+# Counted in passes, not seconds: a stalled machine makes fewer passes, so this cannot flake on load.
+# 750 passes is the whole deadline; a wrapper that only starts and exits takes a small part of that.
+EARLY_EXIT_MOST_PASSES = 250
+
+
+def assert_early_exit_is_named(case, module, run, code):
+    """A wrapper gone before readiness can never make the files appear, so its waiter must say so at
+    once, with the reason only the wrapper holds. Otherwise it reads as a slow start."""
+    passes = []
+    waiting = case.wait_for
+
+    def counted(check, label, **options):
+        def counted_check():
+            passes.append(label)
+            return check()
+        return waiting(counted_check, label, **options)
+
+    case.wait_for = counted
+    with mock.patch.object(module, 'RUNNER', EARLY_EXIT_RUNNER.format(code=code)), \
+         case.assertRaises(AssertionError) as caught:
+        run()
+    said = str(caught.exception)
+    with case.subTest('the failure holds what the wrapper said'):
+        case.assertIn(f'wrapper exited {code}', said)
+        case.assertIn('words on stdout', said)
+        case.assertIn('words on stderr', said)
+    with case.subTest('the failure comes at once, not at the deadline'):
+        # The first label is the bystander's; every other pass is the wait under test or cleanup.
+        ready = [label for label in passes if label != 'bystander ready']
+        case.assertLess(len(ready), EARLY_EXIT_MOST_PASSES)
+
+
 class QueuedExternalOwnershipTest(unittest.TestCase):
     def setUp(self):
         box = tempfile.TemporaryDirectory(dir='/private/tmp', prefix='queued-external-')
@@ -209,6 +248,9 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             for pid in children:
                 self.wait_for(lambda pid=pid: lanetest.identity(pid) is None,
                               f'owned child {pid} exited through stop barrier')
+
+    def test_a_wrapper_gone_before_readiness_is_named_at_once(self):
+        assert_early_exit_is_named(self, sys.modules[__name__], self.external_run, 7)
 
     def test_new_external_launch_kept_closed_fds_and_bystander_unclaimed(self):
         self.external_run()

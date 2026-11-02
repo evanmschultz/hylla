@@ -128,6 +128,15 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
     def test_real_witness_start_mismatch_sends_no_signals(self):
         self.descendant_run('mismatch')
 
+    def test_a_wrapper_refused_before_readiness_is_named_at_once(self):
+        external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
+                                                    self.descendant_run, 7)
+
+    def test_a_wrapper_ending_clean_before_readiness_is_named_at_once(self):
+        """Exit 0 still leaves the files absent. Catches: only a non-zero exit counted as gone."""
+        external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
+                                                    self.descendant_run, 0)
+
     def descendant_run(self, mode=None):
         runner = RUNNER
         if mode:
