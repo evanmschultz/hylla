@@ -597,3 +597,466 @@ async fn source_frozen_insertion_moves_b_locator_and_containment_not_own_window(
 async fn source_frozen_equal_length_a_edit_updates_b_file_hash_not_geometry_or_own_window() {
     case(Edit::EqualLength).await;
 }
+
+const FILE_HISTORY_S1: &str = "fn a() { \"é\"; b(); }\r\nfn b() {}\r\n";
+const FILE_HISTORY_S2: &str = "fn a() { \"ø\"; b(); }\r\nfn b() {}\r\n";
+const FILE_HISTORY_S3: &str = "fn a() { \"ø\"; b(); }\r\n// λ\r\nfn b() {}\r\n";
+const FILE_HISTORY_B: &str = "fn b() {}";
+
+fn file_history_source(node: &Node, source: &str, start: u64, end: u64, line: u32) {
+    let loc = node.core.locator.as_ref().expect("real source locator");
+    assert_eq!(loc.file_path.as_str(), "src/lib.rs");
+    assert_eq!((loc.start_byte, loc.end_byte), (start, end));
+    assert_eq!((loc.start_line, loc.start_col), (line, 0));
+    assert_eq!((loc.end_line, loc.end_col), (line, 9));
+    assert_eq!(node.core.content.as_deref(), Some(FILE_HISTORY_B));
+    assert_eq!(
+        loc.file_raw_hash.as_str(),
+        bage::hashing::raw_hash(&bage::hashing::XxHasher, source.as_bytes())
+    );
+    assert_eq!(
+        loc.file_norm_hash.as_str(),
+        bage::hashing::norm_hash(&bage::hashing::XxHasher, source.as_bytes())
+    );
+    assert_eq!(
+        loc.region_hash.as_str(),
+        bage::region::hash_region(source.as_bytes(), start as usize, end as usize)
+    );
+}
+
+async fn file_history_case(require_retention: bool) {
+    file_history_case_inner(require_retention, false).await;
+}
+
+async fn file_history_case_inner(require_retention: bool, first_publication_only: bool) {
+    // Snapshot is the selected axis. Version/git bounds and placement-history
+    // projection need their own public APIs; these assertions do not emulate them.
+    for (source, size, a, b) in [
+        (FILE_HISTORY_S1, 34, "fn a() { \"é\"; b(); }", (23, 32)),
+        (FILE_HISTORY_S2, 34, "fn a() { \"ø\"; b(); }", (23, 32)),
+        (FILE_HISTORY_S3, 41, "fn a() { \"ø\"; b(); }", (30, 39)),
+    ] {
+        assert_eq!(source.len(), size);
+        assert_eq!(&source.as_bytes()[0..21], a.as_bytes());
+        assert_eq!(&source.as_bytes()[b.0..b.1], FILE_HISTORY_B.as_bytes());
+    }
+    let (url, history) = spawn_embeddings_server(|call| {
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|s| testing::text_vector(s))
+                .collect(),
+        )
+    });
+    let runtime = ContentEmbeddingRuntime::new(
+        OpenAiCompat::new(
+            format!("{url}/v1"),
+            testing::MODEL,
+            None,
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .into_bounded(DeclaredWidth {
+            width: testing::dimension(),
+            request: false,
+        }),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+            batch: testing::one_request_limits(),
+            flow: testing::shipped_flow(),
+        },
+        TokenCounter::resolve(CL100K_BASE).unwrap(),
+        testing::MODEL,
+        testing::dimension(),
+        FallbackPolicy::Reject,
+    )
+    .unwrap();
+    let storage = SqliteStorage::open_in_memory().await.unwrap();
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .unwrap();
+    storage.ensure_schema().await.unwrap();
+    let repo = TempDir::new().unwrap();
+    let blobs = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let root = utf8(&repo);
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("Cargo.toml"), MANIFEST).unwrap();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(
+        storage.clone(),
+        None,
+        FsBlobStore::new(utf8(&blobs)),
+    )
+    .with_content_embedding(runtime)
+    .with_embedding_units(testing::shipped_embedding_units())
+    .with_language_servers(
+        testing::rust_analyzer()
+            .with_language_requirements([("rust".to_owned(), true), ("toml".to_owned(), false)])
+            .in_workspace_root(utf8(&workspace))
+            .with_session_bounds(hylla_ingest::SessionBounds {
+                initialize_timeout: Duration::from_secs(60),
+                call_timeout: Duration::from_secs(10),
+                ready_deadline: Duration::from_secs(120),
+                ready_retry: Duration::from_millis(50),
+                query_deadline: Duration::from_secs(10),
+                query_retry: Duration::from_millis(50),
+                ..Default::default()
+            })
+            .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: Duration::ZERO,
+                max_idle: 0,
+                query_parallelism: std::num::NonZeroUsize::MIN,
+                query_in_flight: std::num::NonZeroUsize::new(4).unwrap(),
+            }),
+    );
+    let artifact = ArtifactRef::new("example/file-history", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let s1 = Snapshot::committed(1).unwrap();
+    let s2 = Snapshot::committed(2).unwrap();
+    let s3 = Snapshot::committed(3).unwrap();
+    std::fs::write(root.join("src/lib.rs"), FILE_HISTORY_S1).unwrap();
+    pipeline.ingest(&root, artifact.clone(), s1).await.unwrap();
+    let page = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(s1)),
+                ..Default::default()
+            },
+            NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!page.truncated);
+    let b = page
+        .items
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name == "b")
+        .unwrap();
+    let b_id = b.core.id.clone();
+    file_history_source(b, FILE_HISTORY_S1, 23, 32, 2);
+    let b_uuid = storage.node_windows(&scope, &b_id).await.unwrap()[0]
+        .uuid
+        .clone();
+    let original_vectors: Vec<_> = storage
+        .embedding_rows_snapshot(&scope)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.node_id == b_id)
+        .collect();
+    assert_eq!(original_vectors.len(), 1);
+    assert_eq!(original_vectors[0].embedding, vector(FILE_HISTORY_B));
+    let holder_id = NodeIdBuilder::new(&artifact).segment("src/lib.rs").build();
+    let holder = storage.get_node_at(&scope, &holder_id, s1).await.unwrap();
+    assert_eq!(holder.core.kind.as_str(), "file.Source");
+    assert_eq!(holder.core.content, None);
+    let first_locator = holder.core.locator.as_ref().unwrap();
+    assert_eq!((first_locator.start_byte, first_locator.end_byte), (0, 34));
+    assert_eq!(
+        first_locator.file_raw_hash.as_str(),
+        bage::hashing::raw_hash(&bage::hashing::XxHasher, FILE_HISTORY_S1.as_bytes())
+    );
+    assert_eq!(
+        first_locator.file_norm_hash.as_str(),
+        bage::hashing::norm_hash(&bage::hashing::XxHasher, FILE_HISTORY_S1.as_bytes())
+    );
+    assert_eq!(
+        first_locator.region_hash.as_str(),
+        bage::region::hash_region(FILE_HISTORY_S1.as_bytes(), 0, 34)
+    );
+    let holder_uuid = storage.node_windows(&scope, &holder_id).await.unwrap()[0]
+        .uuid
+        .clone();
+    if first_publication_only {
+        let projection = storage
+            .node_projection_at(&artifact, &holder_id, s1)
+            .await
+            .expect("published source holder has its own exact geometry");
+        assert_eq!(projection.node, holder);
+        let hylla_model::PlacementSelection::Selected(selected) = projection.placement else {
+            panic!("first source publication must be byte-addressable")
+        };
+        assert_eq!(selected.geometry.content_generation.as_str(), holder_uuid);
+        assert_eq!(selected.source_generation.as_str(), holder_uuid);
+        assert_eq!(selected.geometry.file_path.as_str(), "src/lib.rs");
+        assert_eq!(
+            (selected.geometry.start_byte, selected.geometry.end_byte),
+            (0, 34)
+        );
+        assert_eq!(
+            (
+                selected.geometry.start_line,
+                selected.geometry.start_col,
+                selected.geometry.end_line,
+                selected.geometry.end_col
+            ),
+            (1, 0, 3, 0)
+        );
+        assert_eq!(
+            selected.requested,
+            hylla_model::PlacementSelector::SnapshotAt(s1)
+        );
+        assert_eq!(selected.selected_at.as_snapshot(), s1);
+        assert_eq!(
+            selected.valid_during,
+            hylla_model::PlacementWindow::snapshot(hylla_model::SnapshotWindow::open(s1)).unwrap()
+        );
+        let reconstructed = storage
+            .reconstruct_code_source_at(&artifact, &holder_id, s1)
+            .await
+            .expect("real builder partition reconstructs the complete pinned source");
+        assert_eq!(
+            reconstructed.text,
+            "fn a() { \"é\"; b(); }\r\nfn b() {}\r\n"
+        );
+        assert_eq!(reconstructed.extent, 0..34);
+        assert_eq!(reconstructed.holder, holder_id);
+        assert_eq!(reconstructed.window, hylla_model::SnapshotWindow::open(s1));
+        for (name, own, bytes, positions) in [
+            ("a", "fn a() { \"é\"; b(); }", (0, 21), (1, 0, 1, 21)),
+            ("b", "fn b() {}", (23, 32), (2, 0, 2, 9)),
+        ] {
+            let node = page
+                .items
+                .iter()
+                .find(|node| {
+                    node.core.kind.as_str() == "code.function_item" && node.core.name == name
+                })
+                .unwrap();
+            assert_eq!(node.core.content.as_deref(), Some(own));
+            let windows = storage.node_windows(&scope, &node.core.id).await.unwrap();
+            assert_eq!(windows.len(), 1);
+            assert_eq!(windows[0].start.snapshot, s1);
+            assert!(windows[0].end.is_none());
+            let projection = storage
+                .node_projection_at(&artifact, &node.core.id, s1)
+                .await
+                .expect("published candidate geometry joins its exact source owner");
+            assert_eq!(
+                projection.node, *node,
+                "projection does not replace ordinary locator reads"
+            );
+            let hylla_model::PlacementSelection::Selected(selected) = projection.placement else {
+                panic!("first publication must be byte-addressable")
+            };
+            assert_eq!(
+                selected.geometry.content_generation.as_str(),
+                windows[0].uuid
+            );
+            assert_eq!(selected.source_generation.as_str(), holder_uuid);
+            assert_ne!(
+                selected.geometry.content_generation,
+                selected.source_generation
+            );
+            assert_eq!(selected.geometry.file_path.as_str(), "src/lib.rs");
+            assert_eq!(
+                (selected.geometry.start_byte, selected.geometry.end_byte),
+                bytes
+            );
+            assert_eq!(
+                (
+                    selected.geometry.start_line,
+                    selected.geometry.start_col,
+                    selected.geometry.end_line,
+                    selected.geometry.end_col
+                ),
+                positions
+            );
+            assert_eq!(
+                selected.requested,
+                hylla_model::PlacementSelector::SnapshotAt(s1)
+            );
+            assert_eq!(selected.selected_at.as_snapshot(), s1);
+            assert_eq!(
+                selected.valid_during,
+                hylla_model::PlacementWindow::snapshot(hylla_model::SnapshotWindow::open(s1))
+                    .unwrap()
+            );
+        }
+        let plan = plan_content_embeddings(
+            EmbeddingCapability::Configured {
+                dim: testing::dimension(),
+            },
+            &scope,
+            &testing::shipped_embedding_units(),
+            page.items.iter(),
+        )
+        .unwrap();
+        let EmbeddingPlan::Ready(plan) = plan else {
+            panic!("configured real input plan")
+        };
+        let prepared = resolve_embedding_inputs(plan, |path| match path.as_str() {
+            "src/lib.rs" => Ok(FILE_HISTORY_S1.as_bytes().to_vec()),
+            "Cargo.toml" => Ok(MANIFEST.as_bytes().to_vec()),
+            other => panic!("unexpected provider source {other}"),
+        })
+        .unwrap();
+        // Rust functions and the whole TOML file are declared units. Rust's
+        // file, TOML tables and interstitial runs do not embed their content.
+        let mut expected = vec![
+            "fn a() { \"é\"; b(); }".to_owned(),
+            "fn b() {}".to_owned(),
+            "[package]\nname = \"source_frozen\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n".to_owned(),
+        ];
+        expected.sort();
+        let mut planned: Vec<_> = prepared
+            .inputs()
+            .iter()
+            .map(|input| input.text().to_owned())
+            .collect();
+        planned.sort();
+        assert_eq!(
+            planned, expected,
+            "planner must preserve the independent complete input multiset"
+        );
+        let calls = history.lock().unwrap();
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|call| call.model == testing::MODEL));
+        let mut actual: Vec<_> = calls
+            .iter()
+            .flat_map(|call| call.inputs.iter().cloned())
+            .collect();
+        actual.sort();
+        assert_eq!(
+            actual, expected,
+            "geometry must neither add nor lose eligible provider inputs"
+        );
+        return;
+    }
+    for (pin, source, size, start, end, line) in [
+        (s2, FILE_HISTORY_S2, 34, 23, 32, 2),
+        (s3, FILE_HISTORY_S3, 41, 30, 39, 3),
+    ] {
+        std::fs::write(root.join("src/lib.rs"), source).unwrap();
+        pipeline.ingest(&root, artifact.clone(), pin).await.unwrap();
+        let current = storage.get_node_at(&scope, &b_id, pin).await.unwrap();
+        file_history_source(&current, source, start, end, line);
+        let current_holder = storage.get_node_at(&scope, &holder_id, pin).await.unwrap();
+        assert_eq!(current_holder.core.id, holder_id);
+        assert_eq!(current_holder.core.kind.as_str(), "file.Source");
+        assert_eq!(current_holder.core.content, None);
+        let loc = current_holder.core.locator.as_ref().unwrap();
+        assert_eq!((loc.start_byte, loc.end_byte), (0, size));
+        assert_eq!(
+            loc.file_raw_hash.as_str(),
+            bage::hashing::raw_hash(&bage::hashing::XxHasher, source.as_bytes())
+        );
+        assert_eq!(
+            loc.file_norm_hash.as_str(),
+            bage::hashing::norm_hash(&bage::hashing::XxHasher, source.as_bytes())
+        );
+        assert_eq!(
+            loc.region_hash.as_str(),
+            bage::region::hash_region(source.as_bytes(), 0, size as usize)
+        );
+        let windows = storage.node_windows(&scope, &holder_id).await.unwrap();
+        let live = windows.iter().find(|w| w.end.is_none()).unwrap();
+        assert_eq!(live.start.snapshot, pin);
+        assert_ne!(live.uuid, holder_uuid);
+        assert_eq!(
+            windows
+                .iter()
+                .find(|w| w.uuid == holder_uuid)
+                .unwrap()
+                .end
+                .as_ref()
+                .unwrap()
+                .snapshot,
+            s2
+        );
+        let old_holder = storage.get_node_at(&scope, &holder_id, s1).await.unwrap();
+        assert_eq!(old_holder.core, holder.core);
+        if require_retention {
+            let old_loc = b.core.locator.as_ref().unwrap();
+            let new_loc = current.core.locator.as_ref().unwrap();
+            assert_eq!(old_loc.region_hash, new_loc.region_hash);
+            assert_ne!(old_loc.file_raw_hash, new_loc.file_raw_hash);
+            assert_ne!(old_loc.file_norm_hash, new_loc.file_norm_hash);
+            let windows = storage.node_windows(&scope, &b_id).await.unwrap();
+            assert_eq!(
+                windows.len(),
+                1,
+                "unchanged B must survive whole-core inequality caused by file hashes/placement"
+            );
+            assert_eq!(windows[0].uuid, b_uuid);
+            assert_eq!(windows[0].start.snapshot, s1);
+            assert!(windows[0].end.is_none());
+            let vectors: Vec<_> = storage
+                .embedding_rows_snapshot(&scope)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.node_id == b_id)
+                .collect();
+            assert_eq!(
+                vectors, original_vectors,
+                "B generation and raw vector remain untouched"
+            );
+            file_history_source(
+                &storage.get_node_at(&scope, &b_id, s1).await.unwrap(),
+                FILE_HISTORY_S1,
+                23,
+                32,
+                2,
+            );
+        }
+    }
+    assert!(
+        history
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call.model == testing::MODEL)
+    );
+}
+
+#[tokio::test]
+async fn first_publication_candidate_geometry_roundtrips_real_code_and_provider_inputs() {
+    file_history_case_inner(false, true).await;
+}
+
+#[tokio::test]
+async fn file_history_source_holder_revises_on_equal_length_utf8_edit_control() {
+    file_history_case(false).await;
+}
+
+#[tokio::test]
+async fn file_history_unchanged_b_retains_generation_and_vector_across_file_edits() {
+    file_history_case(true).await;
+}
+
+#[tokio::test]
+async fn file_history_doc_holder_observed_through_real_builder_control() {
+    let storage = SqliteStorage::open_in_memory().await.unwrap();
+    storage.ensure_schema().await.unwrap();
+    let artifact = ArtifactRef::new("example/file-history-doc", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let lookup = hylla_ingest::StorageNodeLookup::read(&storage, &scope, None)
+        .await
+        .unwrap();
+    let out = hylla_ingest::builder::DocBuilder::new(&lookup)
+        .build_bytes(
+            &artifact,
+            Snapshot::committed(1).unwrap(),
+            camino::Utf8Path::new("README.md"),
+            "# Title\r\n\r\né\r\n".as_bytes(),
+        )
+        .await
+        .unwrap();
+    let holder_id = NodeIdBuilder::new(&artifact).segment("README.md").build();
+    let holder = out.nodes.iter().find(|n| n.core.id == holder_id).unwrap();
+    assert_eq!(holder.core.kind.as_str(), "doc.File");
+    assert_eq!(holder.core.name, "README.md");
+    assert_eq!(holder.core.locator, None);
+    assert_eq!(holder.core.content, None);
+    assert_eq!(holder.core.own_content_fingerprint, None);
+    assert!(
+        out.nodes
+            .iter()
+            .any(|n| n.core.kind.as_str() == "doc.Section" && n.core.locator.is_some())
+    );
+}

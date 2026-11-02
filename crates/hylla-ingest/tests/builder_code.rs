@@ -2,9 +2,8 @@
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
 //! against a REAL [`SqliteStorage`] backing the store-backed slot registry.
 //!
-//! Acceptance: a renamed declaration re-ingest keeps its primary ID stable,
-//! mints a `renamed-to` alias edge, and does not orphan a summary attached to
-//! the prior version's row.
+//! A rename closes the old identity and opens the current-name identity,
+//! without alias edges. Prior summaries remain in historical windows.
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
@@ -55,6 +54,43 @@ async fn base(storage: &SqliteStorage, artifact: &ArtifactRef) -> StorageNodeLoo
 }
 
 fn fixture_rules(language: &str) -> hylla_model::UnitRules {
+    use hylla_model::{UnitClass, UnitRules};
+
+    // C and C++ fixtures test identity outside the shipped language set.
+    let local_kinds = match language {
+        "c" => Some(vec![
+            ("file.Source", UnitClass::Container),
+            ("struct_specifier", UnitClass::Container),
+            ("enum_specifier", UnitClass::Container),
+            ("enumerator", UnitClass::GraphOnly),
+            ("field_declaration", UnitClass::Unit),
+            ("function_definition", UnitClass::Unit),
+            ("function_declarator", UnitClass::GraphOnly),
+            ("interstitial", UnitClass::GraphOnly),
+            ("early_return", UnitClass::GraphOnly),
+        ]),
+        "cpp" => Some(vec![
+            ("file.Source", UnitClass::Container),
+            ("struct_specifier", UnitClass::Container),
+            ("template_declaration", UnitClass::Container),
+            ("field_declaration", UnitClass::Unit),
+            ("function_definition", UnitClass::Unit),
+            ("function_declarator", UnitClass::GraphOnly),
+            ("interstitial", UnitClass::GraphOnly),
+            ("early_return", UnitClass::GraphOnly),
+        ]),
+        _ => None,
+    };
+    if let Some(kinds) = local_kinds {
+        return UnitRules::new(
+            language,
+            kinds
+                .into_iter()
+                .map(|(kind, class)| (kind.to_owned(), class)),
+        )
+        .expect("local fixture declaration");
+    }
+
     hylla_settings::shipped_unit_rules()
         .expect("fixture declarations")
         .into_iter()
@@ -93,9 +129,603 @@ fn foo_decl_id_named(nodes: &[Node], name: &str) -> NodeId {
         .clone()
 }
 
+fn rename_current_name_id(artifact: &ArtifactRef, name: &str) -> NodeId {
+    hylla_model::NodeIdBuilder::new(artifact)
+        .segment("src/route.rs")
+        .segment(name)
+        .build()
+}
+
+fn rename_current_name_contains(
+    out: &hylla_ingest::builder::BuildOutput,
+    artifact: &ArtifactRef,
+    names: &[&str],
+) {
+    let file = hylla_model::NodeIdBuilder::new(artifact)
+        .segment("src/route.rs")
+        .build();
+    let mut expected: Vec<_> = names
+        .iter()
+        .map(|name| (file.clone(), rename_current_name_id(artifact, name)))
+        .chain((0..names.len()).map(|index| {
+            (
+                file.clone(),
+                rename_current_name_id(artifact, &format!("#interstitial:{index}")),
+            )
+        }))
+        .collect();
+    let mut actual = Vec::new();
+    assert_eq!(
+        out.edges.len(),
+        names.len() * 2,
+        "declarations and newline pieces only"
+    );
+    for edge in &out.edges {
+        assert_eq!(edge.edge_family, hylla_model::EdgeFamily::Contains);
+        assert_eq!(edge.scope, Scope::Artifact(artifact.clone()));
+        assert!(
+            edge.span.is_some(),
+            "every fixture edge addresses a source piece"
+        );
+        actual.push((edge.from.clone(), edge.to.clone()));
+    }
+    expected.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+    actual.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+    assert_eq!(actual, expected, "exact nonempty containment endpoints");
+}
+
+async fn rename_current_name_build_apply(
+    storage: &SqliteStorage,
+    artifact: &ArtifactRef,
+    snapshot: i64,
+    source: &[u8],
+    names: &[&str],
+) -> Vec<Node> {
+    use hylla_model::{UnitClass, UnitRules};
+    let rules = UnitRules::new(
+        "rust",
+        [
+            ("file.Source".into(), UnitClass::Container),
+            ("function_item".into(), UnitClass::Unit),
+            ("interstitial".into(), UnitClass::GraphOnly),
+        ],
+    )
+    .unwrap();
+    let parsed = FileParser::new()
+        .parse_bytes(camino::Utf8Path::new("src/route.rs"), source)
+        .unwrap();
+    assert_eq!(
+        parsed
+            .blocks
+            .iter()
+            .map(|block| block.name.as_str())
+            .collect::<Vec<_>>(),
+        names
+    );
+    let out = CodeBuilder::new(&base(storage, artifact).await, &rules)
+        .build_file(artifact, Snapshot::new(snapshot), &parsed)
+        .await
+        .unwrap();
+    for name in names {
+        let node = code_own_key_node(&out.nodes, "code.function_item", name);
+        assert_eq!(
+            node.core.id,
+            rename_current_name_id(artifact, name),
+            "current name owns its path"
+        );
+    }
+    rename_current_name_contains(&out, artifact, names);
+    let nodes = out.nodes.clone();
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: if snapshot == 1 {
+                Vec::new()
+            } else {
+                vec!["src/route.rs".into()]
+            },
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply real builder output");
+    nodes
+}
+
+async fn rename_current_name_history(
+    storage: &SqliteStorage,
+    artifact: &ArtifactRef,
+    snapshot: i64,
+    name: &str,
+    content: &str,
+) {
+    let rows: Vec<_> = storage
+        .nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(snapshot))),
+            ..Default::default()
+        })
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    let node = code_own_key_node(&rows, "code.function_item", name);
+    assert_eq!(node.core.id, rename_current_name_id(artifact, name));
+    assert_eq!(node.core.content.as_deref(), Some(content));
+}
+
+async fn rename_current_name_case(
+    kind: &str,
+    before: &[u8],
+    after: &[u8],
+    old_name: &str,
+    new_name: &str,
+) {
+    use hylla_model::{UnitClass, UnitRules};
+
+    let storage = store().await;
+    let artifact = ArtifactRef::new("example/rename-current-name", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let path = camino::Utf8Path::new("src/route.rs");
+    let rules = UnitRules::new(
+        "rust",
+        [
+            ("file.Source".into(), UnitClass::Container),
+            ("function_item".into(), UnitClass::Unit),
+            ("use_declaration".into(), UnitClass::GraphOnly),
+            ("interstitial".into(), UnitClass::GraphOnly),
+        ],
+    )
+    .unwrap();
+    let parser = FileParser::new();
+    let parsed_before = parser
+        .parse_bytes(path, before)
+        .expect("real baseline parse");
+    assert_eq!(
+        parsed_before
+            .blocks
+            .iter()
+            .filter(|block| format!("code.{}", block.kind) == kind)
+            .map(|block| block.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![old_name]
+    );
+    let baseline = CodeBuilder::new(&base(&storage, &artifact).await, &rules)
+        .build_file(&artifact, Snapshot::new(1), &parsed_before)
+        .await
+        .expect("baseline build");
+    let declaration = |nodes: &[Node]| {
+        let declarations: Vec<_> = nodes
+            .iter()
+            .filter(|node| node.core.kind.as_str() == kind)
+            .collect();
+        assert_eq!(declarations.len(), 1, "one real parsed declaration");
+        (*declarations[0]).clone()
+    };
+    let original = declaration(&baseline.nodes);
+    let old_id = rename_current_name_id(&artifact, old_name);
+    let new_id = rename_current_name_id(&artifact, new_name);
+    assert_eq!(original.core.name.as_str(), old_name);
+    assert_eq!(original.core.id, old_id);
+    rename_current_name_contains(&baseline, &artifact, &[old_name]);
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: baseline.nodes,
+            edges: baseline.edges,
+        })
+        .await
+        .expect("persist baseline");
+    assert_eq!(
+        storage
+            .get_node(&scope, &original.core.id)
+            .await
+            .unwrap()
+            .core
+            .name,
+        original.core.name
+    );
+
+    let replay = CodeBuilder::new(&base(&storage, &artifact).await, &rules)
+        .build_file(&artifact, Snapshot::new(2), &parsed_before)
+        .await
+        .expect("identical replay build");
+    assert_eq!(declaration(&replay.nodes).core.id, original.core.id);
+    rename_current_name_contains(&replay, &artifact, &[old_name]);
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![path.to_owned()],
+            nodes: replay.nodes,
+            edges: replay.edges,
+        })
+        .await
+        .expect("typed file eviction accepts identical replay");
+    assert_eq!(
+        storage
+            .get_node(&scope, &original.core.id)
+            .await
+            .unwrap()
+            .core
+            .name,
+        original.core.name
+    );
+
+    let parsed_after = parser.parse_bytes(path, after).expect("real renamed parse");
+    let parsed_names: Vec<_> = parsed_after
+        .blocks
+        .iter()
+        .filter(|block| format!("code.{}", block.kind) == kind)
+        .map(|block| block.name.as_str())
+        .collect();
+    assert_eq!(parsed_names, vec![new_name], "literal parser name oracle");
+    assert_ne!(new_id, old_id, "fixture changes the name-derived id");
+    let renamed = CodeBuilder::new(&base(&storage, &artifact).await, &rules)
+        .build_file(&artifact, Snapshot::new(3), &parsed_after)
+        .await
+        .expect("rename build");
+    assert_eq!(
+        declaration(&renamed.nodes).core.id,
+        new_id,
+        "a renamed declaration must use its current-name id, not a prior slot owner"
+    );
+    assert_eq!(declaration(&renamed.nodes).core.name.as_str(), new_name);
+    rename_current_name_contains(&renamed, &artifact, &[new_name]);
+    let emitted_ids: std::collections::HashSet<_> =
+        renamed.nodes.iter().map(|node| &node.core.id).collect();
+    for edge in &renamed.edges {
+        assert!(
+            emitted_ids.contains(&edge.from),
+            "missing emitted source: {edge:?}"
+        );
+        assert!(
+            emitted_ids.contains(&edge.to),
+            "missing emitted target: {edge:?}"
+        );
+    }
+    let emitted_edges = renamed.edges.clone();
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec![path.to_owned()],
+            nodes: renamed.nodes,
+            edges: renamed.edges,
+        })
+        .await
+        .expect("typed file eviction applies the current-name graph");
+    let current: Vec<Node> = storage
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|row| row.expect("current node"))
+        .collect()
+        .await;
+    let head = current
+        .iter()
+        .find(|node| node.core.id == new_id)
+        .expect("current-name node opens at HEAD");
+    assert_eq!(head.core.name.as_str(), new_name);
+    assert!(
+        current.iter().all(|node| node.core.id != original.core.id),
+        "old current node must close after file eviction"
+    );
+    for edge in &emitted_edges {
+        for endpoint in [&edge.from, &edge.to] {
+            storage
+                .get_node(&scope, endpoint)
+                .await
+                .expect("emitted endpoint exists at HEAD");
+        }
+    }
+    let historical: Vec<Node> = storage
+        .nodes(NodeQuery {
+            scope: Some(scope),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+            ..Default::default()
+        })
+        .map(|row| row.expect("historical node"))
+        .collect()
+        .await;
+    let old = historical
+        .iter()
+        .find(|node| node.core.id == original.core.id)
+        .expect("old name remains in history");
+    assert_eq!(old.core.name.as_str(), old_name);
+    assert_eq!(old.core.content, original.core.content);
+    assert!(
+        old.version.version_end.is_some(),
+        "historical old-name window is closed"
+    );
+}
+
 #[tokio::test]
-async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_and_preserves_history()
- {
+async fn rename_current_name_function_opens_new_identity_without_alias() {
+    rename_current_name_case(
+        "code.function_item",
+        b"fn old_target() -> i32 { 11 }\n",
+        b"fn new_target() -> i32 { 11 }\n",
+        "old_target",
+        "new_target",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rename_current_name_route_use_declaration_opens_new_identity_without_alias() {
+    rename_current_name_case(
+        "code.use_declaration",
+        b"pub use crate::targets::old_target;\n",
+        b"pub use crate::targets::new_target;\n",
+        "crate::targets::old_target",
+        "crate::targets::new_target",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rename_current_name_identical_post_rename_ingest_keeps_current_id() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("example/rename-replay", "main").unwrap();
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        1,
+        b"fn foo() -> i32 { 11 }\n",
+        &["foo"],
+    )
+    .await;
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        2,
+        b"fn bar() -> i32 { 11 }\n",
+        &["bar"],
+    )
+    .await;
+    let replay = rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        3,
+        b"fn bar() -> i32 { 11 }\n",
+        &["bar"],
+    )
+    .await;
+    assert_eq!(
+        foo_decl_id_named(&replay, "bar"),
+        rename_current_name_id(&artifact, "bar")
+    );
+    rename_current_name_history(&storage, &artifact, 1, "foo", "fn foo() -> i32 { 11 }").await;
+    rename_current_name_history(&storage, &artifact, 2, "bar", "fn bar() -> i32 { 11 }").await;
+    rename_current_name_history(&storage, &artifact, 3, "bar", "fn bar() -> i32 { 11 }").await;
+}
+
+#[tokio::test]
+async fn rename_current_name_reintroduced_old_name_has_distinct_history() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("example/rename-reuse", "main").unwrap();
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        1,
+        b"fn foo() -> i32 { 11 }\n",
+        &["foo"],
+    )
+    .await;
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        2,
+        b"fn bar() -> i32 { 11 }\n",
+        &["bar"],
+    )
+    .await;
+    let nodes = rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        3,
+        b"fn bar() -> i32 { 11 }\nfn foo() -> i32 { 29 }\n",
+        &["bar", "foo"],
+    )
+    .await;
+    assert_ne!(
+        foo_decl_id_named(&nodes, "foo"),
+        foo_decl_id_named(&nodes, "bar")
+    );
+    rename_current_name_history(&storage, &artifact, 1, "foo", "fn foo() -> i32 { 11 }").await;
+    rename_current_name_history(&storage, &artifact, 3, "foo", "fn foo() -> i32 { 29 }").await;
+    rename_current_name_history(&storage, &artifact, 3, "bar", "fn bar() -> i32 { 11 }").await;
+    let middle: Vec<_> = storage
+        .nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(2))),
+            ..Default::default()
+        })
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    assert!(
+        !middle
+            .iter()
+            .any(|node| node.core.id == rename_current_name_id(&artifact, "foo")),
+        "old foo window must be closed before a new foo exists"
+    );
+}
+
+#[tokio::test]
+async fn rename_current_name_swap_preserves_literal_body_witnesses() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("example/rename-swap", "main").unwrap();
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        1,
+        b"fn foo() -> i32 { 11 }\nfn bar() -> i32 { 29 }\n",
+        &["foo", "bar"],
+    )
+    .await;
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        2,
+        b"fn bar() -> i32 { 11 }\nfn foo() -> i32 { 29 }\n",
+        &["bar", "foo"],
+    )
+    .await;
+    for (snapshot, name, content) in [
+        (1, "foo", "fn foo() -> i32 { 11 }"),
+        (1, "bar", "fn bar() -> i32 { 29 }"),
+        (2, "foo", "fn foo() -> i32 { 29 }"),
+        (2, "bar", "fn bar() -> i32 { 11 }"),
+    ] {
+        rename_current_name_history(&storage, &artifact, snapshot, name, content).await;
+    }
+}
+
+#[tokio::test]
+async fn rename_current_name_outgoing_expresses_closes_with_old_identity() {
+    use hylla_model::{
+        ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeCore, NodeIdBuilder, SnapshotWindow,
+    };
+    let storage = store().await;
+    let artifact = ArtifactRef::new("example/rename-expresses", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        1,
+        b"fn foo() -> i32 { 11 }\n",
+        &["foo"],
+    )
+    .await;
+    let concept_id = NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
+        .segment("rename-witness")
+        .build();
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: concept_id.clone(),
+                    scope: Scope::Corpus,
+                    kind: "concept.Concept".into(),
+                    name: "rename-witness".into(),
+                    locator: None,
+                    content: Some("A rename witness".into()),
+                    veracity: None,
+                    own_content_fingerprint: None,
+                    embedding_rejected: false,
+                    external_calls: Vec::new(),
+                    split_label: None,
+                    structural_only: false,
+                },
+                version: SnapshotWindow::open(Snapshot::new(1)),
+                enrichment: None,
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("persist valid corpus concept endpoint");
+    let membership = Edge {
+        from: rename_current_name_id(&artifact, "foo"),
+        to: concept_id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("expresses".into()),
+        scope: scope.clone(),
+        algo_provenance: "hylla-concept@0.0.1".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
+        span: None,
+        version: SnapshotWindow::open(Snapshot::new(1)),
+    };
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![membership.clone()],
+        })
+        .await
+        .expect("real storage accepts artifact-to-corpus expresses membership");
+    let query = EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: vec!["expresses".into()],
+        from: Some(membership.from.clone()),
+        to: Some(concept_id.clone()),
+        ..Default::default()
+    };
+    let accepted: Vec<_> = storage
+        .edges(query.clone())
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    assert_eq!(
+        accepted,
+        vec![membership.clone()],
+        "nonempty accepted cross-surface control"
+    );
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        2,
+        b"fn foo() -> i32 { 11 }\n",
+        &["foo"],
+    )
+    .await;
+    let retained: Vec<_> = storage
+        .edges(query.clone())
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    assert_eq!(
+        retained,
+        vec![membership.clone()],
+        "unchanged live source keeps cross-surface membership"
+    );
+    rename_current_name_build_apply(
+        &storage,
+        &artifact,
+        3,
+        b"fn bar() -> i32 { 11 }\n",
+        &["bar"],
+    )
+    .await;
+    let current: Vec<_> = storage
+        .edges(query.clone())
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    assert_eq!(
+        current.len(),
+        0,
+        "expresses from the retired old ID must close, not dangle at HEAD"
+    );
+    let historical: Vec<_> = storage
+        .edges(EdgeQuery {
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
+            ..query
+        })
+        .map(|row| row.unwrap())
+        .collect()
+        .await;
+    assert_eq!(
+        historical.len(),
+        1,
+        "old membership remains in its historical window"
+    );
+    assert_eq!(historical[0].from, membership.from);
+    assert_eq!(historical[0].to, concept_id);
+    assert_eq!(historical[0].version.version_end, Some(Snapshot::new(3)));
+    storage
+        .get_node(&Scope::Corpus, &historical[0].to)
+        .await
+        .expect("concept stays live");
+}
+
+#[tokio::test]
+async fn builder_code_rename_reingest_opens_current_id_without_alias_and_preserves_history() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -151,7 +781,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .await
         .expect("build v2");
 
-    // The primary id must be UNCHANGED (`foo`-derived), never `bar`-derived.
+    // The current name owns the new identity.
     let renamed_primary = out_v2
         .nodes
         .iter()
@@ -160,51 +790,38 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .core
         .id
         .clone();
+    assert_ne!(renamed_primary, primary_id);
     assert_eq!(
-        renamed_primary, primary_id,
-        "the primary id must stay anchored to the FIRST-encountered slug across a rename"
+        renamed_primary,
+        hylla_model::NodeIdBuilder::new(&artifact)
+            .segment(parsed_v2.file_path.as_str())
+            .segment("bar")
+            .build()
     );
-
-    // Exactly one `renamed-to` alias edge, from the stable primary id.
-    let alias_edges: Vec<_> = out_v2
-        .edges
-        .iter()
-        .filter(|e| e.label() == "renamed-to")
-        .collect();
-    assert_eq!(
-        alias_edges.len(),
-        1,
-        "expected exactly one rename alias edge"
-    );
-    assert_eq!(alias_edges[0].from, primary_id);
-    assert_ne!(
-        alias_edges[0].to, primary_id,
-        "alias target is the NEW name-derived id, distinct from the stable primary id"
-    );
+    assert!(out_v2.edges.iter().all(|edge| edge.label() != "renamed-to"));
 
     storage
         .apply(ChangeSet {
             scope: scope.clone(),
-            evict_file_paths: Vec::new(),
+            evict_file_paths: vec![parsed_v2.file_path.as_str().into()],
             nodes: out_v2.nodes,
             edges: out_v2.edges,
         })
         .await
         .expect("apply v2");
 
-    // The OLD (stable) id still resolves at HEAD, now showing the new name.
+    assert!(storage.get_node(&scope, &primary_id).await.is_err());
     let head = storage
-        .get_node(&scope, &primary_id)
+        .get_node(&scope, &renamed_primary)
         .await
-        .expect("old id still resolves at head");
+        .expect("current id resolves at head");
     assert_eq!(head.core.name.as_str(), "bar");
     assert_eq!(
         head.enrichment, None,
         "a fresh structural re-ingest never fabricates enrichment state"
     );
 
-    // The renamed-to alias edge is present in storage too.
-    let mut edges: Vec<_> = storage
+    let edges: Vec<_> = storage
         .edges(hylla_model::EdgeQuery {
             scope: Some(scope.clone()),
             kinds: vec!["renamed-to".into()],
@@ -213,11 +830,9 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .map(|r| r.expect("stream item"))
         .collect()
         .await;
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges.remove(0).from, primary_id);
+    assert!(edges.is_empty());
 
-    // The v1 summary was NOT orphaned: it is still reachable under the
-    // SAME id via the closed historical window `apply()` left behind.
+    // The closed identity retains its summary for historical queries.
     let mut historical: Vec<Node> = storage
         .nodes(NodeQuery {
             scope: Some(scope),
@@ -461,16 +1076,8 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     assert_eq!(head_bar.core.name.as_str(), "bar");
 }
 
-/// Regression for the QA-reported identity-fix verification: renaming a
-/// decl IN PLACE (`A` -> `A2`) in the SAME re-ingest that also inserts a
-/// brand-new sibling `B` BEFORE it must not let `B` "steal" `A`'s ordinal
-/// slot. `B`'s name has no shared prefix with `A`'s, so this is the
-/// unambiguous case `resolve_unmatched_group` must resolve purely by name
-/// similarity: `B` gets a FRESH id (never `A`'s), no `renamed-to` edge
-/// targets `B`, and `A` -> `A2` still keeps `A`'s stable id and mints its
-/// alias edge. v1 = `fn widgetHandler(){1}`; v2 = `fn totallyNewThing(){9}
-/// \nfn widgetHandlerV2(){1}` (`totallyNewThing` inserted above the renamed
-/// `widgetHandler` -> `widgetHandlerV2`).
+/// A new sibling and a renamed declaration each need their current-name
+/// identity. Neither may inherit the removed name's ordinal-slot owner.
 #[tokio::test]
 async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misattribute_identity() {
     let storage = store().await;
@@ -536,29 +1143,16 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
         b_id_v2, a_id_v1,
         "the brand-new sibling must not inherit the renamed decl's stable id"
     );
-    // A -> A2 must keep A's stable id.
+    assert_ne!(a2_id_v2, a_id_v1, "a rename opens a new identity");
     assert_eq!(
-        a2_id_v2, a_id_v1,
-        "the in-place rename must keep the original stable id"
+        a2_id_v2,
+        hylla_model::NodeIdBuilder::new(&artifact)
+            .segment(parsed_v2.file_path.as_str())
+            .segment("widgetHandlerV2")
+            .build()
     );
-
-    // Exactly one `renamed-to` edge, and it must originate from A's stable
-    // id — never target B.
-    let alias_edges: Vec<_> = out_v2
-        .edges
-        .iter()
-        .filter(|e| e.label() == "renamed-to")
-        .collect();
-    assert_eq!(
-        alias_edges.len(),
-        1,
-        "exactly one rename alias edge — for the genuine rename only"
-    );
-    assert_eq!(alias_edges[0].from, a_id_v1);
-    assert_ne!(
-        alias_edges[0].to, b_id_v2,
-        "no fabricated renamed-to edge targeting the brand-new sibling"
-    );
+    assert_ne!(a2_id_v2, b_id_v2);
+    assert!(out_v2.edges.iter().all(|edge| edge.label() != "renamed-to"));
 
     storage
         .apply(ChangeSet {
@@ -1117,6 +1711,17 @@ async fn build_and_apply(
     path: &Utf8PathBuf,
 ) -> Vec<Node> {
     let parsed = FileParser::new().parse_file(path).unwrap();
+    if matches!(parsed.lang.name(), "c" | "cpp") {
+        let kinds: std::collections::BTreeSet<_> = parsed
+            .blocks
+            .iter()
+            .map(|block| block.kind.as_str())
+            .collect();
+        println!(
+            "fixture producer kinds language={} kinds={kinds:?}",
+            parsed.lang.name()
+        );
+    }
     let out = CodeBuilder::new(
         &base(storage, artifact).await,
         &fixture_rules(parsed.lang.name()),
@@ -1196,11 +1801,7 @@ async fn builder_code_new_block_never_takes_a_slug_an_unchanged_sibling_holds() 
     assert_ne!(id_of(&decls_v2, "code.enum_specifier", "foo"), fn_id_v1);
 }
 
-/// The same hazard reached through a rename: a renamed block keeps its OLD
-/// slug, and once its bytes settle that slug is held by content. A new block
-/// named like the old name must not take it. This is also the shape of an
-/// upgrade whose parser names a block differently from the one that recorded
-/// it.
+/// Reusing a closed name must not take the renamed declaration's new identity.
 #[tokio::test]
 async fn builder_code_new_block_named_like_a_renamed_siblings_old_name_gets_its_own_id() {
     let storage = store().await;
@@ -1216,23 +1817,24 @@ async fn builder_code_new_block_named_like_a_renamed_siblings_old_name_gets_its_
 
     let v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
-    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
+    let bar_id = id_of(&decls_v2, "code.function_item", "bar");
+    assert_ne!(bar_id, foo_id);
 
     let v3 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n\nstruct foo;\n");
     let decls_v3 = build_and_apply(&storage, &artifact, 3, &v3).await;
     assert_distinct_ids(&decls_v3);
     assert_eq!(
         id_of(&decls_v3, "code.function_item", "bar"),
-        foo_id,
-        "the unchanged renamed block keeps the id it holds"
+        bar_id,
+        "the unchanged renamed block keeps its current-name id"
     );
-    assert_ne!(id_of(&decls_v3, "code.struct_item", "foo"), foo_id);
+    assert_eq!(id_of(&decls_v3, "code.struct_item", "foo"), foo_id);
+    assert_ne!(id_of(&decls_v3, "code.struct_item", "foo"), bar_id);
 }
 
-/// A rename claim and a fresh block of ANOTHER kind reaching for the same slug
-/// in one ingest: the claim holds it, the fresh block steps past it.
+/// A renamed declaration frees its old name for a sibling of another kind.
 #[tokio::test]
-async fn builder_code_fresh_block_steps_past_a_slug_a_rename_claims_in_the_same_ingest() {
+async fn builder_code_fresh_block_can_use_a_name_a_rename_frees_in_the_same_ingest() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/claimed-slug", "main").unwrap();
     let dir = TempDir::new().unwrap();
@@ -1247,8 +1849,8 @@ async fn builder_code_fresh_block_steps_past_a_slug_a_rename_claims_in_the_same_
     let v2 = write_fixture(&dir, "struct foo;\n\nfn bar() -> i32 {\n    2\n}\n");
     let decls_v2 = build_and_apply(&storage, &artifact, 2, &v2).await;
     assert_distinct_ids(&decls_v2);
-    assert_eq!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
-    assert_ne!(id_of(&decls_v2, "code.struct_item", "foo"), foo_id);
+    assert_ne!(id_of(&decls_v2, "code.function_item", "bar"), foo_id);
+    assert_eq!(id_of(&decls_v2, "code.struct_item", "foo"), foo_id);
 }
 
 /// A name holding `/` or `%` never splits its id: below its parent, every decl
@@ -1277,6 +1879,15 @@ async fn builder_code_a_slash_inside_a_name_stays_inside_one_id_segment() {
     for path in [&cpp, &ts] {
         let storage = store().await;
         let parsed = FileParser::new().parse_file(path).unwrap();
+        let kinds: std::collections::BTreeSet<_> = parsed
+            .blocks
+            .iter()
+            .map(|block| block.kind.as_str())
+            .collect();
+        println!(
+            "fixture producer kinds language={} kinds={kinds:?}",
+            parsed.lang.name()
+        );
         let out = CodeBuilder::new(
             &base(&storage, &artifact).await,
             &fixture_rules(parsed.lang.name()),

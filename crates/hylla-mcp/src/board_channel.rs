@@ -1152,12 +1152,31 @@ mod tests {
 
     #[tokio::test]
     async fn recipient_first_poll_is_bounded_on_large_sqlite_board() {
+        let fixture_started = std::time::Instant::now();
+        let phase = |name: &str| {
+            eprintln!(
+                "large SQLite elapsed={:?} phase={name}",
+                fixture_started.elapsed()
+            );
+        };
+        let progress = |operation: &str, cards: usize, threads: usize, receipts: usize| {
+            eprintln!(
+                "large SQLite elapsed={:?} operation={operation} completed_cards={cards} completed_threads={threads} completed_receipts={receipts}",
+                fixture_started.elapsed()
+            );
+        };
+        phase("begin; before work open");
         let dir = tempfile::tempdir().expect("owned fixture");
         let work = work(&dir).await;
+        phase("work open complete");
         let columns = DeclaredColumns::new(["todo"]).expect("columns");
         let body = "board fixture content ".repeat(4_800);
         let mut pending = Vec::new();
         for index in 0..2_400 {
+            let report = index % 300 == 0 || index == 299;
+            if report {
+                progress("before create_card", index, index, pending.len());
+            }
             let on = work
                 .create_card(
                     NewCard {
@@ -1172,6 +1191,14 @@ mod tests {
                 )
                 .await
                 .expect("fixture card");
+            if report {
+                progress(
+                    "create_card complete; before create",
+                    index + 1,
+                    index,
+                    pending.len(),
+                );
+            }
             let to = if index < 300 {
                 names(&["orchestrator"])
             } else {
@@ -1190,25 +1217,38 @@ mod tests {
                 )
                 .await
                 .expect("fixture thread");
+            if report {
+                progress("create complete", index + 1, index + 1, pending.len());
+            }
             if index < 300 {
+                if report {
+                    progress("before receipt", index + 1, index + 1, pending.len());
+                }
                 work.record_receipt(&item.id, &author("orchestrator"), ReceiptStage::Delivered)
                     .await
                     .expect("delivered-only fixture receipt");
                 pending.push(item.id);
+                if report {
+                    progress("receipt complete", index + 1, index + 1, pending.len());
+                }
             }
         }
+        progress("setup complete", 2_400, 2_400, pending.len());
         let path = dir.path().join("work.db");
         let bytes = std::fs::metadata(&path).expect("fixture size").len()
             + std::fs::metadata(dir.path().join("work.db-wal"))
                 .map_or(0, |metadata| metadata.len());
         assert!(bytes >= 400_000_000, "fixture must exceed 400 MB: {bytes}");
+        phase("size assertion complete; before watcher start");
         let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
         let payload_before = work
             .reader_payload_row_count()
             .expect("owned payload observer");
+        phase("before first poll");
         let started = std::time::Instant::now();
         let events = watcher.poll().await.expect("first poll");
         let elapsed = started.elapsed();
+        phase("first poll complete");
         let rows = work
             .reader_payload_row_count()
             .expect("owned payload observer")
@@ -1221,7 +1261,9 @@ mod tests {
             "large SQLite projection_us={} hydration_us={} candidate_us={}",
             watcher.stages_us[0], watcher.stages_us[1], watcher.stages_us[2]
         );
+        phase("before pending control read");
         let target = work.node(&pending[0]).await.expect("pending control");
+        phase("pending control read complete; before ownership read");
         let card_id = work
             .edges_from(&target.id)
             .await
@@ -1230,8 +1272,11 @@ mod tests {
             .find(|edge| edge.kind == WorkEdgeKind::On)
             .expect("on card")
             .to;
+        phase("ownership read complete; before target card read");
         let on = work.node(&card_id).await.expect("target card");
+        phase("target card read complete; before live comment");
         let live = comment(&work, &on, "large-live", "developer", &["orchestrator"]).await;
+        phase("live comment complete; before delta poll");
         let delta_started = std::time::Instant::now();
         let delta = watcher.poll().await.expect("delta poll");
         eprintln!(
@@ -1239,15 +1284,20 @@ mod tests {
             delta_started.elapsed(),
             delta.len()
         );
+        phase("delta poll complete");
         assert!(delta.iter().any(|event| event.item == live.id));
+        phase("before corpus open");
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
             .expect("corpus");
+        phase("corpus open complete; before settings open");
         let settings = polling_settings(&dir).await;
+        phase("settings open complete; before server work reopen");
         let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus))
             .with_notify(hylla_config::NotifyConfig::Disabled)
             .with_work(Arc::into_inner(self::work(&dir).await).expect("sole handle"))
             .with_settings(settings);
+        phase("server work reopen complete; before card read");
         let card_started = std::time::Instant::now();
         let read = server
             .run_card_get(crate::tools::card::CardGetParams {
@@ -1257,6 +1307,7 @@ mod tests {
             .await
             .expect("card read");
         eprintln!("large SQLite card_read={:?}", card_started.elapsed());
+        phase("card read complete");
         assert!(!read.comments.is_empty());
         assert_eq!(events.len(), pending.len());
         assert!(events.iter().all(|event| pending.contains(&event.item)));

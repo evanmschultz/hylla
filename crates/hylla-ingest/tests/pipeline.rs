@@ -712,19 +712,60 @@ async fn content_restate_case(edit: ContentRestateEdit) {
     );
 }
 
+/// Only retention fields reach test output; provider payloads stay outside the sink.
+struct RetentionDiagnostics;
+
+impl tracing::Subscriber for RetentionDiagnostics {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "hylla_ingest::retention_diagnostics"
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !self.enabled(event.metadata()) {
+            return;
+        }
+        let mut fields = String::new();
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                use std::fmt::Write;
+                write!(&mut fields, " {}={value:?};", field.name()).unwrap();
+            },
+        );
+        eprintln!("retention_diagnostics{fields}");
+    }
+}
+
 #[tokio::test]
 async fn content_restate_body_edit_embeds_only_target() {
-    content_restate_case(ContentRestateEdit::Body).await;
+    use tracing::instrument::WithSubscriber;
+    content_restate_case(ContentRestateEdit::Body)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]
 async fn content_restate_insertion_preserves_shifted_sibling() {
-    content_restate_case(ContentRestateEdit::Insert).await;
+    use tracing::instrument::WithSubscriber;
+    content_restate_case(ContentRestateEdit::Insert)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]
 async fn content_restate_comment_edit_embeds_only_target() {
-    content_restate_case(ContentRestateEdit::Comment).await;
+    use tracing::instrument::WithSubscriber;
+    content_restate_case(ContentRestateEdit::Comment)
+        .with_subscriber(RetentionDiagnostics)
+        .await;
 }
 
 #[tokio::test]

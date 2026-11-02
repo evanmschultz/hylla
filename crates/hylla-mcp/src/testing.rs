@@ -405,6 +405,33 @@ impl Storage for Faulty {
         self.inner.snapshot_versions(r).await
     }
 
+    async fn summary_replacement_due(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        version: Snapshot,
+        at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .summary_replacement_due(scope, id, version, at)
+            .await
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        self.inner.summary_snapshot_sources(r).await
+    }
+
+    async fn snapshot_source_git_hash(
+        &self,
+        r: &ArtifactRef,
+        snapshot: Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        self.inner.snapshot_source_git_hash(r, snapshot).await
+    }
+
     async fn snapshot_time(
         &self,
         scope: &Scope,

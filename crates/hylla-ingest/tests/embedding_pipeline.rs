@@ -109,7 +109,8 @@ async fn vectorless_pipeline_rejects_eligible_content_without_a_declaration() {
     let storage = store(None).await;
     let (blobs, _blob_dir) = blob_store();
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-        .with_language_servers(hylla_ingest::testing::serverless_languages());
+        .with_language_servers(hylla_ingest::testing::serverless_languages())
+        .with_embedding_units(hylla_ingest::testing::shipped_embedding_units());
     let repo = fixture_repo();
     let artifact = ArtifactRef::new("example/vectorless", "main").expect("artifact");
 

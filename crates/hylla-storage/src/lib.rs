@@ -13,7 +13,11 @@
 
 pub mod blob;
 pub mod error;
+pub mod placement;
 pub mod traits;
+pub use placement::{
+    CandidatePlacementEffect, CandidatePlacementTarget, PlacementCoordinates, StoredPlacement,
+};
 
 pub use blob::BlobStore;
 pub use error::{

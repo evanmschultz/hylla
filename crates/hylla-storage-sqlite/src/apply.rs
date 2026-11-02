@@ -2537,6 +2537,8 @@ fn write_batch_guarded(
     authoritative: &[hylla_storage::CandidateGenerationGuard],
 ) -> Result<BatchWriteOutcome, SqliteError> {
     let mut outcome = BatchWriteOutcome::default();
+    let geometry_owners =
+        crate::placement::open_geometry_owners(tx, scope_kind, artifact_id, branch)?;
     let probes = ProbePlan::for_scope(tx, scope_kind, artifact_id, branch, enforce_non_overlap)?;
 
     // Evictions run first (before this batch's own upserts): they close the
@@ -2600,6 +2602,7 @@ fn write_batch_guarded(
             }
         }
     }
+    crate::placement::close_newly_retired_geometry(tx, artifact_id, branch, &geometry_owners)?;
     for edge in &cs.edges {
         let authoritative_source = authoritative.iter().any(|guard| guard.node_id == edge.from);
         let endpoint_replaced = cs

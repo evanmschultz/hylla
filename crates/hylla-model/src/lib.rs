@@ -21,6 +21,7 @@ pub mod never_ingested;
 pub mod node;
 pub mod own_content;
 pub mod page;
+pub mod placement;
 pub mod query;
 pub mod release;
 pub mod report;
@@ -52,6 +53,11 @@ pub use node::{
 };
 pub use own_content::{OwnContentError, OwnContentFingerprint};
 pub use page::Page;
+pub use placement::{
+    GenerationId, NodeProjection, Placement, PlacementAxis, PlacementError, PlacementGeometry,
+    PlacementPoint, PlacementSelection, PlacementSelector, PlacementWindow, SelectedPlacement,
+    SourceRevision, select_placement,
+};
 pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
 pub use release::{
     ReleaseStamp, SemverComponent, Version, VersionInfo, VersionScheme, VersionSchemeParseError,

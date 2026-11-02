@@ -322,6 +322,7 @@ mod tests {
                 vec![node(artifact, segment, candidate)],
             ),
             retained_nodes: Vec::new(),
+            geometry_effects: Vec::new(),
             authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             embeddings: Vec::new(),

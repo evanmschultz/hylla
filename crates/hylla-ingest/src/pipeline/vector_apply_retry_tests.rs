@@ -204,17 +204,112 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
     assert!(applied.result_receipt.is_none());
 
     let v1_after_apply = temporal_view(&storage, &scope, v1).await;
+    assert_eq!(
+        v1_after_apply, v1_before,
+        "candidate apply must preserve the complete published historical view"
+    );
     let v2_after_apply = temporal_view(&storage, &scope, v2).await;
-    // Pins `v1_after_apply` NON-degenerate. The retry check below asserts
-    // `temporal_view(v1) == v1_after_apply`; without this, two EMPTY views would
-    // satisfy that equality and a v1-history wipe would read as "no drift".
-    // `answer_node` panics on absence, so an emptied v1 view fails here instead.
+    assert!(
+        v2_after_apply
+            .0
+            .iter()
+            .all(|node| node.version.version_start != v2),
+        "an applied candidate must not be visible before finalization"
+    );
+    let published_answer = storage
+        .get_node(&scope, &v1_answer.core.id)
+        .await
+        .expect("published base remains readable before finalization");
+    assert_eq!(published_answer.core.content, v1_answer.core.content);
+    assert_eq!(published_answer.version.version_start, v1);
+    // A non-empty historical view prevents a history wipe from passing as no drift.
     assert_eq!(
         answer_node(&v1_after_apply.0).core.id,
         v1_answer.core.id,
         "candidate apply must leave the v1 answer node readable at v1"
     );
-    let v2_answer = answer_node(&v2_after_apply.0);
+    assert_eq!(
+        answer_node(&v1_after_apply.0).version.version_end,
+        None,
+        "the published base window stays open while the candidate is applied"
+    );
+    let vectors_after_apply = storage
+        .embedding_rows_snapshot(&scope)
+        .await
+        .expect("capture physical vector rows before finalization");
+    assert!(
+        vectors_after_apply
+            .iter()
+            .any(|row| row.node_id == v1_answer.core.id),
+        "physical vector evidence must include the answer"
+    );
+    let report = pipeline
+        .ingest(&utf8_root(&repo), artifact.clone(), v2)
+        .await
+        .expect("retry finalizes applied checkpoint");
+    assert_eq!(
+        embedder.calls.load(Ordering::Relaxed),
+        2,
+        "recovery retry must not call the provider again"
+    );
+    let v1_after_finalize = temporal_view(&storage, &scope, v1).await;
+    assert_eq!(
+        answer_node(&v1_after_finalize.0).version.version_end,
+        Some(v2),
+        "finalization exposes the historical answer's candidate-stamped close"
+    );
+    // Publication may expose a pending close, but must preserve historical payloads.
+    let mut expected_history = v1_after_apply.clone();
+    for node in &mut expected_history.0 {
+        if node.version.version_end.is_none() {
+            let finalized_node = v1_after_finalize
+                .0
+                .iter()
+                .find(|finalized| finalized.core.id == node.core.id)
+                .expect("historical node survives finalization");
+            assert!(
+                finalized_node.version.version_end.is_none()
+                    || finalized_node.version.version_end == Some(v2),
+                "a newly visible historical close must be at the candidate snapshot"
+            );
+            node.version.version_end = finalized_node.version.version_end;
+        }
+    }
+    for edge in &mut expected_history.1 {
+        if edge.version.version_end.is_none() {
+            let finalized_edge = v1_after_finalize
+                .1
+                .iter()
+                .find(|finalized| {
+                    finalized.from == edge.from
+                        && finalized.to == edge.to
+                        && finalized.label() == edge.label()
+                })
+                .expect("historical edge survives finalization");
+            assert!(
+                finalized_edge.version.version_end.is_none()
+                    || finalized_edge.version.version_end == Some(v2),
+                "a newly visible historical edge close must be at the candidate snapshot"
+            );
+            edge.version.version_end = finalized_edge.version.version_end;
+        }
+    }
+    assert_eq!(v1_after_finalize, expected_history);
+    let vectors_after_finalize = storage
+        .embedding_rows_snapshot(&scope)
+        .await
+        .expect("capture physical vector rows after finalization");
+    assert_eq!(
+        vectors_after_finalize, vectors_after_apply,
+        "finalization must not alter physical vector windows, identities or bytes"
+    );
+    let v2_after_finalize = temporal_view(&storage, &scope, v2).await;
+    let v2_answer = answer_node(&v2_after_finalize.0);
+    let published_answer = storage
+        .get_node(&scope, &v1_answer.core.id)
+        .await
+        .expect("published successor after finalization");
+    assert_eq!(published_answer, *v2_answer);
     assert_eq!(v2_answer.core.id, v1_answer.core.id);
     assert_eq!(v1_answer.version.version_start, v1);
     assert_eq!(v2_answer.version.version_start, v2);
@@ -247,42 +342,22 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         )
         .await
         .expect("query v2 vector");
-    // Bare MEMBERSHIP here would be tautological: the `assert_eq!` above pins
-    // `v2_answer.core.id == v1_answer.core.id`, so the v1 ingest already indexed
-    // this id, and `k` exceeds the fixture's entire vector population — the id
-    // comes back whether or not the changed-content vector ever landed. Only the
-    // SCORE separates the two states. `ContentDerivedEmbedder` emits exactly two
-    // directions, and `SearchHit::score` is `1 - vector_distance_cos`
-    // (hylla-storage-sqlite `embedding_row_to_hit`), so against this v2 query the
-    // open row scores 1.0 when it holds v2's `[0.9, 0.1]` and 0.18/0.82 = 0.21951
-    // when v1's `[0.1, 0.9]` is still open. Both endpoints were measured: 1.0 on
-    // the honest path, and 0.21951222 under two separate mutants (content-blind
-    // embedder; querying v1's direction). The floor sits in that 0.78 gap.
+    // The stable id matches either generation. Only the score distinguishes
+    // v2's vector (1.0) from v1's vector (0.21951) against the changed content.
     const V2_CONTENT_SIMILARITY_FLOOR: f32 = 0.99;
     let v2_hit = hits
         .iter()
         .find(|hit| hit.id == v2_answer.core.id)
-        .expect("answer node must have an open HEAD vector row after candidate apply");
+        .expect("answer node must have an open HEAD vector row after finalization");
     assert!(
         v2_hit.score > V2_CONTENT_SIMILARITY_FLOOR,
-        "candidate apply must leave the CHANGED content's vector open at HEAD: \
+        "finalization must leave the CHANGED content's vector open at HEAD: \
          querying with v2's own embedding scored {}, but v2's vector scores 1.0 \
          and v1's superseded vector scores 0.21951 — this score means the open \
          row still holds the pre-change embedding",
         v2_hit.score
     );
 
-    let report = pipeline
-        .ingest(&utf8_root(&repo), artifact.clone(), v2)
-        .await
-        .expect("retry finalizes applied checkpoint");
-    assert_eq!(
-        embedder.calls.load(Ordering::Relaxed),
-        2,
-        "recovery retry must not call the provider again"
-    );
-    assert_eq!(temporal_view(&storage, &scope, v1).await, v1_after_apply);
-    assert_eq!(temporal_view(&storage, &scope, v2).await, v2_after_apply);
     assert_eq!(
         storage
             .get_artifact(&artifact)
@@ -308,6 +383,16 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         .expect("finalized lost-ack replay");
     assert_eq!(replay, report);
     assert_eq!(embedder.calls.load(Ordering::Relaxed), 2);
+    assert_eq!(temporal_view(&storage, &scope, v1).await, v1_after_finalize);
+    assert_eq!(temporal_view(&storage, &scope, v2).await, v2_after_finalize);
+    assert_eq!(
+        storage
+            .embedding_rows_snapshot(&scope)
+            .await
+            .expect("capture physical vector rows after replay"),
+        vectors_after_finalize,
+        "replay must preserve every physical vector window, identity and byte"
+    );
     let replayed = storage
         .ingest_checkpoint(&artifact)
         .await

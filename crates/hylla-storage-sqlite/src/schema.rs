@@ -470,6 +470,43 @@ END;"
     )
 }
 
+fn placement_snapshot_trigger_sql() -> String {
+    let undated = |endpoint: &str| {
+        format!(
+            "(NEW.{endpoint} < 9223372036854775807 AND NOT EXISTS (
+                 SELECT 1 FROM snapshots
+                 WHERE scope_kind = 'artifact' AND artifact_id = NEW.artifact_id
+                   AND branch = NEW.branch AND snapshot = NEW.{endpoint}))"
+        )
+    };
+    let record = |endpoint: &str| {
+        format!(
+            "INSERT INTO snapshots (scope_kind, artifact_id, branch, snapshot, created_at)
+                 SELECT 'artifact', NEW.artifact_id, NEW.branch, NEW.{endpoint}, {now}
+                 WHERE {undated};",
+            now = hylla_sqlite::utc::SQL_NOW,
+            undated = undated(endpoint),
+        )
+    };
+    let when = format!(
+        "{} OR {}",
+        undated("snapshot_start"),
+        undated("snapshot_end")
+    );
+    let body = format!("{}\n{}", record("snapshot_start"), record("snapshot_end"));
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS placement_geometry_snapshot_ai
+    AFTER INSERT ON placement_geometry WHEN {when} BEGIN
+{body}
+END;
+CREATE TRIGGER IF NOT EXISTS placement_geometry_snapshot_au
+    AFTER UPDATE OF snapshot_start, snapshot_end ON placement_geometry
+    WHEN {when} BEGIN
+{body}
+END;"
+    )
+}
+
 /// The span clause as stored in `sqlite_master`; its absence marks an `edges`
 /// table created before the rule existed.
 const EDGE_SPAN_CHECK_SQL: &str = concat!("CHECK (", edge_span_rule!(), ")");
@@ -505,6 +542,29 @@ DROP INDEX IF EXISTS idx_nodes_identity;
 CREATE INDEX IF NOT EXISTS idx_nodes_open_by_file
     ON nodes (scope_kind, artifact_id, branch, file_path)
     WHERE version_end IS NULL;
+
+CREATE TABLE IF NOT EXISTS placement_geometry (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    content_uuid TEXT NOT NULL REFERENCES nodes(uuid),
+    file_path TEXT NOT NULL,
+    start_byte INTEGER NOT NULL CHECK(start_byte >= 0),
+    end_byte INTEGER NOT NULL CHECK(end_byte >= start_byte),
+    start_line INTEGER NOT NULL CHECK(start_line > 0),
+    start_col INTEGER NOT NULL CHECK(start_col >= 0),
+    end_line INTEGER NOT NULL CHECK(end_line >= start_line),
+    end_col INTEGER NOT NULL CHECK(end_col >= 0),
+    snapshot_start INTEGER NOT NULL CHECK(snapshot_start >= 0 AND snapshot_start < 9223372036854775807),
+    snapshot_end INTEGER NOT NULL CHECK(snapshot_end > snapshot_start),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY(artifact_id, branch, content_uuid, snapshot_start)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_placement_geometry_open
+    ON placement_geometry(artifact_id, branch, content_uuid)
+    WHERE snapshot_end = 9223372036854775807;
 
 CREATE TABLE IF NOT EXISTS edges "#,
     edges_columns!(),
@@ -747,6 +807,7 @@ impl SqliteStorage {
                 for table in ["nodes", "edges"] {
                     conn.execute_batch(&snapshot_trigger_sql(table))?;
                 }
+                conn.execute_batch(&placement_snapshot_trigger_sql())?;
                 stamp_schema_version(conn)?;
                 Ok(())
             })
@@ -2871,6 +2932,28 @@ mod tests {
     /// the next open of the same file completes it.
     #[tokio::test]
     async fn pre_span_edges_rebuild_survives_a_fault_mid_rebuild() {
+        // Rollback must preserve physical rows even before public read tables exist.
+        async fn physical_edge_rows(storage: &SqliteStorage) -> Vec<Vec<String>> {
+            let mut rows = storage
+                .conn
+                .query(
+                    "SELECT * FROM edges ORDER BY from_id, to_id, version_start",
+                    (),
+                )
+                .await
+                .expect("read physical legacy edges");
+            let columns = rows.column_count();
+            let mut captured = Vec::new();
+            while let Some(row) = rows.next().await.expect("legacy edge row") {
+                captured.push(
+                    (0..columns)
+                        .map(|column| format!("{:?}", row.get_value(column).expect("edge value")))
+                        .collect(),
+                );
+            }
+            captured
+        }
+
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("hylla.db");
         let edge = {
@@ -2912,7 +2995,7 @@ mod tests {
             // Schema AND rows, because "rolled back" is both: an error returned
             // over a half-copied table would satisfy neither.
             let before_schema = without_identity_index(edges_schema(&storage).await);
-            let before_rows = hydrated_edges(&storage, &edge).await;
+            let before_rows = physical_edge_rows(&storage).await;
 
             let err = storage
                 .ensure_schema()
@@ -2929,7 +3012,7 @@ mod tests {
                 "legacy table, its indexes and no scratch table"
             );
             assert_eq!(
-                hydrated_edges(&storage, &edge).await,
+                physical_edge_rows(&storage).await,
                 before_rows,
                 "every row exactly as it was"
             );

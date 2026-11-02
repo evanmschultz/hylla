@@ -1606,6 +1606,8 @@ pub struct IngestCandidateApply {
     pub changes: ChangeSet,
     /// Guarded existing generations exempt from candidate file eviction.
     pub retained_nodes: Vec<RetainedCandidateNode>,
+    /// Geometry effects share the candidate transaction and publication boundary.
+    pub geometry_effects: Vec<crate::CandidatePlacementEffect>,
     /// Existing sources whose complete ingest-owned outbound set is in `changes.edges`.
     pub authoritative_outbound_sources: Vec<CandidateGenerationGuard>,
     /// Summary invalidations on generations retained by the structural batch.
@@ -3656,6 +3658,7 @@ mod tests {
                     write_digest: digest.clone(),
                     changes,
                     retained_nodes: Vec::new(),
+                    geometry_effects: Vec::new(),
                     authoritative_outbound_sources: Vec::new(),
                     retained_summary_invalidations: Vec::new(),
                     embeddings: Vec::new(),

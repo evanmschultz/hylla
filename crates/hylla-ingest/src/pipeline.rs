@@ -340,6 +340,9 @@ where
     /// Reading the exact pre-candidate graph view used by builder lookups failed.
     #[error("read ingest checkpoint base snapshot: {0}")]
     ReadCheckpointBase(#[source] StorageError),
+    /// Candidate retention needs an exact durable generation at the published base.
+    #[error(transparent)]
+    CandidatePlan(#[from] crate::unchanged::CandidatePlanError),
     /// The atomic candidate transaction or its idempotent replay failed.
     #[error("apply ingest checkpoint candidate: {0}")]
     CheckpointApply(#[source] StorageError),
@@ -2300,6 +2303,9 @@ where
         let mut call_hierarchy_gaps = Vec::new();
         let mut re_export_gaps = Vec::new();
         let mut unresolved_imports = Vec::new();
+        let mut incomplete_outbound = HashSet::new();
+        let mut incomplete_diagnostics: HashMap<NodeId, u8> = HashMap::new();
+        let mut incomplete_pass = false;
         if let Some(lease) = lease.as_mut() {
             let phase = PhaseClock::start(timings, &artifact, "depth");
             // Read once, before the passes add edges of their own: only
@@ -2381,6 +2387,17 @@ where
                     node_id: id.to_string(),
                 })
                 .collect();
+            if tracing::enabled!(target: "hylla_ingest::retention_diagnostics", tracing::Level::TRACE)
+            {
+                for id in &calls.unplaced {
+                    *incomplete_diagnostics.entry(id.clone()).or_default() |= 1;
+                }
+                for id in &calls.unnamed_units {
+                    *incomplete_diagnostics.entry(id.clone()).or_default() |= 2;
+                }
+            }
+            incomplete_outbound.extend(calls.unplaced.iter().cloned());
+            incomplete_outbound.extend(calls.unnamed_units.iter().cloned());
             let mut external = calls.external;
             for node in &mut cs.nodes {
                 if let Some(called) = external.remove(&node.core.id) {
@@ -2437,6 +2454,7 @@ where
                     );
                 }
             }
+            incomplete_pass |= !imports.unresolved.is_empty();
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
@@ -2481,6 +2499,11 @@ where
                      queried"
                 );
             }
+            // Implementation answers point from implementors, not the queried declaration.
+            // Without source attribution, no existing source is safe to declare complete.
+            incomplete_pass |= !implements.unsupported_languages.is_empty()
+                || !implements.unqueried_languages.is_empty()
+                || !implements.unnamed_declarations.is_empty();
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
@@ -2517,6 +2540,7 @@ where
                     "re-exports: statements left with no edge to what they expose"
                 );
             }
+            incomplete_pass |= !re_exports.gaps.is_empty();
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
@@ -2556,7 +2580,21 @@ where
                      were not queried; each is offered with nothing below it"
                 );
             }
+            if tracing::enabled!(target: "hylla_ingest::retention_diagnostics", tracing::Level::TRACE)
+            {
+                for id in &bodies.unresolved {
+                    *incomplete_diagnostics.entry(id.clone()).or_default() |= 4;
+                }
+                for id in &bodies.unnamed {
+                    *incomplete_diagnostics.entry(id.clone()).or_default() |= 8;
+                }
+            }
+            incomplete_outbound.extend(bodies.unresolved.iter().cloned());
+            incomplete_outbound.extend(bodies.unnamed.iter().cloned());
             cs.edges.extend(bodies.edges);
+        }
+        if incomplete_pass {
+            incomplete_outbound.extend(cs.nodes.iter().map(|node| node.core.id.clone()));
         }
 
         // After the last edge lands, so the dependency graph the carry-over
@@ -2610,9 +2648,71 @@ where
         // Structural retention does not depend on summary completion. Both
         // retained invalidations and structural writes enter the same digest.
         let phase = PhaseClock::start(timings, &artifact, "unchanged");
-        let unchanged = match &kept_against {
+        if tracing::enabled!(target: "hylla_ingest::retention_diagnostics", tracing::Level::TRACE) {
+            for node in &cs.nodes {
+                if !node.core.kind.starts_with("code.")
+                    || !self.embedding_units.embeds_content(&node.core)
+                    || eligible_content_count([node]) == 0
+                {
+                    continue;
+                }
+                let Some(prior) = reader.nodes.get(&node.core.id) else {
+                    continue;
+                };
+                // Comparison copies never enter the candidate or storage write set.
+                let mut prior_without_locator = prior.core.clone();
+                let mut candidate_without_locator = node.core.clone();
+                prior_without_locator.locator = None;
+                candidate_without_locator.locator = None;
+                let locators = prior.core.locator.as_ref().zip(node.core.locator.as_ref());
+                let categories = incomplete_diagnostics
+                    .get(&node.core.id)
+                    .copied()
+                    .unwrap_or(0);
+                tracing::trace!(
+                    target: "hylla_ingest::retention_diagnostics",
+                    node_id = %node.core.id,
+                    known_key_equal = node.core.own_content_fingerprint.is_some()
+                        && node.core.own_content_fingerprint == prior.core.own_content_fingerprint,
+                    content_equal = node.core.content == prior.core.content,
+                    core_equal = node.core == prior.core,
+                    core_equal_without_locator = candidate_without_locator == prior_without_locator,
+                    prior_locator_present = prior.core.locator.is_some(),
+                    candidate_locator_present = node.core.locator.is_some(),
+                    raw_hash_equal = ?locators.map(|(a, b)| a.file_raw_hash == b.file_raw_hash),
+                    norm_hash_equal = ?locators.map(|(a, b)| a.file_norm_hash == b.file_norm_hash),
+                    region_hash_equal = ?locators.map(|(a, b)| a.region_hash == b.region_hash),
+                    path_equal = ?locators.map(|(a, b)| a.file_path == b.file_path),
+                    geometry_equal = ?locators.map(|(a, b)|
+                        (a.start_byte, a.end_byte, a.start_line, a.start_col, a.end_line, a.end_col)
+                        == (b.start_byte, b.end_byte, b.start_line, b.start_col, b.end_line, b.end_col)),
+                    scope_equal = node.core.scope == cs.scope,
+                    incomplete_outbound = incomplete_outbound.contains(&node.core.id),
+                    calls_unplaced = categories & 1 != 0,
+                    calls_unnamed = categories & 2 != 0,
+                    bodies_unresolved = categories & 4 != 0,
+                    bodies_unnamed = categories & 8 != 0,
+                    incomplete_pass,
+                    request_base = ?request_base,
+                    base_receipt_present = kept_against.is_some(),
+                    compatible_base_receipt = kept_against.as_ref()
+                        .is_some_and(|base| base.keeps_vectors_under(&declaration)),
+                    "candidate pre-retention comparison"
+                );
+            }
+        }
+        let (unchanged, retained_nodes, authoritative_outbound_sources) = match &kept_against {
             Some(base) if base.keeps_vectors_under(&declaration) => {
-                crate::unchanged::keep_unchanged(&mut cs, &reader.nodes, &prior_edges, &restated)
+                crate::unchanged::keep_candidate_unchanged(
+                    self.storage.as_ref(),
+                    request_base,
+                    &mut cs,
+                    &reader.nodes,
+                    &prior_edges,
+                    &restated,
+                    &incomplete_outbound,
+                )
+                .await?
             }
             _ => {
                 if !reader.nodes.is_empty() {
@@ -2622,7 +2722,11 @@ where
                          another embedding declaration, or under one it did not record"
                     );
                 }
-                crate::report::UnchangedReport::default()
+                (
+                    crate::report::UnchangedReport::default(),
+                    Vec::new(),
+                    Vec::new(),
+                )
             }
         };
         let written: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
@@ -2675,6 +2779,41 @@ where
             })?,
         }
 
+        // Only the code builder's byte-addressable domain has file.Source history.
+        // Retained rows need guarded Existing effects, not new candidate identities.
+        let geometry_window =
+            hylla_model::PlacementWindow::snapshot(hylla_model::SnapshotWindow::open(version))
+                .map_err(|source| IngestError::CheckpointDigest {
+                    detail: source.to_string(),
+                })?;
+        let geometry_effects: Vec<_> = cs
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                if !node.core.kind.as_str().starts_with("code.")
+                    && node.core.kind.as_str() != hylla_model::node::SOURCE_FILE_KIND
+                {
+                    return None;
+                }
+                let locator = node.core.locator.as_ref()?;
+                Some(hylla_storage::CandidatePlacementEffect {
+                    target: hylla_storage::CandidatePlacementTarget::CandidateNew(
+                        node.core.id.clone(),
+                    ),
+                    expected: None,
+                    coordinates: hylla_storage::PlacementCoordinates {
+                        file_path: locator.file_path.to_string(),
+                        start_byte: locator.start_byte,
+                        end_byte: locator.end_byte,
+                        start_line: locator.start_line,
+                        start_col: locator.start_col,
+                        end_line: locator.end_line,
+                        end_col: locator.end_col,
+                    },
+                    valid_during: geometry_window,
+                })
+            })
+            .collect();
         let expected_base = request_base;
         let digest_phase = PhaseClock::start(timings, &artifact, "digest");
         // Mutation epoch is deliberately NOT part of logical request identity.
@@ -2687,8 +2826,9 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
-            retained_nodes: &[],
-            authoritative_outbound_sources: &[],
+            geometry_effects: &geometry_effects,
+            retained_nodes: &retained_nodes,
+            authoritative_outbound_sources: &authoritative_outbound_sources,
             retained_summary_invalidations: &retained_summary_invalidations,
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
@@ -2892,8 +3032,9 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
-                retained_nodes: Vec::new(),
-                authoritative_outbound_sources: Vec::new(),
+                retained_nodes,
+                geometry_effects,
+                authoritative_outbound_sources,
                 retained_summary_invalidations,
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
@@ -3394,10 +3535,17 @@ where
         }
     }
 
-    /// Lifts a worker's [`BageBuildError`] into the pipeline's error type via
-    /// the runner's `BageBuildError -> RunFileError` bridge.
+    /// Missing declarations keep the public refusal even when code keys need
+    /// the declaration before embedding eligibility is checked.
     fn from_bage(err: BageBuildError<StorageError>) -> Self {
-        IngestError::Build(RunFileError::from(err))
+        match err {
+            BageBuildError::Code(crate::builder::code::BuildError::MissingLanguage {
+                language,
+            }) => {
+                Self::UndeclaredLanguageRule(crate::embedding::UndeclaredLanguageRule { language })
+            }
+            other => Self::Build(RunFileError::from(other)),
+        }
     }
 }
 
@@ -3612,6 +3760,148 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_publication_checkpoint_digest_authenticates_candidate_geometry() {
+        use futures::StreamExt;
+
+        let repo = eligible_rust_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("example/checkpoint-geometry", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let candidate = Snapshot::committed(1).unwrap();
+        let storage = store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage.clone(), blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_structural_only();
+        pipeline.arm_test_stop_after_candidate_apply();
+        let stopped = pipeline
+            .ingest(&root, artifact.clone(), candidate)
+            .await
+            .expect_err("stop after the real SQLite candidate transaction");
+        assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
+
+        let checkpoint = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("read checkpoint")
+            .expect("persisted candidate checkpoint");
+        assert_eq!(checkpoint.state, IngestCheckpointState::Applied);
+        assert_eq!(checkpoint.base_snapshot, None);
+        assert_eq!(checkpoint.candidate_snapshot, candidate);
+        assert_eq!(checkpoint.publication_mapping, None);
+        let applied_digest = checkpoint.request_digest.clone();
+        // Applied rows are private; publish the same candidate using its authentic
+        // receipt seed before reconstructing the request from public reads.
+        pipeline
+            .finalize_checkpoint_report(
+                &artifact,
+                candidate,
+                checkpoint.publication_mapping.clone(),
+                &applied_digest,
+                &checkpoint,
+                None,
+            )
+            .await
+            .expect("publish the applied candidate from its persisted receipt seed");
+        let published = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("read published checkpoint")
+            .expect("persisted published checkpoint");
+        assert_eq!(published.state, IngestCheckpointState::Finalized);
+        assert_eq!(published.candidate_snapshot, checkpoint.candidate_snapshot);
+        assert_eq!(published.apply_report, checkpoint.apply_report);
+        assert_eq!(
+            published.request_digest, applied_digest,
+            "publication must preserve the exact applied request identity"
+        );
+        // A fresh, one-file structural ingest has no retained rows or provider
+        // outcomes, so its persisted nodes and edges recover the request exactly.
+        let nodes = node_rows(&storage, &scope, None).await;
+        let edges = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|row| row.expect("read persisted edge"))
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            u64::try_from(nodes.len()).unwrap(),
+            checkpoint.apply_report.nodes_written
+        );
+        assert_eq!(
+            u64::try_from(edges.len()).unwrap(),
+            checkpoint.apply_report.edges_written
+        );
+        let changes = ChangeSet {
+            scope,
+            evict_file_paths: vec![Utf8PathBuf::from("lib.rs")],
+            nodes,
+            edges,
+        };
+        let window =
+            hylla_model::PlacementWindow::snapshot(hylla_model::SnapshotWindow::open(candidate))
+                .unwrap();
+        let geometry: Vec<_> = changes
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let locator = node.core.locator.as_ref()?;
+                assert!(
+                    node.core.kind.starts_with("code.")
+                        || node.core.kind.as_str() == hylla_model::node::SOURCE_FILE_KIND
+                );
+                Some(hylla_storage::CandidatePlacementEffect {
+                    target: hylla_storage::CandidatePlacementTarget::CandidateNew(
+                        node.core.id.clone(),
+                    ),
+                    expected: None,
+                    coordinates: hylla_storage::PlacementCoordinates {
+                        file_path: locator.file_path.to_string(),
+                        start_byte: locator.start_byte,
+                        end_byte: locator.end_byte,
+                        start_line: locator.start_line,
+                        start_col: locator.start_col,
+                        end_line: locator.end_line,
+                        end_col: locator.end_col,
+                    },
+                    valid_during: window,
+                })
+            })
+            .collect();
+        assert!(!geometry.is_empty(), "the parser must produce located code");
+        let digest = |geometry_effects: &[_]| {
+            request_digest(RequestDigestInput {
+                artifact: &artifact,
+                expected_base: None,
+                candidate,
+                publication_mapping: None,
+                changes: &changes,
+                retained_nodes: &[],
+                geometry_effects,
+                authoritative_outbound_sources: &[],
+                retained_summary_invalidations: &[],
+                embedding: EmbeddingRequest::Vectorless {
+                    nodes_seen: changes.nodes.len(),
+                },
+            })
+            .expect("reconstruct first-publication request")
+        };
+        let expected = digest(&geometry);
+        let omitted = digest(&[]);
+        assert_ne!(expected, omitted, "geometry must change request identity");
+        assert_ne!(
+            checkpoint.request_digest, omitted,
+            "production must not authenticate the request with geometry omitted"
+        );
+        assert_eq!(
+            checkpoint.request_digest, expected,
+            "the persisted production identity must include the parsed geometry"
+        );
+    }
+
+    #[tokio::test]
     async fn applied_checkpoint_retry_finalizes_and_replays_the_exact_report() {
         let repo = TempDir::new().expect("tempdir");
         std::fs::write(repo.path().join("lib.rs"), "fn recover() -> i32 { 1 }\n")
@@ -3657,6 +3947,80 @@ mod tests {
             .ingest_with_operation_identity(&root, artifact, version, b"release-operation")
             .await
             .expect("finalized retry replays");
+        assert_eq!(replay, finalized);
+    }
+
+    #[tokio::test]
+    async fn unchanged_accounting_survives_applied_recovery_and_finalized_replay() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("lib.rs"), "fn recover() -> i32 { 1 }\n")
+            .expect("write fixture");
+        let root = utf8_root(&repo);
+        let artifact =
+            ArtifactRef::new("github.com/me/unchanged-accounting-recovery", "main").unwrap();
+        let storage = embedding_store().await;
+        let observer = storage.clone();
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = embedding_pipeline(storage, blobs);
+        let first = pipeline
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+        assert!(
+            first.edges_written > 0,
+            "the fixture must exercise edge conservation"
+        );
+        let version = Snapshot::committed(2).unwrap();
+        pipeline.arm_test_stop_after_candidate_apply();
+        let stopped = pipeline
+            .ingest_with_operation_identity(
+                &root,
+                artifact.clone(),
+                version,
+                b"unchanged-operation",
+            )
+            .await
+            .expect_err("stop after candidate apply");
+        assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
+        let checkpoint = observer
+            .ingest_checkpoint(&artifact)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(checkpoint.state, IngestCheckpointState::Applied);
+        assert_eq!(
+            (
+                checkpoint.apply_report.nodes_written,
+                checkpoint.apply_report.edges_written,
+                checkpoint.apply_report.windows_closed
+            ),
+            (0, 0, 0),
+        );
+        let finalized = pipeline
+            .ingest_with_operation_identity(
+                &root,
+                artifact.clone(),
+                version,
+                b"unchanged-operation",
+            )
+            .await
+            .expect("finalize unchanged candidate");
+        assert_eq!(
+            (finalized.unchanged.nodes, finalized.unchanged.edges),
+            (first.nodes_written, first.edges_written),
+        );
+        assert_eq!(
+            (
+                finalized.nodes_written,
+                finalized.edges_written,
+                finalized.windows_closed
+            ),
+            (0, 0, 0),
+        );
+        let replay = pipeline
+            .ingest_with_operation_identity(&root, artifact, version, b"unchanged-operation")
+            .await
+            .expect("replay exact receipt");
         assert_eq!(replay, finalized);
     }
 
@@ -4921,7 +5285,8 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
-            .with_language_servers(crate::testing::serverless_languages());
+            .with_language_servers(crate::testing::serverless_languages())
+            .with_embedding_units(crate::testing::shipped_embedding_units());
 
         let error = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -5026,7 +5391,9 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/structural-only", "main").unwrap();
         let storage = vector_store(NonZeroU32::new(2).unwrap()).await;
         let (blobs, _bd) = blob_store();
-        let pl = pipeline(storage.clone(), blobs).with_structural_only();
+        let pl = pipeline(storage.clone(), blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_structural_only();
 
         let report = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -5157,6 +5524,7 @@ mod tests {
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
         pipeline(storage.clone(), blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_structural_only()
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
@@ -5479,6 +5847,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-workspace", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -5512,6 +5881,7 @@ mod tests {
         let storage = store().await;
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -5525,16 +5895,7 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect_err("a never-ready server refuses the ingest");
-        // `sleep` answers neither `initialize` nor `shutdown`, so an orderly
-        // close spends the declared shutdown_timeout + exit_deadline before the
-        // kill; a dropped session would be killed at once.
-        let bounds = session_bounds(std::time::Duration::from_millis(60));
         let elapsed = started.elapsed();
-        assert!(
-            elapsed >= bounds.shutdown_timeout + bounds.exit_deadline
-                && elapsed < std::time::Duration::from_secs(20),
-            "close did not run through the declared shutdown bounds: {elapsed:?}"
-        );
         let IngestError::LanguageServerSession(LanguageServerSessionError::NotReady {
             servers,
             ..
@@ -5542,6 +5903,15 @@ mod tests {
         else {
             panic!("expected a NotReady refusal, got {error:?}");
         };
+        // `sleep` answers neither `initialize` nor `shutdown`, so an orderly
+        // close spends the declared shutdown_timeout + exit_deadline before the
+        // kill; a dropped session would be killed at once.
+        let bounds = session_bounds(std::time::Duration::from_millis(60));
+        assert!(
+            elapsed >= bounds.shutdown_timeout + bounds.exit_deadline
+                && elapsed < std::time::Duration::from_secs(20),
+            "close did not run through the declared shutdown bounds: {elapsed:?}"
+        );
         let named: Vec<_> = servers
             .iter()
             .map(|s| {
@@ -5599,6 +5969,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-policy", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -5645,6 +6016,7 @@ mod tests {
         for attempt in 1..=2 {
             let (blobs, _bd) = blob_store();
             let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+                .with_embedding_units(crate::testing::shipped_embedding_units())
                 .with_language_servers(crate::testing::serverless_languages())
                 .with_language_servers(declared.clone())
                 .with_session_pool(pool.clone());
@@ -5688,6 +6060,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/no-bounds", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(server("sleep", &["3600"]));
         let error = pl
@@ -5718,6 +6091,7 @@ mod tests {
         let (blobs, _bd) = blob_store();
         let markers = vec!["Cargo.toml".to_owned(), "rust-project.json".to_owned()];
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 server("sleep", &["3600"])
@@ -5840,6 +6214,7 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/me/closed-on-error", "main").unwrap();
         let (blobs, _bd) = blob_store();
         let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(store().await, None, blobs)
+            .with_embedding_units(crate::testing::shipped_embedding_units())
             .with_language_servers(crate::testing::serverless_languages())
             .with_language_servers(
                 rust_analyzer()
@@ -7576,6 +7951,59 @@ while True:
             "unrelated summary stays current",
         )
         .await;
+        let accepted_caller = storage.get_node(&scope, &caller.core.id).await.unwrap();
+        let accepted_unaffected = storage.get_node(&scope, &unaffected.core.id).await.unwrap();
+        assert_eq!(
+            accepted_caller.enrichment.as_ref().unwrap().summary,
+            "caller before dependency change"
+        );
+        assert_eq!(
+            accepted_unaffected.enrichment.as_ref().unwrap().summary,
+            "unrelated summary stays current"
+        );
+        for accepted in [&accepted_caller, &accepted_unaffected] {
+            assert_eq!(
+                accepted.version.version_start,
+                Snapshot::committed(1).unwrap()
+            );
+            assert!(accepted.version.version_end.is_none());
+            assert!(
+                !storage
+                    .summary_replacement_due(
+                        &scope,
+                        &accepted.core.id,
+                        accepted.version.version_start,
+                        Snapshot::committed(2).unwrap(),
+                    )
+                    .await
+                    .unwrap()
+            );
+        }
+        let unaffected_windows = storage
+            .node_windows(&scope, &unaffected.core.id)
+            .await
+            .unwrap();
+        let retained_vectors = storage
+            .embedding_rows_snapshot(&scope)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.node_id == caller.core.id || row.node_id == unaffected.core.id)
+            .collect::<Vec<_>>();
+        for accepted in [&accepted_caller, &accepted_unaffected] {
+            for facet in [
+                hylla_model::EmbeddingFacet::Content,
+                hylla_model::EmbeddingFacet::Summary,
+            ] {
+                assert!(retained_vectors.iter().any(|row| {
+                    row.node_id == accepted.core.id
+                        && row.facet == facet
+                        && row.version_start == accepted.version.version_start
+                        && row.version_end.is_none()
+                        && !row.embedding.is_empty()
+                }));
+            }
+        }
         std::fs::write(
             root.join("rust/src/shapes.rs"),
             CALLS_SHAPES.replace("side * side", "side * side * 1.0"),
@@ -7651,32 +8079,50 @@ while True:
         assert!(calls_after[1].end.is_none());
         assert_eq!(
             storage
-                .get_node(&scope, &unaffected.core.id)
+                .node_windows(&scope, &unaffected.core.id)
                 .await
-                .unwrap()
-                .enrichment
-                .unwrap()
-                .summary,
-            "unrelated summary stays current"
-        );
-        assert!(
-            storage
-                .get_node(&scope, &caller.core.id)
-                .await
-                .unwrap()
-                .enrichment
-                .is_none()
+                .unwrap(),
+            unaffected_windows
         );
         assert_eq!(
             storage
-                .get_node_at(&scope, &caller.core.id, Snapshot::committed(2).unwrap())
+                .embedding_rows_snapshot(&scope)
                 .await
                 .unwrap()
-                .enrichment
-                .unwrap()
-                .summary,
-            "caller before dependency change"
+                .into_iter()
+                .filter(|row| row.node_id == caller.core.id || row.node_id == unaffected.core.id)
+                .collect::<Vec<_>>(),
+            retained_vectors,
+            "dependency debt must not rewrite either physical embedding facet"
         );
+        for (accepted, due) in [(&accepted_caller, true), (&accepted_unaffected, false)] {
+            let current = storage.get_node(&scope, &accepted.core.id).await.unwrap();
+            assert_eq!(current.core, accepted.core);
+            assert_eq!(current.version, accepted.version);
+            assert_eq!(current.enrichment, accepted.enrichment);
+            for pin in [1, 2, 3] {
+                let at = Snapshot::committed(pin).unwrap();
+                let historical = storage
+                    .get_node_at(&scope, &accepted.core.id, at)
+                    .await
+                    .unwrap();
+                assert_eq!(historical.enrichment, accepted.enrichment);
+                assert_eq!(historical.version, accepted.version);
+                assert_eq!(
+                    storage
+                        .summary_replacement_due(
+                            &scope,
+                            &accepted.core.id,
+                            accepted.version.version_start,
+                            at,
+                        )
+                        .await
+                        .unwrap(),
+                    due && pin == 3,
+                    "replacement debt is pinned independently of the accepted summary"
+                );
+            }
+        }
     }
 
     /// Writes `summary` onto `id`'s open row the way enrichment does: one CAS
@@ -7813,7 +8259,7 @@ while True:
         );
     }
 
-    /// Unchanged callers retain identity but must not serve stale completion.
+    /// Dependency debt must not erase an accepted summary before its replacement.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_dependant_of_a_changed_node_is_retained_and_owes_a_new_summary() {
         let dir = TempDir::new().expect("tempdir");
@@ -7884,6 +8330,55 @@ while True:
             );
         }
         summarize(&storage, &scope, &unit("f"), "f returns g").await;
+        summarize(&storage, &scope, &unit("lone"), "lone returns seven").await;
+        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
+        let accepted_f = storage.get_node(&scope, &unit("f")).await.unwrap();
+        let accepted_lone = storage.get_node(&scope, &unit("lone")).await.unwrap();
+        assert_eq!(
+            accepted_f.enrichment.as_ref().unwrap().summary,
+            "f returns g"
+        );
+        assert_eq!(
+            accepted_lone.enrichment.as_ref().unwrap().summary,
+            "lone returns seven"
+        );
+        let f_windows = storage.node_windows(&scope, &unit("f")).await.unwrap();
+        let k_windows = storage.node_windows(&scope, &unit("k")).await.unwrap();
+        let lone_windows = storage.node_windows(&scope, &unit("lone")).await.unwrap();
+        for windows in [&f_windows, &k_windows, &lone_windows] {
+            assert_eq!(windows.len(), 1);
+            assert_eq!(windows[0].start.snapshot, at(1));
+            assert!(windows[0].end.is_none());
+        }
+        let retained_vectors = storage
+            .embedding_rows_snapshot(&scope)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|row| [unit("f"), unit("k"), unit("lone")].contains(&row.node_id))
+            .collect::<Vec<_>>();
+        for accepted in [&accepted_f, &accepted_lone] {
+            assert_eq!(accepted.version.version_start, at(1));
+            assert!(accepted.version.version_end.is_none());
+            assert!(
+                !storage
+                    .summary_replacement_due(&scope, &accepted.core.id, at(1), at(1))
+                    .await
+                    .unwrap()
+            );
+            for facet in [
+                hylla_model::EmbeddingFacet::Content,
+                hylla_model::EmbeddingFacet::Summary,
+            ] {
+                assert!(retained_vectors.iter().any(|row| {
+                    row.node_id == accepted.core.id
+                        && row.facet == facet
+                        && row.version_start == at(1)
+                        && row.version_end.is_none()
+                        && !row.embedding.is_empty()
+                }));
+            }
+        }
 
         std::fs::write(
             root.join("rust/src/b.rs"),
@@ -7895,7 +8390,6 @@ while True:
             .await
             .expect("second ingest");
 
-        let at = |snapshot: i64| Snapshot::committed(snapshot).unwrap();
         for name in ["f", "k"] {
             let open = storage.get_node(&scope, &unit(name)).await.expect("open");
             assert_eq!(
@@ -7904,16 +8398,45 @@ while True:
                 "`{name}` keeps its unchanged own-content generation"
             );
         }
-        let f = storage.get_node(&scope, &unit("f")).await.expect("f");
-        assert_eq!(f.enrichment, None, "f's summary described the old g");
-        let historical = storage
-            .get_node_at(&scope, &unit("f"), at(1))
-            .await
-            .expect("historical f");
+        for (name, windows) in [("f", f_windows), ("k", k_windows), ("lone", lone_windows)] {
+            assert_eq!(
+                storage.node_windows(&scope, &unit(name)).await.unwrap(),
+                windows
+            );
+        }
         assert_eq!(
-            historical.enrichment.as_ref().map(|e| e.summary.as_str()),
-            Some("f returns g")
+            storage
+                .embedding_rows_snapshot(&scope)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|row| [unit("f"), unit("k"), unit("lone")].contains(&row.node_id))
+                .collect::<Vec<_>>(),
+            retained_vectors,
+            "retained callers and the unrelated function keep exact vector bytes and windows"
         );
+        for (accepted, due) in [(&accepted_f, true), (&accepted_lone, false)] {
+            let current = storage.get_node(&scope, &accepted.core.id).await.unwrap();
+            assert_eq!(current.core, accepted.core);
+            assert_eq!(current.version, accepted.version);
+            assert_eq!(current.enrichment, accepted.enrichment);
+            for pin in [1, 2] {
+                let historical = storage
+                    .get_node_at(&scope, &accepted.core.id, at(pin))
+                    .await
+                    .unwrap();
+                assert_eq!(historical.enrichment, accepted.enrichment);
+                assert_eq!(historical.version, accepted.version);
+                assert_eq!(
+                    storage
+                        .summary_replacement_due(&scope, &accepted.core.id, at(1), at(pin))
+                        .await
+                        .unwrap(),
+                    due && pin == 2,
+                    "old pins keep accepted summaries without inheriting later debt"
+                );
+            }
+        }
         let lone = storage.get_node(&scope, &unit("lone")).await.expect("lone");
         assert_eq!(
             lone.version.version_start,
@@ -9816,11 +10339,9 @@ while True:
         );
     }
 
-    /// The slot registry survives an unchanged re-ingest: a declaration renamed
-    /// on the third ingest keeps its first id and gains the alias edge, as it
-    /// does when renamed on the second.
+    /// An unchanged re-ingest must not hand a closed name's identity to a rename.
     #[tokio::test]
-    async fn a_rename_after_an_unchanged_reingest_keeps_its_id() {
+    async fn a_rename_after_an_unchanged_reingest_opens_current_id() {
         let artifact = ArtifactRef::new("github.com/me/rename-after-reingest", "main").unwrap();
         let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
@@ -9844,6 +10365,7 @@ while True:
                 .collect()
         };
         let before = function(&open_graph(&storage, &artifact).await.0);
+        assert_eq!(before.len(), 1);
         std::fs::write(
             repo.path().join("lib.rs"),
             "pub fn bar() -> i32 {\n    1\n}\n",
@@ -9855,12 +10377,19 @@ while True:
         let (nodes, edges) = open_graph(&storage, &artifact).await;
         assert_eq!(
             function(&nodes),
-            before,
-            "the renamed function keeps its id"
+            vec![
+                hylla_model::NodeIdBuilder::new(&artifact)
+                    .segment("lib.rs")
+                    .segment("bar")
+                    .build()
+                    .as_str()
+                    .to_string()
+            ],
+            "the renamed function uses its current name"
         );
         assert_eq!(
             edges.iter().filter(|e| e.contains("renamed-to")).count(),
-            1,
+            0,
             "{edges:#?}"
         );
     }
@@ -9930,10 +10459,6 @@ while True:
         names.iter().map(|s| (*s).to_string()).collect()
     }
 
-    fn renamed(from: &str, to: &str) -> BTreeSet<(String, String)> {
-        BTreeSet::from([(from.to_string(), to.to_string())])
-    }
-
     /// A deleted declaration's slot does not outlive it: a function added two
     /// ingests later is new, not the deleted one renamed.
     #[tokio::test]
@@ -9947,42 +10472,40 @@ while True:
         assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename on one ingest keeps the id of the sibling renamed, not the
-    /// id of an unchanged sibling ahead of it.
+    /// A later sibling's rename must not change an unchanged sibling's identity.
     #[tokio::test]
-    async fn a_rename_of_a_later_sibling_keeps_its_id() {
+    async fn a_rename_of_a_later_sibling_opens_current_id() {
         let (functions, renames) = rename_history(
             "rename-later-sibling",
             &[&format!("{ALPHA}\n{BETA}"), &format!("{ALPHA}\n{BETA2}")],
         )
         .await;
-        assert_eq!(functions, slugs(&["alpha", "beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["alpha", "beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename on the ingest after a sibling's deletion keeps its id.
+    /// A rename after a sibling deletion still uses its current name.
     #[tokio::test]
-    async fn a_rename_after_a_sibling_is_deleted_keeps_its_id() {
+    async fn a_rename_after_a_sibling_is_deleted_opens_current_id() {
         let (functions, renames) = rename_history(
             "rename-after-delete",
             &[&format!("{ALPHA}\n{BETA}"), BETA, BETA2],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A rename in the same ingest as a sibling's deletion keeps the renamed
-    /// declaration's id, never the deleted sibling's.
+    /// A rename beside a deletion must not inherit either removed name.
     #[tokio::test]
-    async fn a_rename_beside_a_deletion_keeps_its_own_id() {
+    async fn a_rename_beside_a_deletion_opens_current_id() {
         let (functions, renames) = rename_history(
             "rename-beside-delete",
             &[&format!("{ALPHA}\n{BETA}"), BETA2],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     /// A renamed declaration's slot stays its own after an unchanged
@@ -10001,62 +10524,47 @@ while True:
             ],
         )
         .await;
-        assert_eq!(functions, slugs(&["alpha", "beta", "zed"]));
-        assert!(
-            renames.iter().all(|(_, to)| to == "beta2"),
-            "only beta was ever renamed: {renames:?}"
-        );
+        assert_eq!(functions, slugs(&["alpha", "beta2", "zed"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     const ALPHA2: &str = "pub fn alpha2() -> i32 {\n    1\n}\n";
     const ALPHA3: &str = "pub fn alpha3() -> i32 {\n    1\n}\n";
     const ALPHA4: &str = "pub fn alpha4() -> i32 {\n    1\n}\n";
 
-    /// Alias edges from `from` to each of `to`. A re-ingest keeps an alias
-    /// open, so every name a declaration has carried stays one.
-    fn aliases(from: &str, to: &[&str]) -> BTreeSet<(String, String)> {
-        to.iter()
-            .map(|to| (from.to_string(), (*to).to_string()))
-            .collect()
-    }
-
-    /// A declaration keeps its first id however many times it is renamed, and
-    /// every alias edge runs from that id to a name it carried.
+    /// Repeated renames leave only the current name open, with no aliases.
     #[tokio::test]
-    async fn three_renames_in_a_row_keep_the_first_id() {
+    async fn three_renames_in_a_row_leave_only_current_id() {
         let (functions, renames) =
             rename_history("three-renames", &[ALPHA, ALPHA2, ALPHA3, ALPHA4]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3", "alpha4"]));
+        assert_eq!(functions, slugs(&["alpha4"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// An unchanged ingest between two renames keeps the first id too: the
-    /// slot it carries forward still names the id it owns.
+    /// An unchanged ingest between renames must retain the current slot owner.
     #[tokio::test]
-    async fn a_second_rename_after_an_unchanged_reingest_keeps_the_first_id() {
+    async fn a_second_rename_after_an_unchanged_reingest_opens_current_id() {
         let (functions, renames) =
             rename_history("rename-pause-rename", &[ALPHA, ALPHA2, ALPHA2, ALPHA3]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+        assert_eq!(functions, slugs(&["alpha3"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// Renamed back to its original name, a declaration keeps the first id and
-    /// gains no alias to itself.
+    /// Reusing the original name reopens that path without an alias.
     #[tokio::test]
     async fn a_rename_back_to_the_original_name_keeps_the_first_id() {
         let (functions, renames) = rename_history("rename-back", &[ALPHA, ALPHA2, ALPHA]).await;
         assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, renamed("alpha", "alpha2"));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// Renamed back and then renamed again, a declaration still keeps the
-    /// first id: the slot it wrote under its original name owns that id.
+    /// A rename after reusing the original name still uses the latest name.
     #[tokio::test]
-    async fn a_rename_after_a_rename_back_keeps_the_first_id() {
+    async fn a_rename_after_a_rename_back_opens_current_id() {
         let (functions, renames) =
             rename_history("rename-back-again", &[ALPHA, ALPHA2, ALPHA, ALPHA3]).await;
-        assert_eq!(functions, slugs(&["alpha"]));
-        assert_eq!(renames, aliases("alpha", &["alpha2", "alpha3"]));
+        assert_eq!(functions, slugs(&["alpha3"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     /// A renamed declaration that is then deleted takes its slot with it: a
@@ -10092,14 +10600,11 @@ while True:
             ],
         )
         .await;
-        assert_eq!(functions, slugs(&["beta"]));
-        assert_eq!(renames, renamed("beta", "beta2"));
+        assert_eq!(functions, slugs(&["beta2"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
-    /// A new declaration that takes a renamed one's original name is stepped
-    /// to `alpha-2` by the clash, and its slot must own `alpha-2`, not the
-    /// plain name: renamed later, it keeps `alpha-2`, and the first
-    /// declaration keeps `alpha` through its own next rename.
+    /// Reusing a closed name does not bind either declaration's later rename.
     #[tokio::test]
     async fn a_block_stepped_to_a_dash_n_slug_by_a_clash_owns_that_slug() {
         const NEW_ALPHA: &str = "pub fn alpha() -> i32 {\n    7\n}\n";
@@ -10115,10 +10620,8 @@ while True:
             ],
         )
         .await;
-        assert_eq!(functions, slugs(&["alpha", "alpha-2"]));
-        let mut expected = aliases("alpha", &["alpha2", "alpha3"]);
-        expected.extend(aliases("alpha-2", &["alpha9"]));
-        assert_eq!(renames, expected);
+        assert_eq!(functions, slugs(&["alpha3", "alpha9"]));
+        assert!(renames.is_empty(), "{renames:?}");
     }
 
     /// Parses run on the blocking pool, never more at once than the declared

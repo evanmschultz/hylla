@@ -861,11 +861,7 @@ impl SqliteStorage {
             },
             NODE_COLUMNS,
         );
-        read.clauses
-            .push("node_id IN (SELECT value FROM json_each(?))".into());
-        read.params.push(Value::Text(
-            serde_json::to_string(ids).expect("node identities"),
-        ));
+        read.restrict_to_identities(ids);
         let payload_rows = Arc::clone(&self.reader_payload_rows);
         Box::pin(row_stream(
             self.conn.clone(),
@@ -896,11 +892,7 @@ impl SqliteStorage {
             },
             "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only, own_content_fingerprint",
         );
-        read.clauses
-            .push("node_id IN (SELECT value FROM json_each(?))".into());
-        read.params.push(Value::Text(
-            serde_json::to_string(ids).expect("node identities"),
-        ));
+        read.restrict_to_identities(ids);
         if !self
             .work_projection_schema
             .load(std::sync::atomic::Ordering::Acquire)
@@ -1185,9 +1177,71 @@ struct KeysetRead {
     clauses: Vec<String>,
     params: Vec<Value>,
     keys: Vec<&'static str>,
+    bulk: Option<BulkIdentities>,
+}
+
+/// Sorted identity windows keep each statement's temporary index bounded.
+struct BulkIdentities {
+    bind: usize,
+    ids: Vec<String>,
+    start: usize,
+}
+
+impl BulkIdentities {
+    fn new(bind: usize, ids: &[NodeId]) -> Self {
+        let mut ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Self {
+            bind,
+            ids,
+            start: 0,
+        }
+    }
+
+    /// The cursor identity stays eligible because it can span several chunks.
+    fn window(
+        &self,
+        after: Option<&[Value]>,
+        limit: i64,
+    ) -> Result<std::ops::Range<usize>, SqliteError> {
+        let from = match after.and_then(<[Value]>::first) {
+            None => self.start,
+            Some(Value::Text(cursor)) => self.start.max(self.ids.partition_point(|id| id < cursor)),
+            Some(other) => {
+                return Err(SqliteError::CorruptRow(format!(
+                    "a bulk read's resume key is {:?}, not text",
+                    other.data_type()
+                )));
+            }
+        };
+        let width = usize::try_from(limit).map_err(|_| {
+            SqliteError::CorruptRow(format!("a bulk read's chunk limit is {limit}"))
+        })?;
+        Ok(from..from.saturating_add(width).min(self.ids.len()))
+    }
 }
 
 impl KeysetRead {
+    fn finish_window(&mut self, short: bool, window_end: Option<usize>) -> bool {
+        if let Some((bulk, end)) = self.bulk.as_mut().zip(window_end) {
+            if short {
+                bulk.start = end;
+            }
+            short && end == bulk.ids.len()
+        } else {
+            short
+        }
+    }
+
+    fn restrict_to_identities(&mut self, ids: &[NodeId]) {
+        self.clauses.push(format!(
+            "{} IN (SELECT value FROM json_each(?))",
+            self.keys[0]
+        ));
+        self.bulk = Some(BulkIdentities::new(self.params.len(), ids));
+    }
+
     /// One chunk's statement. The key columns follow the projection, so a
     /// decoder reading the projection by position never sees them.
     fn chunk_sql(
@@ -1198,24 +1252,14 @@ impl KeysetRead {
         let mut clauses = self.clauses.clone();
         let mut params = self.params.clone();
         let keys = self.keys.join(", ");
+        if let Some(bulk) = &self.bulk {
+            let window = bulk.window(after, limit)?;
+            params.insert(
+                bulk.bind,
+                Value::Text(serde_json::to_string(&bulk.ids[window])?),
+            );
+        }
         if let Some(after) = after {
-            // Prune consumed identities before SQLite seeks each member of a bulk IN set.
-            let endpoint = self.keys[0];
-            let bulk_clause = format!("{endpoint} IN (SELECT value FROM json_each(?))");
-            if let Some(index) = clauses.iter().position(|clause| clause == &bulk_clause) {
-                let parameter = clauses[..index]
-                    .iter()
-                    .map(|clause| clause.matches('?').count())
-                    .sum::<usize>();
-                if let (Some(Value::Text(json)), Value::Text(cursor)) =
-                    (params.get_mut(parameter), &after[0])
-                {
-                    let mut ids: Vec<String> = serde_json::from_str(json)?;
-                    // One identity can span chunks when the cursor also contains a version.
-                    ids.retain(|id| id >= cursor);
-                    *json = serde_json::to_string(&ids)?;
-                }
-            }
             let marks = vec!["?"; after.len()].join(", ");
             clauses.push(format!("({keys}) > ({marks})"));
             params.extend(after.iter().cloned());
@@ -1301,6 +1345,14 @@ struct ChunkedStream<T> {
 
 impl<T: Send + 'static> ChunkedStream<T> {
     async fn fetch_chunk(&mut self) -> Result<(), SqliteError> {
+        // A short result completes the window bound before the row cursor moves.
+        let window_end = self
+            .read
+            .bulk
+            .as_ref()
+            .map(|bulk| bulk.window(self.after.as_deref(), self.chunk_rows))
+            .transpose()?
+            .map(|window| window.end);
         let (sql, params) = self
             .read
             .chunk_sql(self.after.as_deref(), self.chunk_rows)?;
@@ -1324,7 +1376,8 @@ impl<T: Send + 'static> ChunkedStream<T> {
             .await?;
         // A short chunk is the last one; a full chunk may have been the last
         // too, and the next, empty, chunk says so.
-        self.exhausted = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        let short = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        self.exhausted = self.read.finish_window(short, window_end);
         self.buffered.extend(chunk);
         if last_key.is_some() {
             self.after = last_key;
@@ -1758,6 +1811,7 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
         clauses,
         params,
         keys,
+        bulk: None,
     }
 }
 
@@ -1779,6 +1833,7 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
         clauses,
         params,
         keys,
+        bulk: None,
     }
 }
 
@@ -1800,12 +1855,7 @@ fn bulk_edge_keyset_read(
         read.table = "edges INDEXED BY idx_edges_into";
         read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
     }
-    let endpoint = if incoming { "to_id" } else { "from_id" };
-    read.clauses
-        .push(format!("{endpoint} IN (SELECT value FROM json_each(?))"));
-    read.params.push(Value::Text(
-        serde_json::to_string(ids).expect("node identities"),
-    ));
+    read.restrict_to_identities(ids);
     read
 }
 
@@ -1908,6 +1958,41 @@ fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
+}
+
+/// Shared pinned hydration keeps compound reads on the ordinary At contract.
+pub(crate) fn node_at_on(
+    conn: &rusqlite::Connection,
+    scope: &Scope,
+    id: &NodeId,
+    at: Snapshot,
+) -> Result<Node, SqliteError> {
+    let query = NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(SnapshotPredicate::At(at)),
+        ..NodeQuery::default()
+    };
+    let (mut clauses, mut params) = node_predicates(&query);
+    clauses.push("node_id = ?".to_owned());
+    params.push(Value::Text(id.to_string()));
+    let sql = format!(
+        "SELECT {} FROM nodes WHERE {}",
+        historical_enrichment_projection(NODE_COLUMNS, Some(at)),
+        clauses.join(" AND ")
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+    let row = rows.next()?.ok_or_else(|| SqliteError::NodeNotFound {
+        scope: scope.clone(),
+        id: id.clone(),
+    })?;
+    let node = row_to_node(row)?;
+    if rows.next()?.is_some() {
+        return Err(SqliteError::CorruptRow(format!(
+            "ambiguous node {id} in {scope:?} at {at:?}"
+        )));
+    }
+    Ok(node)
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
@@ -2666,19 +2751,204 @@ mod tests {
     }
 
     #[test]
-    fn bulk_cursor_rejects_malformed_identity_json() {
-        let read = KeysetRead {
-            projection: NODE_COLUMNS,
-            enrichment_at: None,
-            table: "nodes",
-            clauses: vec!["node_id IN (SELECT value FROM json_each(?))".into()],
-            params: vec![Value::Text("{".into())],
-            keys: vec!["node_id", "version_start"],
-        };
+    fn bulk_cursor_refuses_a_resume_key_that_is_not_text() {
+        let bulk = BulkIdentities::new(0, &[]);
         assert!(matches!(
-            read.chunk_sql(Some(&[Value::Text("cursor".into()), Value::Integer(1)]), 8),
-            Err(SqliteError::Json(_))
+            bulk.window(Some(&[Value::Integer(1)]), 8),
+            Err(SqliteError::CorruptRow(_))
         ));
+    }
+
+    #[test]
+    fn bulk_chunk_refuses_a_negative_limit() {
+        let bulk = BulkIdentities::new(0, &[]);
+        assert!(matches!(
+            bulk.window(None, -1),
+            Err(SqliteError::CorruptRow(_))
+        ));
+    }
+
+    #[test]
+    fn bulk_identity_bind_preserves_receipt_suffix_parameters() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let ids: Vec<_> = (0..600)
+            .rev()
+            .map(|n| {
+                NodeIdBuilder::new(&artifact)
+                    .segment(format!("id-{n:04}"))
+                    .build()
+            })
+            .collect();
+        let recipients = vec!["reader".to_owned()];
+        let read = SqliteStorage::work_receipt_edge_read(
+            &scope,
+            &ids,
+            &recipients,
+            Snapshot::committed(1).expect("pin"),
+        );
+        let bind = read.bulk.as_ref().expect("bulk identities").bind;
+        let (_, params) = read.chunk_sql(None, 256).expect("SQL");
+        let Value::Text(json) = &params[bind] else {
+            panic!("JSON identities")
+        };
+        let window: Vec<String> = serde_json::from_str(json).expect("identities");
+        let mut expected: Vec<_> = ids.iter().map(ToString::to_string).collect();
+        expected.sort();
+        assert_eq!(window, expected[..256]);
+        assert_eq!(&params[..bind], &read.params[..bind]);
+        assert_eq!(&params[bind + 1..params.len() - 1], &read.params[bind..]);
+        assert_eq!(params.last(), Some(&Value::Integer(256)));
+    }
+
+    #[tokio::test]
+    async fn bulk_reads_cross_sparse_unsorted_duplicate_identity_windows() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let nodes: Vec<_> = ["b-present", "m-present"]
+            .into_iter()
+            .map(|key| make_node(&artifact, key, at.value()))
+            .collect();
+        let expected: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        apply(&storage, make_changeset(scope.clone(), nodes)).await;
+        let mut requested: Vec<_> = ["a", "c", "z"]
+            .into_iter()
+            .flat_map(|prefix| {
+                let artifact = &artifact;
+                (0..600).map(move |n| {
+                    NodeIdBuilder::new(artifact)
+                        .segment(format!("{prefix}-absent-{n:04}"))
+                        .build()
+                })
+            })
+            .collect();
+        requested.extend(expected.iter().cloned());
+        requested.reverse();
+        requested.extend(requested.clone());
+        let found = drain(storage.nodes_by_ids_at(&scope, &requested, at)).await;
+        assert_eq!(
+            found
+                .into_iter()
+                .map(|node| node.core.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let found = drain(storage.work_validation_nodes_at(&scope, &requested, at)).await;
+        assert_eq!(
+            found
+                .into_iter()
+                .map(|node| node.core.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_bulk_drain_keeps_boundary_rows_across_a_write() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let nodes: Vec<_> = (0..513)
+            .map(|n| make_node(&artifact, &format!("boundary-{n:04}"), at.value()))
+            .collect();
+        let ids: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        apply(&storage, make_changeset(scope.clone(), nodes)).await;
+        let mut stream = storage.nodes_by_ids_at(&scope, &ids, at);
+        let first = stream.next().await.expect("first").expect("node");
+        let revised = [0, 100, 255, 256, 512]
+            .into_iter()
+            .map(|n| {
+                let mut node = make_node(&artifact, &format!("boundary-{n:04}"), later.value());
+                node.core.content = Some("revised boundary content".into());
+                node
+            })
+            .collect();
+        apply(&storage, make_changeset(scope.clone(), revised)).await;
+        let found: Vec<_> = std::iter::once(first).chain(drain(stream).await).collect();
+        assert_eq!(
+            found
+                .iter()
+                .map(|node| node.core.id.clone())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        assert!(found.iter().all(|node| node.version.version_start == at));
+        let moved = drain(storage.nodes_by_ids_at(&scope, &ids, later)).await;
+        assert_eq!(
+            moved
+                .iter()
+                .filter(|node| node.version.version_start == later)
+                .count(),
+            5
+        );
+        for count in [256, 257, 512, 513] {
+            assert_eq!(
+                drain(storage.nodes_by_ids_at(&scope, &ids[..count], at))
+                    .await
+                    .len(),
+                count
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bulk_edges_keep_high_fanout_at_identity_window_boundaries() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let mut ids = Vec::new();
+        let mut expected = Vec::new();
+        for n in 0..300 {
+            let key = format!("hub-{n:04}");
+            let node = make_node(&artifact, &key, at.value());
+            ids.push(node.core.id.clone());
+            nodes.push(node);
+            for j in 0..if [0, 255, 256, 299].contains(&n) {
+                600
+            } else {
+                1
+            } {
+                let neighbour = format!("peer-{n:04}-{j:04}");
+                nodes.push(make_node(&artifact, &neighbour, at.value()));
+                let edge = edge_between(&artifact, &key, &neighbour, at.value());
+                expected.push((edge.from.clone(), edge.to.clone()));
+                edges.push(edge);
+                edges.push(edge_between(&artifact, &neighbour, &key, at.value()));
+            }
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        ids.reverse();
+        ids.extend(ids.clone());
+        expected.sort_by(|a, b| (a.0.as_str(), a.1.as_str()).cmp(&(b.0.as_str(), b.1.as_str())));
+        for incoming in [false, true] {
+            let found = storage
+                .edges_by_ids_at(&scope, &ids, incoming, &[], at)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .expect("edges");
+            let actual: Vec<_> = found
+                .into_iter()
+                .map(|edge| {
+                    if incoming {
+                        (edge.to, edge.from)
+                    } else {
+                        (edge.from, edge.to)
+                    }
+                })
+                .collect();
+            assert_eq!(actual, expected, "incoming={incoming}");
+        }
     }
 
     #[tokio::test]
@@ -2707,11 +2977,7 @@ mod tests {
             },
             NODE_COLUMNS,
         );
-        read.clauses
-            .push("node_id IN (SELECT value FROM json_each(?))".into());
-        read.params.push(Value::Text(
-            serde_json::to_string(std::slice::from_ref(&id)).expect("ids"),
-        ));
+        read.restrict_to_identities(std::slice::from_ref(&id));
         let (sql, params) = read
             .chunk_sql(
                 Some(&[Value::Text(id.to_string()), Value::Integer(first.value())]),
@@ -3422,20 +3688,26 @@ mod tests {
         let mut changes = make_changeset(scope.clone(), nodes);
         changes.edges = edges;
         storage.apply(changes).await.expect("fixture");
-        let read = bulk_edge_keyset_read(
-            &scope,
-            &targets,
-            true,
-            &[],
-            Snapshot::committed(3).expect("historical noise is closed"),
-        );
         let (count, steps) = storage
             .conn
             .with_read(move |conn| {
+                let mut read = bulk_edge_keyset_read(
+                    &scope,
+                    &targets,
+                    true,
+                    &[],
+                    Snapshot::committed(3).expect("historical noise is closed"),
+                );
                 let mut after = None;
                 let mut count = 0;
                 let mut steps = 0;
                 loop {
+                    let window_end = read
+                        .bulk
+                        .as_ref()
+                        .map(|bulk| bulk.window(after.as_deref(), 256))
+                        .transpose()?
+                        .map(|window| window.end);
                     let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
                     let mut statement = conn.prepare(&sql)?;
                     let key_start = statement.column_count() - read.keys.len();
@@ -3453,7 +3725,7 @@ mod tests {
                     }
                     drop(rows);
                     steps += statement.get_status(rusqlite::StatementStatus::VmStep);
-                    if chunk < 256 {
+                    if read.finish_window(chunk < 256, window_end) {
                         break;
                     }
                 }
@@ -3482,25 +3754,28 @@ mod tests {
             .apply(make_changeset(scope.clone(), nodes))
             .await
             .expect("fixture");
-        let mut read = node_keyset_read(
-            &NodeQuery {
-                scope: Some(scope),
-                snapshot: Some(SnapshotPredicate::At(at)),
-                ..Default::default()
-            },
-            NODE_COLUMNS,
-        );
-        read.clauses
-            .push("node_id IN (SELECT value FROM json_each(?))".into());
-        read.params
-            .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
         let (count, steps) = storage
             .conn
             .with_read(move |conn| {
+                let mut read = node_keyset_read(
+                    &NodeQuery {
+                        scope: Some(scope.clone()),
+                        snapshot: Some(SnapshotPredicate::At(at)),
+                        ..Default::default()
+                    },
+                    NODE_COLUMNS,
+                );
+                read.restrict_to_identities(&ids);
                 let mut after = None;
                 let mut count = 0;
                 let mut steps = 0;
                 loop {
+                    let window_end = read
+                        .bulk
+                        .as_ref()
+                        .map(|bulk| bulk.window(after.as_deref(), 256))
+                        .transpose()?
+                        .map(|window| window.end);
                     let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
                     let mut statement = conn.prepare(&sql)?;
                     let key_start = statement.column_count() - read.keys.len();
@@ -3514,7 +3789,7 @@ mod tests {
                     }
                     drop(rows);
                     steps += statement.get_status(rusqlite::StatementStatus::VmStep);
-                    if chunk < 256 {
+                    if read.finish_window(chunk < 256, window_end) {
                         break;
                     }
                 }
@@ -3568,6 +3843,7 @@ mod tests {
                 write_digest: digest.clone(),
                 changes: make_changeset(Scope::Artifact(artifact.clone()), nodes),
                 retained_nodes: Vec::new(),
+                geometry_effects: Vec::new(),
                 authoritative_outbound_sources: Vec::new(),
                 retained_summary_invalidations: invalidations,
                 embeddings: vec![],
@@ -3720,26 +3996,31 @@ mod tests {
             let ordinary = ordinary.clone();
             let artifact = artifact.clone();
             let selected_id = selected_id.clone();
-            let mut read = node_keyset_read(
-                &NodeQuery {
-                    scope: Some(scope.clone()),
-                    snapshot: Some(SnapshotPredicate::At(selected)),
-                    ..Default::default()
-                },
-                NODE_COLUMNS,
-            );
-            read.clauses
-                .push("node_id IN (SELECT value FROM json_each(?))".into());
-            read.params
-                .push(Value::Text(serde_json::to_string(&ids).expect("ids")));
             let expected_ids: std::collections::BTreeSet<_> = ids.iter().cloned().collect();
+            let scope_for_read = scope.clone();
+            let ids_for_read = ids.clone();
             let (actual_ids, steps) = storage
                 .conn
                 .with_read(move |conn| {
+                    let mut read = node_keyset_read(
+                        &NodeQuery {
+                            scope: Some(scope_for_read.clone()),
+                            snapshot: Some(SnapshotPredicate::At(selected)),
+                            ..Default::default()
+                        },
+                        NODE_COLUMNS,
+                    );
+                    read.restrict_to_identities(&ids_for_read);
                     let mut after = None;
                     let mut actual_ids = std::collections::BTreeSet::new();
                     let mut steps = 0;
                     loop {
+                        let window_end = read
+                            .bulk
+                            .as_ref()
+                            .map(|bulk| bulk.window(after.as_deref(), 256))
+                            .transpose()?
+                            .map(|window| window.end);
                         let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
                         let mut statement = conn.prepare(&sql)?;
                         let key_start = statement.column_count() - read.keys.len();
@@ -3780,7 +4061,7 @@ mod tests {
                         }
                         drop(rows);
                         steps += statement.get_status(rusqlite::StatementStatus::VmStep);
-                        if chunk < 256 {
+                        if read.finish_window(chunk < 256, window_end) {
                             break;
                         }
                     }
@@ -4015,6 +4296,12 @@ mod tests {
         };
         let id_read = node_keyset_read(&q, NODE_ID_COLUMN);
         let row_read = node_keyset_read(&q, NODE_COLUMNS);
+        // Published rows hide candidate closes while recovery remains Applied.
+        // Keep this oracle independent of the production projection transformer.
+        let allowed_row_projection = NODE_COLUMNS.replace(
+            "version_start, version_end,",
+            "version_start, CASE WHEN EXISTS (SELECT 1 FROM ingest_checkpoints pending WHERE nodes.scope_kind = 'artifact' AND pending.artifact_id = nodes.artifact_id AND pending.branch = nodes.branch AND pending.state = 'applied' AND pending.candidate_snapshot = nodes.version_end) THEN NULL ELSE version_end END AS version_end,",
+        );
         let keys = id_read.keys.join(", ");
         let resumed = [Value::Text("some/node".into())];
 
@@ -4026,7 +4313,9 @@ mod tests {
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
                 .expect("the id read selects the id column and its keys, nothing else");
             let row_tail = row_sql
-                .strip_prefix(&format!("SELECT {NODE_COLUMNS}, {keys} FROM nodes"))
+                .strip_prefix(&format!(
+                    "SELECT {allowed_row_projection}, {keys} FROM nodes"
+                ))
                 .expect("the row read selects the immutable version row at the requested snapshot");
             assert_eq!(
                 id_tail, row_tail,

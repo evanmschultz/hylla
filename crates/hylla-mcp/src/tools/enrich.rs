@@ -2720,6 +2720,7 @@ mod tests {
             .await
             .expect("apply");
 
+        publish_fixture_head(&storage, &artifact, importer.version.version_start).await;
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
         let server = HyllaServer::new(binding, Arc::new(storage));
@@ -2832,6 +2833,7 @@ mod tests {
                     },
                     embeddings: vec![],
                     retained_nodes: Vec::new(),
+                    geometry_effects: Vec::new(),
                     authoritative_outbound_sources: Vec::new(),
                     retained_summary_invalidations: invalidations
                         .into_iter()
@@ -3084,6 +3086,8 @@ mod tests {
         )
         .await;
 
+        publish_fixture_head(server.storage(), &artifact, child.version.version_start).await;
+
         let submission = |node_id: String| SubmitSummaryParams {
             caller_id: None,
             node_id: None,
@@ -3244,6 +3248,449 @@ mod tests {
         );
     }
 
+    fn assert_immutable_retry(outcome: &SubmitOutcomeDto, node_id: &str) {
+        assert_eq!(outcome.node_id, node_id);
+        assert!(!outcome.accepted);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some("submission not applied: retry this item with fresh enrichment context")
+        );
+        assert_eq!(outcome.hylla_error.as_deref(), Some("retryable"));
+        assert_eq!(outcome.reason, None);
+    }
+
+    async fn publish_fixture_head(
+        storage: &dyn hylla_storage::Storage,
+        artifact: &ArtifactRef,
+        committed: Snapshot,
+    ) {
+        let head = storage
+            .advance_artifact_latest_version(artifact, committed)
+            .await
+            .expect("publish the seeded fixture's committed head");
+        assert_eq!(head.latest_version, committed);
+    }
+
+    async fn summary_head_fixture() -> (
+        HyllaServer,
+        Arc<SqliteStorage>,
+        ArtifactRef,
+        ModelNode,
+        Scope,
+        Snapshot,
+    ) {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let committed = Snapshot::committed(1).expect("committed fixture head");
+        let leaf = node(&artifact, "leaf", "code.Function");
+        let storage = Arc::new(SqliteStorage::open_in_memory().await.expect("open"));
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("declare vector width");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![leaf.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the failing leaf without artifact metadata");
+        let rules = hylla_model::UnitRules::new(
+            "fixture",
+            [("function".to_string(), hylla_model::UnitClass::Unit)],
+        )
+        .expect("declare the failing fixture's exact kind");
+        let policy = hylla_enrich::DeclaredEligibilityPolicy::new([rules], |_| Some("fixture"))
+            .expect("one fixture language");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone())
+            .with_eligibility(policy);
+        (server, storage, artifact, leaf, scope, committed)
+    }
+
+    /// Graph visibility alone cannot authorize the first summary publication.
+    #[tokio::test]
+    async fn summary_head_missing_metadata_refuses_then_exact_committed_head_accepts() {
+        use futures::TryStreamExt;
+        use hylla_model::{EmbeddingFacet, SnapshotPredicate};
+        use hylla_storage::Storage;
+
+        let (server, storage, artifact, leaf, scope, committed) = summary_head_fixture().await;
+        let leaf_id = leaf.core.id.clone();
+        let adapter = StorageAdapter(server.storage());
+        let policy = server.eligibility().expect("declared fixture eligibility");
+        let content = server
+            .content_embedding()
+            .expect("declared fixture provider");
+        let embedder = hylla_enrich::SummaryEmbeddingRuntime::new(
+            content.bounded(),
+            content.guard().clone(),
+            *content.token_counter(),
+            content.model(),
+            content.dimension(),
+        )
+        .expect("real summary embedding runtime");
+        let at = SnapshotPredicate::At(committed);
+        let before_nodes = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(at),
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("read committed graph rows");
+        assert_eq!(before_nodes, vec![leaf.clone()]);
+        assert!(matches!(
+            Storage::get_artifact(storage.as_ref(), &artifact).await,
+            Err(hylla_storage::StorageError::ArtifactNotFound(missing)) if missing == artifact
+        ));
+        let before_epoch = Storage::artifact_mutation_epoch(storage.as_ref(), &artifact)
+            .await
+            .expect("epoch before refused submit");
+        let vector = Storage::vector(storage.as_ref()).expect("real vector index");
+        let probe = crate::testing::expected_vector();
+        let one = std::num::NonZeroU32::new(1).expect("one fixture node");
+        let before_vectors = vector
+            .top_k(&probe, one, Some(&scope))
+            .await
+            .expect("vector rows");
+        assert!(before_vectors.is_empty(), "no prior enrichment or vector");
+        let context = hylla_enrich::enrichment_context(&adapter, policy, &scope, &leaf_id, at)
+            .await
+            .expect("real pinned context before metadata");
+        assert_eq!(context.node, leaf);
+        assert_eq!(
+            context.target_eligibility,
+            hylla_enrich::Eligibility::Summarizable
+        );
+        assert!(context.children.is_empty());
+        let submission = hylla_enrich::SummarySubmission {
+            node_id: leaf_id.clone(),
+            enrichment: enriched("a grounded summary of this node"),
+        };
+        let error = hylla_enrich::handlers::submit::submit_summary(
+            &adapter,
+            &embedder,
+            &scope,
+            context,
+            submission.clone(),
+        )
+        .await
+        .expect_err("first summary needs authoritative artifact metadata");
+        assert!(
+            matches!(
+                &error,
+                hylla_enrich::HandlerError::Store(
+                    hylla_storage::StorageError::ArtifactNotFound(missing)
+                ) if missing == &artifact
+            ),
+            "expected the exact nested storage cause, got {error:?}"
+        );
+        assert_eq!(
+            storage
+                .nodes(NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(at),
+                    ..Default::default()
+                })
+                .try_collect::<Vec<_>>()
+                .await
+                .expect("rows after refused submit"),
+            before_nodes
+        );
+        assert!(
+            vector
+                .top_k(&probe, one, Some(&scope))
+                .await
+                .expect("vectors after refusal")
+                .is_empty()
+        );
+        assert_eq!(
+            Storage::artifact_mutation_epoch(storage.as_ref(), &artifact)
+                .await
+                .expect("epoch after refusal"),
+            before_epoch
+        );
+        assert!(matches!(
+            Storage::get_artifact(storage.as_ref(), &artifact).await,
+            Err(hylla_storage::StorageError::ArtifactNotFound(missing)) if missing == artifact
+        ));
+
+        let head = Storage::advance_artifact_latest_version(storage.as_ref(), &artifact, committed)
+            .await
+            .expect("establish only the fixture's committed head");
+        assert_eq!(head.latest_version, committed);
+        let context = hylla_enrich::enrichment_context(&adapter, policy, &scope, &leaf_id, at)
+            .await
+            .expect("equivalent pinned context with metadata");
+        assert_eq!(context.node, leaf);
+        hylla_enrich::handlers::submit::submit_summary(
+            &adapter,
+            &embedder,
+            &scope,
+            context,
+            submission.clone(),
+        )
+        .await
+        .expect("equivalent library submission accepts with metadata");
+        let stored = storage
+            .get_node(&scope, &leaf_id)
+            .await
+            .expect("stored summary");
+        assert_eq!(stored.enrichment, Some(submission.enrichment.clone()));
+        let hits = vector
+            .top_k(&probe, one, Some(&scope))
+            .await
+            .expect("stored summary vector row");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, leaf_id);
+        assert_eq!(hits[0].matched_facet, Some(EmbeddingFacet::Summary));
+    }
+
+    #[tokio::test]
+    async fn summary_head_mcp_first_publication_accepts_with_metadata() {
+        use hylla_model::EmbeddingFacet;
+        use hylla_storage::Storage;
+
+        let (server, storage, artifact, leaf, scope, committed) = summary_head_fixture().await;
+        publish_fixture_head(storage.as_ref(), &artifact, committed).await;
+        let prose = "a grounded first MCP summary";
+        let output = server
+            .hylla_submit_summary_tool(Parameters(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                node_id: Some(leaf.core.id.to_string()),
+                caller_id: None,
+                items: vec![SummarySubmissionParam {
+                    node_id: leaf.core.id.to_string(),
+                    summary: prose.into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            }))
+            .await
+            .expect("first MCP publication")
+            .0;
+        assert_eq!(output.outcomes.len(), 1);
+        assert_eq!(output.outcomes[0].node_id, leaf.core.id.to_string());
+        assert!(output.outcomes[0].accepted, "{:?}", output.outcomes);
+        assert_eq!(output.outcomes[0].error, None);
+        assert_eq!(output.outcomes[0].hylla_error, None);
+        assert_eq!(output.outcomes[0].reason, None);
+        let stored = storage
+            .get_node(&scope, &leaf.core.id)
+            .await
+            .expect("durable node");
+        assert_eq!(stored.core, leaf.core);
+        assert_eq!(stored.version, leaf.version);
+        let summary = stored.enrichment.expect("durable first summary");
+        assert_eq!(summary.summary, prose);
+        assert_eq!(summary.algo_provenance.to_string(), "summarize@0.1.0");
+        assert_eq!(summary.algo_version.to_string(), "v1");
+        assert_eq!(summary.review_pass, 1);
+        let hits = Storage::vector(storage.as_ref())
+            .expect("real vector index")
+            .top_k(
+                &crate::testing::expected_vector(),
+                std::num::NonZeroU32::new(1).unwrap(),
+                Some(&scope),
+            )
+            .await
+            .expect("durable summary vector");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, leaf.core.id);
+        assert_eq!(hits[0].matched_facet, Some(EmbeddingFacet::Summary));
+        assert_eq!(
+            Storage::get_artifact(storage.as_ref(), &artifact)
+                .await
+                .expect("head after publication")
+                .latest_version,
+            committed
+        );
+    }
+
+    /// Accepted summaries remain immutable without a declared stale transition.
+    #[tokio::test]
+    async fn summary_head_mcp_refuses_immutable_summary_after_library_acceptance() {
+        use futures::TryStreamExt;
+        use hylla_model::{EmbeddingFacet, SnapshotPredicate};
+        use hylla_storage::Storage;
+
+        let (server, storage, artifact, leaf, scope, committed) = summary_head_fixture().await;
+        let leaf_id = leaf.core.id.clone();
+        let head = Storage::advance_artifact_latest_version(storage.as_ref(), &artifact, committed)
+            .await
+            .expect("establish only the fixture's committed head");
+        assert_eq!(head.latest_version, committed);
+        let adapter = StorageAdapter(server.storage());
+        let policy = server.eligibility().expect("declared fixture eligibility");
+        let content = server
+            .content_embedding()
+            .expect("declared fixture provider");
+        let embedder = hylla_enrich::SummaryEmbeddingRuntime::new(
+            content.bounded(),
+            content.guard().clone(),
+            *content.token_counter(),
+            content.model(),
+            content.dimension(),
+        )
+        .expect("real summary embedding runtime");
+        let submission = hylla_enrich::SummarySubmission {
+            node_id: leaf_id.clone(),
+            enrichment: enriched("a grounded summary of this node"),
+        };
+        let at = SnapshotPredicate::At(committed);
+        let context = hylla_enrich::enrichment_context(&adapter, policy, &scope, &leaf_id, at)
+            .await
+            .expect("equivalent pinned context with metadata");
+        assert_eq!(context.node, leaf);
+        hylla_enrich::handlers::submit::submit_summary(
+            &adapter,
+            &embedder,
+            &scope,
+            context,
+            submission.clone(),
+        )
+        .await
+        .expect("library submission accepts with metadata");
+        let stored = storage
+            .get_node(&scope, &leaf_id)
+            .await
+            .expect("stored summary");
+        assert_eq!(stored.enrichment, Some(submission.enrichment.clone()));
+        let vector = Storage::vector(storage.as_ref()).expect("real vector index");
+        let probe = crate::testing::expected_vector();
+        let one = std::num::NonZeroU32::new(1).expect("one fixture node");
+        let hits = vector
+            .top_k(&probe, one, Some(&scope))
+            .await
+            .expect("stored summary vector row");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, leaf_id);
+        assert_eq!(hits[0].matched_facet, Some(EmbeddingFacet::Summary));
+
+        let context = server
+            .run_enrichment_context(ctx_params(leaf_id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("MCP context is readable after metadata");
+        assert!(context.eligible);
+        assert_eq!(context.node_id, leaf_id.to_string());
+        let before_nodes = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("rows before immutable refusal");
+        let before_epoch = Storage::artifact_mutation_epoch(storage.as_ref(), &artifact)
+            .await
+            .expect("epoch before immutable refusal");
+        let before_head = Storage::get_artifact(storage.as_ref(), &artifact)
+            .await
+            .expect("head before immutable refusal");
+        let output = server
+            .hylla_submit_summary_tool(Parameters(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                node_id: Some(leaf_id.to_string()),
+                caller_id: None,
+                items: vec![SummarySubmissionParam {
+                    node_id: leaf_id.to_string(),
+                    summary: submission.enrichment.summary.clone(),
+                    algo_provenance: submission.enrichment.algo_provenance.to_string(),
+                    algo_version: submission.enrichment.algo_version.to_string(),
+                }],
+            }))
+            .await
+            .expect("MCP submit after metadata")
+            .0;
+        assert_eq!(output.outcomes.len(), 1);
+        assert_immutable_retry(&output.outcomes[0], &leaf_id.to_string());
+        {
+            let bounded = server
+                .resolve_authority(
+                    artifact.artifact_id.to_string(),
+                    artifact.branch.to_string(),
+                    Some("@LATEST"),
+                    None,
+                )
+                .await
+                .expect("same MCP submission authority");
+            let target = hylla_enrich::handlers::context::read_node_at(
+                &adapter, &scope, &leaf_id, bounded.at,
+            )
+            .await
+            .expect("same MCP pinned target");
+            assert_eq!(target.enrichment, Some(submission.enrichment.clone()));
+            assert_eq!(target.version.version_start, leaf.version.version_start);
+            let context = hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
+                &adapter, policy, &scope, target, bounded.at,
+            )
+            .await
+            .expect("same MCP submission context");
+            let mut diagnostic_submission = submission.clone();
+            diagnostic_submission.enrichment.review_pass = 0;
+            let error = hylla_enrich::handlers::submit::submit_summary(
+                &adapter,
+                &embedder,
+                &scope,
+                context,
+                diagnostic_submission,
+            )
+            .await
+            .expect_err("rejected replacement must expose its typed cause locally");
+            assert!(
+                matches!(
+                    &error,
+                    hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                        id,
+                        cause: hylla_storage::CasDriftCause::MalformedIntent,
+                        detail,
+                    }) if id == &leaf_id && detail == "an accepted summary is immutable; replacement requires a stale-summary transition"
+                ),
+                "source-predicted replacement preflight cause differs: {error:?}"
+            );
+        }
+        assert_eq!(
+            storage
+                .get_node(&scope, &leaf_id)
+                .await
+                .expect("unchanged node"),
+            stored
+        );
+        assert_eq!(
+            storage
+                .nodes(NodeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                })
+                .try_collect::<Vec<_>>()
+                .await
+                .expect("rows after immutable refusals"),
+            before_nodes
+        );
+        assert_eq!(
+            Storage::artifact_mutation_epoch(storage.as_ref(), &artifact)
+                .await
+                .expect("epoch after immutable refusals"),
+            before_epoch
+        );
+        assert_eq!(
+            Storage::get_artifact(storage.as_ref(), &artifact)
+                .await
+                .expect("head after immutable refusals"),
+            before_head
+        );
+        let after_hits = vector
+            .top_k(&probe, one, Some(&scope))
+            .await
+            .expect("unchanged summary vector");
+        assert_eq!(after_hits, hits);
+    }
+
     #[tokio::test]
     async fn submit_summary_bound_spawn_at_ceiling_band_is_accepted() {
         use crate::authority::{AuthorityBinding, VersionPin};
@@ -3255,6 +3702,7 @@ mod tests {
         let artifact = artifact();
         let leaf = node(&artifact, "leaf", "code.Function"); // committed band 1
         let leaf_id = leaf.core.id.clone();
+        let committed = leaf.version.version_start;
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage
             .configure_embedding_dim(crate::testing::dimension())
@@ -3269,6 +3717,7 @@ mod tests {
             })
             .await
             .expect("seed");
+        publish_fixture_head(&storage, &artifact, committed).await;
         let binding = AuthorityBinding {
             artifact: artifact.clone(),
             version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
@@ -3319,6 +3768,8 @@ mod tests {
             scope,
         )
         .await;
+
+        publish_fixture_head(server.storage(), &artifact, child.version.version_start).await;
 
         let prose = "This function validates the incoming request payload.";
         server
@@ -3896,6 +4347,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let allowed = node(&artifact, "allowed", "code.Function");
+        let mirror = node(&artifact, "mirror", "code.Function");
         let denied = node(&artifact, "denied", "code.Method");
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
         let storage = SqliteStorage::open_in_memory().await.expect("open");
@@ -3907,12 +4359,13 @@ mod tests {
             .apply(ChangeSet {
                 scope,
                 evict_file_paths: Vec::new(),
-                nodes: vec![allowed.clone(), denied.clone()],
+                nodes: vec![allowed.clone(), denied.clone(), mirror.clone()],
                 edges: Vec::new(),
             })
             .await
             .expect("apply");
 
+        publish_fixture_head(&storage, &artifact, allowed.version.version_start).await;
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
         let server = HyllaServer::new(binding, Arc::new(storage));
@@ -3952,7 +4405,7 @@ mod tests {
                 (denied.core.id.to_string(), false),
                 (allowed.core.id.to_string(), true),
                 (ghost.to_string(), false),
-                (allowed.core.id.to_string(), true),
+                (allowed.core.id.to_string(), false),
             ]
         );
         assert!(
@@ -3966,6 +4419,7 @@ mod tests {
         assert_eq!(out.outcomes[0].hylla_error, None);
         assert_eq!(out.outcomes[2].hylla_error, None);
         assert!(out.outcomes[2].error.is_some());
+        assert_immutable_retry(&out.outcomes[3], &allowed.core.id.to_string());
         let repeated = server
             .storage()
             .get_node(&Scope::Artifact(artifact.clone()), &allowed.core.id)
@@ -3974,16 +4428,16 @@ mod tests {
         assert_eq!(
             repeated
                 .enrichment
-                .expect("both positions wrote")
+                .expect("the first position wrote")
                 .review_pass,
-            2,
-            "a repeated id must be submitted once per request position"
+            1,
+            "the repeated position must not rewrite an accepted summary"
         );
 
-        // The mirrored order: allowed → denied.
+        // A fresh allowed node preserves the mirrored success → denial order.
         let out = server
             .run_submit_summary(call(vec![
-                item(allowed.core.id.to_string()),
+                item(mirror.core.id.to_string()),
                 item(denied.core.id.to_string()),
             ]))
             .await
@@ -3996,16 +4450,14 @@ mod tests {
         assert_eq!(
             shape,
             vec![
-                (allowed.core.id.to_string(), true),
+                (mirror.core.id.to_string(), true),
                 (denied.core.id.to_string(), false),
             ]
         );
     }
 
-    /// Submission is deliberately sequential within a request: the parent
-    /// immediately observes its child's CAS write, while a repeated leaf
-    /// receives a second review pass rather than being preflighted from stale
-    /// batch state.
+    /// Sequential submission lets a parent observe its child's write and
+    /// refuses a repeated leaf after its first accepted publication.
     #[tokio::test]
     async fn submit_processes_each_item_end_to_end_in_request_order() {
         let artifact = artifact();
@@ -4019,6 +4471,7 @@ mod tests {
             scope,
         )
         .await;
+        publish_fixture_head(server.storage(), &artifact, child.version.version_start).await;
         let item = |node_id: String| SummarySubmissionParam {
             node_id,
             summary: "a grounded summary of this node".into(),
@@ -4051,9 +4504,10 @@ mod tests {
                 (child.core.id.to_string(), true),
                 (parent.core.id.to_string(), true),
                 (leaf.core.id.to_string(), true),
-                (leaf.core.id.to_string(), true),
+                (leaf.core.id.to_string(), false),
             ]
         );
+        assert_immutable_retry(&out.outcomes[3], &leaf.core.id.to_string());
         let parent = server
             .storage()
             .get_node(&Scope::Artifact(artifact.clone()), &parent.core.id)
@@ -4066,8 +4520,10 @@ mod tests {
             .await
             .expect("leaf remains present");
         assert_eq!(
-            leaf.enrichment.expect("leaf was written twice").review_pass,
-            2
+            leaf.enrichment
+                .expect("first leaf publication is durable")
+                .review_pass,
+            1
         );
     }
 
@@ -4111,6 +4567,7 @@ mod tests {
             .await
             .expect("apply");
 
+        publish_fixture_head(&storage, &artifact, parent.version.version_start).await;
         let mut binding = ScopeBinding::unrestricted();
         binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
         let server = HyllaServer::new(binding, Arc::new(storage));
@@ -4653,6 +5110,11 @@ mod tests {
             let nodes: Vec<ModelNode> = (0..leaves)
                 .map(|i| node(&artifact, &format!("leaf{i}"), "code.Function"))
                 .collect();
+            let committed = nodes
+                .iter()
+                .map(|n| n.version.version_start)
+                .max()
+                .expect("claim fixtures seed at least one node");
             let ids = nodes.iter().map(|n| n.core.id.to_string()).collect();
             let storage = SqliteStorage::open_in_memory().await.expect("open");
             storage
@@ -4668,6 +5130,7 @@ mod tests {
                 })
                 .await
                 .expect("apply");
+            publish_fixture_head(&storage, &artifact, committed).await;
             let dir = tempfile::tempdir().expect("tempdir");
             let path =
                 camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");

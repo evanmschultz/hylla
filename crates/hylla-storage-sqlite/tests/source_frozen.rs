@@ -213,6 +213,7 @@ async fn candidate(
         write_digest: digest('b'),
         changes: changes(nodes),
         retained_nodes: Vec::new(),
+        geometry_effects: Vec::new(),
         authoritative_outbound_sources: Vec::new(),
         retained_summary_invalidations: Vec::new(),
         embeddings: Vec::new(),

@@ -1,52 +1,14 @@
-//! Code builder: turns one [`ParsedFile`] into `hylla-model` nodes/edges —
-//! a file node, one node per declaration block with `contains` edges
-//! recovered from [`ids::nest`]'s containment tree, and the store-backed rename
-//! handling [`registry`] provides. NO cross-file edge is minted here or anywhere
-//! else in this crate from source text: cross-file edges come from a language
-//! server (`crate::lsp`), and a language with no server gets none rather than a
-//! guessed one (DL-348 item 1).
+//! Code builder: file and declaration nodes with structural containment.
+//! Cross-file edges require a language server, not source-text guesses.
 //!
-//! ## Identity: two independent anchor signals, not one
+//! Unchanged bytes retain their recorded slug despite sibling movement.
+//! Changed declarations can claim a prior slot only when its owned slug
+//! equals their current-name candidate. A rename therefore opens a new
+//! identity without an alias or lineage edge.
 //!
-//! A pure source-order ordinal (`(parent, kind, Nth-occurrence)`) is NOT a
-//! stable slot key on its own: inserting, removing, or reordering ANY
-//! same-kind sibling shifts every later sibling's ordinal, so re-resolving
-//! purely by ordinal against prior state compares an unrelated declaration's
-//! history to whatever now happens to sit at that position — misattributing
-//! identity (a brand-new decl silently "becomes" an old one; the decl that
-//! actually used to be there gets misidentified as yet another shifted
-//! sibling). To avoid this, [`CodeBuilder::build_file`] resolves each block
-//! through TWO signals, in order:
-//!
-//! 1. **Content match** (order-independent): a block whose full byte range
-//!    is byte-for-byte unchanged from a prior ingest — same file, same
-//!    `kind`, same `region_hash` — keeps its recorded slug regardless of
-//!    where it now sits among its siblings. This alone defeats the sibling-
-//!    insertion misattribution above: an untouched declaration's identity
-//!    never depends on its position.
-//! 2. **Ordinal fallback**, restricted to blocks the content pass did NOT
-//!    match, resolved a WHOLE `(parent, kind)` group at once rather than
-//!    block-by-block — see [`resolve_unmatched_group`]'s doc for why a
-//!    single running counter is still not enough: a brand-new sibling
-//!    inserted BEFORE a renamed one at the same level would otherwise
-//!    "steal" the renamed decl's ordinal slot (the new decl inherits the
-//!    old stable id and a fabricated `renamed-to` edge, while the actually-
-//!    renamed decl mints a fresh identity — exactly backwards). If the
-//!    group resolution's claimed prior slug was ALREADY claimed this
-//!    ingest by a content match (a stale anchor pointing at a slot the real
-//!    owner already resolved through signal 1), that evidence is discarded
-//!    and the candidate mints a fresh identity instead of a false rename.
-//!    Slot claims within a group are made by name-similarity ONLY when a
-//!    candidate is the UNIQUE best match on both sides — a tie (two
-//!    candidates equally similar to one prior slot, or vice versa) is
-//!    NEVER broken by falling back to source position, since that is
-//!    exactly the misattribution shape above wearing a different hat; a
-//!    genuine tie mints a fresh identity for every party to it instead.
-//!
-//! Both signals can hand a block a slug its CURRENT name would not mint, so
-//! the siblings under one parent are settled together last
-//! ([`settle_sibling_slugs`]): a held slug outranks a fresh one, and a fresh
-//! block never takes a slug a sibling holds.
+//! [`settle_sibling_slugs`] protects held identities from fresh-name
+//! collisions across every kind under the same parent. Slot rows record
+//! the settled owner so repeated ingests use the same collision namespace.
 
 use std::collections::{HashMap, HashSet};
 
@@ -104,9 +66,7 @@ pub struct BuildOutput {
     /// blocks, and each block's `registry.SlotAnchor` bookkeeping
     /// row.
     pub nodes: Vec<Node>,
-    /// `contains` (structural, `EXTRACTED`; spanned when the child is a
-    /// piece) and `renamed-to` (`INFERRED`) edges only — no cross-file edge is
-    /// minted from source text.
+    /// Structural `contains` edges only; cross-file edges require a language server.
     pub edges: Vec<Edge>,
     /// Each declaration node's name start, where a language server is asked
     /// about it. A name the grammar read outside the declaration's own bytes
@@ -130,13 +90,11 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         Self { reader, rules }
     }
 
-    /// Builds the file node, one node per declaration block, containment
-    /// edges, and any rename alias edges for `parsed`. No cross-file edge is
-    /// minted here; those come from a language server.
+    /// Builds file and declaration nodes with containment edges for `parsed`.
+    /// Cross-file edges come from a language server.
     ///
-    /// See the module doc for why identity resolution is two signals
-    /// (content match, then a content-match-scoped ordinal fallback) rather
-    /// than a single source-order ordinal.
+    /// Content anchors protect unchanged declarations from ordinal drift;
+    /// current-name claims and sibling settlement protect changed declarations.
     ///
     /// # Errors
     /// - [`BuildError::Registry`] if a slot lookup against `reader` fails.
@@ -348,21 +306,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 slot_decisions.extend(settled);
             }
 
-            // `renamed_from`, once `Some`, is the OLD slug this block's
-            // primary id must alias FROM — the only case that mints a
-            // `renamed-to` edge.
-            let SlotDecision {
-                stable_slug,
-                renamed_from,
-                ..
-            } = slot_decisions.remove(&i).expect(
+            let SlotDecision { stable_slug, .. } = slot_decisions.remove(&i).expect(
                 "every sibling under this block's parent is settled before any is read back",
             );
-
-            let candidate_slug = candidate_slugs
-                .get(&i)
-                .cloned()
-                .expect("candidate_slug computed for every block above");
 
             let own_segments = child_segments(&parent_segments, &stable_slug);
             let id = ids::build_id(artifact, &own_segments);
@@ -377,15 +323,6 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 &stable_slug,
                 version,
             ));
-
-            if renamed_from.is_some() {
-                // `id` already carries the prior (stable) slug; the alias
-                // edge's target is the id a fresh encounter of the CURRENT
-                // name would compute.
-                let naive_id =
-                    ids::build_id(artifact, &child_segments(&parent_segments, &candidate_slug));
-                out.edges.push(rename_edge(&id, &naive_id, &scope, version));
-            }
 
             if let Some(at) = block
                 .name_start
@@ -766,10 +703,6 @@ struct SlotDecision {
     /// slug its claimed slot owns, else the block's own
     /// current-name-derived candidate slug.
     stable_slug: String,
-    /// `Some(owned_slug)` only if the slug this block's claimed slot owns
-    /// differs from what its current name mints — the only case that mints a
-    /// `renamed-to` alias edge.
-    renamed_from: Option<String>,
     /// Whether `stable_slug` is a recorded prior slug this block claimed, as
     /// opposed to one minted fresh from its current name.
     claimed: bool,
@@ -787,14 +720,10 @@ fn child_segments(parent_segments: &[String], slug: &str) -> Vec<String> {
 /// Settles the final slug of every sibling under one parent so no two share
 /// one.
 ///
-/// A slug held by history outranks one minted fresh: a byte-for-byte unchanged
-/// block keeps the slug it was recorded under first, then a rename claim keeps
-/// the prior slug it claimed. Neither need equal what the block's CURRENT name
-/// would mint — a rename keeps its old slug, and an upgraded parser can name
-/// the same bytes differently — so a new block's own name can dedupe onto a
-/// slug a sibling already holds. A fresh block therefore steps to the next
-/// `-N` suffix no sibling holds. A claim or content slug that is itself already
-/// held falls back to fresh the same way rather than collide.
+/// Held identities outrank fresh candidates so sibling movement cannot cause
+/// a collision. Unchanged bytes keep their recorded slug; a changed block's
+/// claim must agree with its current-name candidate. Fresh candidates step
+/// past every held slug, including those from another declaration kind.
 ///
 /// Returns one [`SlotDecision`] per sibling. `claims` holds
 /// [`resolve_unmatched_group`]'s decision for every sibling with no content
@@ -817,7 +746,6 @@ fn settle_sibling_slugs<'n>(
                     j,
                     SlotDecision {
                         stable_slug: slug.clone(),
-                        renamed_from: None,
                         claimed: true,
                     },
                 );
@@ -856,7 +784,6 @@ fn settle_sibling_slugs<'n>(
             j,
             SlotDecision {
                 stable_slug: slug,
-                renamed_from: None,
                 claimed: false,
             },
         );
@@ -895,16 +822,9 @@ fn prefix_similarity(a: &str, b: &str) -> usize {
 /// scored against every LIVE (non-stale) recorded slot in the group, and
 /// slots are claimed one similarity level at a time (highest first); a
 /// pairing is only claimed when it is the UNIQUE candidate at that level on
-/// BOTH sides. A single unmatched candidate against a single live prior
-/// slot (e.g. `foo` -> `bar`, no shared prefix) is always unambiguous and
-/// claims normally — position is never consulted, deliberately: it is the
-/// exact signal that produces the misattribution this function exists to
-/// prevent, so a genuine tie mints a fresh identity for every party to it
-/// instead of guessing by position.
-///
-/// A member is matched on the NAME a slot recorded — the name its declaration
-/// carried last, the closest thing to its current one — and a claim takes the
-/// id the slot OWNS, which no rename changes.
+/// BOTH sides. Position cannot break a tie because unrelated insertions move
+/// ordinal slots. A proposed claim is accepted only when the owned slug equals
+/// the current-name candidate; a different name must mint a fresh identity.
 ///
 /// `prior` is every slot the group recorded, not just the first
 /// `members.len()`: a renamed declaration's slot may sit past them, behind an
@@ -991,18 +911,14 @@ fn resolve_unmatched_group(
         .enumerate()
         .map(|(member_pos, (block_index, candidate_slug))| {
             let decision = match claim.get(&member_pos) {
-                Some(&prior_ordinal) => {
-                    let owns = prior[prior_ordinal].owns.clone();
-                    let renamed_from = (owns != *candidate_slug).then(|| owns.clone());
+                Some(&prior_ordinal) if prior[prior_ordinal].owns == *candidate_slug => {
                     SlotDecision {
-                        stable_slug: owns,
-                        renamed_from,
+                        stable_slug: prior[prior_ordinal].owns.clone(),
                         claimed: true,
                     }
                 }
-                None => SlotDecision {
+                _ => SlotDecision {
                     stable_slug: candidate_slug.clone(),
-                    renamed_from: None,
                     claimed: false,
                 },
             };
@@ -1436,25 +1352,6 @@ fn interstitial_node(id: &NodeId, scope: &Scope, gap: &ParsedGap, version: Snaps
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
-    }
-}
-
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
-    Edge {
-        from: from.clone(),
-        to: to.clone(),
-        // Rename-alias edges (§6.9) carry the `renamed-to` verb; the three
-        // structural families offer no dedicated alias family, so they ride
-        // the open-enumeration `depends_on` verb slot.
-        edge_family: EdgeFamily::DependsOn,
-        relation_kind: Some("renamed-to".into()),
-        scope: scope.clone(),
-        algo_provenance: "hylla-ingest.rename_registry@0.1.0".into(),
-        confidence: 0.8,
-        confidence_tier: ConfidenceTier::Inferred,
-        veracity: None,
-        span: None,
-        version: SnapshotWindow::open(version),
     }
 }
 

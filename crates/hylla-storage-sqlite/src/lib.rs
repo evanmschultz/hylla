@@ -25,12 +25,15 @@ pub mod external_facts;
 pub mod ingest_checkpoint;
 pub mod mapping;
 pub mod page;
+pub mod placement;
+pub mod projection;
 pub mod promote;
 pub mod reads;
 pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod snapshot_time;
+pub mod source_reconstruction;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod text;
@@ -408,6 +411,10 @@ pub enum SqliteError {
     /// upholding on write, surfaced loudly rather than silently coerced.
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
+
+    /// Geometry guards refuse ambiguous ownership and stale history.
+    #[error("placement effect refused: {0}")]
+    PlacementConflict(String),
 
     /// Compact Work facts cannot decode this node's content.
     #[error("work node {id} has corrupt content: {reason}")]

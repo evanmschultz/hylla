@@ -213,6 +213,7 @@ impl SqliteStorage {
                 let batch_version = structural_validation?;
                 vector_validation?;
                 validate_candidate_guards(&tx, &request)?;
+                crate::placement::validate(&tx, &request)?;
                 invalidate_retained_summaries(&tx, &request)?;
                 let apply_report = write_candidate_batch(
                     &tx,
@@ -221,6 +222,7 @@ impl SqliteStorage {
                     &request.retained_nodes,
                     &request.authoritative_outbound_sources,
                 )?;
+                crate::placement::write(&tx, &request)?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
                     &tx,
                     &request.changes.scope,
@@ -614,6 +616,7 @@ impl SqliteStorage {
 
 /// Inverts every durable effect an unpublished candidate's TX1 can produce.
 fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Result<(), SqliteError> {
+    crate::placement::invert(tx, scoped)?;
     tx.execute(
         "DELETE FROM summary_replacements_due WHERE scope_kind='artifact' \
          AND artifact_id=?1 AND branch=?2 AND invalidated_at=?3",
@@ -728,7 +731,7 @@ fn validate_candidate_generation(
     row.ok_or_else(|| corrupt(&request.artifact, "candidate generation guard drifted"))
 }
 
-fn candidate_file_contains(
+pub(crate) fn candidate_file_contains(
     request: &IngestCandidateApply,
     path: &str,
     id: &hylla_model::NodeId,
@@ -887,13 +890,18 @@ fn validate_candidate_guards(
                 "authoritative outbound set contains a closed owned edge",
             ));
         }
-        if (!request.retained_nodes.is_empty() || !sources.is_empty())
-            && (!survives(&edge.from)? || !survives(&edge.to)?)
-        {
-            return Err(corrupt(
-                &request.artifact,
-                "candidate edge endpoint is absent",
-            ));
+        if !request.retained_nodes.is_empty() || !sources.is_empty() {
+            let from_survives = survives(&edge.from)?;
+            let to_survives = survives(&edge.to)?;
+            if !from_survives || !to_survives {
+                return Err(corrupt(
+                    &request.artifact,
+                    format!(
+                        "candidate edge endpoint is absent: from={} (survives={from_survives}), to={} (survives={to_survives})",
+                        edge.from, edge.to,
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -1624,6 +1632,1253 @@ mod tests {
 
     use super::*;
 
+    fn geometry_effect(node: &Node, at: Snapshot) -> hylla_storage::CandidatePlacementEffect {
+        hylla_storage::CandidatePlacementEffect {
+            target: hylla_storage::CandidatePlacementTarget::CandidateNew(node.core.id.clone()),
+            expected: None,
+            coordinates: hylla_storage::PlacementCoordinates {
+                file_path: "src/lib.rs".into(),
+                start_byte: 0,
+                end_byte: 10,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 10,
+            },
+            valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(at)).unwrap(),
+        }
+    }
+
+    async fn geometry_content(storage: &SqliteStorage, node: &Node) -> hylla_model::GenerationId {
+        let id = node.core.id.to_string();
+        let raw: String = storage
+            .conn
+            .with_read(move |conn| {
+                conn.query_row(
+                    "SELECT uuid FROM nodes WHERE node_id=?1 AND version_end IS NULL",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(SqliteError::from)
+            })
+            .await
+            .unwrap();
+        hylla_model::GenerationId::parse(raw).unwrap()
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct GeometryLifecycleRow {
+        uuid: String,
+        content_uuid: String,
+        node_id: String,
+        file_path: String,
+        coordinates: [i64; 6],
+        start: i64,
+        end: i64,
+    }
+
+    async fn geometry_lifecycle_rows(storage: &SqliteStorage) -> Vec<GeometryLifecycleRow> {
+        let artifact = artifact();
+        storage
+            .conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT uuid, content_uuid, node_id, file_path, start_byte, end_byte, \
+                 start_line, start_col, end_line, end_col, snapshot_start, snapshot_end \
+                 FROM placement_geometry WHERE artifact_id=?1 AND branch=?2 \
+                 ORDER BY node_id, content_uuid, snapshot_start, uuid",
+                )?;
+                let mut rows =
+                    statement.query((artifact.artifact_id.as_str(), artifact.branch.as_str()))?;
+                let mut result = Vec::new();
+                while let Some(row) = rows.next()? {
+                    result.push(GeometryLifecycleRow {
+                        uuid: row.get(0)?,
+                        content_uuid: row.get(1)?,
+                        node_id: row.get(2)?,
+                        file_path: row.get(3)?,
+                        coordinates: [
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                            row.get(9)?,
+                        ],
+                        start: row.get(10)?,
+                        end: row.get(11)?,
+                    });
+                }
+                Ok::<_, SqliteError>(result)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn geometry_lifecycle_fixture() -> (SqliteStorage, Node, Vec<GeometryLifecycleRow>) {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let mut node = eligible_node("geometry-lifecycle", c1);
+        node.core.locator = hylla_test_support::fixtures::make_located_node(
+            &artifact(),
+            "geometry-lifecycle",
+            c1.value(),
+            "0123456789abcdef",
+        )
+        .core
+        .locator;
+        let mut request = candidate_request(
+            None,
+            c1,
+            vec![node.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        request.geometry_effects.push(geometry_effect(&node, c1));
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let content = geometry_content(&storage, &node).await;
+        let rows = geometry_lifecycle_rows(&storage).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content_uuid, content.as_str());
+        assert_ne!(rows[0].uuid, rows[0].content_uuid);
+        assert_eq!(rows[0].node_id, node.core.id.as_str());
+        assert_eq!(rows[0].file_path, "src/lib.rs");
+        assert_eq!(rows[0].coordinates, [0, 10, 1, 0, 1, 10]);
+        assert_eq!((rows[0].start, rows[0].end), (c1.value(), i64::MAX));
+        assert!(
+            storage
+                .snapshot_time(&node.core.scope, c1)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        (storage, node, rows)
+    }
+
+    async fn geometry_lifecycle_move(
+        storage: &SqliteStorage,
+        node: &Node,
+        moved: bool,
+    ) -> IngestCandidateApply {
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let content = geometry_content(storage, node).await;
+        let published = storage
+            .placement_history(&artifact(), &node.core.id, &content)
+            .await
+            .unwrap();
+        assert_eq!(published.len(), 1);
+        let mut effect = geometry_effect(node, c2);
+        effect.target = hylla_storage::CandidatePlacementTarget::Existing(
+            hylla_storage::CandidateGenerationGuard {
+                node_id: node.core.id.clone(),
+                expected_uuid: content.as_str().into(),
+                expected_version_start: c1,
+            },
+        );
+        effect.expected = Some(published[0].clone());
+        if moved {
+            effect.coordinates.start_byte = 20;
+            effect.coordinates.end_byte = 30;
+        }
+        let mut request = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        request.geometry_effects.push(effect);
+        request
+    }
+
+    async fn geometry_lifecycle_date_move(finalized: bool) {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        assert!(
+            storage
+                .snapshot_time(&node.core.scope, c2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let identities = summary_lock_identity(&storage, &node).await;
+        let request = geometry_lifecycle_move(&storage, &node, true).await;
+        assert!(request.changes.nodes.is_empty() && request.changes.edges.is_empty());
+        assert!(request.changes.evict_file_paths.is_empty());
+        storage.apply_ingest_candidate(request).await.unwrap();
+        if finalized {
+            storage
+                .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+                .await
+                .unwrap();
+        }
+        assert_eq!(summary_lock_identity(&storage, &node).await, identities);
+        let rows = geometry_lifecycle_rows(&storage).await;
+        assert_eq!(rows.len(), 2);
+        let mut closed = before[0].clone();
+        closed.end = c2.value();
+        assert_eq!(rows[0], closed);
+        assert_ne!(rows[1].uuid, rows[0].uuid);
+        assert_eq!(rows[1].content_uuid, before[0].content_uuid);
+        assert_eq!(rows[1].node_id, before[0].node_id);
+        assert_eq!(rows[1].file_path, before[0].file_path);
+        assert_eq!(rows[1].coordinates, [20, 30, 1, 0, 1, 10]);
+        assert_eq!((rows[1].start, rows[1].end), (c2.value(), i64::MAX));
+        assert!(
+            storage
+                .snapshot_time(&node.core.scope, c2)
+                .await
+                .unwrap()
+                .is_some(),
+            "finite geometry endpoints must date snapshot c2; finalized={finalized}"
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_move_dates_finite_endpoints_at_tx1() {
+        geometry_lifecycle_date_move(false).await;
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_move_dates_finite_endpoints_after_finalize() {
+        geometry_lifecycle_date_move(true).await;
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_open_sentinel_is_never_dated() {
+        let (storage, node, _) = geometry_lifecycle_fixture().await;
+        let request = geometry_lifecycle_move(&storage, &node, true).await;
+        storage.apply_ingest_candidate(request).await.unwrap();
+        for finalized in [false, true] {
+            if finalized {
+                storage
+                    .finalize_ingest_candidate(finalize_request(
+                        Snapshot::committed(2).unwrap(),
+                        digest('c'),
+                        vec![2],
+                    ))
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                storage
+                    .snapshot_time(&node.core.scope, Snapshot::new(i64::MAX))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_noop_and_move_abandon_restore_physical_rows() {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let identities = summary_lock_identity(&storage, &node).await;
+        for moved in [false, true] {
+            let request = geometry_lifecycle_move(&storage, &node, moved).await;
+            storage
+                .apply_ingest_candidate(request.clone())
+                .await
+                .unwrap();
+            let rows = geometry_lifecycle_rows(&storage).await;
+            assert_eq!(rows.len(), if moved { 2 } else { 1 });
+            if !moved {
+                assert_eq!(rows, before);
+            }
+            assert!(
+                !storage
+                    .apply_ingest_candidate(request)
+                    .await
+                    .unwrap()
+                    .newly_applied
+            );
+            storage
+                .abandon_ingest_candidate(&artifact(), Snapshot::committed(2).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+            assert_eq!(summary_lock_identity(&storage, &node).await, identities);
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_summary_linked_owner_preserves_geometry() {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let artifact = artifact();
+        let owner = before[0].content_uuid.clone();
+        let c2 = Snapshot::committed(2).unwrap();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction()?;
+                let owners = crate::placement::open_geometry_owners(
+                    &tx,
+                    "artifact",
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                )?;
+                assert_eq!(owners, vec![owner.clone()]);
+                tx.execute(
+                    "UPDATE nodes SET version_end=?1 WHERE uuid=?2",
+                    rusqlite::params![c2.value(), owner],
+                )?;
+                tx.execute(
+                    "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                     version_start, version_end, content_source_version)
+                 SELECT scope_kind, artifact_id, branch, node_id, kind, name,
+                     ?1, NULL, version_start FROM nodes WHERE uuid=?2",
+                    rusqlite::params![c2.value(), owner],
+                )?;
+                crate::placement::close_newly_retired_geometry(
+                    &tx,
+                    artifact.artifact_id.as_str(),
+                    artifact.branch.as_str(),
+                    &owners,
+                )?;
+                tx.commit()?;
+                Ok::<_, SqliteError>(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(summary_lock_identity(&storage, &node).await.len(), 2);
+        assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_unrelated_historical_owner_is_not_swept() {
+        let (storage, _node, before) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let owner = before[0].content_uuid.clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET version_end=?1 WHERE uuid=?2",
+                    rusqlite::params![c2.value(), owner],
+                )?;
+                Ok::<_, SqliteError>(())
+            })
+            .await
+            .unwrap();
+        storage
+            .advance_artifact_latest_version(&artifact(), c2)
+            .await
+            .unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut request = candidate_request(
+            Some(c2),
+            c3,
+            vec![eligible_node("unrelated-clock", c3)],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+        storage
+            .abandon_ingest_candidate(&artifact(), c3)
+            .await
+            .unwrap();
+        assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_multi_owner_uses_each_actual_endpoint() {
+        let (storage, first, _) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let c4 = Snapshot::committed(4).unwrap();
+        let second = eligible_node("second-geometry-owner", c2);
+        let mut request = candidate_request(
+            Some(first.version.version_start),
+            c2,
+            vec![second.clone()],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        request.geometry_effects.push(geometry_effect(&second, c2));
+        request.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(request).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        let before = geometry_lifecycle_rows(&storage).await;
+        let mut closed_first = first.clone();
+        closed_first.version.version_end = Some(c3);
+        let mut closed_second = second.clone();
+        closed_second.version.version_end = Some(c4);
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(
+                first.core.scope.clone(),
+                vec![closed_first, closed_second],
+            ))
+            .await
+            .unwrap();
+        let mut expected = before;
+        for row in &mut expected {
+            row.end = if row.node_id == first.core.id.as_str() {
+                c3.value()
+            } else {
+                c4.value()
+            };
+        }
+        assert_eq!(geometry_lifecycle_rows(&storage).await, expected);
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_post_write_rollback_restores_rows_and_dates() {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut closed = node.clone();
+        closed.version.version_end = Some(c2);
+        let changes =
+            hylla_test_support::fixtures::make_changeset(node.core.scope.clone(), vec![closed]);
+        let expected = before[0].clone();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                let tx = conn.transaction()?;
+                crate::apply::write_prevalidated_batch(&tx, &changes, Some(c2))?;
+                let end: i64 = tx.query_row(
+                    "SELECT snapshot_end FROM placement_geometry WHERE uuid=?1",
+                    [expected.uuid.as_str()],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(end, c2.value(), "control: retirement ran before rollback");
+                tx.rollback()?;
+                Ok::<_, SqliteError>(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+        assert!(
+            storage
+                .snapshot_time(&node.core.scope, c2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(summary_lock_identity(&storage, &node).await[0].2, None);
+    }
+
+    async fn geometry_lifecycle_ordinary_close(route: &str) {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut changed = node.clone();
+        let mut changes =
+            hylla_test_support::fixtures::make_changeset(node.core.scope.clone(), vec![]);
+        match route {
+            "explicit" | "cas" => {
+                changed.version.version_end = Some(c2);
+                changes.nodes.push(changed);
+            }
+            "replacement" => {
+                changed.version = SnapshotWindow::open(c2);
+                changed.core.content = Some("changed own content".into());
+                changes.nodes.push(changed);
+            }
+            "eviction" => {
+                changes.nodes.push(eligible_node("surviving-clock", c2));
+                changes
+                    .evict_file_paths
+                    .push(node.core.locator.as_ref().unwrap().file_path.clone());
+            }
+            _ => unreachable!(),
+        }
+        if route == "cas" {
+            let expectation = hylla_storage::CasExpectation {
+                node_id: node.core.id.clone(),
+                expected_version_start: node.version.version_start,
+                intent: hylla_storage::CasIntent::Retire {
+                    anchors: [(
+                        node.core.id.clone(),
+                        hylla_storage::RetireAnchor {
+                            expected_version_start: node.version.version_start,
+                            expected_content_hash: node.core.content_fingerprint(),
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                },
+            };
+            let mut stale = expectation.clone();
+            if let hylla_storage::CasIntent::Retire { anchors } = &mut stale.intent {
+                anchors
+                    .get_mut(&node.core.id)
+                    .unwrap()
+                    .expected_content_hash =
+                    hylla_model::HashHex::parse("0000000000000000").unwrap();
+            }
+            let epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            let identities = summary_lock_identity(&storage, &node).await;
+            assert_ne!(node.core.content_fingerprint().as_str(), "0000000000000000");
+            assert!(matches!(
+                storage.apply_cas(changes.clone(), stale).await,
+                Err(SqliteError::CasDrift {
+                    cause: hylla_storage::CasDriftCause::AnchorDrift,
+                    ..
+                })
+            ));
+            assert_eq!(geometry_lifecycle_rows(&storage).await, before);
+            assert_eq!(summary_lock_identity(&storage, &node).await, identities);
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                epoch
+            );
+            storage
+                .apply_cas(changes, expectation)
+                .await
+                .expect("correct Retire anchors must be accepted");
+        } else {
+            storage.apply(changes).await.unwrap();
+        }
+        let identities = summary_lock_identity(&storage, &node).await;
+        assert_eq!(identities[0].0, before[0].content_uuid);
+        assert_eq!(
+            identities[0].2,
+            Some(c2.value()),
+            "control: node actually closed on {route}"
+        );
+        let mut expected = before;
+        expected[0].end = c2.value();
+        assert_eq!(
+            geometry_lifecycle_rows(&storage).await,
+            expected,
+            "{route} must close only the retired content generation's geometry at its exact endpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_apply_same_start_explicit_close() {
+        geometry_lifecycle_ordinary_close("explicit").await;
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_apply_forward_replacement_close() {
+        geometry_lifecycle_ordinary_close("replacement").await;
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_apply_file_eviction_close() {
+        geometry_lifecycle_ordinary_close("eviction").await;
+    }
+
+    #[tokio::test]
+    async fn geometry_lifecycle_retire_cas_closes_geometry_after_stale_zero_effects() {
+        geometry_lifecycle_ordinary_close("cas").await;
+    }
+
+    #[tokio::test]
+    async fn geometry_initial_move_noop_replay_and_abandon_observe_uuid_windows() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let node = eligible_node("geometry", c1);
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![node.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        first.geometry_effects.push(geometry_effect(&node, c1));
+        storage.apply_ingest_candidate(first.clone()).await.unwrap();
+        let content = geometry_content(&storage, &node).await;
+        assert!(
+            storage
+                .placement_history(&artifact(), &node.core.id, &content)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let initial = storage
+            .placement_history(&artifact(), &node.core.id, &content)
+            .await
+            .unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(
+            initial[0].placement.valid_during.as_snapshot(),
+            SnapshotWindow::open(c1)
+        );
+        assert_ne!(initial[0].uuid, content);
+        for moved in [false, true] {
+            let mut next =
+                candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+            next.expected_mutation_epoch =
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            let mut effect = geometry_effect(&node, c2);
+            effect.target = hylla_storage::CandidatePlacementTarget::Existing(
+                hylla_storage::CandidateGenerationGuard {
+                    node_id: node.core.id.clone(),
+                    expected_uuid: content.as_str().into(),
+                    expected_version_start: c1,
+                },
+            );
+            effect.expected = Some(initial[0].clone());
+            if moved {
+                effect.coordinates.start_byte = 20;
+                effect.coordinates.end_byte = 30;
+            }
+            next.geometry_effects.push(effect);
+            storage.apply_ingest_candidate(next.clone()).await.unwrap();
+            let a = artifact();
+            let id = node.core.id.clone();
+            let generation = content.clone();
+            let physical = storage
+                .conn
+                .with_read(move |conn| {
+                    crate::placement::history_on(conn, &a, &id, &generation, false)
+                })
+                .await
+                .unwrap();
+            assert_eq!(physical.len(), if moved { 2 } else { 1 });
+            assert_eq!(physical[0].uuid, initial[0].uuid);
+            assert_eq!(
+                physical[0].placement.valid_during.as_snapshot().version_end,
+                moved.then_some(c2)
+            );
+            assert_eq!(
+                storage
+                    .placement_history(&artifact(), &node.core.id, &content)
+                    .await
+                    .unwrap(),
+                initial
+            );
+            assert!(
+                !storage
+                    .apply_ingest_candidate(next)
+                    .await
+                    .unwrap()
+                    .newly_applied
+            );
+            storage
+                .abandon_ingest_candidate(&artifact(), c2)
+                .await
+                .unwrap();
+            assert_eq!(
+                storage
+                    .placement_history(&artifact(), &node.core.id, &content)
+                    .await
+                    .unwrap(),
+                initial
+            );
+        }
+        let mut next = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        next.expected_mutation_epoch = storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        let mut effect = geometry_effect(&node, c2);
+        effect.target = hylla_storage::CandidatePlacementTarget::Existing(
+            hylla_storage::CandidateGenerationGuard {
+                node_id: node.core.id.clone(),
+                expected_uuid: content.as_str().into(),
+                expected_version_start: c1,
+            },
+        );
+        effect.expected = Some(initial[0].clone());
+        effect.coordinates.start_byte = 20;
+        effect.coordinates.end_byte = 30;
+        next.geometry_effects.push(effect);
+        storage.apply_ingest_candidate(next).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        let moved = storage
+            .placement_history(&artifact(), &node.core.id, &content)
+            .await
+            .unwrap();
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].uuid, initial[0].uuid);
+        assert_eq!(
+            moved[0].placement.valid_during.as_snapshot().version_end,
+            Some(c2)
+        );
+        assert_ne!(moved[1].uuid, initial[0].uuid);
+        assert_eq!(moved[1].placement.geometry.start_byte, 20);
+        assert_eq!(
+            moved[1].placement.valid_during.as_snapshot(),
+            SnapshotWindow::open(c2)
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_retirement_masks_then_publishes_close_without_replacing_uuid() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut node = eligible_node("geometry", c1);
+        node.core.locator = Some(
+            hylla_test_support::fixtures::make_located_node(
+                &artifact(),
+                "geometry",
+                c1.value(),
+                "0123456789abcdef",
+            )
+            .core
+            .locator
+            .unwrap(),
+        );
+        let mut first = candidate_request(
+            None,
+            c1,
+            vec![node.clone()],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        first.geometry_effects.push(geometry_effect(&node, c1));
+        storage.apply_ingest_candidate(first).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+            .await
+            .unwrap();
+        let content = geometry_content(&storage, &node).await;
+        let before = storage
+            .placement_history(&artifact(), &node.core.id, &content)
+            .await
+            .unwrap();
+        let mut retire = candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+        retire.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        retire
+            .changes
+            .evict_file_paths
+            .push(node.core.locator.as_ref().unwrap().file_path.clone());
+        storage.apply_ingest_candidate(retire).await.unwrap();
+        assert_eq!(
+            storage
+                .placement_history(&artifact(), &node.core.id, &content)
+                .await
+                .unwrap(),
+            before
+        );
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        let after = storage
+            .placement_history(&artifact(), &node.core.id, &content)
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].uuid, before[0].uuid);
+        assert_eq!(
+            after[0].placement.valid_during.as_snapshot().version_end,
+            Some(c2)
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_existing_bad_guards_foreign_linked_and_drift_leave_history_unchanged() {
+        for bad in 0..5 {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let c1 = Snapshot::committed(1).unwrap();
+            let c2 = Snapshot::committed(2).unwrap();
+            let node = eligible_node("geometry", c1);
+            let mut first = candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![],
+                digest('a'),
+                digest('b'),
+            );
+            first.geometry_effects.push(geometry_effect(&node, c1));
+            storage.apply_ingest_candidate(first).await.unwrap();
+            storage
+                .finalize_ingest_candidate(finalize_request(c1, digest('a'), vec![1]))
+                .await
+                .unwrap();
+            let content = geometry_content(&storage, &node).await;
+            let before = storage
+                .placement_history(&artifact(), &node.core.id, &content)
+                .await
+                .unwrap();
+            if bad == 4 {
+                let uuid = content.as_str().to_owned();
+                storage
+                    .conn
+                    .with_conn(move |conn| {
+                        conn.execute(
+                            "UPDATE nodes SET content_source_version=version_start WHERE uuid=?1",
+                            [uuid.as_str()],
+                        )?;
+                        Ok::<_, SqliteError>(())
+                    })
+                    .await
+                    .unwrap();
+            }
+            let mut next =
+                candidate_request(Some(c1), c2, vec![], vec![], digest('c'), digest('d'));
+            next.expected_mutation_epoch =
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+            let epoch = next.expected_mutation_epoch;
+            let mut effect = geometry_effect(&node, c2);
+            let mut guard = hylla_storage::CandidateGenerationGuard {
+                node_id: node.core.id.clone(),
+                expected_uuid: content.as_str().into(),
+                expected_version_start: c1,
+            };
+            effect.expected = Some(before[0].clone());
+            match bad {
+                0 => guard.expected_uuid = "not-a-uuid".into(),
+                1 => guard.node_id = eligible_node("foreign", c1).core.id,
+                2 => effect.expected = None,
+                3 => {
+                    effect
+                        .expected
+                        .as_mut()
+                        .unwrap()
+                        .placement
+                        .geometry
+                        .start_byte = 1
+                }
+                4 => {}
+                _ => unreachable!(),
+            }
+            effect.target = hylla_storage::CandidatePlacementTarget::Existing(guard);
+            next.geometry_effects.push(effect);
+            assert!(matches!(
+                storage.apply_ingest_candidate(next).await,
+                Err(SqliteError::PlacementConflict(_))
+            ));
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                epoch
+            );
+            assert_eq!(
+                storage
+                    .ingest_checkpoint(&artifact())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .candidate_snapshot,
+                c1
+            );
+            let artifact = artifact();
+            let id = node.core.id.clone();
+            let observed = storage
+                .conn
+                .with_read(move |conn| {
+                    crate::placement::history_on(conn, &artifact, &id, &content, false)
+                })
+                .await
+                .unwrap();
+            assert_eq!(observed, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_overflow_and_bad_new_target_leave_candidate_unapplied() {
+        for bad_target in [false, true] {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let c1 = Snapshot::committed(1).unwrap();
+            let node = eligible_node("geometry", c1);
+            let mut request = candidate_request(
+                None,
+                c1,
+                vec![node.clone()],
+                vec![],
+                digest('a'),
+                digest('b'),
+            );
+            let mut effect = geometry_effect(&node, c1);
+            if bad_target {
+                request.changes.nodes.clear();
+            } else {
+                effect.coordinates.end_byte = u64::MAX;
+            }
+            request.geometry_effects.push(effect);
+            assert!(matches!(
+                storage.apply_ingest_candidate(request).await,
+                Err(SqliteError::PlacementConflict(_))
+            ));
+            assert!(
+                storage
+                    .ingest_checkpoint(&artifact())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                storage.artifact_mutation_epoch(&artifact()).await.unwrap(),
+                0
+            );
+            let count: i64 = storage
+                .conn
+                .with_read(|conn| {
+                    conn.query_row("SELECT count(uuid) FROM placement_geometry", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(SqliteError::from)
+                })
+                .await
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+    }
+
+    async fn geometry_physical_rows(storage: &SqliteStorage) -> Vec<(String, Vec<Vec<String>>)> {
+        storage
+            .conn
+            .with_read(|conn| {
+                let tables = conn
+                    .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")?
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut result = Vec::new();
+                for table in tables {
+                    let quoted = table.replace('"', "\"\"");
+                    let mut statement = conn.prepare(&format!("SELECT * FROM \"{quoted}\""))?;
+                    let columns = statement.column_count();
+                    let mut cursor = statement.query([])?;
+                    let mut rows = Vec::new();
+                    while let Some(row) = cursor.next()? {
+                        rows.push(
+                            (0..columns)
+                                .map(|column| row.get_ref(column).map(|value| format!("{value:?}")))
+                                .collect::<Result<Vec<_>, _>>()?,
+                        );
+                    }
+                    rows.sort();
+                    result.push((table, rows));
+                }
+                Ok::<_, SqliteError>(result)
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn geometry_assert_refusal(
+        storage: &SqliteStorage,
+        request: IngestCandidateApply,
+        detail: &str,
+    ) {
+        let before = geometry_physical_rows(storage).await;
+        let geometry = geometry_lifecycle_rows(storage).await;
+        let error = storage.apply_ingest_candidate(request).await.unwrap_err();
+        assert!(
+            matches!(error, SqliteError::PlacementConflict(ref got) if got == detail),
+            "expected PlacementConflict({detail:?}), got {error:?}"
+        );
+        assert_eq!(geometry_physical_rows(storage).await, before);
+        assert_eq!(geometry_lifecycle_rows(storage).await, geometry);
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_window_coordinates_are_independent() {
+        for closed in [false, true] {
+            let (storage, node, _) = geometry_lifecycle_fixture().await;
+            let control = geometry_lifecycle_move(&storage, &node, true).await;
+            let mut bad = control.clone();
+            let start = if closed {
+                bad.candidate
+            } else {
+                node.version.version_start
+            };
+            bad.geometry_effects[0].valid_during =
+                hylla_model::PlacementWindow::snapshot(SnapshotWindow {
+                    version_start: start,
+                    version_end: closed.then(|| Snapshot::committed(3).unwrap()),
+                })
+                .unwrap();
+            geometry_assert_refusal(
+                &storage,
+                bad,
+                "geometry effect requires open candidate window",
+            )
+            .await;
+            assert!(
+                storage
+                    .apply_ingest_candidate(control)
+                    .await
+                    .unwrap()
+                    .newly_applied
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_new_target_requires_exact_node_not_open_sibling() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let at = Snapshot::committed(1).unwrap();
+        let node = eligible_node("new-geometry-target", at);
+        let mut request = candidate_request(
+            None,
+            at,
+            vec![eligible_node("open-sibling", at)],
+            vec![],
+            digest('a'),
+            digest('b'),
+        );
+        request.geometry_effects.push(geometry_effect(&node, at));
+        geometry_assert_refusal(
+            &storage,
+            request.clone(),
+            "new geometry target is not an open candidate node",
+        )
+        .await;
+        request.changes.nodes.push(node);
+        assert!(
+            storage
+                .apply_ingest_candidate(request)
+                .await
+                .unwrap()
+                .newly_applied
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_existing_target_replacement_is_not_coordinate_only() {
+        let (storage, node, _) = geometry_lifecycle_fixture().await;
+        let control = geometry_lifecycle_move(&storage, &node, true).await;
+        let mut bad = control.clone();
+        let mut replacement = node.clone();
+        replacement.version = SnapshotWindow::open(bad.candidate);
+        replacement.core.content = Some("replacement content".into());
+        bad.changes.nodes.push(replacement);
+        geometry_assert_refusal(&storage, bad, "invalid existing geometry generation guard").await;
+        let mut mixed = control;
+        mixed
+            .changes
+            .nodes
+            .push(eligible_node("new-sibling", mixed.candidate));
+        assert!(
+            storage
+                .apply_ingest_candidate(mixed)
+                .await
+                .unwrap()
+                .newly_applied
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_generation_between_base_and_candidate_is_refused() {
+        let (storage, node, _) = geometry_lifecycle_fixture().await;
+        let control = geometry_lifecycle_move(&storage, &node, true).await;
+        let mut bad = control.clone();
+        if let hylla_storage::CandidatePlacementTarget::Existing(guard) =
+            &mut bad.geometry_effects[0].target
+        {
+            guard.expected_version_start = Snapshot::working(1, 1).unwrap();
+        } else {
+            unreachable!();
+        }
+        geometry_assert_refusal(&storage, bad, "invalid existing geometry generation guard").await;
+        assert!(
+            storage
+                .apply_ingest_candidate(control)
+                .await
+                .unwrap()
+                .newly_applied
+        );
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_older_owner_remains_live_after_new_head() {
+        let (storage, node, before) = geometry_lifecycle_fixture().await;
+        let c2 = Snapshot::committed(2).unwrap();
+        let mut advance = candidate_request(
+            Some(node.version.version_start),
+            c2,
+            vec![eligible_node("head-only-sibling", c2)],
+            vec![],
+            digest('c'),
+            digest('d'),
+        );
+        advance.expected_mutation_epoch =
+            storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        storage.apply_ingest_candidate(advance).await.unwrap();
+        storage
+            .finalize_ingest_candidate(finalize_request(c2, digest('c'), vec![2]))
+            .await
+            .unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let mut request = geometry_lifecycle_move(&storage, &node, true).await;
+        request.expected_base = Some(c2);
+        request.candidate = c3;
+        request.request_digest = digest('e');
+        request.geometry_effects[0].valid_during =
+            hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(c3)).unwrap();
+        assert!(
+            storage
+                .apply_ingest_candidate(request)
+                .await
+                .unwrap()
+                .newly_applied
+        );
+        let rows = geometry_lifecycle_rows(&storage).await;
+        assert_eq!(rows.len(), 2);
+        let mut closed = before[0].clone();
+        closed.end = c3.value();
+        assert_eq!(rows[0], closed);
+        assert_eq!(rows[1].content_uuid, before[0].content_uuid);
+        assert_eq!(rows[1].coordinates, [20, 30, 1, 0, 1, 10]);
+        assert_eq!((rows[1].start, rows[1].end), (c3.value(), i64::MAX));
+    }
+
+    #[tokio::test]
+    async fn geometry_validator_retention_requires_matching_generation() {
+        for retained in [false, true] {
+            let (storage, nodes, mut request) = candidate_contract_fixture().await;
+            let node = &nodes[if retained { 0 } else { 1 }];
+            let mut effect = geometry_effect(node, request.candidate);
+            effect.target = hylla_storage::CandidatePlacementTarget::Existing(
+                candidate_generation(&storage, node).await,
+            );
+            request.geometry_effects.push(effect);
+            if !retained {
+                geometry_assert_refusal(
+                    &storage,
+                    request.clone(),
+                    "existing geometry target will be retired",
+                )
+                .await;
+                request
+                    .retained_nodes
+                    .push(hylla_storage::RetainedCandidateNode {
+                        generation: candidate_generation(&storage, node).await,
+                        file_path: "src/lib.rs".into(),
+                        expected_own_content: node.core.own_content_fingerprint.clone().unwrap(),
+                    });
+            }
+            assert!(
+                storage
+                    .apply_ingest_candidate(request)
+                    .await
+                    .unwrap()
+                    .newly_applied
+            );
+            let rows = geometry_lifecycle_rows(&storage).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].content_uuid,
+                candidate_generation(&storage, node).await.expected_uuid
+            );
+            assert_eq!(rows[0].coordinates, [0, 10, 1, 0, 1, 10]);
+            assert_eq!(rows[0].end, i64::MAX);
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_owners_exclude_working_owner_and_geometry_independently() {
+        for (working_owner, working_geometry) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let (storage, _, before) = geometry_lifecycle_fixture().await;
+            let owner = before[0].content_uuid.clone();
+            let expected = owner.clone();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    let working = Snapshot::working(1, 1).unwrap().value();
+                    if working_owner {
+                        conn.execute(
+                            "UPDATE nodes SET version_start=?1 WHERE uuid=?2",
+                            rusqlite::params![working, owner],
+                        )?;
+                    }
+                    if working_geometry {
+                        conn.execute(
+                            "UPDATE placement_geometry SET snapshot_start=?1 WHERE content_uuid=?2",
+                            rusqlite::params![working, owner],
+                        )?;
+                    }
+                    Ok::<_, SqliteError>(())
+                })
+                .await
+                .unwrap();
+            let before = geometry_physical_rows(&storage).await;
+            let geometry = geometry_lifecycle_rows(&storage).await;
+            let owners = storage
+                .conn
+                .with_read(move |conn| {
+                    let a = artifact();
+                    crate::placement::open_geometry_owners(
+                        conn,
+                        "artifact",
+                        a.artifact_id.as_str(),
+                        a.branch.as_str(),
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                owners,
+                if working_owner || working_geometry {
+                    vec![]
+                } else {
+                    vec![expected]
+                }
+            );
+            assert_eq!(geometry_physical_rows(&storage).await, before);
+            assert_eq!(geometry_lifecycle_rows(&storage).await, geometry);
+        }
+    }
+
+    #[tokio::test]
+    async fn geometry_retirement_working_endpoint_is_not_committed_retirement() {
+        for end in [
+            Snapshot::working(1, 1).unwrap().value(),
+            i64::MAX,
+            Snapshot::committed(2).unwrap().value(),
+        ] {
+            let (storage, _, before) = geometry_lifecycle_fixture().await;
+            let owner = before[0].content_uuid.clone();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    conn.execute(
+                        "UPDATE nodes SET version_end=?1 WHERE uuid=?2",
+                        rusqlite::params![end, owner],
+                    )?;
+                    Ok::<_, SqliteError>(())
+                })
+                .await
+                .unwrap();
+            let physical = geometry_physical_rows(&storage).await;
+            let owner = before[0].content_uuid.clone();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    let a = artifact();
+                    crate::placement::close_newly_retired_geometry(
+                        conn,
+                        a.artifact_id.as_str(),
+                        a.branch.as_str(),
+                        std::slice::from_ref(&owner),
+                    )
+                })
+                .await
+                .unwrap();
+            let rows = geometry_lifecycle_rows(&storage).await;
+            let mut expected = before;
+            if end == Snapshot::committed(2).unwrap().value() {
+                expected[0].end = end;
+            } else {
+                assert_eq!(geometry_physical_rows(&storage).await, physical);
+            }
+            assert_eq!(rows, expected);
+        }
+    }
+
     const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -1674,6 +2929,7 @@ mod tests {
             ),
             embeddings,
             retained_nodes: Vec::new(),
+            geometry_effects: Vec::new(),
             authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
@@ -2591,12 +3847,16 @@ mod tests {
                 } else {
                     supplemental.to = id;
                 }
+                let expected_detail = format!(
+                    "candidate edge endpoint is absent: from={} (survives={}), to={} (survives={})",
+                    supplemental.from, !incoming, supplemental.to, incoming,
+                );
                 request.changes.edges.push(supplemental);
                 let before = retained_guard_capture(&storage).await;
                 let error = storage.apply_ingest_candidate(request).await.unwrap_err();
                 assert!(
                     matches!(error, SqliteError::IngestCheckpointCorrupt { detail, .. }
-                    if detail == "candidate edge endpoint is absent"),
+                    if detail == expected_detail),
                     "fault {fault}, incoming {incoming}"
                 );
                 assert_eq!(
@@ -4363,15 +5623,29 @@ mod tests {
                 (request.candidate.value(), None)
             ]
         );
+        let published_base = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(published_base.core.content, node.core.content);
         assert_eq!(
-            storage
-                .get_node(&node.core.scope, &node.core.id)
-                .await
-                .unwrap()
-                .core
-                .content,
-            replacement.core.content
+            published_base.version.version_start,
+            node.version.version_start
         );
+        storage
+            .finalize_ingest_candidate(finalize_request(
+                request.candidate,
+                request.request_digest.clone(),
+                vec![3],
+            ))
+            .await
+            .unwrap();
+        let published_successor = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .unwrap();
+        assert_eq!(published_successor.core.content, replacement.core.content);
+        assert_eq!(published_successor.version.version_start, request.candidate);
     }
 
     #[tokio::test]
@@ -7568,6 +8842,7 @@ mod tests {
             changes,
             embeddings,
             retained_nodes: Vec::new(),
+            geometry_effects: Vec::new(),
             authoritative_outbound_sources: Vec::new(),
             retained_summary_invalidations: Vec::new(),
             payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,

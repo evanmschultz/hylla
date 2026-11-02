@@ -25,7 +25,7 @@ use crate::embedding::{ContentEmbeddingRuntime, ContentFallback, PreparedEmbeddi
 const REQUEST_DOMAIN: &[u8] = b"hylla.ingest.request";
 const WRITE_DOMAIN: &[u8] = b"hylla.ingest.write";
 const PUBLICATION_MAPPING_DOMAIN: &[u8] = b"hylla.ingest.publication-mapping";
-const DIGEST_SCHEMA_VERSION: u32 = 9;
+const DIGEST_SCHEMA_VERSION: u32 = 10;
 const PUBLICATION_MAPPING_SCHEMA_VERSION: u32 = 1;
 
 /// Complete pre-provider identity of one logical ingest request.
@@ -36,6 +36,7 @@ pub(crate) struct RequestDigestInput<'a> {
     pub(crate) publication_mapping: Option<&'a SnapshotVersion>,
     pub(crate) changes: &'a ChangeSet,
     pub(crate) retained_nodes: &'a [hylla_storage::RetainedCandidateNode],
+    pub(crate) geometry_effects: &'a [hylla_storage::CandidatePlacementEffect],
     pub(crate) authoritative_outbound_sources: &'a [hylla_storage::CandidateGenerationGuard],
     pub(crate) retained_summary_invalidations: &'a [hylla_storage::RetainedSummaryInvalidation],
     pub(crate) embedding: EmbeddingRequest<'a>,
@@ -134,6 +135,57 @@ pub(crate) fn request_digest(
                 .as_bytes(),
         );
     }
+    let mut effects: Vec<_> = input.geometry_effects.iter().collect();
+    effects.sort_by(|a, b| a.target.node_id().cmp(b.target.node_id()));
+    encoder.count(effects.len(), "geometry effects")?;
+    let mut seen = BTreeSet::new();
+    for effect in effects {
+        if !seen.insert(effect.target.node_id()) {
+            return Err(CanonicalDigestError::DuplicateNode {
+                node_id: effect.target.node_id().clone(),
+            });
+        }
+        match &effect.target {
+            hylla_storage::CandidatePlacementTarget::CandidateNew(id) => {
+                encoder.u8(0);
+                encoder.string(id.as_str());
+            }
+            hylla_storage::CandidatePlacementTarget::Existing(guard) => {
+                encoder.u8(1);
+                encode_generation_guard(&mut encoder, guard);
+            }
+        }
+        encoder.bool(effect.expected.is_some());
+        if let Some(old) = &effect.expected {
+            encoder.string(old.uuid.as_str());
+            encoder.string(old.node_id.as_str());
+            encoder.string(old.placement.geometry.content_generation.as_str());
+            let g = &old.placement.geometry;
+            encode_geometry_coordinates(
+                &mut encoder,
+                g.file_path.as_str(),
+                g.start_byte,
+                g.end_byte,
+                g.start_line,
+                g.start_col,
+                g.end_line,
+                g.end_col,
+            );
+            encode_placement_window(&mut encoder, old.placement.valid_during);
+        }
+        let g = &effect.coordinates;
+        encode_geometry_coordinates(
+            &mut encoder,
+            &g.file_path,
+            g.start_byte,
+            g.end_byte,
+            g.start_line,
+            g.start_col,
+            g.end_line,
+            g.end_col,
+        );
+        encode_placement_window(&mut encoder, effect.valid_during);
+    }
     encode_embedding_request(&mut encoder, input.changes, input.embedding)?;
     Ok(encoder.finish())
 }
@@ -164,6 +216,39 @@ pub(crate) fn write_digest(
     encoder.u32(payload_version);
     encoder.bytes(receipt_seed);
     Ok(encoder.finish())
+}
+
+fn encode_placement_window(encoder: &mut CanonicalEncoder, window: hylla_model::PlacementWindow) {
+    // An axis tag prevents future bounds from aliasing the snapshot clock.
+    match window.axis() {
+        hylla_model::PlacementAxis::Snapshot => encoder.u8(0),
+        _ => unreachable!("unsupported placement axis"),
+    }
+    let window = window.as_snapshot();
+    encoder.i64(window.version_start.value());
+    encoder.bool(window.version_end.is_some());
+    if let Some(end) = window.version_end {
+        encoder.i64(end.value());
+    }
+}
+
+fn encode_geometry_coordinates(
+    encoder: &mut CanonicalEncoder,
+    path: &str,
+    start: u64,
+    end: u64,
+    start_line: u32,
+    start_col: u32,
+    end_line: u32,
+    end_col: u32,
+) {
+    encoder.string(path);
+    encoder.u64(start);
+    encoder.u64(end);
+    encoder.u32(start_line);
+    encoder.u32(start_col);
+    encoder.u32(end_line);
+    encoder.u32(end_col);
 }
 
 struct CanonicalEncoder(Sha256);
@@ -919,6 +1004,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes,
+            geometry_effects: &[],
             retained_nodes: &[],
             authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
@@ -936,6 +1022,109 @@ mod tests {
             expected_content_fingerprint: HashHex::parse("0123456789abcdef").unwrap(),
             outcome: EmbeddingOutcome::Embedded(vector),
         }
+    }
+
+    #[test]
+    fn geometry_effect_coordinates_target_window_and_guard_bind_request() {
+        let artifact = artifact();
+        let changes = change_set(vec![node("n", Some("text"))], vec![], &[]);
+        let effect = hylla_storage::CandidatePlacementEffect {
+            target: hylla_storage::CandidatePlacementTarget::CandidateNew(
+                changes.nodes[0].core.id.clone(),
+            ),
+            expected: None,
+            coordinates: hylla_storage::PlacementCoordinates {
+                file_path: "src/lib.rs".into(),
+                start_byte: 0,
+                end_byte: 10,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 10,
+            },
+            valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(
+                Snapshot::new(1),
+            ))
+            .unwrap(),
+        };
+        let digest = |effects: &[hylla_storage::CandidatePlacementEffect]| {
+            request_digest(RequestDigestInput {
+                artifact: &artifact,
+                changes: &changes,
+                expected_base: Some(Snapshot::new(0)),
+                candidate: Snapshot::new(1),
+                publication_mapping: None,
+                retained_nodes: &[],
+                geometry_effects: effects,
+                authoritative_outbound_sources: &[],
+                retained_summary_invalidations: &[],
+                embedding: EmbeddingRequest::Vectorless { nodes_seen: 1 },
+            })
+            .unwrap()
+        };
+        let original = digest(std::slice::from_ref(&effect));
+        assert_ne!(original, digest(&[]));
+        let write = |request: &IngestDigest| {
+            write_digest(
+                request,
+                &[],
+                hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                b"geometry receipt",
+            )
+            .unwrap()
+        };
+        assert_eq!(original, digest(std::slice::from_ref(&effect)));
+        assert_eq!(
+            write(&original),
+            write(&digest(std::slice::from_ref(&effect)))
+        );
+        assert_ne!(
+            write(&original),
+            write(&digest(&[])),
+            "omitting geometry must change physical write identity as well as request identity"
+        );
+        for field in 0..9 {
+            let mut changed = effect.clone();
+            match field {
+                0 => changed.coordinates.file_path = "src/other.rs".into(),
+                1 => changed.coordinates.start_byte = 1,
+                2 => changed.coordinates.end_byte = 11,
+                3 => changed.coordinates.start_line = 2,
+                4 => changed.coordinates.start_col = 1,
+                5 => changed.coordinates.end_line = 2,
+                6 => changed.coordinates.end_col = 11,
+                7 => {
+                    changed.valid_during = hylla_model::PlacementWindow::snapshot(
+                        SnapshotWindow::open(Snapshot::new(2)),
+                    )
+                    .unwrap()
+                }
+                8 => {
+                    changed.target = hylla_storage::CandidatePlacementTarget::Existing(
+                        hylla_storage::CandidateGenerationGuard {
+                            node_id: changes.nodes[0].core.id.clone(),
+                            expected_uuid: "12345678-9abc-4def-8123-456789abcdef".into(),
+                            expected_version_start: Snapshot::new(0),
+                        },
+                    )
+                }
+                _ => unreachable!(),
+            }
+            assert_ne!(original, digest(&[changed]), "field {field}");
+        }
+        let mut guarded = effect.clone();
+        guarded.expected = Some(hylla_storage::StoredPlacement {
+            uuid: hylla_model::GenerationId::parse("23456789-abcd-4ef0-9234-56789abcdef0").unwrap(),
+            node_id: changes.nodes[0].core.id.clone(),
+            placement: hylla_model::Placement {
+                geometry: effect.coordinates.for_generation(
+                    hylla_model::GenerationId::parse("12345678-9abc-4def-8123-456789abcdef")
+                        .unwrap(),
+                ),
+                valid_during: effect.valid_during,
+            },
+        });
+        assert_ne!(original, digest(&[guarded]));
     }
 
     #[test]
@@ -977,6 +1166,7 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changes,
+                geometry_effects: &[],
                 retained_nodes: retained,
                 authoritative_outbound_sources: sources,
                 retained_summary_invalidations: &[],
@@ -1030,6 +1220,7 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changes,
+                geometry_effects: &[],
                 retained_nodes: &[],
                 authoritative_outbound_sources: &[],
                 retained_summary_invalidations: invalidations,
@@ -1072,6 +1263,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: mapping,
             changes,
+            geometry_effects: &[],
             retained_nodes: &[],
             authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
@@ -1499,6 +1691,7 @@ mod tests {
                 candidate,
                 publication_mapping: None,
                 changes: &changes,
+                geometry_effects: &[],
                 retained_nodes: &[],
                 authoritative_outbound_sources: &[],
                 retained_summary_invalidations: &[],
@@ -1559,6 +1752,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            geometry_effects: &[],
             retained_nodes: &[],
             authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],
@@ -1592,6 +1786,7 @@ mod tests {
                 candidate: Snapshot::new(1),
                 publication_mapping: None,
                 changes: &changed,
+                geometry_effects: &[],
                 retained_nodes: &[],
                 authoritative_outbound_sources: &[],
                 retained_summary_invalidations: &[],
@@ -1677,6 +1872,7 @@ mod tests {
             candidate: Snapshot::new(1),
             publication_mapping: None,
             changes: &changes,
+            geometry_effects: &[],
             retained_nodes: &[],
             authoritative_outbound_sources: &[],
             retained_summary_invalidations: &[],

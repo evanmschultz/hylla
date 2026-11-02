@@ -6,12 +6,10 @@
 //! row that is identical stays open instead, and only what changed is written
 //! (DL-547: the work is counted, and an unchanged re-ingest writes none).
 //!
-//! Eviction is per walked file, so a file is kept or restated WHOLE: kept only
-//! when every node under it is identical to its open row with an identical set
-//! of outbound edges, and no open node under it is missing from the candidate.
-//! Any other file is restated as before, every node and every outbound edge,
-//! because the store retires a restated node's outbound edges the batch does
-//! not carry. A node under no walked file is kept on the same test alone.
+//! Ordinary apply keeps whole files only when their nodes and outbound sets match.
+//! Candidate apply can retain a known generation within an evicted file and
+//! replace its outbound set independently, guarded by exact base-row identity.
+//! Unknown own-content keys and incomplete source evidence use the ordinary path.
 //!
 //! Summary freshness does not define structural identity. A retained caller
 //! keeps its content vector while the candidate atomically invalidates its
@@ -20,7 +18,122 @@
 use std::collections::{HashMap, HashSet};
 
 use camino::Utf8PathBuf;
-use hylla_model::{ChangeSet, Edge, Node, NodeId, evict_id_bounds};
+use hylla_model::{ChangeSet, Edge, Node, NodeId, Snapshot, evict_id_bounds};
+use hylla_storage::{
+    CandidateGenerationGuard, RetainedCandidateNode, RowWindowTimes, Storage, StorageError,
+};
+
+/// A planning read must identify one exact generation at the published base.
+#[derive(Debug, thiserror::Error)]
+pub enum CandidatePlanError {
+    #[error("read candidate node windows: {0}")]
+    Read(#[from] StorageError),
+    #[error("candidate node {node_id} has no unique exact generation at base {base:?}")]
+    Generation { node_id: NodeId, base: Snapshot },
+}
+
+fn generation_at_base(
+    prior: &Node,
+    base: Snapshot,
+    windows: &[RowWindowTimes],
+) -> Result<CandidateGenerationGuard, CandidatePlanError> {
+    let visible: Vec<_> = windows
+        .iter()
+        .filter(|row| {
+            row.scope == prior.core.scope
+                && row.kind == hylla_storage::VersionedRowKind::Node
+                && row.start.snapshot <= base
+                && row.end.as_ref().is_none_or(|end| end.snapshot > base)
+        })
+        .collect();
+    match visible.as_slice() {
+        [row] if row.start.snapshot == prior.version.version_start && !row.uuid.is_empty() => {
+            Ok(CandidateGenerationGuard {
+                node_id: prior.core.id.clone(),
+                expected_uuid: row.uuid.clone(),
+                expected_version_start: row.start.snapshot,
+            })
+        }
+        _ => Err(CandidatePlanError::Generation {
+            node_id: prior.core.id.clone(),
+            base,
+        }),
+    }
+}
+
+/// Complete outbound evidence can change without replacing a known content generation.
+/// Placement and every other core field must still match exactly.
+pub async fn keep_candidate_unchanged<S: Storage + ?Sized>(
+    storage: &S,
+    base: Option<Snapshot>,
+    cs: &mut ChangeSet,
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    restated: &HashSet<NodeId>,
+    incomplete: &HashSet<NodeId>,
+) -> Result<
+    (
+        UnchangedReport,
+        Vec<RetainedCandidateNode>,
+        Vec<CandidateGenerationGuard>,
+    ),
+    CandidatePlanError,
+> {
+    let mut sources = Vec::new();
+    if let Some(base) = base {
+        for node in &cs.nodes {
+            if incomplete.contains(&node.core.id) {
+                continue;
+            }
+            let Some(prior) = previous.get(&node.core.id) else {
+                continue;
+            };
+            if node.core.scope != cs.scope
+                || prior.core != node.core
+                || node.core.own_content_fingerprint.is_none()
+            {
+                continue;
+            }
+            let windows = storage.node_windows(&cs.scope, &node.core.id).await?;
+            sources.push(generation_at_base(prior, base, &windows)?);
+        }
+    }
+    sources.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    let authorized: HashSet<_> = sources.iter().map(|guard| guard.node_id.clone()).collect();
+    let report = keep_unchanged_inner(cs, previous, previous_edges, restated, &authorized);
+    let mut retained = Vec::new();
+    if let Some(artifact) = cs.scope.artifact() {
+        for guard in &sources {
+            let prior = &previous[&guard.node_id];
+            if let Some(path) = cs.evict_file_paths.iter().find(|path| {
+                let bounds = evict_id_bounds(artifact, path);
+                let id = guard.node_id.as_str();
+                prior
+                    .core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|locator| locator.file_path == **path)
+                    || id == bounds.exact_primary.as_str()
+                    || id == bounds.exact_content_anchor.as_str()
+                    || (id >= bounds.primary_children.start.as_str()
+                        && id < bounds.primary_children.end.as_str())
+                    || (id >= bounds.content_anchor_children.start.as_str()
+                        && id < bounds.content_anchor_children.end.as_str())
+            }) {
+                retained.push(RetainedCandidateNode {
+                    generation: guard.clone(),
+                    file_path: path.to_string(),
+                    expected_own_content: prior
+                        .core
+                        .own_content_fingerprint
+                        .clone()
+                        .expect("authorized known key"),
+                });
+            }
+        }
+    }
+    Ok((report, retained, sources))
+}
 
 use crate::report::UnchangedReport;
 
@@ -36,6 +149,16 @@ pub fn keep_unchanged(
     previous: &HashMap<NodeId, Node>,
     previous_edges: &[Edge],
     _restated: &HashSet<NodeId>,
+) -> UnchangedReport {
+    keep_unchanged_inner(cs, previous, previous_edges, _restated, &HashSet::new())
+}
+
+fn keep_unchanged_inner(
+    cs: &mut ChangeSet,
+    previous: &HashMap<NodeId, Node>,
+    previous_edges: &[Edge],
+    _restated: &HashSet<NodeId>,
+    authorized: &HashSet<NodeId>,
 ) -> UnchangedReport {
     let Some(artifact) = cs.scope.artifact().cloned() else {
         return UnchangedReport::default();
@@ -112,7 +235,7 @@ pub fn keep_unchanged(
             previous
                 .get(&node.core.id)
                 .is_some_and(|prior| prior.core == node.core)
-                && same_outbound(&node.core.id)
+                && (authorized.contains(&node.core.id) || same_outbound(&node.core.id))
         })
         .collect();
 
@@ -142,7 +265,10 @@ pub fn keep_unchanged(
     let kept: Vec<bool> = same
         .iter()
         .zip(&node_owners)
-        .map(|(same, at)| *same && at.iter().all(|index| !changed[*index]))
+        .zip(&cs.nodes)
+        .map(|((same, at), node)| {
+            *same && (authorized.contains(&node.core.id) || at.iter().all(|index| !changed[*index]))
+        })
         .collect();
     let dropped: HashSet<NodeId> = cs
         .nodes
@@ -152,6 +278,12 @@ pub fn keep_unchanged(
         .map(|(node, _)| node.core.id.clone())
         .collect();
 
+    let retired: HashSet<_> = previous
+        .values()
+        .filter(|node| !dropped.contains(&node.core.id))
+        .filter(|node| owners(node).iter().any(|index| changed[*index]))
+        .map(|node| &node.core.id)
+        .collect();
     let files_before = cs.evict_file_paths.len();
     let nodes_before = cs.nodes.len();
     let edges_before = cs.edges.len();
@@ -164,13 +296,35 @@ pub fn keep_unchanged(
     // A retained source still owes a new edge generation when its target
     // changes generation. Keeping the emitted edge lets storage close/reopen it.
     let rewritten: HashSet<_> = cs.nodes.iter().map(|node| &node.core.id).collect();
-    cs.edges
-        .retain(|edge| !dropped.contains(&edge.from) || rewritten.contains(&edge.to));
+    // Complete authority is evidence even when storage leaves its edge rows open.
+    // A removed endpoint or a new endpoint generation still closes the old edge.
+    let preserved_authority = cs
+        .edges
+        .iter()
+        .filter(|edge| {
+            authorized.contains(&edge.from)
+                && edge.version.version_end.is_none()
+                && !rewritten.contains(&edge.from)
+                && !rewritten.contains(&edge.to)
+                && !retired.contains(&edge.from)
+                && !retired.contains(&edge.to)
+                && before.get(&edge.from).is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|index| same_edge(&previous_edges[*index], edge))
+                })
+        })
+        .count();
+    cs.edges.retain(|edge| {
+        authorized.contains(&edge.from)
+            || !dropped.contains(&edge.from)
+            || rewritten.contains(&edge.to)
+    });
 
     UnchangedReport {
         files: count(files_before - cs.evict_file_paths.len()),
         nodes: count(nodes_before - cs.nodes.len()),
-        edges: count(edges_before - cs.edges.len()),
+        edges: count(edges_before - cs.edges.len() + preserved_authority),
     }
 }
 
@@ -352,11 +506,9 @@ mod tests {
         );
     }
 
-    /// A node whose own row is identical but whose outbound edges differ is
-    /// restated with its file: the store retires only what a restatement
-    /// leaves out.
+    /// Without a known candidate guard, ordinary apply must still restate the source.
     #[test]
-    fn a_dropped_outbound_edge_restates_its_node_and_file() {
+    fn an_unknown_source_with_a_dropped_edge_uses_the_ordinary_path() {
         let (nodes, edges) = prior();
         let mut cs = candidate("fn g() {}");
         cs.edges.clear();
@@ -434,6 +586,297 @@ mod tests {
         let mut cs = candidate("fn g() {}");
         keep_unchanged(&mut cs, &nodes, &edges, &HashSet::new());
         assert!(cs.nodes.is_empty());
+    }
+
+    async fn guarded_prior() -> (
+        hylla_storage_sqlite::SqliteStorage,
+        HashMap<NodeId, Node>,
+        Vec<Edge>,
+    ) {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let (mut nodes, edges) = prior();
+        for node in nodes.values_mut() {
+            node.core.own_content_fingerprint =
+                Some(hylla_model::OwnContentFingerprint::from_unit_bytes(
+                    node.core.content.as_ref().unwrap().as_bytes(),
+                ));
+        }
+        Storage::apply(
+            &storage,
+            ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.values().cloned().collect(),
+                edges: edges.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        (storage, nodes, edges)
+    }
+
+    fn known_candidate(nodes: &HashMap<NodeId, Node>) -> ChangeSet {
+        let mut cs = candidate("fn g() {}");
+        for node in &mut cs.nodes {
+            node.core.own_content_fingerprint =
+                nodes[&node.core.id].core.own_content_fingerprint.clone();
+        }
+        cs
+    }
+
+    #[tokio::test]
+    async fn candidate_accounting_conserves_unchanged_edges_and_complete_authority() {
+        let (storage, nodes, edges) = guarded_prior().await;
+        let mut cs = known_candidate(&nodes);
+        let (report, _, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report,
+            UnchangedReport {
+                files: 2,
+                nodes: 2,
+                edges: 1
+            }
+        );
+        assert_eq!(cs.edges, [calls("a.rs/f", "b.rs/g", 2)]);
+        assert!(cs.nodes.is_empty() && cs.evict_file_paths.is_empty());
+        assert!(sources.iter().any(|guard| guard.node_id == id("a.rs/f")));
+
+        let mut historical_edges = edges.clone();
+        historical_edges[0].version.version_end = Some(Snapshot::new(2));
+        let mut retry = known_candidate(&nodes);
+        let (retry_report, _, retry_sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut retry,
+            &nodes,
+            &historical_edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            retry_report, report,
+            "the pinned base conserves the winner's counts"
+        );
+        assert_eq!(retry, cs);
+        assert_eq!(retry_sources, sources);
+    }
+
+    #[tokio::test]
+    async fn candidate_accounting_excludes_reopened_target_and_metadata_edges() {
+        let (storage, nodes, edges) = guarded_prior().await;
+        for changed_target in [true, false] {
+            let mut cs = known_candidate(&nodes);
+            if changed_target {
+                let target = cs
+                    .nodes
+                    .iter_mut()
+                    .find(|node| node.core.id == id("b.rs/g"))
+                    .unwrap();
+                target.core.content = Some("fn g() { 1 }".into());
+                target.core.own_content_fingerprint = Some(
+                    hylla_model::OwnContentFingerprint::from_unit_bytes(b"fn g() { 1 }"),
+                );
+            } else {
+                cs.edges[0].confidence = 0.5;
+            }
+            let (report, _, sources) = keep_candidate_unchanged(
+                &storage,
+                Some(Snapshot::new(1)),
+                &mut cs,
+                &nodes,
+                &edges,
+                &HashSet::new(),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(report.edges, 0, "a reopened edge is not unchanged");
+            assert_eq!(
+                cs.edges.len(),
+                1,
+                "the full new authority must reach storage"
+            );
+            assert!(sources.iter().any(|guard| guard.node_id == id("a.rs/f")));
+            assert_eq!(cs.nodes.len(), usize::from(changed_target));
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_dropped_outbound_keeps_source_with_complete_empty_evidence() {
+        let (storage, nodes, edges) = guarded_prior().await;
+        let mut cs = known_candidate(&nodes);
+        cs.edges.clear();
+        let (report, retained, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.edges, 0, "a dropped edge is retired, not unchanged");
+        assert!(cs.nodes.is_empty());
+        assert!(cs.evict_file_paths.is_empty());
+        assert!(cs.edges.is_empty());
+        assert!(
+            retained.is_empty(),
+            "no eviction means no retention exemption"
+        );
+        assert!(
+            sources.iter().any(|guard| guard.node_id == id("a.rs/f")),
+            "a complete empty set must retire the stored call without rewriting f"
+        );
+        assert_eq!(edges, [calls("a.rs/f", "b.rs/g", 1)]);
+    }
+
+    #[tokio::test]
+    async fn candidate_changed_outbound_preserves_the_full_new_set() {
+        let (storage, nodes, edges) = guarded_prior().await;
+        let mut cs = known_candidate(&nodes);
+        cs.edges = vec![calls("a.rs/f", "a.rs/f", 2)];
+        let (_, _, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(cs.nodes.is_empty());
+        assert_eq!(cs.edges, [calls("a.rs/f", "a.rs/f", 2)]);
+        assert!(sources.iter().any(|guard| guard.node_id == id("a.rs/f")));
+    }
+
+    #[tokio::test]
+    async fn candidate_retains_b_but_keeps_deleted_c_file_eviction() {
+        let (storage, mut nodes, edges) = guarded_prior().await;
+        let c = node("b.rs/c", "fn c() {}", 1);
+        Storage::apply(
+            &storage,
+            ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![c.clone()],
+                edges: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        nodes.insert(c.core.id.clone(), c);
+        let mut cs = known_candidate(&nodes);
+        let (_, retained, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(cs.nodes.is_empty());
+        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].generation.node_id, id("b.rs/g"));
+        assert!(!sources.iter().any(|guard| guard.node_id == id("b.rs/c")));
+        assert_eq!(cs.edges, [calls("a.rs/f", "b.rs/g", 2)]);
+    }
+
+    #[tokio::test]
+    async fn unknown_and_incomplete_sources_get_no_candidate_authority() {
+        let (storage, mut nodes, edges) = guarded_prior().await;
+        nodes
+            .get_mut(&id("a.rs/f"))
+            .unwrap()
+            .core
+            .own_content_fingerprint = None;
+        let mut cs = known_candidate(&nodes);
+        cs.edges.clear();
+        let (_, _, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!sources.iter().any(|guard| guard.node_id == id("a.rs/f")));
+        assert!(cs.nodes.iter().any(|node| node.core.id == id("a.rs/f")));
+
+        let (storage, nodes, edges) = guarded_prior().await;
+        let mut cs = known_candidate(&nodes);
+        cs.edges.clear();
+        let incomplete = [id("a.rs/f")].into_iter().collect();
+        let (_, _, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &edges,
+            &HashSet::new(),
+            &incomplete,
+        )
+        .await
+        .unwrap();
+        assert!(!sources.iter().any(|guard| guard.node_id == id("a.rs/f")));
+        assert!(cs.nodes.iter().any(|node| node.core.id == id("a.rs/f")));
+    }
+
+    #[tokio::test]
+    async fn candidate_history_guard_requires_unique_exact_start_at_base() {
+        let (storage, nodes, _) = guarded_prior().await;
+        let prior = &nodes[&id("a.rs/f")];
+        let windows = storage
+            .node_windows(&prior.core.scope, &prior.core.id)
+            .await
+            .unwrap();
+        let guard = generation_at_base(prior, Snapshot::new(1), &windows).unwrap();
+        assert_eq!(guard.expected_uuid, windows[0].uuid);
+        let mut wrong_start = prior.clone();
+        wrong_start.version.version_start = Snapshot::new(0);
+        assert!(generation_at_base(&wrong_start, Snapshot::new(1), &windows).is_err());
+        let mut duplicate = windows.clone();
+        duplicate.push(windows[0].clone());
+        assert!(generation_at_base(prior, Snapshot::new(1), &duplicate).is_err());
+        let mut closed = windows.clone();
+        closed[0].end = Some(hylla_storage::SnapshotTime {
+            snapshot: Snapshot::new(2),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            backfilled: false,
+        });
+        assert_eq!(
+            generation_at_base(prior, Snapshot::new(1), &closed).unwrap(),
+            guard
+        );
+        assert!(generation_at_base(prior, Snapshot::new(2), &closed).is_err());
+        let mut foreign = windows.clone();
+        foreign[0].scope = Scope::Corpus;
+        assert!(generation_at_base(prior, Snapshot::new(1), &foreign).is_err());
     }
 
     /// A first ingest has no prior rows, so nothing is kept.

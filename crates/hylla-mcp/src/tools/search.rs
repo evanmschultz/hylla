@@ -1572,6 +1572,7 @@ mod tests {
             ),
         )
         .with_language_servers(crate::testing::serverless_languages())
+        .with_embedding_units(crate::testing::shipped_embedding_units())
         .with_structural_only()
         .ingest(
             &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),

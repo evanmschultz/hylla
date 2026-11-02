@@ -251,6 +251,11 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// and reads HEAD by its own contract, which is exactly the pairing the MCP
 /// search boundary refuses — a view must not permit what the boundary rejects.
 ///
+/// REFUSED temporal side reads — `summary_replacement_due`,
+/// `summary_snapshot_sources` and `snapshot_source_git_hash` have no safe
+/// artifact authority in this view. A source listing also has no point filter;
+/// delegating could expose another scope or a publication after the pin.
+///
 /// VERBATIM — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
 /// `artifact_mutation_epoch` and `snapshot_versions` carry no node/edge row, so
 /// there is nothing to pin and a filtered answer would fabricate. `dep_drift`
@@ -400,6 +405,40 @@ impl Storage for CommittedOnlyReads<'_> {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         self.0.snapshot_versions(r).await
+    }
+
+    // These temporal side reads cannot be narrowed by the node/edge pin.
+    // The view holds no artifact authority, and source listings have no point
+    // predicate. Refuse rather than expose another scope or later publication.
+    async fn summary_replacement_due(
+        &self,
+        _scope: &Scope,
+        _id: &NodeId,
+        _version: Snapshot,
+        _at: Snapshot,
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "summary_replacement_due",
+        })
+    }
+
+    async fn summary_snapshot_sources(
+        &self,
+        _r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SummarySnapshotSource>, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "summary_snapshot_sources",
+        })
+    }
+
+    async fn snapshot_source_git_hash(
+        &self,
+        _r: &ArtifactRef,
+        _snapshot: Snapshot,
+    ) -> Result<Option<String>, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "snapshot_source_git_hash",
+        })
     }
 
     async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
@@ -1803,6 +1842,7 @@ mod tests {
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
                                 retained_nodes: Vec::new(),
+                                geometry_effects: Vec::new(),
                                 authoritative_outbound_sources: Vec::new(),
                                 retained_summary_invalidations: Vec::new(),
                                 embeddings: Vec::new(),
@@ -3057,6 +3097,78 @@ mod tests {
         assert_eq!(
             read_only_view_method(&SkillToolError::Skill(hylla_skill::SkillError::Check(err))),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_side_reads_refuse_same_scope_wrong_scope_and_after_pin_without_mutation() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
+        let at = Snapshot::committed(1).unwrap();
+        let later = Snapshot::committed(9).unwrap();
+        let view = CommittedOnlyReads(&storage, hylla_model::SnapshotPredicate::at(at));
+        let foreign = ArtifactRef::new("example/foreign-summary", "other").unwrap();
+        let before = storage.graph_head(None).await.unwrap();
+        let epoch = storage.artifact_mutation_epoch(&artifact).await.unwrap();
+
+        // Controls distinguish a view refusal from an unsupported inner port.
+        storage
+            .summary_replacement_due(&scope, &a.core.id, a.version.version_start, at)
+            .await
+            .expect("the real replacement read is supported");
+        storage
+            .summary_snapshot_sources(&artifact)
+            .await
+            .expect("the real source listing is supported");
+        storage
+            .snapshot_source_git_hash(&artifact, at)
+            .await
+            .expect("the real git source lookup is supported");
+
+        for reference in [&artifact, &foreign] {
+            for point in [at, later] {
+                assert!(matches!(
+                    view.summary_replacement_due(
+                        &Scope::Artifact(reference.clone()),
+                        &a.core.id,
+                        a.version.version_start,
+                        point,
+                    )
+                    .await,
+                    Err(StorageError::ReadOnlyView {
+                        method: "summary_replacement_due"
+                    })
+                ));
+                assert!(matches!(
+                    view.snapshot_source_git_hash(reference, point).await,
+                    Err(StorageError::ReadOnlyView {
+                        method: "snapshot_source_git_hash"
+                    })
+                ));
+            }
+            assert!(matches!(
+                view.summary_snapshot_sources(reference).await,
+                Err(StorageError::ReadOnlyView {
+                    method: "summary_snapshot_sources"
+                })
+            ));
+        }
+        assert!(matches!(
+            view.summary_replacement_due(&Scope::Corpus, &a.core.id, at, at)
+                .await,
+            Err(StorageError::ReadOnlyView {
+                method: "summary_replacement_due"
+            })
+        ));
+        let after = storage.graph_head(None).await.unwrap();
+        assert_eq!(
+            (after.node_count, after.edge_count, after.max_snapshot),
+            (before.node_count, before.edge_count, before.max_snapshot)
+        );
+        assert_eq!(
+            storage.artifact_mutation_epoch(&artifact).await.unwrap(),
+            epoch
         );
     }
 
