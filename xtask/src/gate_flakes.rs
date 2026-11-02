@@ -2228,6 +2228,7 @@ mod tests {
             "tests/fixtures/page-server-exit/playwright.config.ts",
             &[],
             &out,
+            false,
         )
         .unwrap_err();
         let message = error.to_string();
