@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { desktop } from "./desktop.test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  Composer,
   fitPinned,
   type PinnedFit,
   type PinnedParts,
@@ -15,6 +19,8 @@ import {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  clearMocks();
 });
 
 /**
@@ -463,6 +469,139 @@ describe("keeping the line being typed and Send in view", () => {
     revealTyping(shown, send, el);
     expect(el.scrollTop).toBe(28);
     expect(send.getBoundingClientRect().bottom).toBe(328);
+  });
+});
+
+describe("a pinned composer's active picker", () => {
+  function openedPicker() {
+    const observers: {
+      targets: Element[];
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets: Element[] = [];
+        disconnect = vi.fn();
+        constructor() {
+          observers.push(this);
+        }
+        observe(target: Element) {
+          this.targets.push(target);
+        }
+      },
+    );
+    let area: HTMLElement | undefined;
+    const rect = (top: number, height: number) =>
+      DOMRect.fromRect({ y: top, height, width: 300 });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === area) return rect(0, 300);
+        if (this.hasAttribute("data-composer-held"))
+          return rect(0, 80 - Math.min(area?.scrollTop ?? 0, 20));
+        if (this.hasAttribute("data-mention-picker")) return rect(100, 120);
+        if (this.getAttribute("role") === "listbox") return rect(110, 100);
+        return rect(0, 0);
+      });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === area ? 300 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.getAttribute("role") === "listbox" ||
+          this.hasAttribute("data-composer-held")
+          ? 40
+          : 0;
+      },
+    );
+    const { client } = desktop({});
+    function Writer() {
+      const [text, setText] = useState("");
+      return (
+        <div
+          ref={(el) => {
+            area = el ?? undefined;
+          }}
+        >
+          <Composer
+            client={client}
+            testId="picker-composer"
+            label="Comment"
+            text={text}
+            setText={setText}
+            files={[]}
+            setFiles={() => {}}
+            filesLabel="Files"
+            filesTestId="picker-files"
+            sending={false}
+            sendable={false}
+            sendLabel="Send"
+            onSend={() => {}}
+            withoutFiles
+            previewOf="comment"
+            previewUnder={2}
+            maxLines={6}
+            fold={{ folded: false, onToggle: () => {}, what: "comment box" }}
+            recipients={{
+              picked: [],
+              choices: ["planner"],
+              onChange: () => {},
+            }}
+            linking={{ links: [], setLinks: () => {} }}
+          />
+        </div>
+      );
+    }
+    const view = render(<Writer />);
+    if (area === undefined) throw new Error("no pinned area");
+    const add = vi.spyOn(area, "addEventListener");
+    const remove = vi.spyOn(area, "removeEventListener");
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+    const list = screen.getByRole("listbox", { name: "Who to mention" });
+    const picker = list.parentElement;
+    if (picker === null) throw new Error("no mention picker");
+    const pinnedArea = area;
+    const observer = [...observers]
+      .reverse()
+      .find(
+        (o) => o.targets.includes(picker) && o.targets.includes(pinnedArea),
+      );
+    if (observer === undefined)
+      throw new Error("picker has no resize observer");
+    expect(list.style.maxHeight).toBe("min(18rem, 200px)");
+    return { ...view, area, box, list, picker, observer, bounds, add, remove };
+  }
+
+  it("refits the open list on an area scroll without a resize", () => {
+    const { area, list } = openedPicker();
+    area.scrollTop = 20;
+    fireEvent.scroll(area);
+    expect(list.style.maxHeight).toBe("min(18rem, 220px)");
+  });
+
+  it.each([
+    "close",
+    "unmount",
+  ])("%s releases the picker listener and observer", (end) => {
+    const a = openedPicker();
+    const registered = a.add.mock.calls.filter(([kind]) => kind === "scroll");
+    expect(registered).toHaveLength(1);
+    const callback = registered[0][1];
+    expect(a.observer.disconnect).not.toHaveBeenCalled();
+    if (end === "close") fireEvent.keyDown(a.box, { key: "Escape" });
+    else a.unmount();
+    expect(
+      screen.queryByRole("listbox", { name: "Who to mention" }),
+    ).toBeNull();
+    expect(a.remove).toHaveBeenCalledWith("scroll", callback);
+    expect(a.observer.disconnect).toHaveBeenCalledTimes(1);
+    a.bounds.mockClear();
+    fireEvent.scroll(a.area);
+    expect(a.bounds.mock.contexts).not.toContain(a.picker);
   });
 });
 
