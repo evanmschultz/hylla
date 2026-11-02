@@ -6087,7 +6087,9 @@ def launch_slot_child(argv, **kwargs):
     with _queue_held(root) as state:
         holder = lanetest.bound_run(state, job, slot, token)
         command = lanetest.read_bound_command(root, holder)
-        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+        # The start alone, as in `_gone`: the record may hold the name from before a re-exec.
+        if command["pid"] != os.getpid() or \
+                command["identity"][0] != (lanetest.identity(os.getpid()) or (None,))[0]:
             raise LaneError("external child: only the recorded queued command may launch it")
         if type(fd) is not int:
             raise LaneError("external child: malformed slot descriptor")
@@ -6113,7 +6115,9 @@ def launch_slot_child(argv, **kwargs):
 
 def _gone(pid, identity):
     """Whether the process recorded as `pid` with `identity` has ended. A process that exists but
-    cannot be read counts as running: a wrong "gone" would end a live run's processes."""
+    cannot be read counts as running: a wrong "gone" would end a live run's processes. The start
+    alone decides, since exec keeps it and changes the name: an interpreter that re-execs itself
+    at start can be recorded under the name it had before."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -6121,7 +6125,7 @@ def _gone(pid, identity):
     except PermissionError:
         return False
     now = lanetest.identity(pid)
-    return now is not None and now != tuple(identity)
+    return now is not None and now[0] != identity[0]
 
 
 def _run_gone(root, holder):

@@ -115,9 +115,26 @@ lanes.end_leftovers = end_with_stale_witness
 """
 
 
+# A command read before its interpreter re-execs itself is recorded under the name it had then.
+# The wrapper has no way to time this, so the record is made stale on purpose.
+STALE_NAME = """
+original_record = lanes.record_slot_command
+def record_before_reexec(root, slot, pid, token, job=None, witness=None):
+    original_record(root, slot, pid, token, job, witness=witness)
+    path = pathlib.Path(lanes.slot_command_path(root, slot))
+    record = json.loads(path.read_text())
+    if record['pid'] != record['witness']['pid']:
+        record['identity'][1] = '/name/before/its/re-exec'
+        path.write_text(json.dumps(record))
+lanes.record_slot_command = record_before_reexec
+"""
+
+
 class QueuedDescendantOwnershipTest(unittest.TestCase):
     setUp = external_fixture.QueuedExternalOwnershipTest.setUp
     wait_for = external_fixture.QueuedExternalOwnershipTest.wait_for
+    start_wrapper = external_fixture.QueuedExternalOwnershipTest.start_wrapper
+    wrapper_said = external_fixture.QueuedExternalOwnershipTest.wrapper_said
 
     def test_bound_parent_exit_stops_closed_fd_grandchild(self):
         self.descendant_run()
@@ -128,12 +145,58 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
     def test_real_witness_start_mismatch_sends_no_signals(self):
         self.descendant_run('mismatch')
 
-    def descendant_run(self, mode=None):
+    def test_a_command_recorded_before_its_reexec_runs_and_ends_as_usual(self):
+        """Exec keeps the pid and the start and changes the name. Catches: the name compared, which
+        refuses the run's own launch, and reads a live command as ended."""
+        self.descendant_run(stale_name=True)
+
+    def test_a_marker_seen_before_its_words_are_written_is_waited_for(self):
+        """The same gap as the external suite's row, on this suite's own ready files."""
+        written = "(root / 'launched').write_text(json.dumps([parent.pid, detached.pid]))"
+        self.assertIn(written, COMMAND)
+        slow = COMMAND.replace(written, (
+            "marker = open(root / 'launched', 'w')\n"
+            "time.sleep(.5)\n"
+            "marker.write(json.dumps([parent.pid, detached.pid]))\n"
+            "marker.close()"))
+        with mock.patch.object(sys.modules[__name__], 'COMMAND', slow):
+            self.descendant_run()
+
+    def test_a_live_command_under_another_name_is_not_gone(self):
+        """A real live process. Catches: `_gone` comparing the name, which lets a release take a live
+        run as ended."""
+        stop = self.root / 'live-stop'
+        live = subprocess.Popen([sys.executable, '-B', '-c', (
+            "import pathlib, sys, time\n"
+            "deadline = time.monotonic() + 60\n"
+            "while not pathlib.Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(.02)\n"), str(stop)])
+        try:
+            start, name = lanetest.identity(live.pid)
+            self.assertFalse(lanes._gone(live.pid, [start, name]))
+            self.assertFalse(lanes._gone(live.pid, [start, '/name/before/its/re-exec']))
+            # Another start is another process that took the number.
+            self.assertTrue(lanes._gone(live.pid, ['Thu Jan  1 00:00:00 1970', name]))
+        finally:
+            stop.touch()
+            live.wait(timeout=65)
+
+    def test_a_wrapper_refused_before_readiness_is_named_at_once(self):
+        external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
+                                                    self.descendant_run, 7)
+
+    def test_a_wrapper_ending_clean_before_readiness_is_named_at_once(self):
+        """Exit 0 still leaves the files absent. Catches: only a non-zero exit counted as gone."""
+        external_fixture.assert_early_exit_is_named(self, sys.modules[__name__],
+                                                    self.descendant_run, 0)
+
+    def descendant_run(self, mode=None, stale_name=False):
         runner = RUNNER
+        anchor = "with mock.patch.object(os, 'kill', side_effect=no_signal)"
         if mode:
-            runner = runner.replace("with mock.patch.object(os, 'kill', side_effect=no_signal)",
-                                    f'MODE = {mode!r}\n' + TAMPER +
-                                    "\nwith mock.patch.object(os, 'kill', side_effect=no_signal)")
+            runner = runner.replace(anchor, f'MODE = {mode!r}\n' + TAMPER + '\n' + anchor)
+        if stale_name:
+            runner = runner.replace(anchor, STALE_NAME + '\n' + anchor)
         self.enterContext(mock.patch.object(os, 'killpg',
                                            side_effect=AssertionError('no group signals')))
         external = self.box / 'external'
@@ -148,13 +211,13 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
         pids = []
         try:
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
-            wrapper = subprocess.Popen(
+            wrapper = self.start_wrapper(
                 [sys.executable, '-B', '-c', runner, str(Path(__file__).parent),
-                 str(self.root), str(exe), str(sleeper), COMMAND],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.wait_for(lambda: all((self.root / name).exists() for name in
+                 str(self.root), str(exe), str(sleeper), COMMAND])
+            self.wait_for(lambda: all(external_fixture.written(self.root / name) for name in
                                      ('launched', 'parent', 'grandchild', 'detached')),
-                          'bound parent, closed-fd grandchild and detached control ready')
+                          'bound parent, closed-fd grandchild and detached control ready',
+                          wrapper=wrapper)
             parent, detached = json.loads((self.root / 'launched').read_text())
             grandchild = int((self.root / 'grandchild').read_text())
             pids = [parent, grandchild, detached]
@@ -182,11 +245,13 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             for pid in (grandchild, detached, bystander.pid):
                 self.assertNotIn(pid, holders)
             (self.root / 'parent-go').touch()
-            self.wait_for(lambda: lanetest.identity(parent) is None, 'bound parent exited')
+            self.wait_for(lambda: lanetest.identity(parent) is None, 'bound parent exited',
+                          wrapper=wrapper)
             self.assertEqual(lanetest.identity(grandchild), identities[grandchild],
                              'grandchild must outlive its bound parent before queue cleanup')
             (self.root / 'command-go').touch()
-            stdout, stderr = wrapper.communicate(timeout=30)
+            wrapper.wait(timeout=30)
+            stdout, stderr = self.wrapper_said()
             self.assertEqual(wrapper.returncode, 0, (stdout, stderr))
             self.assertIsNone(lanetest.identity(record['pid']))
             for pid in (detached, bystander.pid):
@@ -208,12 +273,12 @@ class QueuedDescendantOwnershipTest(unittest.TestCase):
             for name in ('parent-go', 'command-go', 'owned-stop', 'stop'):
                 (self.root / name).touch()
             if wrapper is not None:
-                wrapper.communicate(timeout=90)
+                wrapper.wait(timeout=90)
             self.assertEqual(bystander.wait(timeout=65), 0)
             # Read ready files even when a setup assertion fails before the launch list is read.
             for name in ('parent', 'grandchild', 'detached'):
                 path = self.root / name
-                if path.exists():
+                if external_fixture.written(path):
                     pids.append(int(path.read_text()))
             for pid in set(pids):
                 self.wait_for(lambda pid=pid: lanetest.identity(pid) is None,
