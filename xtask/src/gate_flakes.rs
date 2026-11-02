@@ -1771,11 +1771,15 @@ fn run_playwright(
 ) -> Result<(bool, Result<Report>)> {
     let app = p.root.join("app");
     let bin = app.join("node_modules/.bin/playwright");
+    let failure = out.with_extension("page-server-failure.json");
+    check_page_server_failure(&failure)?;
     let mut c = Command::new(&bin);
     c.args(["test", "-c", config])
         .args(extra)
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
+        .env("XTASK_E2E_PAGE_SERVER_FAILURE", &failure)
+        .env_remove("XTASK_E2E_RUNNER_PID")
         .current_dir(&app);
     if rerun {
         c.env(E2E_PROTOCOL_CAPTURE.0, E2E_PROTOCOL_CAPTURE.1);
@@ -1784,7 +1788,35 @@ fn run_playwright(
         &mut c,
         &format!("{} test -c {config} {}", bin.display(), extra.join(" ")),
     )?;
+    check_page_server_failure(&failure)?;
     Ok((ok, read_json(out).and_then(|d| read_playwright(&d, config))))
+}
+
+fn check_page_server_failure(failure: &Path) -> Result<()> {
+    match std::fs::read_to_string(failure) {
+        Ok(text) => {
+            let cause: Value = serde_json::from_str(&text)
+                .with_context(|| format!("parsing page server failure {}", failure.display()))?;
+            bail!(
+                "{}; Node {} ({}); last stderr:\n{}",
+                cause["message"]
+                    .as_str()
+                    .context("page server failure has no message")?,
+                cause["runtime"]["version"]
+                    .as_str()
+                    .context("page server failure has no Node version")?,
+                cause["runtime"]["executable"]
+                    .as_str()
+                    .context("page server failure has no Node executable")?,
+                cause["stderr"]
+                    .as_str()
+                    .context("page server failure has no stderr")?,
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("reading page server failure"),
+    }
+    Ok(())
 }
 
 /// What the real-app step runs: the recipe's nextest command and filter, and where that
@@ -2177,6 +2209,59 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_real_page_server_exit_stops_playwright_before_the_next_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let place = Place {
+            root: root.to_path_buf(),
+            suite: Suite::E2e,
+            work: dir.path().to_path_buf(),
+            run: dir.path().to_path_buf(),
+            keep_in: dir.path().to_path_buf(),
+            kept: None,
+        };
+        let out = dir.path().join("report.json");
+        let error = run_playwright(
+            &place,
+            "tests/fixtures/page-server-exit/playwright.config.ts",
+            &[],
+            &out,
+            false,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("page server aborted: abort: controlled page-server failure"));
+        assert!(message.contains("Node v"));
+        let report = read_json(&out).unwrap();
+        assert_eq!(
+            report["suites"][0]["specs"][1]["tests"][0]["results"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_page_server_exit_refuses_the_tier_with_its_runtime_and_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page-server.json");
+        check_page_server_failure(&path).unwrap();
+        assert!(check_page_server_failure(dir.path()).is_err());
+        let cause = serde_json::json!({
+            "message": "page server aborted: controlled abort",
+            "runtime": { "version": "v26.12.1", "executable": "/owned/node" },
+            "stderr": "last diagnostic\n",
+        });
+        std::fs::write(&path, cause.to_string()).unwrap();
+        let error = check_page_server_failure(&path).unwrap_err().to_string();
+        assert!(error.contains("page server aborted: controlled abort"));
+        assert!(error.contains("Node v26.12.1 (/owned/node)"));
+        assert!(error.contains("last diagnostic"));
+        for malformed in ["{", "{}", r#"{"message":"missing runtime"}"#] {
+            std::fs::write(&path, malformed).unwrap();
+            assert!(check_page_server_failure(&path).is_err(), "{malformed}");
+        }
+    }
 
     fn pw(titles: &[&str]) -> TestId {
         TestId::Playwright {

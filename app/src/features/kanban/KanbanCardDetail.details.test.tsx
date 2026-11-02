@@ -31,7 +31,18 @@ await vi.hoisted(async () => {
  * request.
  */
 
-beforeEach(() => stubDraftStorage());
+beforeEach(() => {
+  stubDraftStorage();
+  // jsdom has no layout observer; the card and its note still run for real.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
 afterEach(() => {
   cleanup();
   clearMocks();
