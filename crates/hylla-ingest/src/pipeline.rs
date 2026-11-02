@@ -2852,11 +2852,26 @@ where
                 .iter()
                 .find(|g| g.node_id == id)
             {
-                let expected = self
-                    .storage
-                    .candidate_placement(&artifact, guard)
-                    .await
-                    .map_err(crate::unchanged::CandidatePlanError::from)?;
+                let expected = match self.storage.candidate_placement(&artifact, guard).await {
+                    Ok(expected) => expected,
+                    Err(source) => {
+                        // An edit can close the selected generation after the initial
+                        // band check. Only an authoritative band read can identify it.
+                        if let Some(state) = self
+                            .storage
+                            .working_band_state(&artifact)
+                            .await
+                            .map_err(IngestError::ReadWorkingBand)?
+                        {
+                            return Err(IngestError::EditSessionOpen(EditSessionOpen {
+                                artifact: artifact.clone(),
+                                band: state.band,
+                                row_count: state.row_count,
+                            }));
+                        }
+                        return Err(crate::unchanged::CandidatePlanError::from(source).into());
+                    }
+                };
                 // A legacy identical row is kept without inventing geometry history.
                 let Some(expected) = expected else { continue };
                 (

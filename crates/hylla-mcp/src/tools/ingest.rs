@@ -536,6 +536,14 @@ impl Storage for StorageAdapter {
         self.0.artifact_mutation_epoch(r).await
     }
 
+    async fn candidate_placement(
+        &self,
+        artifact: &ArtifactRef,
+        guard: &hylla_storage::CandidateGenerationGuard,
+    ) -> Result<Option<hylla_storage::StoredPlacement>, StorageError> {
+        self.0.candidate_placement(artifact, guard).await
+    }
+
     async fn apply_ingest_candidate(
         &self,
         request: hylla_storage::IngestCandidateApply,

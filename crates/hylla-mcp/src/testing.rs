@@ -358,6 +358,14 @@ impl Storage for Faulty {
         self.inner.artifact_mutation_epoch(r).await
     }
 
+    async fn candidate_placement(
+        &self,
+        artifact: &ArtifactRef,
+        guard: &hylla_storage::CandidateGenerationGuard,
+    ) -> Result<Option<hylla_storage::StoredPlacement>, StorageError> {
+        self.inner.candidate_placement(artifact, guard).await
+    }
+
     async fn apply_ingest_candidate(
         &self,
         request: IngestCandidateApply,
@@ -860,6 +868,66 @@ mod tests {
             Vec::<&String>::new(),
             "Faulty and the trait disagree on the method set"
         );
+    }
+
+    #[tokio::test]
+    async fn fault_wrapper_preserves_candidate_generation_and_scope_guards() {
+        let storage = Arc::new(
+            hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .expect("open real storage"),
+        );
+        Storage::ensure_schema(storage.as_ref())
+            .await
+            .expect("schema");
+        let artifact = ArtifactRef::new("candidate-forwarding", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = hylla_test_support::fixtures::make_located_node(
+            &artifact,
+            "unit.rs",
+            Snapshot::committed(1).unwrap().value(),
+            "0123456789abcdef",
+        );
+        Storage::apply(
+            storage.as_ref(),
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![node.clone()],
+                edges: Vec::new(),
+            },
+        )
+        .await
+        .expect("publish real generation");
+        let windows = Storage::node_windows(storage.as_ref(), &scope, &node.core.id)
+            .await
+            .expect("generation windows");
+        let guard = hylla_storage::CandidateGenerationGuard {
+            node_id: node.core.id,
+            expected_uuid: windows[0].uuid.clone(),
+            expected_version_start: node.version.version_start,
+        };
+        let wrapper = Faulty::over(storage);
+        assert!(
+            wrapper
+                .candidate_placement(&artifact, &guard)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let stale = hylla_storage::CandidateGenerationGuard {
+            expected_version_start: Snapshot::committed(2).unwrap(),
+            ..guard.clone()
+        };
+        assert!(matches!(
+            wrapper.candidate_placement(&artifact, &stale).await,
+            Err(StorageError::Backend(_))
+        ));
+        let foreign = ArtifactRef::new("candidate-forwarding", "other").unwrap();
+        assert!(matches!(
+            wrapper.candidate_placement(&foreign, &guard).await,
+            Err(StorageError::Backend(_))
+        ));
     }
 
     /// The loopback runtime embeds through Hylla's own client: one request per

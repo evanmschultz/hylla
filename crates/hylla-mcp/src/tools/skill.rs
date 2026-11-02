@@ -352,6 +352,17 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.artifact_mutation_epoch(r).await
     }
 
+    async fn candidate_placement(
+        &self,
+        _artifact: &ArtifactRef,
+        _guard: &hylla_storage::CandidateGenerationGuard,
+    ) -> Result<Option<hylla_storage::StoredPlacement>, StorageError> {
+        // Candidate geometry requires a live generation, not this view's temporal pin.
+        Err(StorageError::ReadOnlyView {
+            method: "candidate_placement",
+        })
+    }
+
     async fn apply_ingest_candidate(
         &self,
         _request: IngestCandidateApply,
@@ -2307,18 +2318,40 @@ mod tests {
         ),
     ];
 
-    /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
-    /// is CLASSIFIED, and does through the view exactly what its classification
-    /// says — refuse with the variant its own default names, or answer at the
-    /// pin because the default projects an overridden read.
-    ///
-    /// This is the set whose safety lives in ANOTHER crate. A default flipped to
-    /// a fabricating `Ok` — the shape overridden here for the two band reads —
-    /// or a NEW default arriving unclassified would open a door with no edit to
-    /// this file, and nothing else in the suite would see it. The set is
-    /// therefore RANGED over rather than counted: the trait's bytes supply the
-    /// methods, the impl's bytes supply the overrides, and the difference must
-    /// equal [`INHERITED_DEFAULTS`].
+    #[tokio::test]
+    async fn candidate_planning_refuses_through_a_pinned_view() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
+        let windows = Storage::node_windows(&storage, &scope, &a.core.id)
+            .await
+            .expect("real generation windows");
+        let guard = hylla_storage::CandidateGenerationGuard {
+            node_id: a.core.id.clone(),
+            expected_uuid: windows[0].uuid.clone(),
+            expected_version_start: a.version.version_start,
+        };
+        assert!(
+            Storage::candidate_placement(&storage, &artifact, &guard)
+                .await
+                .expect("the live adapter accepts the exact generation")
+                .is_none(),
+            "legacy rows have no placement history"
+        );
+        let view = CommittedOnlyReads(
+            &storage,
+            hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap()),
+        );
+        assert!(matches!(
+            view.candidate_placement(&artifact, &guard).await,
+            Err(StorageError::ReadOnlyView {
+                method: "candidate_placement"
+            })
+        ));
+    }
+
+    /// Every inherited default needs an explicit safety decision because a new
+    /// trait default can otherwise change the view without changing this module.
     #[tokio::test]
     async fn the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view() {
         let artifact = artifact();
