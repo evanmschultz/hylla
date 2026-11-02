@@ -793,6 +793,27 @@ describe.skipIf(!declared)(
            return (o && o.textContent.includes("This card")) || null;`,
         ),
       );
+      // The tabs fade their colour across, and a parked window never ends
+      // that fade, so the shot showed Card still lit after Comment was
+      // chosen. Ending it, then reading the colour, proves what the shot
+      // shows: cards listed inside Comment mode, under the Comment tab.
+      await settled('[data-link-picker] [role="tablist"]', "the tab row");
+      const lit = await wd.run<{ comment: string; card: string } | null>(
+        `const bg = (m) => {
+           const t = document.querySelector('[data-link-picker] [data-link-mode-tab="' + m + '"]');
+           return t ? getComputedStyle(t).backgroundColor : null;
+         };
+         const comment = bg("comment"), card = bg("card");
+         return comment !== null && card !== null ? { comment, card } : null;`,
+      );
+      expect(lit, "the tabs drawn").not.toBeNull();
+      // The tab not chosen rests clear; only the chosen one is filled.
+      expect(lit?.card, `Card unlit: ${JSON.stringify(lit)}`).toBe(
+        "rgba(0, 0, 0, 0)",
+      );
+      expect(lit?.comment, `Comment lit: ${JSON.stringify(lit)}`).not.toBe(
+        "rgba(0, 0, 0, 0)",
+      );
       await shot("modes-2-comment-cards");
       const query = '[data-link-picker] [role="combobox"]';
       /** Return on the row named `words`, once the query has chosen it. */
@@ -1035,6 +1056,18 @@ describe.skipIf(!declared)(
       // had the removal done nothing, this comment would reach the peer.
       const after = (await cardRead(card.id)).to;
       expect(after).toEqual(["developer"]);
+      // Shot while the card says who it now goes to: the later comment's
+      // banner takes that line's place, and a shot after it proves nothing
+      // about the removal.
+      await wd.until("the removal's status line", async () =>
+        (await wd.run<string | null>(
+          `return document.querySelector(arguments[0] + ' [data-testid="kanban-answer-status"]')?.textContent ?? null;`,
+          DETAIL,
+        )) === "Now goes to developer."
+          ? true
+          : null,
+      );
+      await shot("to-3-removed");
       workWrite("hylla_card_comment", {
         card_key: card.key,
         author: ORCH,
@@ -1044,7 +1077,6 @@ describe.skipIf(!declared)(
       await wd.until("the later comment", () => entry("After the removal."));
       await new Promise((r) => setTimeout(r, 4 * POLL_MS));
       expect(peer.about(card.key)).toHaveLength(1);
-      await shot("to-3-removed");
 
       // DL-694: a default taken off this card is not pre-ticked on its next
       // item; another card still starts with it.
@@ -1328,6 +1360,9 @@ describe.skipIf(!declared)(
       await wd.until("the Deletes in the box", async () =>
         (await boxValue()) === "ask hel" ? true : null,
       );
+      // An empty box after Undo looks like a box never typed in; this shot
+      // shows the typing that Undo then takes back.
+      await shot("undo-0-typed");
       // The Edit menu's Undo, as choosing it sends it: up the responder
       // chain, where the window, not the webview, answers `undo:`.
       const chosen = await wd.nativeInput(NATIVE_REPORT, {
@@ -1702,6 +1737,13 @@ describe.skipIf(!declared)(
             return v !== null && v !== "" ? v : null;
           }),
         ).toBe("yes ship");
+        // Reopening refreshes the thread, and while it does the reply waits
+        // with Send off; the shot is of the reply a person can send.
+        await wd.until("the card's thread up to date", async () =>
+          (await wd.find('[data-testid="kanban-thread-stale"]')) === null
+            ? true
+            : null,
+        );
         await shot("reply-kept-3-reopened");
         expect(await axe(ANSWER_FORM)).toEqual([]);
         await wd.click(
