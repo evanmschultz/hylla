@@ -490,8 +490,16 @@ fn thread_changed(card: &WorkNode) -> WorkError {
     WorkError::Drift {
         id: card.id.clone(),
         expected: card.uuid,
-        what: by_another("added to or removed from its thread"),
+        what: thread_changed_what(),
     }
+}
+
+/// What [`thread_changed`] says changed, for a route that reads
+/// [`WorkError::ThreadNotAsRead`] alike: a person never typed the thread they
+/// were shown, so a wrong one reads to them as one that changed.
+#[must_use]
+pub fn thread_changed_what() -> String {
+    by_another("added to or removed from its thread")
 }
 
 /// What a refused delete says points at the node. A delete must not break a link
@@ -526,8 +534,9 @@ impl WorkError {
     /// into one, or an id with no row where it was looked up. Such an error
     /// holds the row's id or text, which can belong to a card its reader has no
     /// access to. A missing row is usually damage and can be a delete that
-    /// landed first; this does not tell them apart. A lock, a driver failure or
-    /// a refused write is not one: a caller can act on those.
+    /// landed first; this does not tell them apart. A storage refusal no read
+    /// cures, [`Self::is_raw_cas_fault`], is one too. A lock, a driver failure or
+    /// any other refused write is not one: a caller can act on those.
     #[must_use]
     pub fn is_row_failure(&self) -> bool {
         match self {
@@ -535,6 +544,7 @@ impl WorkError {
             | Self::Storage(
                 StorageError::WorkNodeCorrupt { .. } | StorageError::NodeNotFound { .. },
             ) => true,
+            Self::Storage(StorageError::CasDrift { .. }) => self.is_raw_cas_fault(),
             Self::Storage(StorageError::Backend(source)) => matches!(
                 source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
                 Some(
@@ -562,6 +572,39 @@ impl WorkError {
                 .and_then(hylla_storage_sqlite::SqliteError::store_fault),
             _ => None,
         }
+    }
+
+    /// A storage refusal of a guarded write that no layer here named as a
+    /// [`Self::Drift`]: a write out of retries, a target closed under it, or a
+    /// fault in stored history. An agent's reply never holds its text, so that
+    /// edge logs this error.
+    #[must_use]
+    pub fn is_raw_cas_refusal(&self) -> bool {
+        matches!(self, Self::Storage(StorageError::CasDrift { .. }))
+    }
+
+    /// A raw storage refusal that is a lost race, which a fresh read may cure.
+    /// This is the one place that names such a cause. A cause it does not name is
+    /// a fault, so a new one never tells an agent that another writer got there
+    /// first.
+    #[must_use]
+    pub fn is_raw_cas_race(&self) -> bool {
+        matches!(
+            self,
+            Self::Storage(StorageError::CasDrift {
+                cause: CasDriftCause::AnchorDrift
+                    | CasDriftCause::TargetAbsent
+                    | CasDriftCause::StaleSnapshot,
+                ..
+            })
+        )
+    }
+
+    /// A raw storage refusal no read cures: broken stored history, a request
+    /// that breaks its contract, or the working band.
+    #[must_use]
+    pub fn is_raw_cas_fault(&self) -> bool {
+        self.is_raw_cas_refusal() && !self.is_raw_cas_race()
     }
 
     /// The refusal of a write anchored on `read` that found `now` there
@@ -1603,6 +1646,21 @@ pub enum WorkError {
         /// style or text, a column's order, or the node going.
         what: String,
     },
+    /// A version this node never had. What the caller sent is wrong, so no read
+    /// of the board makes it right. Nothing was written.
+    #[error("{version:?} is no version this node ever had")]
+    UnknownVersion {
+        /// The version as the caller sent it.
+        version: String,
+    },
+    /// A thread the caller sent names one entry twice, so it cannot be a thread
+    /// anyone read. Nothing was written.
+    #[error("the thread given names one entry twice, so it is not the thread as read")]
+    RepeatedThreadEntry,
+    /// A thread the caller sent names an entry that is not on the card, or is
+    /// empty while the card has entries. Nothing was written.
+    #[error("the thread given is not the thread as read")]
+    ThreadNotAsRead,
     /// A title was blank.
     #[error("title must not be empty")]
     EmptyTitle,
@@ -4627,10 +4685,12 @@ impl WorkGraph {
     }
 
     /// `id` at HEAD when it is still the version `version` a caller was shown;
-    /// otherwise [`WorkError::Drift`] saying what changed since that version.
+    /// otherwise [`WorkError::Drift`] saying what changed since that version, or
+    /// [`WorkError::UnknownVersion`] for text that was never a version of it.
     ///
     /// # Errors
-    /// [`WorkError::Drift`], a missing node, malformed row or storage failure.
+    /// [`WorkError::Drift`], [`WorkError::UnknownVersion`], a missing node,
+    /// malformed row or storage failure.
     pub async fn as_shown(&self, id: &NodeId, version: &str) -> Result<WorkNode, WorkError> {
         let now = self.read_node(id).await?;
         if now.uuid.to_string() == version {
@@ -4644,10 +4704,8 @@ impl WorkGraph {
             .find(|node| node.uuid.to_string() == version);
         Err(match shown {
             Some(shown) => WorkError::drift(&shown, Some(&now)),
-            None => WorkError::Drift {
-                id: id.clone(),
-                expected: Uuid::parse_str(version).unwrap_or_default(),
-                what: format!("{version:?} is no version this node ever had"),
+            None => WorkError::UnknownVersion {
+                version: version.to_owned(),
             },
         })
     }
@@ -4808,11 +4866,13 @@ impl WorkGraph {
 
     /// [`delete_card`](Self::delete_card) for a caller that showed a person
     /// the thread first: `thread` is every thread node it showed, and a thread
-    /// that differs from it — a comment added or removed since — is refused as
-    /// [`WorkError::Drift`], so nothing goes that the person never saw.
+    /// that leaves out an entry is refused as [`WorkError::Drift`], so nothing
+    /// goes that the person never saw. A thread naming an entry not on the card,
+    /// or empty while the card has entries, is refused as
+    /// [`WorkError::ThreadNotAsRead`].
     ///
     /// # Errors
-    /// As [`delete_card`](Self::delete_card).
+    /// [`WorkError::ThreadNotAsRead`], or as [`delete_card`](Self::delete_card).
     pub async fn delete_card_seen(
         &self,
         expected: &WorkNode,
@@ -4859,7 +4919,16 @@ impl WorkGraph {
             let thread: std::collections::BTreeSet<&NodeId> =
                 doomed.iter().filter(|id| **id != expected.id).collect();
             if thread != seen.iter().collect() {
-                return Err(thread_changed(expected));
+                // No writer takes one entry off a live card, so an entry given and
+                // not here never was, and no other writer did anything. Named
+                // limit: a comment landing after a true read of no entries looks
+                // the same as a caller sending none, so it reads these words too.
+                let not_as_read = seen.is_empty() || seen.iter().any(|id| !thread.contains(&id));
+                return Err(if not_as_read {
+                    WorkError::ThreadNotAsRead
+                } else {
+                    thread_changed(expected)
+                });
             }
         }
         // What hangs on an item belongs to it and has no life of its own, so it

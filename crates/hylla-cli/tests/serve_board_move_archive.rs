@@ -560,7 +560,7 @@ fn delete_takes_a_card_and_its_thread_off_every_board_read() {
             json!({"card_key": "gone", "version": read["version"], "thread": []}),
         )],
     );
-    refused(&unread[0], "drift");
+    refused(&unread[0], "thread-not-as-read");
     let deleted = ok(&env.data_dir, "hylla_card_delete", read.clone());
     assert_eq!(deleted["card_id"], json!("gone"), "{deleted}");
     assert_eq!(

@@ -154,9 +154,12 @@ impl Rig {
         let settings = SettingsDb::open(&self.settings_path)
             .await
             .expect("settings connection");
+        let mut limits = Cascade::new();
+        limits.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).expect("definition"));
         let mut server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
             .with_notify(hylla_config::NotifyConfig::Disabled)
             .with_settings(settings)
+            .with_work_limits(hylla_work::WorkLimits::resolve(&limits).expect("limits"))
             .with_work(self.held.take().expect("one server per rig"));
         if let Some(pin) = pin {
             server = server.with_card_pin(pin);
@@ -583,6 +586,23 @@ impl<'a> Person<'a> {
             .place_outcome(&card, &Self::me(), column, None)
             .await
             .expect("the person moves");
+    }
+
+    /// Puts `key` at `position` in `column`.
+    async fn place(&self, key: &str, column: &str, position: usize) {
+        let card = self.card(key).await;
+        self.board
+            .place_outcome(&card, &Self::me(), column, Some(position))
+            .await
+            .expect("the person places");
+    }
+
+    async fn archive(&self, key: &str) {
+        let card = self.card(key).await;
+        self.board
+            .archive(&card, &Self::me(), true)
+            .await
+            .expect("the person archives");
     }
 
     async fn born_in(&self, key: &str, column: &str, body: &str) {
@@ -6142,13 +6162,11 @@ async fn write_route_sending_and_going_in_lines_score_zero_beside_what_hides_not
     );
 }
 
-/// Limit: a move that loses a race to the person's own move is told what the other writer
-/// did, and that names the column the card went to. The words are read from the row that
-/// won, past every check the write made, and nothing there knows who reads. It takes a
-/// write already past its checks at that moment, and it names a column, not what is in it.
-/// The write is held after its reads, so the race fires every time.
+/// A move losing a race to the person's own move into their private column is told the one
+/// fixed sentence. Named limit: it learns that someone wrote to a card it was just reading,
+/// and not who or what. The write is held after its reads, so the race fires every time.
 #[tokio::test]
-async fn write_route_limit_a_move_losing_to_the_person_names_their_private_column() {
+async fn write_route_a_move_losing_to_the_person_says_only_the_fixed_sentence() {
     let mut rig = Rig::new().await;
     let server = rig.server(None).await;
     declare_column(&rig, HUSHED_COLUMN, true).await;
@@ -6159,10 +6177,585 @@ async fn write_route_limit_a_move_losing_to_the_person_names_their_private_colum
         rig.while_held(person.move_to(KEY, HUSHED_COLUMN))
     );
     assert_eq!(rig.gate.reaches(), 1, "the agent's move is the write held");
-    let refusal = wire_refusal(moved.expect_err("a stale card must not land"));
-    assert!(refusal.contains("drift"), "{refusal}");
-    assert!(
-        refusal.contains(&format!("another writer moved it to {HUSHED_COLUMN} first")),
-        "{refusal}"
+    assert_eq!(
+        wire_refusal(moved.expect_err("a stale card must not land")),
+        "`hylla_card_move` refused: another writer changed it first {\"hylla_error\":\"drift\"}"
+    );
+}
+
+/// A column agents may read, for the public half of each race.
+const OPEN_COLUMN: &str = "openheron";
+
+/// A rig whose card an agent may edit, with a column of each kind to lose it to.
+async fn raced_rig() -> Rig {
+    let rig = Rig::with_maker(ASKER).await;
+    declare_column(&rig, HUSHED_COLUMN, true).await;
+    declare_column(&rig, OPEN_COLUMN, false).await;
+    rig
+}
+
+/// Where the person takes the raced card: an open column, or one going private.
+fn taken_to(private: bool) -> &'static str {
+    if private { HUSHED_COLUMN } else { OPEN_COLUMN }
+}
+
+/// Everything the wire carries for a lost race on `tool`, compared whole. Its code stays
+/// `drift`, and no field says what moved.
+fn assert_fixed_drift(tool: &str, refusal: CardToolError) {
+    let wire: rmcp::ErrorData = refusal.into();
+    assert_eq!(
+        &*wire.message,
+        format!("`{tool}` refused: another writer changed it first")
+    );
+    assert_eq!(
+        wire.data,
+        Some(serde_json::json!({"hylla_error": "drift"})),
+        "{tool}"
+    );
+    assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS, "{tool}");
+}
+
+/// That the write lost on the row its test means to race, so the test proves that row.
+fn assert_lost_on(refusal: &CardToolError, kind: WorkNodeKind) {
+    let CardToolError::Refused { source, .. } = refusal else {
+        panic!("not a refusal: {refusal:?}");
+    };
+    let WorkError::Drift { id, .. } = &**source else {
+        panic!("not a drift: {source:?}");
+    };
+    assert_eq!(WorkNodeKind::of_id(id), Some(kind), "{id}");
+}
+
+/// One agent write the person's move of the card can beat.
+#[derive(Clone, Copy, Debug)]
+enum RacedWrite {
+    Move,
+    Archive,
+    Restore,
+    EditText,
+    EditRecipients,
+    EditEditors,
+    Pin,
+    Style,
+    Reparent,
+    Delete,
+}
+
+impl RacedWrite {
+    fn tool(self) -> &'static str {
+        match self {
+            Self::Move => "hylla_card_move",
+            Self::Archive => "hylla_card_archive",
+            Self::Restore => "hylla_card_unarchive",
+            Self::EditText | Self::EditRecipients | Self::EditEditors => "hylla_card_edit",
+            Self::Pin => "hylla_card_pin",
+            Self::Style => "hylla_card_style",
+            Self::Reparent => "hylla_card_reparent",
+            Self::Delete => "hylla_card_delete",
+        }
+    }
+
+    /// What the write needs before the race. A nesting row exists first, since the first
+    /// re-parent's own making of one is a write of its own.
+    async fn prepare(self, rig: &Rig) {
+        let person = Person::of(rig);
+        match self {
+            Self::Restore => person.archive(KEY).await,
+            Self::Reparent => {
+                person.born_in("racedparent", "backlog", "text").await;
+                person.born_in("racedsibling", "backlog", "text").await;
+                let parent = person.card("racedparent").await.id;
+                person.put_under("racedsibling", &parent).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn run(self, server: &HyllaServer) -> Result<(), CardToolError> {
+        let edit = CardEditParams {
+            card_key: KEY.into(),
+            author: ASKER.into(),
+            version: None,
+            title: None,
+            body: None,
+            links: None,
+            to: None,
+            editors: None,
+        };
+        let archive = CardArchiveParams {
+            card_key: KEY.into(),
+            author: ASKER.into(),
+            archive_reach: None,
+        };
+        match self {
+            Self::Move => server.run_card_move(move_to("secret")).await.map(drop),
+            Self::Archive => server
+                .run_card_archive(self.tool(), true, archive)
+                .await
+                .map(drop),
+            Self::Restore => server
+                .run_card_archive(self.tool(), false, archive)
+                .await
+                .map(drop),
+            Self::EditText => server
+                .run_card_edit(CardEditParams {
+                    title: Some("Edited by the agent".into()),
+                    ..edit
+                })
+                .await
+                .map(drop),
+            Self::EditRecipients => server
+                .run_card_edit(CardEditParams {
+                    to: Some(Vec::new()),
+                    ..edit
+                })
+                .await
+                .map(drop),
+            Self::EditEditors => server
+                .run_card_edit(CardEditParams {
+                    editors: Some(vec!["watcher".to_owned()]),
+                    ..edit
+                })
+                .await
+                .map(drop),
+            Self::Pin => server
+                .run_card_pin(CardPinParams {
+                    card_key: KEY.into(),
+                    author: ASKER.into(),
+                    pinned: true,
+                })
+                .await
+                .map(drop),
+            Self::Style => server
+                .run_card_style(CardStyleParams {
+                    card_key: KEY.into(),
+                    author: ASKER.into(),
+                    kind: None,
+                    colour: Some("red".into()),
+                })
+                .await
+                .map(drop),
+            Self::Reparent => server
+                .run_card_reparent(CardReparentParams {
+                    card_key: KEY.into(),
+                    author: ASKER.into(),
+                    parent_card_key: "racedparent".into(),
+                    version: None,
+                })
+                .await
+                .map(drop),
+            Self::Delete => server
+                .run_card_delete(delete_params(server, KEY).await)
+                .await
+                .map(drop),
+        }
+    }
+}
+
+/// Runs `write` losing to the person's move of the card, into an open column and into one
+/// going private, and holds the whole reply to the one fixed form both times.
+async fn assert_loses_in_fixed_words(write: RacedWrite) {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        write.prepare(&rig).await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        rig.gate.arm();
+        let (written, ()) = tokio::join!(
+            write.run(&server),
+            rig.while_held(person.move_to(KEY, taken_to(private)))
+        );
+        assert_eq!(rig.gate.reaches(), 1, "{write:?}: one write is held");
+        let refusal = written.expect_err("a stale card must not land");
+        assert_fixed_drift(write.tool(), refusal);
+    }
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_move_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Move).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_an_archive_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Archive).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_restore_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Restore).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_text_edit_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::EditText).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_recipients_edit_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::EditRecipients).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_an_editors_edit_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::EditEditors).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_pin_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Pin).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_style_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Style).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_reparent_reads_alike() {
+    assert_loses_in_fixed_words(RacedWrite::Reparent).await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_delete_reads_alike() {
+    // A delete lands all its rows at one mark, and this rig declares no lock policy, so its
+    // first refusal is the stale mark: the raw arm, in the same sentence. A delete that
+    // loses on a row reads as drift in `delete_refuses_a_card_or_thread_changed_since_it_was_read`.
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        RacedWrite::Delete.prepare(&rig).await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        rig.gate.arm();
+        let (written, ()) = tokio::join!(
+            RacedWrite::Delete.run(&server),
+            rig.while_held(person.move_to(KEY, taken_to(private)))
+        );
+        assert_eq!(rig.gate.reaches(), 1, "one write is held");
+        let wire: rmcp::ErrorData = written.expect_err("a stale card must not land").into();
+        assert_eq!(
+            &*wire.message,
+            "`hylla_card_delete` failed: another writer changed it first"
+        );
+        assert_eq!(
+            wire.data,
+            Some(serde_json::json!({"hylla_error": "work-graph-failed"}))
+        );
+    }
+}
+
+/// A move to a place loses on the column's order row. The stored words would name that
+/// column, and the row's id would too. The column goes private in the same pause.
+#[tokio::test]
+async fn write_route_drift_on_an_order_row_reads_alike() {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        person.born_in("racedone", "secret", "text").await;
+        person.born_in("racedtwo", "secret", "text").await;
+        person.place("racedone", "secret", 0).await;
+        person.place("racedtwo", "secret", 0).await;
+        rig.gate.arm();
+        let (moved, ()) = tokio::join!(
+            server.run_card_move(CardMoveParams {
+                position: Some(0),
+                ..move_to("secret")
+            }),
+            rig.while_held(async {
+                person.place("racedone", "secret", 0).await;
+                if private {
+                    rig.make_private("secret", true).await;
+                }
+            })
+        );
+        assert_eq!(rig.gate.reaches(), 1, "one write is held");
+        let refusal = moved.expect_err("a stale order must not land");
+        assert_lost_on(&refusal, WorkNodeKind::Order);
+        assert_fixed_drift("hylla_card_move", refusal);
+    }
+}
+
+/// A move loses on the row of the column it enters when another card enters first. The
+/// stored words would name that column. The column goes private in the same pause.
+#[tokio::test]
+async fn write_route_drift_on_a_column_row_reads_alike() {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        person.born_in("racedrival", "backlog", "text").await;
+        rig.gate.arm();
+        let (moved, ()) = tokio::join!(
+            server.run_card_move(move_to("secret")),
+            rig.while_held(async {
+                person.move_to("racedrival", "secret").await;
+                if private {
+                    rig.make_private("secret", true).await;
+                }
+            })
+        );
+        assert_eq!(rig.gate.reaches(), 1, "one write is held");
+        let refusal = moved.expect_err("a stale column must not land");
+        assert_lost_on(&refusal, WorkNodeKind::Column);
+        assert_fixed_drift("hylla_card_move", refusal);
+    }
+}
+
+/// A new card loses on the row of the column it is written into, the same way.
+#[tokio::test]
+async fn write_route_drift_on_a_create_reads_alike() {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        rig.gate.arm();
+        let (made, ()) = tokio::join!(
+            server.run_card_create(CardCreateParams {
+                card_id: Some("racedmade".to_owned()),
+                author: ASKER.into(),
+                column: "secret".into(),
+                title: "Mine".into(),
+                body: "text".into(),
+                ..Default::default()
+            }),
+            rig.while_held(async {
+                person.move_to(KEY, "secret").await;
+                if private {
+                    rig.make_private("secret", true).await;
+                }
+            })
+        );
+        assert_eq!(rig.gate.reaches(), 1, "one write is held");
+        let refusal = made.expect_err("a stale column must not land");
+        assert_lost_on(&refusal, WorkNodeKind::Column);
+        assert_fixed_drift("hylla_card_create", refusal);
+    }
+}
+
+/// Removing a column marks its row, and a card entering first beats the mark. The first
+/// write held is the line spending the person's yes, and it lands; the second is the mark.
+#[tokio::test]
+async fn write_route_drift_on_a_column_removal_reads_alike() {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        let column = taken_to(private);
+        let yes = yes_to_removing(&rig, column).await;
+        rig.gate.arm();
+        let (removed, ()) = tokio::join!(removing(&server, column, &yes), async {
+            tokio::time::timeout(WAIT, rig.gate.reached())
+                .await
+                .expect("the yes was never spent");
+            rig.gate.release();
+            rig.while_held(person.move_to(KEY, column)).await;
+        });
+        assert_eq!(rig.gate.reaches(), 2, "the yes, then the mark");
+        let refusal = removed.expect_err("a stale column stays");
+        assert_lost_on(&refusal, WorkNodeKind::Column);
+        assert_fixed_drift("hylla_board_column_change", refusal);
+    }
+}
+
+/// A batch item that loses a race stops the batch, and its reply says so in the same words,
+/// in the message and in the item's own outcome, code included.
+async fn assert_batch_loses_in_fixed_words(item: BoardBatchItem, tool: &str) {
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        rig.gate.arm();
+        let (written, ()) = tokio::join!(
+            server.run_board_batch(BoardBatchParams {
+                author: ASKER.into(),
+                items: vec![item.clone()],
+            }),
+            rig.while_held(person.move_to(KEY, taken_to(private)))
+        );
+        assert_eq!(rig.gate.reaches(), 1, "{tool}: one write is held");
+        let wire: rmcp::ErrorData = written.expect_err("a stale card must not land").into();
+        let said = format!("`{tool}` refused: another writer changed it first");
+        assert_eq!(
+            &*wire.message,
+            format!("`hylla_board_batch` stopped: item 0: {said}; no item landed")
+        );
+        assert_eq!(
+            wire.data,
+            Some(serde_json::json!({
+                "hylla_error": "batch-incomplete",
+                "items": [{
+                    "index": 0,
+                    "tool": tool,
+                    "status": "failed",
+                    "error": {"hylla_error": "drift", "message": said},
+                }],
+            }))
+        );
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+    }
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_batch_move_reads_alike() {
+    assert_batch_loses_in_fixed_words(
+        BoardBatchItem::Move {
+            card_key: KEY.into(),
+            column: "secret".into(),
+            position: None,
+        },
+        "hylla_card_move",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn write_route_drift_on_a_batch_archive_reads_alike() {
+    assert_batch_loses_in_fixed_words(
+        BoardBatchItem::Archive {
+            card_key: KEY.into(),
+        },
+        "hylla_card_archive",
+    )
+    .await;
+}
+
+/// A settings request is not a card tool and has its own error type. It puts a card in the
+/// column that asks the person, and that write can lose the column's row. It takes the
+/// real dispatch, since it needs the client's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn write_route_drift_on_a_settings_request_reads_alike() {
+    use rmcp::ServiceExt as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    async fn send(writes: &mut tokio::io::DuplexStream, message: &serde_json::Value) {
+        writes
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .expect("send");
+        writes.flush().await.expect("flush");
+    }
+    async fn answer(reads: &mut BufReader<tokio::io::DuplexStream>) -> serde_json::Value {
+        let mut line = String::new();
+        reads.read_line(&mut line).await.expect("read");
+        serde_json::from_str(&line).expect("one JSON message")
+    }
+
+    for private in [false, true] {
+        let mut rig = raced_rig().await;
+        let server = rig.server(None).await;
+        let person = Person::of(&rig);
+        let asking = hylla_work::board_columns(&rig.witness_settings)
+            .await
+            .expect("columns")
+            .list()
+            .iter()
+            .find(|column| column.needs_human)
+            .expect("a column that asks the person")
+            .name
+            .clone();
+        let (mut writes, server_reads) = tokio::io::duplex(64 * 1024);
+        let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
+        let mut reads = BufReader::new(client_reads);
+        let (running, ()) = tokio::join!(server.serve((server_reads, server_writes)), async {
+            send(
+                &mut writes,
+                &serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": ASKER, "version": "0.1.0"},
+                    },
+                }),
+            )
+            .await;
+            let init = answer(&mut reads).await;
+            assert_eq!(init["id"], serde_json::json!(1), "{init}");
+            send(
+                &mut writes,
+                &serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            )
+            .await;
+        });
+        let _running = running.expect("handshake");
+        rig.gate.arm();
+        send(
+            &mut writes,
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "hylla_settings_attachment_limits_set",
+                    "arguments": {"max_bytes": 9_000_000},
+                },
+            }),
+        )
+        .await;
+        rig.while_held(async {
+            person.move_to(KEY, &asking).await;
+            if private {
+                rig.make_private(&asking, true).await;
+            }
+        })
+        .await;
+        let reply = loop {
+            let line = answer(&mut reads).await;
+            if line["id"] == serde_json::json!(2) {
+                break line;
+            }
+        };
+        assert_eq!(rig.gate.reaches(), 1, "one write is held");
+        assert_eq!(
+            reply["error"],
+            serde_json::json!({
+                "code": -32603,
+                "message": "could not put the request on the board: another writer changed it first; nothing was changed",
+                "data": {"hylla_error": "settings-request-failed"},
+            })
+        );
+    }
+}
+
+/// The agent's words sit where each refusal holding a work-graph error is said, so a drift
+/// reaches no reply by another variant. Any other refusal keeps its own words.
+#[tokio::test]
+async fn write_route_every_refusal_holding_a_drift_says_the_fixed_sentence() {
+    let rig = Rig::new().await;
+    let id = rig
+        .witness
+        .id_for(WorkNodeKind::Card, KEY)
+        .expect("card id");
+    let drift = || WorkError::Drift {
+        id: id.clone(),
+        expected: uuid::Uuid::nil(),
+        what: format!("another writer moved it to {HUSHED_COLUMN} first"),
+    };
+    assert_eq!(
+        CardToolError::work("hylla_card_move", drift()).to_string(),
+        "`hylla_card_move` failed: another writer changed it first"
+    );
+    assert_eq!(
+        CardToolError::NeedsYouNotRaised {
+            tool: "hylla_card_move",
+            card_id: "k".into(),
+            column: "c".into(),
+            source: Box::new(drift()),
+        }
+        .to_string(),
+        "`hylla_card_move`: card `k` is now in `c`, but the question asking the developer about it was not written: another writer changed it first; ask it with hylla_question_ask"
+    );
+    assert_eq!(
+        CardToolError::BatchItem {
+            batch: "hylla_board_batch",
+            index: 0,
+            source: Box::new(CardToolError::refused_or_work("hylla_card_move", drift())),
+        }
+        .to_string(),
+        "`hylla_board_batch` item 0 refused, so nothing was written: `hylla_card_move` refused: another writer changed it first"
+    );
+    let named = || WorkError::UnknownRef { id: id.clone() };
+    assert_eq!(
+        CardToolError::refused_or_work("hylla_card_move", named()).to_string(),
+        format!("`hylla_card_move` refused: {}", named())
     );
 }

@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::tools::card::{BOARD_DATA_FAILED, DRIFT_TO_AN_AGENT, log_raw_cas_refusal};
 use crate::tools::settings::SettingsModelToolError;
 
 const TOOL: &str = "hylla_board_search";
@@ -289,6 +290,14 @@ pub(crate) enum BoardSearchToolError {
         cause: hylla_work::IndexFailCause,
         reason: String,
     },
+    /// A storage refusal that lost a race on the board's own write. It holds no id
+    /// and no row text; the log has the detail.
+    #[error("`{TOOL}` failed: {}", DRIFT_TO_AN_AGENT)]
+    LostRace,
+    /// A storage refusal no read cures. It holds no id and no row text; the log
+    /// has the detail.
+    #[error("`{TOOL}` cannot complete: {}", BOARD_DATA_FAILED)]
+    ReadCannotComplete,
     /// The shared board search refused or failed.
     #[error("`{TOOL}`: {0}")]
     Search(#[from] BoardSearchRefusal),
@@ -303,6 +312,8 @@ impl BoardSearchToolError {
         match self {
             Self::WorkNotConfigured => "work-not-configured",
             Self::OrchOnly { .. } => "settings-admin-forbidden",
+            Self::LostRace => "work-graph-failed",
+            Self::ReadCannotComplete => "read-cannot-complete",
             Self::Search(R::EmbeddingsOff { .. }) => "board-embeddings-off",
             Self::Search(R::ModelsNotWired) => "board-models-not-wired",
             Self::Search(R::GettingReady { .. }) => "board-search-getting-ready",
@@ -354,7 +365,11 @@ impl BoardSearchToolError {
 
     fn is_internal(&self) -> bool {
         match self {
-            Self::WorkNotConfigured | Self::Settings(_) | Self::ServeIndexFailed { .. } => true,
+            Self::WorkNotConfigured
+            | Self::Settings(_)
+            | Self::ServeIndexFailed { .. }
+            | Self::LostRace
+            | Self::ReadCannotComplete => true,
             Self::Search(refusal) => !refusal.is_caller_error(),
             Self::OrchOnly { .. } => false,
         }
@@ -388,6 +403,24 @@ impl From<BoardSearchToolError> for rmcp::ErrorData {
         } else {
             rmcp::ErrorData::invalid_params(err.to_string(), Some(data))
         }
+    }
+}
+
+/// A raw storage refusal's text names a row and its detail, so an agent reads fixed
+/// words as on every other board tool, and the log keeps the real error.
+pub(crate) fn sealing_raw_refusal(err: BoardSearchToolError) -> BoardSearchToolError {
+    match err {
+        BoardSearchToolError::Search(BoardSearchRefusal::Work(work))
+            if work.is_raw_cas_refusal() =>
+        {
+            log_raw_cas_refusal(TOOL, &work);
+            if work.is_raw_cas_fault() {
+                BoardSearchToolError::ReadCannotComplete
+            } else {
+                BoardSearchToolError::LostRace
+            }
+        }
+        other => other,
     }
 }
 
@@ -590,7 +623,8 @@ impl HyllaServer {
         )
         .await
         .map_err(|e| self.naming_unreadable(e))
-        .map_err(|e| self.naming_index_failure(e))?;
+        .map_err(|e| self.naming_index_failure(e))
+        .map_err(sealing_raw_refusal)?;
         Ok(output(page))
     }
 

@@ -2059,6 +2059,73 @@ async fn a_clash_names_what_the_other_writer_changed() {
             .ends_with(": another writer edited its text first"),
         "the message says it: {e}"
     );
+
+    // Reading again cannot help a version the card never had, so it is no drift.
+    let e = s
+        .work
+        .as_shown(&read.id, "not-a-version")
+        .await
+        .expect_err("never a version of this card");
+    assert!(
+        matches!(&e, WorkError::UnknownVersion { version } if version == "not-a-version"),
+        "{e:?}"
+    );
+    assert_eq!(
+        e.to_string(),
+        "\"not-a-version\" is no version this node ever had"
+    );
+}
+
+/// A thread that names an entry never on the card, or none while the card has one, is wrong
+/// in what was sent, with no other writer in it. Leaving out an entry that landed since is the
+/// race, and keeps the drift.
+#[tokio::test]
+async fn a_thread_never_on_the_card_is_no_drift_and_one_that_landed_since_is() {
+    async fn comment_on(s: &Stores, card: &WorkNode, key: &str) -> NodeId {
+        s.work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: key.to_owned(),
+                    author: agent(),
+                    body: "a comment".to_owned(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, card.id.clone())],
+            )
+            .await
+            .expect("comment")
+            .id
+    }
+    let s = stores().await;
+    let read = card(&s, "threaded", "backlog").await;
+    let first = comment_on(&s, &read, "threaded-first").await;
+    let never = s
+        .work
+        .id_for(WorkNodeKind::Comment, "never-written")
+        .expect("id");
+    for given in [vec![], vec![first.clone(), never]] {
+        let thread = std::collections::BTreeSet::from_iter(given);
+        let e = s
+            .work
+            .delete_card_seen(&read, &thread)
+            .await
+            .expect_err("no such thread");
+        assert!(matches!(e, WorkError::ThreadNotAsRead), "{thread:?}: {e:?}");
+        assert_eq!(e.to_string(), "the thread given is not the thread as read");
+    }
+
+    comment_on(&s, &read, "threaded-second").await;
+    let thread = std::collections::BTreeSet::from([first]);
+    let e = s
+        .work
+        .delete_card_seen(&read, &thread)
+        .await
+        .expect_err("a comment landed after this read");
+    assert!(
+        matches!(&e, WorkError::Drift { what, .. } if what == "another writer added to or removed from its thread first"),
+        "{e:?}"
+    );
 }
 
 /// How many cards queue for one column while another process holds

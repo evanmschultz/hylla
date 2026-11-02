@@ -392,15 +392,16 @@ pub(crate) enum CardToolError {
     )]
     AsThePerson { tool: &'static str, author: String },
     /// The work graph rejected the read or write.
-    #[error("`{tool}` failed: {source}")]
+    #[error("`{tool}` failed: {}", ToAgent(.source))]
     Work {
         tool: &'static str,
         #[source]
         source: Box<WorkError>,
     },
     /// Board data failed a check, so this call cannot complete: a stored row
-    /// that cannot be read, an id with no row where it was looked up, or a
-    /// record that cannot encode or breaks a write's contract. It holds no id
+    /// that cannot be read, an id with no row where it was looked up, a record
+    /// that cannot encode or breaks a write's contract, or a write refused by a
+    /// fault no read cures. It holds no id
     /// and no row text, because the row may be on a card the caller has no
     /// access to. Every caller of a card tool gets this same reply. The log has
     /// the detail.
@@ -491,7 +492,7 @@ pub(crate) enum CardToolError {
         card_id: String,
     },
     /// Input the caller can fix: the work graph refused it by name.
-    #[error("`{tool}` refused: {source}")]
+    #[error("`{tool}` refused: {}", ToAgent(.source))]
     Refused {
         tool: &'static str,
         code: &'static str,
@@ -501,7 +502,8 @@ pub(crate) enum CardToolError {
     /// The card landed in a column that needs the developer, but the question
     /// that asks him about it did not.
     #[error(
-        "`{tool}`: card `{card_id}` is now in `{column}`, but the question asking the developer about it was not written: {source}; ask it with hylla_question_ask"
+        "`{tool}`: card `{card_id}` is now in `{column}`, but the question asking the developer about it was not written: {}; ask it with hylla_question_ask",
+        ToAgent(.source)
     )]
     NeedsYouNotRaised {
         tool: &'static str,
@@ -765,7 +767,51 @@ const USING_DECLARATIONS: &str = "using the board's declarations";
 
 /// What a reply, a log line and a warning say of a failure whose detail stays in
 /// the log. True of every such failure: not all of them come from reading a row.
-const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+///
+/// Public so that `hylla serve`'s workflow refusal prints this one sentence for a
+/// storage fault too.
+pub const BOARD_DATA_FAILED: &str = "board data failed a check; the server log has the detail";
+
+/// All an agent is told of any drift. Its next step is a fresh read whatever the
+/// other writer did, so naming the change buys it nothing and tells it what the
+/// person did on a card going private. Public cards read the same, since words
+/// kept for private races would themselves tell.
+///
+/// Named limit: an agent told this learns that someone wrote to a card it was just
+/// reading. It does not learn who or what.
+///
+/// Public so that `hylla serve`'s workflow refusal prints this one sentence: the
+/// two agent edges must not differ.
+pub const DRIFT_TO_AN_AGENT: &str = "another writer changed it first";
+
+/// A work-graph failure in the words an agent reads. The person's screens read
+/// [`WorkError`] itself, so the error keeps what changed for them. A raw storage
+/// refusal that lost a race reads as a drift here, one that is a fault reads as
+/// [`BOARD_DATA_FAILED`], and [`log_raw_cas_refusal`] keeps either for the person.
+pub(crate) struct ToAgent<'a>(pub(crate) &'a WorkError);
+
+impl std::fmt::Display for ToAgent<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            WorkError::Drift { .. } => f.write_str(DRIFT_TO_AN_AGENT),
+            raw if raw.is_raw_cas_race() => f.write_str(DRIFT_TO_AN_AGENT),
+            fault if fault.is_raw_cas_fault() => f.write_str(BOARD_DATA_FAILED),
+            other => std::fmt::Display::fmt(other, f),
+        }
+    }
+}
+
+/// What the log says beside a storage refusal the agent's reply does not name.
+const RAW_CAS_REFUSAL_LOGGED: &str = "a write was refused; the agent read only fixed words";
+
+/// Keeps a raw storage refusal where a person can find it. An agent's reply says
+/// fixed words for it, so a write out of retries or a fault in stored history
+/// would otherwise go unseen. The server log is that place.
+pub(crate) fn log_raw_cas_refusal(tool: &str, source: &WorkError) {
+    if source.is_raw_cas_refusal() {
+        tracing::error!(tool, error = %source, "{RAW_CAS_REFUSAL_LOGGED}");
+    }
+}
 
 impl CardToolError {
     /// How a work-graph failure enters this type on a tool's normal path, so
@@ -778,8 +824,8 @@ impl CardToolError {
     /// Known routes that are not sealed, on card
     /// 327d6bc3-03db-4103-a8d9-ca1531ecc917: the `{e}` in `push_question`'s
     /// reply, the `Err(e)` arm of `push_if_wanted`, whose text reaches the same
-    /// reply, [`Self::settings`], and `hylla_board_search`, which has its own
-    /// error type.
+    /// reply, [`Self::settings`], and a row failure on `hylla_board_search`, which
+    /// has its own error type.
     ///
     /// The person's screens call the work graph directly and keep the id.
     fn work(tool: &'static str, source: WorkError) -> Self {
@@ -787,6 +833,7 @@ impl CardToolError {
             tracing::error!(tool, error = %source, "{BOARD_DATA_FAILED}");
             return Self::ReadCannotComplete { tool };
         }
+        log_raw_cas_refusal(tool, &source);
         Self::Work {
             tool,
             source: Box::new(source),
@@ -813,6 +860,9 @@ impl CardToolError {
             WorkError::NotABoardCard { .. } => "not-a-board-card",
             WorkError::WrongKind { .. } => "wrong-kind",
             WorkError::Drift { .. } => "drift",
+            WorkError::UnknownVersion { .. } => "version-unknown",
+            WorkError::RepeatedThreadEntry => "thread-entry-repeated",
+            WorkError::ThreadNotAsRead => "thread-not-as-read",
             WorkError::StillReferenced { .. } => "still-referenced",
             WorkError::EmptyAuthor
             | WorkError::AuthorCharset { .. }
@@ -1551,11 +1601,15 @@ pub struct CardDeleteParams {
     /// The card's key, as `card_id` in `hylla_board_get`.
     pub card_key: String,
     /// The card's `version` as `hylla_board_get` or `hylla_card_get` returned
-    /// it. A card changed since is refused as `drift`.
+    /// it. A card changed since is refused as `drift`, and text that was never a
+    /// version of the card as `version-unknown`.
     pub version: String,
     /// The `node_id` of every comment, question, answer and outcome on the
-    /// card as that read returned them. A thread that differs — one added or
-    /// removed since — is refused as `drift`, so nothing is deleted unread.
+    /// card as that read returned them. A thread leaving out an entry is refused
+    /// as `drift`, so nothing is deleted unread. One naming an entry not on the
+    /// card, or empty while the card has entries, is refused as
+    /// `thread-not-as-read`, and one naming an entry twice as
+    /// `thread-entry-repeated`.
     pub thread: Vec<String>,
 }
 
@@ -5371,6 +5425,7 @@ impl HyllaServer {
                     column: column.to_owned(),
                 };
             }
+            log_raw_cas_refusal(tool, &source);
             CardToolError::NeedsYouNotRaised {
                 tool,
                 card_id: card_key.to_owned(),
@@ -6131,12 +6186,7 @@ impl HyllaServer {
         let mut shown = std::collections::BTreeSet::new();
         for id in params.thread {
             if !shown.insert(super::search::parse_node_id(id)) {
-                return Err(refuse(WorkError::Drift {
-                    id: card.id.clone(),
-                    expected: card.uuid,
-                    what: "the thread given names one entry twice, so it is not the thread as read"
-                        .to_owned(),
-                }));
+                return Err(refuse(WorkError::RepeatedThreadEntry));
             }
         }
         let deleted = match work.delete_card_seen(&card, &shown).await {
@@ -6559,8 +6609,10 @@ impl HyllaServer {
             };
             if let Err(e) = recorded {
                 tracing::warn!(question = %question.id, "push sent but not recorded: {e}");
+                log_raw_cas_refusal("the push of a question", &e);
                 pushed.error = Some(format!(
-                    "sent, but the board could not record it ({e}), so this terminal's own wait will be pushed too"
+                    "sent, but the board could not record it ({}), so this terminal's own wait will be pushed too",
+                    ToAgent(&e)
                 ));
             }
         }
@@ -7995,7 +8047,7 @@ impl HyllaServer {
     /// Deletes a board card with its thread.
     #[tool(
         name = "hylla_card_delete",
-        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread, and as drift when the card's version or thread is not the one the caller read."
+        description = "Orch-only: deletes a board card with its comments, questions, answers and outcomes. No board read returns them afterwards; their history stays readable at earlier snapshots. Refused while another card or node points at the card or its thread. Refused as drift when the card changed since the caller read it, or the thread leaves out an entry. Refused by its own code for a version the card never had, or a thread naming an entry twice, naming one not on the card, or empty while the card has entries."
     )]
     async fn hylla_card_delete_tool(
         &self,
@@ -10615,9 +10667,10 @@ mod tests {
         assert_eq!(again.code(), "card-not-found", "{again:?}");
     }
 
-    /// An agent deletes only what it read: a thread node it was not shown, a
-    /// thread node it names that is not there, or a card changed since its
-    /// read each refuse as drift, and nothing closes.
+    /// An agent deletes only what it read, and nothing closes otherwise. A comment
+    /// landing since its read and a card changed since refuse as drift. A thread
+    /// entry that never existed or an empty thread, with no one else writing, is
+    /// wrong in what was sent and says so.
     #[tokio::test]
     async fn delete_refuses_a_card_or_thread_changed_since_it_was_read() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10670,32 +10723,73 @@ mod tests {
         )
         .await
         .unwrap_err();
+        // No one wrote between the read and either of these, so neither says that
+        // another writer did.
+        for not_as_read in [&blind, &phantom] {
+            assert_eq!(not_as_read.code(), "thread-not-as-read", "{not_as_read:?}");
+            assert_eq!(
+                not_as_read.to_string(),
+                "`hylla_card_delete` refused: the thread given is not the thread as read"
+            );
+        }
+        // Reading again helps neither of these, so each says what is wrong with
+        // what was sent and neither says the fixed sentence.
         let garbled = delete("not-a-version".into(), vec![unseen.id.to_string()])
             .await
             .unwrap_err();
+        assert_eq!(garbled.code(), "version-unknown", "{garbled:?}");
+        assert_eq!(
+            garbled.to_string(),
+            "`hylla_card_delete` refused: \"not-a-version\" is no version this node ever had"
+        );
+        let doubled = delete(
+            read.uuid.to_string(),
+            vec![unseen.id.to_string(), unseen.id.to_string()],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(doubled.code(), "thread-entry-repeated", "{doubled:?}");
+        assert_eq!(
+            doubled.to_string(),
+            "`hylla_card_delete` refused: the thread given names one entry twice, so it is not \
+             the thread as read"
+        );
         let work = orch.work_graph().expect("work graph");
+        let rival = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "held-rival".into(),
+                    author: Author::new("developer").expect("author"),
+                    body: "landed after the agent's read".into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, read.id.clone())],
+            )
+            .await
+            .expect("rival");
+        let raced = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
+            .await
+            .unwrap_err();
         let moved = work
             .move_card(&read, author(), "done", &cols)
             .await
             .expect("move");
-        let stale = delete(read.uuid.to_string(), vec![unseen.id.to_string()])
-            .await
-            .unwrap_err();
-        for err in [&blind, &phantom, &garbled, &stale] {
+        let stale = delete(
+            read.uuid.to_string(),
+            vec![unseen.id.to_string(), rival.id.to_string()],
+        )
+        .await
+        .unwrap_err();
+        for err in [&raced, &stale] {
             assert_eq!(err.code(), "drift", "{err:?}");
-            // An agent reads what changed, never the person's plain words.
-            assert!(!err.to_string().contains("Delete it again"), "{err}");
+            // An agent reads the one fixed sentence: never what changed, the row
+            // or its version, and never the person's plain words.
+            assert_eq!(
+                err.to_string(),
+                "`hylla_card_delete` refused: another writer changed it first"
+            );
         }
-        let said = stale.to_string();
-        assert!(
-            said.contains(read.id.as_str()) && said.contains(&read.uuid.to_string()),
-            "the card and the version read: {said}"
-        );
-        assert!(said.contains("moved it to done"), "what changed: {said}");
-        assert!(
-            phantom.to_string().contains("thread"),
-            "what changed: {phantom}"
-        );
         assert_eq!(
             work.node(&unseen.id)
                 .await
@@ -10704,9 +10798,130 @@ mod tests {
             unseen.id
         );
 
-        delete(moved.uuid.to_string(), vec![unseen.id.to_string()])
+        delete(
+            moved.uuid.to_string(),
+            vec![unseen.id.to_string(), rival.id.to_string()],
+        )
+        .await
+        .expect("the card as read, with the thread as read, deletes");
+    }
+
+    /// The whole wire reply of a delete refused with the given code and words.
+    fn delete_wire(code: &str, words: &str) -> serde_json::Value {
+        serde_json::json!({
+            "code": rmcp::model::ErrorCode::INVALID_PARAMS,
+            "message": format!("`hylla_card_delete` refused: {words}"),
+            "data": { "hylla_error": code },
+        })
+    }
+
+    /// Named limit: a card read with no entries, a comment landing since, and the empty thread as
+    /// read look the same as a caller sending none. A real race reads the thread's words, because
+    /// nothing tells the two apart.
+    #[tokio::test]
+    async fn an_empty_thread_as_read_with_a_comment_landed_since_reads_not_as_read_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "quiet".into(),
+                    author: Author::new("orchestrator").expect("author"),
+                    title: "Quiet".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
             .await
-            .expect("the card as read, with the thread as read, deletes");
+            .expect("card");
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "quiet-landed".into(),
+                author: Author::new("developer").expect("author"),
+                body: "landed after the agent's read of no entries".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, read.id.clone())],
+        )
+        .await
+        .expect("comment");
+        let orch = server(Some(work), None).await;
+
+        let refused = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "quiet".into(),
+                version: read.uuid.to_string(),
+                thread: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(rmcp::ErrorData::from(refused)).expect("wire json"),
+            delete_wire(
+                "thread-not-as-read",
+                "the thread given is not the thread as read"
+            )
+        );
+    }
+
+    /// Named limit: a thread leaving out an entry, with no rival writing, looks the same as a
+    /// comment landing since the read. It reads the fixed drift sentence, though no other writer
+    /// did anything, because nothing tells the two apart.
+    #[tokio::test]
+    async fn a_thread_leaving_out_an_entry_with_no_rival_reads_the_drift_sentence_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work_graph(&dir).await;
+        let author = || Author::new("orchestrator").expect("author");
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).expect("columns");
+        let read = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "short".into(),
+                    author: author(),
+                    title: "Short".into(),
+                    column: "todo".into(),
+                    body: "b".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .expect("card");
+        let mut entries = Vec::new();
+        for key in ["short-given", "short-left-out"] {
+            let entry = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: key.into(),
+                        author: author(),
+                        body: "there before the read".into(),
+                        to: Vec::new(),
+                    },
+                    &[(WorkEdgeKind::On, read.id.clone())],
+                )
+                .await
+                .expect("comment");
+            entries.push(entry.id.to_string());
+        }
+        let orch = server(Some(work), None).await;
+
+        let refused = orch
+            .run_card_delete(CardDeleteParams {
+                card_key: "short".into(),
+                version: read.uuid.to_string(),
+                thread: vec![entries[0].clone()],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(rmcp::ErrorData::from(refused)).expect("wire json"),
+            delete_wire("drift", "another writer changed it first")
+        );
     }
 
     /// A card something else points at is refused by name, with the node it

@@ -1382,14 +1382,6 @@ fn only_a_row_failure_loses_its_detail() {
             "database is locked",
         ),
         (
-            WorkError::Storage(StorageError::CasDrift {
-                id: id(),
-                cause: hylla_storage::CasDriftCause::AnchorDrift,
-                detail: "the-drift".to_owned(),
-            }),
-            "the-drift",
-        ),
-        (
             WorkError::DecidedBoardBehind {
                 question: id(),
                 approved: true,
@@ -1493,6 +1485,291 @@ async fn a_card_field_of_the_wrong_type_is_named_in_the_log_and_the_error_and_no
             &[&bad, "board flag", "board column"],
         );
         assert_logged(&lines, &bad);
+    }
+}
+
+// ------------------------------------------- a storage refusal no layer named
+
+/// A lost race reads as the one fixed sentence, and every other cause, a new one too,
+/// as a fault that holds no id or row text. Each reply is compared whole, and either
+/// cause's real error stays in the log at error level.
+#[test]
+fn a_raw_cas_refusal_reads_as_the_fixed_sentence_and_stays_in_the_log() {
+    use hylla_storage::CasDriftCause;
+    const TOOL: &str = "hylla_card_move";
+    for cause in CasDriftCause::ALL {
+        let race = matches!(
+            cause,
+            CasDriftCause::AnchorDrift | CasDriftCause::TargetAbsent | CasDriftCause::StaleSnapshot
+        );
+        let raw = || {
+            WorkError::Storage(hylla_storage::StorageError::CasDrift {
+                id: super::super::search::parse_node_id(
+                    "hylla.work@main/comment/row-id".to_owned(),
+                ),
+                cause,
+                detail: "the-detail".to_owned(),
+            })
+        };
+        let tool_logged = Logged::default();
+        let tool_err = {
+            let _in_this_call = tracing::subscriber::set_default(tool_logged.clone());
+            CardToolError::refused_or_work(TOOL, raw())
+        };
+        let tool_wire = serde_json::to_value(rmcp::ErrorData::from(tool_err)).expect("wire json");
+
+        let request_logged = Logged::default();
+        let request_err = {
+            let _in_this_call = tracing::subscriber::set_default(request_logged.clone());
+            super::super::settings_request::board_failed("could not ask", &raw())
+        };
+        let request_wire = serde_json::to_value(request_err).expect("wire json");
+
+        let (tool_reply, tool_code, request_reply, request_code) = if race {
+            (
+                "`hylla_card_move` failed: another writer changed it first",
+                "work-graph-failed",
+                "could not ask: another writer changed it first; nothing was changed",
+                "settings-request-failed",
+            )
+        } else {
+            (
+                "`hylla_card_move` cannot complete: board data failed a check; the server log \
+                 has the detail",
+                "read-cannot-complete",
+                "could not ask: board data failed a check; the server log has the detail; nothing \
+                 was changed",
+                "read-cannot-complete",
+            )
+        };
+        for (wire, logged, reply, code) in [
+            (&tool_wire, &tool_logged, tool_reply, tool_code),
+            (&request_wire, &request_logged, request_reply, request_code),
+        ] {
+            assert_eq!(wire["message"], reply, "{cause}: {wire}");
+            assert_eq!(
+                wire["data"],
+                serde_json::json!({ "hylla_error": code }),
+                "{cause}: {wire}"
+            );
+            assert_no_row_text(wire, &["row-id", "the-detail", "CAS refusal"]);
+            let lines = logged.0.lock().expect("log").clone();
+            assert_logged(&lines, "row-id");
+            assert_logged(&lines, "the-detail");
+        }
+    }
+}
+
+/// Board search has its own error type, and says the same for a raw refusal.
+#[test]
+fn board_search_reads_a_raw_cas_refusal_in_the_same_fixed_words() {
+    use crate::tools::board_search::sealing_raw_refusal;
+    use hylla_storage::CasDriftCause;
+    for (cause, reply, code) in [
+        (
+            CasDriftCause::StaleSnapshot,
+            "`hylla_board_search` failed: another writer changed it first",
+            "work-graph-failed",
+        ),
+        (
+            CasDriftCause::CorruptHistory,
+            "`hylla_board_search` cannot complete: board data failed a check; the server log has \
+             the detail",
+            "read-cannot-complete",
+        ),
+    ] {
+        let logged = Logged::default();
+        let sealed = {
+            let _in_this_call = tracing::subscriber::set_default(logged.clone());
+            sealing_raw_refusal(
+                hylla_work::BoardSearchRefusal::Work(Box::new(WorkError::Storage(
+                    hylla_storage::StorageError::CasDrift {
+                        id: super::super::search::parse_node_id(
+                            "hylla.work@main/comment/row-id".to_owned(),
+                        ),
+                        cause,
+                        detail: "the-detail".to_owned(),
+                    },
+                )))
+                .into(),
+            )
+        };
+        let wire = serde_json::to_value(rmcp::ErrorData::from(sealed)).expect("wire json");
+        assert_eq!(wire["message"], reply, "{cause}: {wire}");
+        assert_eq!(
+            wire["data"],
+            serde_json::json!({ "hylla_error": code }),
+            "{cause}"
+        );
+        assert_no_row_text(&wire, &["row-id", "the-detail", "CAS refusal"]);
+        let lines = logged.0.lock().expect("log").clone();
+        assert_logged(&lines, "row-id");
+        assert_logged(&lines, "the-detail");
+    }
+}
+
+/// A typed drift is healthy, so it is no line in the log. Neither is a refusal
+/// that keeps its own words.
+#[test]
+fn only_a_raw_cas_refusal_is_logged_as_one() {
+    const TOOL: &str = "hylla_card_move";
+    let id = || super::super::search::parse_node_id("hylla.work@main/comment/row-id".to_owned());
+    let logged = Logged::default();
+    {
+        let _in_this_call = tracing::subscriber::set_default(logged.clone());
+        CardToolError::refused_or_work(
+            TOOL,
+            WorkError::Drift {
+                id: id(),
+                expected: uuid::Uuid::nil(),
+                what: "another writer moved it to done first".to_owned(),
+            },
+        );
+        CardToolError::work(TOOL, WorkError::EmptyTitle);
+    }
+    assert_eq!(*logged.0.lock().expect("log"), Vec::<String>::new());
+}
+
+/// A rival's comment lands after every pin a call takes from now on, so the call's
+/// own write always loses its snapshot. This rig's graph declares no lock policy, so
+/// it does not rebuild, and the refusal comes back raw.
+fn rival_after_every_pin(faulty: Arc<Faulty>, rival: HyllaServer) {
+    let again = Arc::clone(&faulty);
+    arm(&faulty.after_high_water, async move {
+        rival
+            .run_card_comment(note_params("parent", "a rival's note", Vec::new()))
+            .await
+            .expect("the rival lands");
+        rival_after_every_pin(again, rival);
+    });
+}
+
+/// A write out of retries, on the real route with a real storage refusal: the agent
+/// reads the fixed sentence, whole, and the person finds the real error in the log.
+#[tokio::test]
+async fn a_move_that_loses_its_snapshot_says_the_fixed_sentence_and_logs_the_real_error() {
+    let rig = Rig::new().await;
+    rival_after_every_pin(Arc::clone(&rig.faulty), rig.server.clone());
+    let (moved, lines) =
+        logged_while(rig.server.run_card_move(move_to("other", "ready", None))).await;
+    rig.faulty.after_high_water.lock().expect("hook").take();
+    let err = moved.expect_err("the rival landed above every pin");
+    assert_eq!(
+        err.to_string(),
+        "`hylla_card_move` failed: another writer changed it first"
+    );
+    assert_eq!(err.code(), "work-graph-failed");
+    assert_logged(&lines, "stale-snapshot");
+    let wire = serde_json::to_value(rmcp::ErrorData::from(err)).expect("wire json");
+    assert_no_row_text(&wire, &["stale-snapshot", "CAS refusal", "hylla.work@main"]);
+}
+
+/// As [`rival_after_every_pin`], once `card` has reached `column`.
+fn rival_once_moved(faulty: Arc<Faulty>, rival: HyllaServer, card: NodeId, column: String) {
+    let again = Arc::clone(&faulty);
+    arm(&faulty.after_high_water, async move {
+        let now = rival
+            .work_graph()
+            .expect("work graph")
+            .node(&card)
+            .await
+            .expect("the card's row");
+        if now.column.as_deref() == Some(column.as_str()) {
+            rival
+                .run_card_comment(note_params("parent", "a rival's note", Vec::new()))
+                .await
+                .expect("the rival lands");
+        }
+        rival_once_moved(again, rival, card, column);
+    });
+}
+
+/// The card has already moved, so the reply still says which card and column, says the
+/// fixed sentence of the question, and the real error is in the log.
+#[tokio::test]
+async fn a_question_that_loses_its_snapshot_says_the_fixed_sentence_and_logs_the_real_error() {
+    let rig = Rig::new().await;
+    let columns = hylla_work::board_columns(rig.settings())
+        .await
+        .expect("columns");
+    let waiting = columns
+        .list()
+        .iter()
+        .find(|column| column.needs_human)
+        .expect("a column asks the person")
+        .name
+        .clone();
+    let other = rig.work().id_for(WorkNodeKind::Card, "other").expect("id");
+    rival_once_moved(
+        Arc::clone(&rig.faulty),
+        rig.server.clone(),
+        other.clone(),
+        waiting.clone(),
+    );
+    let (moved, lines) =
+        logged_while(rig.server.run_card_move(move_to("other", &waiting, None))).await;
+    rig.faulty.after_high_water.lock().expect("hook").take();
+    let err = moved.expect_err("the question lost its snapshot");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "`hylla_card_move`: card `other` is now in `{waiting}`, but the question asking the \
+             developer about it was not written: another writer changed it first; ask it with \
+             hylla_question_ask"
+        )
+    );
+    assert_logged(&lines, "stale-snapshot");
+    assert_eq!(
+        rig.work()
+            .node(&other)
+            .await
+            .expect("row")
+            .column
+            .as_deref(),
+        Some(waiting.as_str()),
+        "the card landed before its question failed"
+    );
+}
+
+/// Reading again cannot help a version the card never had, so the reply says what is
+/// wrong with what was sent, tells nothing of what anyone did, and is a caller's
+/// refusal. A doubled thread entry, the other such refusal, is held in `card.rs`.
+#[tokio::test]
+async fn a_version_no_card_ever_had_is_refused_by_name_on_an_edit_and_a_reparent() {
+    let rig = Rig::new().await;
+    let edit = rig
+        .server
+        .run_card_edit(CardEditParams {
+            card_key: "other".into(),
+            author: ORCH.into(),
+            version: Some("not-a-version".into()),
+            title: Some("Renamed".into()),
+            body: None,
+            links: None,
+            to: None,
+            editors: None,
+        })
+        .await
+        .expect_err("never a version of this card");
+    let reparent = rig
+        .server
+        .run_card_reparent(CardReparentParams {
+            card_key: "other".into(),
+            author: ORCH.into(),
+            parent_card_key: "parent".into(),
+            version: Some("not-a-version".into()),
+        })
+        .await
+        .expect_err("never a version of this card");
+    for (err, tool) in [(edit, "hylla_card_edit"), (reparent, "hylla_card_reparent")] {
+        let wire = serde_json::to_value(rmcp::ErrorData::from(err)).expect("wire json");
+        assert_eq!(wire["code"], -32602, "{wire}");
+        assert_eq!(wire["data"]["hylla_error"], "version-unknown", "{wire}");
+        assert_eq!(
+            wire["message"],
+            format!("`{tool}` refused: \"not-a-version\" is no version this node ever had"),
+            "{wire}"
+        );
     }
 }
 

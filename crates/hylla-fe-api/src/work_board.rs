@@ -2105,6 +2105,10 @@ pub async fn kanban_card_delete(
     let card = match work.as_shown(&id, card_version).await {
         Ok(card) => card,
         Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        Err(unknown @ WorkError::UnknownVersion { .. }) => {
+            return Err(drift(&unknown.to_string()));
+        }
         Err(other) => return Err(CardDeleteError::Work(other)),
     };
     // An id that does not parse names nothing in the thread, so the thread
@@ -2139,6 +2143,10 @@ pub async fn kanban_card_delete(
             });
         }
         Err(WorkError::Drift { what, .. }) => return Err(drift(&what)),
+        // The person never typed the thread, so a wrong one reads as one that changed.
+        Err(WorkError::ThreadNotAsRead) => {
+            return Err(drift(&hylla_work::thread_changed_what()));
+        }
         Err(other) => return Err(CardDeleteError::Work(other)),
     };
     Ok(CardDeleteOutcome {
@@ -2367,6 +2375,11 @@ pub(crate) fn change_refused(card_id: &str, e: WorkError) -> CardChangeError {
         WorkError::Drift { what, .. } => CardChangeError::Drift {
             card_id: card_id.to_owned(),
             what,
+        },
+        // The person never typed a version, so a wrong one reads as a card that changed.
+        unknown @ WorkError::UnknownVersion { .. } => CardChangeError::Drift {
+            card_id: card_id.to_owned(),
+            what: unknown.to_string(),
         },
         WorkError::ColumnGoing { column } => CardChangeError::ColumnGoing { column },
         other => CardChangeError::Work(other),
@@ -4072,6 +4085,7 @@ mod tests {
                 vec![seen.id.to_string()],
                 " (someone added to or removed from its thread)",
             ),
+            (Vec::new(), " (someone added to or removed from its thread)"),
             (
                 vec![
                     seen.id.to_string(),
@@ -4344,6 +4358,86 @@ mod tests {
             (now.uuid, now.column.as_deref(), now.archived),
             (moved.uuid, Some("done"), false),
             "no refusal wrote anything"
+        );
+    }
+
+    /// The person's own routes keep what the other writer did, word for word,
+    /// whether the card went to an open column or to one that is theirs alone.
+    /// A stale version fires the refusal every time, with no race to time. Only an
+    /// agent's edge says the one fixed sentence.
+    #[tokio::test]
+    async fn a_stale_move_or_archive_tells_the_person_what_changed_in_full() {
+        for private in [false, true] {
+            let work = work().await;
+            let (settings, shown) = shown_free_card(&work).await;
+            let person = || Author::new("evan").unwrap();
+            settings
+                .board_column_set_private("done", private)
+                .await
+                .unwrap();
+            let id = crate::parse_node_id(&shown.id).unwrap();
+            let card = work.node(&id).await.unwrap();
+            let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
+            work.move_card(&card, Author::new("agent").unwrap(), "done", &cols)
+                .await
+                .unwrap();
+            let words = format!(
+                "another writer moved it to done first, so card {:?} was not changed; reload and \
+                 try again",
+                shown.id
+            );
+
+            let stale_move = kanban_card_move(
+                &work,
+                &settings,
+                &shown.id,
+                &shown.version,
+                "todo",
+                None,
+                person(),
+            )
+            .await
+            .map(|outcome| outcome.card)
+            .expect_err("the card differs from what was shown");
+            assert_eq!(stale_move.to_string(), words, "private: {private}");
+
+            let stale_archive =
+                kanban_card_archive(&work, &settings, &shown.id, &shown.version, true, person())
+                    .await
+                    .expect_err("the card differs from what was shown");
+            assert_eq!(stale_archive.to_string(), words, "private: {private}");
+        }
+    }
+
+    /// A version the card never had stays one refusal for the person, in today's words: the
+    /// agent's split of it from a drift reaches no screen.
+    #[tokio::test]
+    async fn a_version_the_card_never_had_keeps_the_persons_words() {
+        let work = work().await;
+        let (settings, shown) = shown_free_card(&work).await;
+        let refused = kanban_card_move(
+            &work,
+            &settings,
+            &shown.id,
+            "not a version",
+            "done",
+            None,
+            Author::new("evan").unwrap(),
+        )
+        .await
+        .map(|outcome| outcome.card)
+        .expect_err("never a version of this card");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "\"not a version\" is no version this node ever had, so card {:?} was not \
+                 changed; reload and try again",
+                shown.id
+            )
+        );
+        assert!(
+            matches!(&refused, CardChangeError::Drift { .. }),
+            "{refused:?}"
         );
     }
 
