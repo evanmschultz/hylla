@@ -314,6 +314,7 @@ pub async fn board_sync_decl(settings: &SettingsDb) -> Result<BoardSyncDecl, Kan
     Ok(BoardSyncDecl {
         mark_poll_ms: declared.mark_poll_ms.get(),
         archived_page_bytes: declared.archived_page_bytes.get(),
+        comment_timeout_ms: declared.comment_timeout_ms.get(),
     })
 }
 

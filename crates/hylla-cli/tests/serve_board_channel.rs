@@ -26,6 +26,8 @@ use hylla_work::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/board_send_load.rs"]
+mod board_send_load;
 mod common;
 mod settings_rows;
 

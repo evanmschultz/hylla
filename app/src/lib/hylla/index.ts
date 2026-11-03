@@ -5,6 +5,7 @@
  */
 
 export {
+  alreadySavedAs,
   attachmentTrustOf,
   changedElsewhere,
   createHyllaClient,

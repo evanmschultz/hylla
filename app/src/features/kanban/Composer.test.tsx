@@ -7,6 +7,7 @@ import { desktop } from "./desktop.test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Composer,
+  detailRoom,
   fitPinned,
   type PinnedFit,
   type PinnedParts,
@@ -53,6 +54,50 @@ function laidOut(p: PinnedParts, fit: PinnedFit) {
     foot: p.row + said + p.gap + box + p.send,
   };
 }
+
+describe("optional send detail allocation", () => {
+  it("reserves recipients, the editor and every send control before detail", () => {
+    expect(
+      detailRoom({
+        room: 480,
+        reserved: 200,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(40);
+    expect(
+      detailRoom({
+        room: 480,
+        reserved: 230,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(18);
+  });
+
+  it("does not grow short detail, and retains a scrollable line in the smallest fallback", () => {
+    expect(
+      detailRoom({
+        room: 600,
+        reserved: 200,
+        essential: 240,
+        detail: 30,
+        least: 18,
+      }),
+    ).toBe(30);
+    expect(
+      detailRoom({
+        room: 120,
+        reserved: 200,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(18);
+  });
+});
 
 describe("what is said over a pinned box that must show whole", () => {
   // The draft clash holds two texts the person chooses between: each is
@@ -605,7 +650,143 @@ describe("a pinned composer's active picker", () => {
   });
 });
 
+describe("safety region arrow scrolling", () => {
+  const region = () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{ message: "transport failed", unsure: true }}
+        onDismiss={() => {}}
+      />,
+    );
+    const el = screen.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    el.style.lineHeight = "18px";
+    Object.defineProperties(el, {
+      clientHeight: { configurable: true, value: 66 },
+      scrollHeight: { configurable: true, value: 116 },
+    });
+    return el;
+  };
+  it("scrolls one line down and up, and bounds the ends", () => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "ArrowDown" })).toBe(false);
+    expect(el.scrollTop).toBe(18);
+    fireEvent.keyDown(el, { key: "ArrowUp" });
+    expect(el.scrollTop).toBe(0);
+    el.scrollTop = 48;
+    fireEvent.keyDown(el, { key: "ArrowDown" });
+    expect(el.scrollTop).toBe(50);
+    el.scrollTop = 2;
+    fireEvent.keyDown(el, { key: "ArrowUp" });
+    expect(el.scrollTop).toBe(0);
+  });
+  it.each([
+    "ctrlKey",
+    "altKey",
+    "metaKey",
+    "shiftKey",
+  ])("leaves %s combinations alone", (modifier) => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "ArrowDown", [modifier]: true })).toBe(
+      true,
+    );
+    expect(el.scrollTop).toBe(0);
+  });
+  it("leaves non-overflow, other keys and descendant controls alone", () => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "End" })).toBe(true);
+    const button = document.createElement("button");
+    el.append(button);
+    expect(fireEvent.keyDown(button, { key: "ArrowDown" })).toBe(true);
+    Object.defineProperty(el, "scrollHeight", { value: 66 });
+    expect(fireEvent.keyDown(el, { key: "ArrowDown" })).toBe(true);
+    expect(el.scrollTop).toBe(0);
+  });
+});
+
 describe("a refused send", () => {
+  it("keeps a realistic long refused-retry reason first and complete in the focusable safety region", () => {
+    const reason = `Missing recipients: ${Array.from({ length: 80 }, (_, i) => `fixture-person-${i}`).join(", ")}`;
+    const detail = "Read failure: retained diagnostic line.\n".repeat(200);
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Original timeout",
+          detail,
+          unsure: true,
+          retryRefused: reason,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    const safety = screen.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    expect(safety.getAttribute("tabindex")).toBe("0");
+    expect(
+      safety.querySelector("[data-composer-first-safety]")?.textContent,
+    ).toBe(`Retry refused: ${reason}`);
+    expect(safety.textContent).toContain(
+      "Earlier try may be saved. Check before editing.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(
+      screen.getByRole("region", { name: "Send confirmation details" })
+        .textContent,
+    ).toContain(detail);
+    expect(
+      screen.getByText("No reply yet").closest("[data-composer-safety]"),
+    ).toBeNull();
+  });
+  it.each([
+    true,
+    false,
+  ])("keeps whole treatment only for uncertainty: %s", (unsure) => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Refused",
+          detail: "Long detail. ".repeat(200),
+          unsure,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    expect(screen.getByRole("alert").hasAttribute("data-composer-whole")).toBe(
+      unsure,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    const details = screen.queryByRole("region", {
+      name: "Send confirmation details",
+    });
+    if (unsure) {
+      expect(details?.className).toContain("overflow-y-auto");
+      expect(details?.className).toContain("max-h-24");
+      expect(details?.getAttribute("tabindex")).toBe("0");
+    } else expect(details).toBeNull();
+  });
+  it("keeps distinct refusal message and detail separated in More", () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Original refusal.",
+          detail: "Read detail.",
+          unsure: true,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    const more = screen.getByRole("button", { name: "Show more" });
+    fireEvent.click(more);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Original refusal.\nRead detail.",
+    );
+  });
   it("gives its words the alert's whole width: Dismiss sits on the title's line only", () => {
     render(
       <SendRefused

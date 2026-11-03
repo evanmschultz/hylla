@@ -587,6 +587,7 @@ pub(crate) async fn attachment_save_impl(
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     })?;
     authorized(registry, &part.dir)?;
     state
@@ -611,6 +612,7 @@ pub async fn hylla_attachment_save(
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     let part = request
         .headers()
@@ -772,7 +774,19 @@ pub async fn hylla_card_comment(
     registry: State<'_, WorkspaceRegistry>,
     request: CardCommentRequest,
 ) -> Result<CardWriteOutcome, AttachmentSaveRefusal> {
-    card_comment_impl(&state, &registry, request).await
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::drop_comment_before_write(&request.card_id).await {
+        return Err(AttachmentSaveRefusal {
+            error: "wdio transport response dropped before write".to_owned(),
+            ..Default::default()
+        });
+    }
+    #[cfg(feature = "wdio")]
+    let fault_card = request.card_id.clone();
+    let saved = card_comment_impl(&state, &registry, request).await?;
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_response(&fault_card).await;
+    Ok(saved)
 }
 
 /// Saves a copy of a card's file beside it, for the person to mark up in
@@ -834,6 +848,7 @@ pub async fn hylla_markup_open_elsewhere(
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         });
     }
     app.opener()
@@ -844,6 +859,7 @@ pub async fn hylla_markup_open_elsewhere(
             choose_folder_for: None,
             open_folder: None,
             choose_project: false,
+            ..Default::default()
         })
 }
 
