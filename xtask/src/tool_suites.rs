@@ -23,7 +23,7 @@ pub const DIR: &str = ".claude/tools";
 
 /// Tells a suite the gate selected it, so its real tier must run (`lanes_declare_test.py`).
 pub const REQUIRE_VAR: &str = "XTASK_TOOL_SUITES_REQUIRE_REAL";
-pub const PAIR_CLI_VAR: &str = "HYLLA_PAIR_ORDER_CLI";
+pub const PAIR_CLI_VAR: &str = "XTASK_PAIR_ORDER_CLI";
 
 fn pair_cli_command(root: &Path, target: &Path) -> Command {
     let mut command = Command::new("cargo");
@@ -268,7 +268,8 @@ fn passed_alone(case: &str, ok: bool, report: Option<&serde_json::Value>) -> Res
 /// With `flakes`, the load-flake rule (DL-600): a suite that failed only on its typed
 /// deadlines has each such case re-run alone, by name, [`gate_flakes::RERUNS`] times, and counts
 /// only when every re-run passes; each such case goes in the run's ledger.
-pub fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Result<Report> {
+#[cfg(test)]
+fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Result<Report> {
     run_with_cli(root, all, flakes, None)
 }
 
@@ -298,7 +299,7 @@ fn run_with_cli(
     Ok(report)
 }
 
-/// One suite of [`run_with`]: its run, and with `flakes` its typed deadlines re-run alone.
+/// One suite of [`run_with_cli`]: its run, and with `flakes` its typed deadlines re-run alone.
 fn one_suite(
     root: &Path,
     suite: &Path,
@@ -568,7 +569,7 @@ mod tests {
     fn suites_receive_the_selected_built_cli_path() {
         let (dir, all) = fake_root(&[(
             "cli_test.py",
-            "import os, pathlib\np = pathlib.Path(os.environ['HYLLA_PAIR_ORDER_CLI'])\nassert p.name == 'hylla-built-here'\nassert p.read_text() == 'this checkout'\n",
+            "import os, pathlib\np = pathlib.Path(os.environ['XTASK_PAIR_ORDER_CLI'])\nassert p.name == 'hylla-built-here'\nassert p.read_text() == 'this checkout'\n",
         )]);
         let binary = dir.path().join("hylla-built-here");
         std::fs::write(&binary, "this checkout").unwrap();
@@ -672,7 +673,7 @@ mod tests {
         let first = report(&[("slow", "timeout")], &[], true);
         let alone = report(&[("slow", "passed")], &[], true);
         let body = format!(
-            "import os\nassert os.environ['HYLLA_PAIR_ORDER_CLI'].endswith('/built-hylla')\n{}",
+            "import os\nassert os.environ['XTASK_PAIR_ORDER_CLI'].endswith('/built-hylla')\n{}",
             reporting_suite(&[("", &first, 1), ("slow", &alone, 0)])
         );
         let (dir, all) = fake_root(&[("probe_test.py", &body)]);

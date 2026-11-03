@@ -170,9 +170,9 @@ def failed_restore_names_both_errors(real):
 
 
 def absent_row_refuses_then_declare_provisions(real):
-    exe = os.environ.get("HYLLA_PAIR_ORDER_CLI")
+    exe = os.environ.get("XTASK_PAIR_ORDER_CLI")
     assert exe and os.path.isfile(exe) and os.access(exe, os.X_OK), \
-        "HYLLA_PAIR_ORDER_CLI must name the lane's executable CLI"
+        "XTASK_PAIR_ORDER_CLI must name the lane's executable CLI"
     bundle, ident, slot = real["slot"]
     with dt.real_lane("x", bundle, ident, slot) as desktop, \
             pt.phone("x", desktop["root"], text_fails=True) as phone:
