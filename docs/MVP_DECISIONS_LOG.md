@@ -21512,6 +21512,6 @@ Broken if: a stale detail line is cited over a DL on a question the DL rules; an
 
 1. **What moved:** `async-executor` 1.14.0 → 1.13.3 in `app/src-tauri/Cargo.lock` and `mobile/src-tauri/Cargo.lock`. It is transitive, through `zbus` 5.17.0 (under `notify-rust` and `tauri-plugin-opener`), which asks `^1.11.0`. No manifest names it.
 2. **Why:** upstream yanked 1.14.0, so `cargo deny … check advisories` fails both Tauri crates. The only newer release, 1.14.1, was published 2026-11-02 18:53 UTC: under the 72-hour rule, and no named security advisory lets it skip the wait. 1.13.3 (2025-08-27) is the newest release that is neither yanked nor too new.
-3. **Until:** move to 1.14.1 or newer once it is 72 hours old (from 2026-11-05 18:53 UTC), checked for yanks and RUSTSEC first.
+3. **Until:** move to 1.14.1 or newer once it is 72 hours old, no earlier than `2026-11-05T18:53:51.122336Z` (its crates.io `created_at` plus 72 h), checked for yanks and RUSTSEC first.
 
 Broken if: either Tauri lockfile holds a yanked `async-executor`; 1.13.3 stays after a newer release passes the 72-hour rule; this step back is repeated for another crate without its own entry.
