@@ -1111,6 +1111,193 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             ? "recipient-keyboard-returned-top-420x280"
             : "recipient-layout-420x280",
         );
+        if (keyboard) {
+          await expect(region).toBeFocused();
+          await page.keyboard.press("Tab");
+          await expect(form.getByTestId("composer-to-line")).toBeFocused();
+          await page.keyboard.press("Shift+Tab");
+          await expect(region).toBeFocused();
+          await page.keyboard.press("Shift+Tab");
+          expect(
+            await region.evaluate((el) => el === document.activeElement),
+          ).toBe(false);
+          await page.keyboard.press("Tab");
+          await expect(region).toBeFocused();
+
+          const waitForNativeRest = async () =>
+            region.evaluate(
+              (el) =>
+                new Promise<void>((resolve, reject) => {
+                  let previous = el.scrollTop;
+                  let stable = 0;
+                  let frame = 0;
+                  const timer = setTimeout(() => {
+                    cancelAnimationFrame(frame);
+                    reject(
+                      new Error("INCOMPLETE retained-key scroll settling"),
+                    );
+                  }, 5000);
+                  const sample = () => {
+                    const top = el.scrollTop;
+                    stable = top === previous ? stable + 1 : 0;
+                    previous = top;
+                    if (stable >= 12) {
+                      clearTimeout(timer);
+                      resolve();
+                    } else frame = requestAnimationFrame(sample);
+                  };
+                  frame = requestAnimationFrame(sample);
+                }),
+            );
+          for (const key of ["End", "Home", "PageDown", "PageUp"] as const) {
+            const before = await region.evaluate((el) => el.scrollTop);
+            await page.keyboard.press(key);
+            if (key === "End" || key === "PageDown") {
+              await expect
+                .poll(() => region.evaluate((el) => el.scrollTop))
+                .toBeGreaterThan(before);
+            } else {
+              await expect
+                .poll(() => region.evaluate((el) => el.scrollTop))
+                .toBeLessThan(before);
+            }
+            await expect(region).toBeFocused();
+            await waitForNativeRest();
+            console.log(
+              "recipient-retained-native-key",
+              JSON.stringify({
+                key,
+                before,
+                after: await region.evaluate((el) => el.scrollTop),
+              }),
+            );
+          }
+          const observeKey = async (key: string, child: boolean) => {
+            const intendedKey = key.split("+").at(-1)!;
+            await region.evaluate((el) => {
+              const controller = new AbortController();
+              const evidence: unknown[] = [];
+              const timers = new Set<ReturnType<typeof setTimeout>>();
+              document.addEventListener(
+                "keydown",
+                (event) => {
+                  const target = event.target;
+                  const entry = {
+                    key: event.key,
+                    shiftKey: event.shiftKey,
+                    targetIsRegion: target === el,
+                    targetIsChild:
+                      target instanceof Node &&
+                      target !== el &&
+                      el.contains(target),
+                    preventedAfterDispatch: null as boolean | null,
+                  };
+                  evidence.push(entry);
+                  const timer = setTimeout(() => {
+                    entry.preventedAfterDispatch = event.defaultPrevented;
+                    timers.delete(timer);
+                  }, 0);
+                  timers.add(timer);
+                },
+                { capture: true, passive: true, signal: controller.signal },
+              );
+              (
+                el as Element & {
+                  retainedKey?: {
+                    controller: AbortController;
+                    evidence: unknown[];
+                    timers: typeof timers;
+                  };
+                }
+              ).retainedKey = { controller, evidence, timers };
+            });
+            try {
+              await page.keyboard.press(key);
+              await expect
+                .poll(() =>
+                  region.evaluate((el, intendedKey) => {
+                    const owned = (
+                      el as Element & {
+                        retainedKey?: {
+                          evidence: {
+                            key: string;
+                            preventedAfterDispatch: boolean | null;
+                          }[];
+                        };
+                      }
+                    ).retainedKey;
+                    const arrows =
+                      owned?.evidence.filter(
+                        (entry) => entry.key === intendedKey,
+                      ) ?? [];
+                    return (
+                      arrows.length > 0 &&
+                      arrows.every(
+                        (entry) =>
+                          typeof entry.preventedAfterDispatch === "boolean",
+                      )
+                    );
+                  }, intendedKey),
+                )
+                .toBe(true);
+              const evidence = await region.evaluate(
+                (el) =>
+                  (
+                    el as Element & {
+                      retainedKey?: { evidence: { key: string }[] };
+                    }
+                  ).retainedKey?.evidence ?? [],
+              );
+              console.log(
+                "recipient-retained-key-dispatch",
+                JSON.stringify({ key, evidence }),
+              );
+              const arrows = evidence.filter(
+                (entry) => entry.key === intendedKey,
+              );
+              expect(arrows).toEqual([
+                expect.objectContaining({
+                  key: intendedKey,
+                  shiftKey: key.startsWith("Shift+"),
+                  targetIsRegion: !child,
+                  targetIsChild: child,
+                  preventedAfterDispatch: false,
+                }),
+              ]);
+            } finally {
+              await region.evaluate((el) => {
+                const owned = el as Element & {
+                  retainedKey?: {
+                    controller: AbortController;
+                    timers: Set<ReturnType<typeof setTimeout>>;
+                  };
+                };
+                owned.retainedKey?.controller.abort();
+                for (const timer of owned.retainedKey?.timers ?? [])
+                  clearTimeout(timer);
+                delete owned.retainedKey;
+              });
+            }
+          };
+          await observeKey("Shift+ArrowDown", false);
+          await waitForNativeRest();
+          await page.keyboard.press("Tab");
+          await expect(form.getByTestId("composer-to-line")).toBeFocused();
+          await observeKey("ArrowUp", true);
+          await waitForNativeRest();
+          await page.keyboard.press("Shift+Tab");
+          await expect(region).toBeFocused();
+          await page.keyboard.press("Home");
+          await expect
+            .poll(() => region.evaluate((el) => el.scrollTop))
+            .toBe(0);
+          await region.hover();
+          await page.mouse.wheel(0, 40);
+          await expect
+            .poll(() => region.evaluate((el) => el.scrollTop))
+            .toBeGreaterThan(0);
+          await waitForNativeRest();
+        }
         if (!failedSync) {
           const stored = await page.evaluate(async (id) => {
             const modulePath = "/src/lib/hylla/client.ts";
