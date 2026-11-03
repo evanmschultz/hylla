@@ -4484,7 +4484,7 @@ export function KanbanCardDetail({
           >
             <div
               data-card-dock=""
-              className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3"
+              className="min-h-0 overflow-y-auto border-t px-4 pt-1 pb-3 has-[[data-composer-recipient-capped]]:pt-0 has-[[data-composer-recipient-capped]]:pb-0"
             >
               {/* Said where the reply box is, and named as the switched-off
                 box's description. What was typed stays in the box, kept on
