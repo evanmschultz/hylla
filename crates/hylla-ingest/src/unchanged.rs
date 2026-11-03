@@ -964,6 +964,319 @@ mod tests {
         assert!(generation_at_base(prior, Snapshot::new(1), &foreign).is_err());
     }
 
+    #[tokio::test]
+    async fn moved_source_requires_supported_kind_and_stored_placement() {
+        use hylla_storage::{
+            CandidatePlacementEffect, CandidatePlacementTarget, IngestCandidateApply, IngestDigest,
+            IngestFinalize, PlacementCoordinates,
+        };
+        for (kind, placed, expected) in [
+            (hylla_model::node::SOURCE_FILE_KIND, true, true),
+            ("code.Function", true, true),
+            ("code.Function", false, false),
+            ("doc.Paragraph", true, false),
+        ] {
+            let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+                .await
+                .unwrap();
+            storage.ensure_schema().await.unwrap();
+            let base = Snapshot::committed(1).unwrap();
+            let candidate = Snapshot::committed(2).unwrap();
+            let mut old = node("a.rs/f", "x", base.value());
+            old.core.kind = kind.into();
+            old.core.own_content_fingerprint =
+                Some(hylla_model::OwnContentFingerprint::from_unit_bytes(b"x"));
+            old.core.locator = Some(hylla_model::Locator {
+                file_path: "a.rs".into(),
+                start_byte: 0,
+                end_byte: 1,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 1,
+                region_hash: hylla_model::HashHex::parse("ef46db3751d8e999").unwrap(),
+                file_raw_hash: hylla_model::HashHex::parse("ef46db3751d8e999").unwrap(),
+                file_norm_hash: hylla_model::HashHex::parse("ef46db3751d8e999").unwrap(),
+            });
+            let digest = IngestDigest::new("ab".repeat(32)).unwrap();
+            let effects = if placed {
+                vec![CandidatePlacementEffect {
+                    target: CandidatePlacementTarget::CandidateNew(old.core.id.clone()),
+                    expected: None,
+                    coordinates: PlacementCoordinates {
+                        file_path: "a.rs".into(),
+                        start_byte: 0,
+                        end_byte: 1,
+                        start_line: 1,
+                        start_col: 0,
+                        end_line: 1,
+                        end_col: 1,
+                    },
+                    valid_during: hylla_model::PlacementWindow::snapshot(SnapshotWindow::open(
+                        base,
+                    ))
+                    .unwrap(),
+                }]
+            } else {
+                vec![]
+            };
+            storage
+                .apply_ingest_candidate(IngestCandidateApply {
+                    artifact: artifact(),
+                    expected_base: None,
+                    expected_mutation_epoch: storage
+                        .artifact_mutation_epoch(&artifact())
+                        .await
+                        .unwrap(),
+                    candidate: base,
+                    publication_mapping: None,
+                    request_digest: digest.clone(),
+                    write_digest: digest.clone(),
+                    changes: ChangeSet {
+                        scope: Scope::Artifact(artifact()),
+                        evict_file_paths: vec![],
+                        nodes: vec![old.clone()],
+                        edges: vec![],
+                    },
+                    retained_nodes: vec![],
+                    geometry_effects: effects,
+                    authoritative_outbound_sources: vec![],
+                    retained_summary_invalidations: vec![],
+                    embeddings: vec![],
+                    payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                    receipt_seed: vec![1],
+                })
+                .await
+                .unwrap();
+            storage
+                .finalize_ingest_candidate(IngestFinalize {
+                    artifact: artifact(),
+                    candidate: base,
+                    publication_mapping: None,
+                    request_digest: digest,
+                    payload_version: hylla_storage::INGEST_RECEIPT_PAYLOAD_VERSION,
+                    result_receipt: vec![2],
+                    split_label: None,
+                    structural_only: true,
+                })
+                .await
+                .unwrap();
+            let mut moved = old.clone();
+            moved.version = SnapshotWindow::open(candidate);
+            let locator = moved.core.locator.as_mut().unwrap();
+            locator.start_byte = 1;
+            locator.end_byte = 2;
+            locator.start_col = 1;
+            locator.end_col = 2;
+            let previous = HashMap::from([(old.core.id.clone(), old)]);
+            let mut cs = ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: vec!["a.rs".into()],
+                nodes: vec![moved],
+                edges: vec![],
+            };
+            let (_, _, sources) = keep_candidate_unchanged(
+                &storage,
+                Some(base),
+                &mut cs,
+                &previous,
+                &[],
+                &HashSet::new(),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                !sources.is_empty(),
+                expected,
+                "kind={kind}, placed={placed}"
+            );
+            assert_eq!(
+                cs.nodes.is_empty(),
+                expected,
+                "kind={kind}, placed={placed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn candidate_retention_matches_exact_eviction_roots_and_lexical_bounds() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        // The sibling ending in `0` is exactly the excluded upper bound, not a child.
+        let cases = [
+            ("a.rs", true),
+            ("#content:a.rs", true),
+            ("a.rs/f", true),
+            ("#content:a.rs/f", true),
+            ("a.rs0", false),
+            ("#content:a.rs0", false),
+            ("a.rs.other", false),
+            ("#content:a.rs.other", false),
+            ("other.rs/f", false),
+        ];
+        let mut nodes: HashMap<_, _> = cases
+            .iter()
+            .map(|(path, _)| {
+                let mut n = node(path, "unchanged", 1);
+                n.core.own_content_fingerprint = Some(
+                    hylla_model::OwnContentFingerprint::from_unit_bytes(b"unchanged"),
+                );
+                (n.core.id.clone(), n)
+            })
+            .collect();
+        let deleted = node("a.rs/deleted", "removed", 1);
+        nodes.insert(deleted.core.id.clone(), deleted);
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: vec![],
+                nodes: nodes.values().cloned().collect(),
+                edges: vec![],
+            })
+            .await
+            .unwrap();
+        let mut cs = ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: vec!["a.rs".into()],
+            nodes: cases
+                .iter()
+                .map(|(path, _)| {
+                    let mut n = nodes[&id(path)].clone();
+                    n.version = SnapshotWindow::open(Snapshot::new(2));
+                    n
+                })
+                .collect(),
+            edges: vec![],
+        };
+        let (_, retained, sources) = keep_candidate_unchanged(
+            &storage,
+            Some(Snapshot::new(1)),
+            &mut cs,
+            &nodes,
+            &[],
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
+        assert!(cs.nodes.is_empty());
+        assert_eq!(sources.len(), cases.len());
+        let actual: HashSet<_> = retained
+            .iter()
+            .map(|r| r.generation.node_id.clone())
+            .collect();
+        let expected: HashSet<_> = cases
+            .iter()
+            .filter(|(_, retained)| *retained)
+            .map(|(path, _)| id(path))
+            .collect();
+        assert_eq!(actual, expected);
+        assert!(retained.iter().all(|r| r.file_path == "a.rs"));
+        assert_eq!(
+            id("a.rs0").as_str(),
+            evict_id_bounds(&artifact(), camino::Utf8Path::new("a.rs"))
+                .primary_children
+                .end
+        );
+        assert_eq!(
+            id("#content:a.rs0").as_str(),
+            evict_id_bounds(&artifact(), camino::Utf8Path::new("a.rs"))
+                .content_anchor_children
+                .end
+        );
+    }
+
+    #[test]
+    fn ordinary_outbound_comparison_preserves_identity_and_ignores_order() {
+        let (nodes, _) = prior();
+        let old = vec![calls("a.rs/f", "b.rs/g", 1), calls("a.rs/f", "a.rs/f", 1)];
+        let mut reordered = candidate("fn g() {}");
+        reordered.edges = old
+            .iter()
+            .rev()
+            .cloned()
+            .map(|mut e| {
+                e.version = SnapshotWindow::open(Snapshot::new(2));
+                e
+            })
+            .collect();
+        let report = keep_unchanged(&mut reordered, &nodes, &old, &HashSet::new());
+        assert_eq!(report.edges, 2);
+        assert!(reordered.edges.is_empty() && reordered.nodes.is_empty());
+        for field in 0..4 {
+            let old = vec![calls("a.rs/f", "b.rs/g", 1)];
+            let mut cs = candidate("fn g() {}");
+            match field {
+                0 => cs.edges[0].to = id("a.rs/f"),
+                1 => {
+                    cs.edges[0].edge_family = EdgeFamily::Contains;
+                    cs.edges[0].relation_kind = None;
+                }
+                2 => cs.edges[0].relation_kind = Some("imports".into()),
+                3 => cs.edges[0].confidence = 0.5,
+                _ => unreachable!(),
+            }
+            let expected = cs.edges.clone();
+            let report = keep_unchanged(&mut cs, &nodes, &old, &HashSet::new());
+            assert_eq!(report.edges, 0, "changed identity or metadata arm {field}");
+            assert_eq!(cs.edges, expected);
+            assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("a.rs")]);
+            assert_eq!(cs.nodes, [node("a.rs/f", "fn f() { g() }", 2)]);
+        }
+        let edge = calls("a.rs/f", "b.rs/g", 1);
+        let mut other_source = edge.clone();
+        other_source.from = id("b.rs/g");
+        assert!(!same_edge(&edge, &other_source));
+        assert!(same_edge(&edge, &edge));
+    }
+
+    #[tokio::test]
+    async fn retained_authority_counts_only_edges_whose_endpoints_survive_eviction() {
+        let (storage, mut nodes, mut edges) = guarded_prior().await;
+        let deleted = node("b.rs/deleted", "removed", 1);
+        let deleted_id = deleted.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact()),
+                evict_file_paths: vec![],
+                nodes: vec![deleted.clone()],
+                edges: vec![],
+            })
+            .await
+            .unwrap();
+        nodes.insert(deleted_id.clone(), deleted);
+        edges.push(calls("a.rs/f", "b.rs/deleted", 1));
+        for (target, expected) in [("b.rs/g", 1), ("b.rs/deleted", 0)] {
+            let mut cs = known_candidate(&nodes);
+            cs.edges = vec![calls("a.rs/f", target, 2)];
+            let (report, retained, _) = keep_candidate_unchanged(
+                &storage,
+                Some(Snapshot::new(1)),
+                &mut cs,
+                &nodes,
+                &edges,
+                &HashSet::new(),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cs.evict_file_paths, [Utf8PathBuf::from("b.rs")]);
+            assert!(cs.nodes.is_empty());
+            assert_eq!(report.edges, expected, "target {target}");
+            assert_eq!(retained.len(), 1);
+            assert_eq!(retained[0].generation.node_id, id("b.rs/g"));
+            assert_eq!(
+                cs.edges,
+                [calls("a.rs/f", target, 2)],
+                "complete authority still reaches storage"
+            );
+        }
+    }
+
     /// A first ingest has no prior rows, so nothing is kept.
     #[test]
     fn a_first_ingest_keeps_nothing() {

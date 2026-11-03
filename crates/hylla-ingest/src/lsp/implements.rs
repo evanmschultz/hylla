@@ -602,6 +602,87 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_server_implementation_edges_connect_distinct_parsed_declarations() {
+        use futures::StreamExt;
+        let source = tempfile::TempDir::new().unwrap();
+        let root = Utf8PathBuf::from_path_buf(source.path().to_owned()).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"implements_identity\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n[workspace]\n").unwrap();
+        std::fs::write(root.join("lib.rs"), "pub trait Shape { fn area(&self) -> u32; }\npub struct Square;\nimpl Shape for Square { fn area(&self) -> u32 { 1 } }\n").unwrap();
+        let workspace = tempfile::TempDir::new().unwrap();
+        let blobs = tempfile::TempDir::new().unwrap();
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = ArtifactRef::new("example/implements-identity", "main").unwrap();
+        let servers = crate::testing::rust_analyzer()
+            .in_workspace_root(Utf8PathBuf::from_path_buf(workspace.path().to_owned()).unwrap())
+            .with_session_bounds(crate::SessionBounds::default())
+            .with_session_pool_policy(crate::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::ZERO,
+                max_idle: 1,
+                query_parallelism: NonZeroUsize::MIN,
+                query_in_flight: NonZeroUsize::MIN,
+            });
+        crate::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+            storage.clone(),
+            None,
+            hylla_blob_fs::FsBlobStore::new(
+                Utf8PathBuf::from_path_buf(blobs.path().to_owned()).unwrap(),
+            ),
+        )
+        .with_language_servers(crate::testing::serverless_languages())
+        .with_content_embedding(crate::testing::content_embedding_runtime())
+        .with_embedding_units(crate::testing::shipped_embedding_units())
+        .with_language_servers(servers)
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("real rust-analyzer implementation evidence");
+        let scope = Scope::Artifact(artifact);
+        let nodes: Vec<_> = storage
+            .nodes(hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(Result::unwrap)
+            .collect()
+            .await;
+        let shape = nodes
+            .iter()
+            .find(|n| n.core.name == "Shape" && n.core.kind.as_str() == "code.trait_item")
+            .expect("parsed trait");
+        let square = nodes
+            .iter()
+            .find(|n| n.core.name == "Square" && n.core.kind.as_str() == "code.struct_item")
+            .expect("parsed struct");
+        assert_ne!(shape.core.id, square.core.id);
+        let edges: Vec<_> = storage
+            .edges(hylla_model::EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .map(Result::unwrap)
+            .filter(|e| std::future::ready(e.relation_kind.as_deref() == Some("implements")))
+            .collect()
+            .await;
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.from == square.core.id && e.to == shape.core.id),
+            "Square must depend on Shape: {edges:?}"
+        );
+        assert!(
+            edges.iter().all(|e| e.from != e.to),
+            "self implementations are not dependencies"
+        );
+        assert!(edges.iter().all(|e| e.edge_family == EdgeFamily::DependsOn
+            && e.algo_provenance == LSP_IMPLEMENTS_PROVENANCE));
+    }
+
     #[test]
     fn every_language_asked_nothing_becomes_a_reported_gap_with_its_reason() {
         let edges = ImplementsEdges {
