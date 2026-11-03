@@ -135,12 +135,33 @@ impl RealApp {
             .build()
             .expect("client");
         wait_for_status(&client, &base, &mut app).await;
-        let session = post_json(
-            &client,
-            format!("{base}/session"),
-            serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } }),
-        )
-        .await;
+        let url = format!("{base}/session");
+        let response = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = app.pid;
+                let alive = app.alive();
+                eprintln!(
+                    "session-create failed: pid={pid:?} bundle={:?} alive={alive} error={error:?}\napp output:\n{}",
+                    app.bundle_id(),
+                    app.output()
+                );
+                request_failed(&format!("POST {url}"), &error)
+            });
+        let text = response
+            .text()
+            .await
+            .unwrap_or_else(|error| request_failed(&format!("POST {url} body"), &error));
+        let session: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("POST {url} -> {text}: {error}"));
         let session = session["value"]["sessionId"]
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
