@@ -304,6 +304,51 @@ def short_disk_refused_before_any_write():
                 os.environ[k] = v
 
 
+def unsigned_mobile_seed_drops_only_the_signing_team():
+    """An unsigned seed must not bake the caller's signing team into tracked project inputs."""
+    repo, root = make_case("seedteam")
+    os.makedirs(os.path.join(repo, "mobile"))
+    os.makedirs(lanes.seeds_dir(root), exist_ok=True)
+    saved_run, saved_steps = lanes._run, lanes.STEPS
+    saved_env = {key: os.environ.get(key) for key in ("APPLE_DEVELOPMENT_TEAM", "KEEP_SEED_ENV")}
+    calls = []
+
+    class BoundaryReached(Exception):
+        pass
+
+    def boundary(argv, cwd, env, log):
+        calls.append((list(argv), dict(env)))
+        if argv[:3] == ["pnpm", "tauri", "ios"]:
+            raise BoundaryReached()
+        return 0
+
+    try:
+        os.environ["APPLE_DEVELOPMENT_TEAM"] = "test-team"
+        os.environ["KEEP_SEED_ENV"] = "kept"
+        lanes._run = boundary
+        lanes.STEPS = {"mobile": [("ios-sim", dict(DECLARED_STEPS["mobile"])["ios-sim"])]}
+        _, error = attempt(lambda: lanes._refresh_one(root, repo, "mobile", "unused", None,
+                                                    os.getpid(), None))
+        if not isinstance(error, BoundaryReached):
+            return fail(f"seed did not reach the external iOS build boundary: {error!r}")
+        if len(calls) != 2 or calls[0][0] != lanes.PNPM_INSTALL:
+            fail(f"seed did not install then build: {[argv for argv, _ in calls]}")
+        for argv, env in calls:
+            if "APPLE_DEVELOPMENT_TEAM" in env:
+                fail(f"unsigned mobile seed inherited signing team: {argv}")
+            if env.get("KEEP_SEED_ENV") != "kept":
+                fail(f"unsigned mobile seed lost unrelated env: {argv}")
+        if os.environ.get("APPLE_DEVELOPMENT_TEAM") != "test-team":
+            fail("seed changed its caller's signing environment")
+    finally:
+        lanes._run, lanes.STEPS = saved_run, saved_steps
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def lane_env_matches_the_seed():
     """The job bound and the gate's profile env reach the env line, every cargo child, and the
     seed's stamp; a seed stamped under another env is stale."""
@@ -2627,10 +2672,10 @@ def steps_cover_what_lanes_build():
     if steps.get("app-wdio") != steps.get("app", []) + ["--features", "wdio"]:
         fail(f"app-wdio is not the app step plus --features wdio: {steps.get('app-wdio')}")
     scripts = json.loads(read(os.path.join(CHECKOUT, "mobile", "package.json")))["scripts"]
-    sim = shlex.split(scripts["ios:build:sim:dev"].split("&&", 1)[1])
+    sim = shlex.split(scripts["ios:build:sim"].split("&&", 1)[1])
     seeded = dict(DECLARED_STEPS["mobile"]).get("ios-sim", [])
     if seeded[:1] != ["pnpm"] or seeded[1:-2] != sim or seeded[-2:] != ["--config", "{override}"]:
-        fail(f"mobile's ios-sim step is not ios:build:sim:dev ({sim}) plus the seed override: "
+        fail(f"mobile's ios-sim step is not production ios:build:sim ({sim}) plus the seed override: "
              f"{seeded}")
 
 
@@ -7211,7 +7256,8 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES}
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
+             + (unsigned_mobile_seed_drops_only_the_signing_team,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
@@ -7219,10 +7265,11 @@ def run_named(names):
         return 2
     from unittest.mock import patch
     for name in names:
+        before = len(failures)
         try:
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 known[name]()
-            print(f"PASS {name}")
+            print(f"{'PASS' if len(failures) == before else 'FAIL'} {name}")
         except SkipTest as e:
             print(f"SKIP {name}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
@@ -7326,6 +7373,7 @@ def main():
                  fixture_refresh_ignores_host_free_space,
                  real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
+                 unsigned_mobile_seed_drops_only_the_signing_team,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
