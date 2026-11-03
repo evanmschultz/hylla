@@ -597,7 +597,19 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         }
         const seen = new Set<number>();
         let direction: "ArrowDown" | "ArrowUp" = "ArrowDown";
-        for (;;) {
+        let legStops = 0;
+        let legStarted = Date.now();
+        let traversalComplete = false;
+        for (let stop = 0; stop < 256; stop++) {
+          if (
+            keyboard &&
+            (legStops >= 128 || Date.now() - legStarted >= 10_000)
+          ) {
+            throw new Error(
+              `INCOMPLETE recipient walk: ${JSON.stringify({ direction, legStops, elapsedMs: Date.now() - legStarted, seen: [...seen] })}`,
+            );
+          }
+          legStops += 1;
           const view = await region.evaluate((el) => {
             const words = el.querySelector("[data-composer-to-words]")!;
             const range = document.createRange();
@@ -778,8 +790,13 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             await page.keyboard.press(direction);
             expect(await region.evaluate((el) => el.scrollTop)).toBe(view.top);
             await expect(region).toBeFocused();
-            if (direction === "ArrowUp") break;
+            if (direction === "ArrowUp") {
+              traversalComplete = true;
+              break;
+            }
             direction = "ArrowUp";
+            legStops = 0;
+            legStarted = Date.now();
             seen.clear();
             view.visible.forEach((i) => seen.add(i));
           }
@@ -925,11 +942,16 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             );
           }
         }
+        if (keyboard && !traversalComplete) {
+          throw new Error(
+            `INCOMPLETE recipient walk: total stop budget exhausted; ${JSON.stringify({ direction, legStops, seen: [...seen] })}`,
+          );
+        }
         await shot(
           page,
           info,
           keyboard
-            ? "recipient-keyboard-bottom-420x280"
+            ? "recipient-keyboard-returned-top-420x280"
             : "recipient-layout-420x280",
         );
         if (!failedSync) {
