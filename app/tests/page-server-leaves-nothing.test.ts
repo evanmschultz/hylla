@@ -30,7 +30,10 @@ it("page-server.test.ts leaves no hylla-page-* folder behind", () => {
     expect(run.error, run.stderr).toBeUndefined();
     expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
     // Every test of the file ran: a filtered or empty run proves nothing.
-    expect(run.stdout).toMatch(/Tests\s+22 passed \(22\)/);
+    expect(
+      run.stdout,
+      `child status=${run.status}; stdout has ANSI=${run.stdout.includes("\u001b[")}; stdout=${JSON.stringify(run.stdout)}; stderr=${JSON.stringify(run.stderr)}`,
+    ).toMatch(/Tests\s+22 passed \(22\)/);
     const left = readdirSync(tmp);
     expect(
       left.filter((name) => name.startsWith("hylla-page-")),
