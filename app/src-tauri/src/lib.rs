@@ -1663,12 +1663,25 @@ fn forget_pairing_page<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str
 /// does, a pairing is in progress: the networks the next pairing offers are
 /// listened on, and only then.
 #[tauri::command]
-async fn remote_pairing_offering(
-    window: tauri::WebviewWindow,
-    host: State<'_, RemoteHost>,
+async fn remote_pairing_offering<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    host: State<'_, RemoteHost<R>>,
     shown: bool,
-) -> Result<(), String> {
-    host.set_offering(window.label(), shown).await
+) -> Result<bool, String> {
+    let changed = host.mark_offering(window.label(), shown);
+    let was_shown = if shown { !changed } else { changed };
+    if changed || shown {
+        if let Err(error) = host.relisten().await {
+            host.mark_offering(window.label(), was_shown);
+            return Err(match host.relisten().await {
+                Ok(()) => format!("{error}; prior pairing-offering state restored"),
+                Err(restore) => format!(
+                    "{error}; prior pairing-offering mark restored, but restoring listeners failed: {restore}"
+                ),
+            });
+        }
+    }
+    Ok(was_shown)
 }
 
 /// Whether a window on screen answers a scan in its place, for the main window's dialog.
@@ -4064,6 +4077,50 @@ mod phone_link_host_tests {
             .and_then(|l| l.local_addr())
             .expect("a free IPv6 loopback port")
             .port()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offering_prior_value_is_scoped_to_the_invoking_window_over_ipc() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        app.manage(host);
+        let first = tauri::WebviewWindowBuilder::new(&app, "first", Default::default())
+            .build()
+            .expect("first window");
+        let second = tauri::WebviewWindowBuilder::new(&app, "second", Default::default())
+            .build()
+            .expect("second window");
+        let ask = |window, shown| {
+            tauri::test::get_ipc_response(
+                window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("app origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior boolean")
+        };
+        assert!(!ask(&first, true));
+        assert!(
+            !ask(&second, true),
+            "another window's mark is not this window's prior"
+        );
+        assert!(ask(&first, false));
+        assert!(ask(&second, false));
+        assert!(!ask(&first, false));
     }
 
     fn routed_app() -> tauri::AppHandle<tauri::test::MockRuntime> {
