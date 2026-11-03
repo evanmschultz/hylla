@@ -91,14 +91,23 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4
 ```
 
 - **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
-  sets `build.target-dir`). Run it from `app/src-tauri` itself, with the same `-mutants` target and a
-  diff relative to that folder. `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so
-  the build goes to the mutants target. No `-d`, `--dir` or `--manifest-path`:
+  sets `build.target-dir`). `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so the
+  build goes to the mutants target. Its path deps point above its folder, which cargo-mutants' copy
+  of the tree cannot follow (its Troubleshooting page: such a tree needs `--in-place`). So:
+  - **`--in-place`, in a lane of its own** that nothing else uses while it runs, never in `main`: it
+    edits the lane's files and puts them back.
+  - **No `--jobs`:** cargo-mutants refuses it with `--in-place`.
+  - From `app/src-tauri` itself, with a diff relative to that folder. No `-d`, `--dir` or
+    `--manifest-path`.
+  - **`git status --short` empty before and after.** A run killed midway can leave a mutated file;
+    the orchestrator restores it, and nothing lands from the lane until it is clean.
+  - Each baseline builds and tests the whole crate: about ten minutes under load.
 
 ```bash
 git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
-cd app/src-tauri && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4 \
-  cargo mutants --in-diff <scratchpad>/tauri.diff --jobs 1 --output <scratch root>/hylla-mutants-<job>-tauri
+cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
+  CARGO_BUILD_JOBS=4 cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
 ```
 
 - Mutation builds can replace cached test binaries. Every artifact destination, including env,
