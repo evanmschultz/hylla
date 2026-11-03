@@ -72,6 +72,90 @@ describe("grownHeight", () => {
   });
 });
 
+describe("Textarea width observer", () => {
+  function observed() {
+    let notify: () => void = () => {
+      throw new Error("observer not installed");
+    };
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    let width = 300;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+      () => width,
+    );
+    const frames = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    const request = vi.fn((callback: FrameRequestCallback) => {
+      frames.set(++id, callback);
+      return id;
+    });
+    const cancel = vi.fn((key: number) => frames.delete(key));
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const view = render(
+      <Textarea aria-label="Note" defaultValue="kept text" />,
+    );
+    const height = vi.spyOn(box().style, "height", "set");
+    const flush = () => {
+      const pending = [...frames.values()];
+      frames.clear();
+      for (const callback of pending) callback(0);
+    };
+    return {
+      ...view,
+      notify,
+      disconnect,
+      request,
+      cancel,
+      frames,
+      height,
+      flush,
+      resize: (next: number) => {
+        width = next;
+        notify();
+      },
+    };
+  }
+
+  it("refits width changes once next frame, never inside observer delivery", () => {
+    const a = observed();
+    box().value = lines(3);
+    a.resize(220);
+    a.resize(180);
+    expect(a.height).not.toHaveBeenCalled();
+    expect(a.request).toHaveBeenCalledTimes(1);
+    expect(a.frames.size).toBe(1);
+    a.flush();
+    expect(box().style.height).toBe(`${ONE + 2 * LINE}px`);
+    expect(box().value).toBe(lines(3));
+    a.height.mockClear();
+    a.notify();
+    expect(a.frames.size).toBe(0);
+    expect(a.height).not.toHaveBeenCalled();
+  });
+
+  it("cancels the queued refit when the box unmounts", () => {
+    const a = observed();
+    a.resize(220);
+    expect(a.frames.size).toBe(1);
+    a.unmount();
+    expect(a.disconnect).toHaveBeenCalledTimes(1);
+    expect(a.cancel).toHaveBeenCalled();
+    expect(a.frames.size).toBe(0);
+    a.flush();
+    expect(a.height).not.toHaveBeenCalled();
+  });
+});
+
 describe("Textarea", () => {
   it("starts as one line", () => {
     render(<Controlled />);

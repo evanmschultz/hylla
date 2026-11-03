@@ -289,6 +289,7 @@ export function revealTyping(
   send: HTMLElement | null,
   area: HTMLElement,
 ): void {
+  if (box.closest("[data-phone-send-warning]") !== null) return;
   const style = getComputedStyle(box);
   const r = box.getBoundingClientRect();
   const lineTop =
@@ -662,6 +663,7 @@ export function SendRefused({
       variant="destructive"
       data-tone="error"
       data-composer-whole={failure.unsure ? "" : undefined}
+      data-composer-uncertain={failure.unsure ? "" : undefined}
       className="flex flex-col gap-0.5"
     >
       {/* Dismiss beside the title only, so the words below take the alert's
@@ -1540,9 +1542,23 @@ function ToLine({
   disabled: boolean;
 }): ReactElement {
   const { picked } = recipients;
-  const full = picked.length === 0 ? "To: no one yet" : toWords(picked);
+  const button = useRef<HTMLButtonElement>(null);
+  const [warning, setWarning] = useState(false);
+  useLayoutEffect(() => {
+    const form = button.current?.closest("form");
+    if (form === null || form === undefined) return;
+    const read = () => setWarning(form.hasAttribute("data-phone-send-warning"));
+    const observer = new MutationObserver(read);
+    observer.observe(form, {
+      attributes: true,
+      attributeFilter: ["data-phone-send-warning"],
+    });
+    read();
+    return () => observer.disconnect();
+  }, []);
   return picker.menu(
     <Button
+      ref={button}
       type="button"
       variant="outline"
       size="touch"
@@ -1562,7 +1578,13 @@ function ToLine({
         data-composer-to-words=""
         className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
       >
-        {full}
+        {picked.length === 0 ? (
+          "To: no one yet"
+        ) : warning ? (
+          <ToNames picked={picked} said />
+        ) : (
+          toWords(picked)
+        )}
       </span>
       <HugeiconsIcon
         icon={ArrowDown01Icon}
@@ -2707,7 +2729,13 @@ export function Composer({
       saidMax !== null && alerts.parentElement !== null
         ? alerts.parentElement
         : alerts;
-    const reveal = () => revealRefusal(b, shown, area, sendRow);
+    const reveal = () => {
+      if (b.closest("[data-phone-send-warning]") !== null) {
+        area.scrollTop = 0;
+        return;
+      }
+      revealRefusal(b, shown, area, sendRow);
+    };
     reveal();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
