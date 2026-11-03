@@ -169,7 +169,8 @@ async fn run(arm: Arm) -> u64 {
     };
     let ((), samples) = tokio::join!(schedule, collect);
     let after = work.high_water().await.expect("after pin").value();
-    let snapshots = (after - before) / hylla_model::Snapshot::SCALE;
+    let snapshots = u64::try_from((after - before) / hylla_model::Snapshot::SCALE)
+        .expect("measured committed snapshot count must be nonnegative");
     for sample in &samples {
         println!(
             "send_load arm={arm:?} scheduled_us={} started_us={} completed_us={} lag_us={} latency_us={} saved={} error={:?}",
