@@ -806,17 +806,16 @@ fn playwright_prerequisite_problems(file: &str, job: &Job) -> Vec<String> {
             )),
             Some(_) => {}
         }
-        if let Some(at) = at {
-            if job.steps[at]
+        if let Some(at) = at
+            && job.steps[at]
                 .continue_on_error
                 .as_deref()
                 .is_some_and(|value| value != "false")
-            {
-                say(format!(
-                    "{name} at step {} permits failure through `continue-on-error`; remove it or set it to false",
-                    at + 1
-                ));
-            }
+        {
+            say(format!(
+                "{name} at step {} permits failure through `continue-on-error`; remove it or set it to false",
+                at + 1
+            ));
         }
     }
     if let Some(at) = pnpm {
