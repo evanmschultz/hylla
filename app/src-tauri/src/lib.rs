@@ -4123,6 +4123,129 @@ mod phone_link_host_tests {
         assert!(!ask(&first, false));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn last_window_hiding_over_ipc_closes_its_offering_only_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}").parse().expect("loopback");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, port, 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("host starts");
+        assert!(!host.offering_now());
+        assert!(host
+            .server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("server")
+            .enrolled_device_ids()
+            .is_empty());
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "offering-only", Default::default())
+            .build()
+            .expect("window");
+        let ask = |shown| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior state")
+        };
+        assert!(
+            settles_at(addr, false).await,
+            "unused endpoint must start closed"
+        );
+        assert!(!ask(true));
+        assert!(
+            settles_at(addr, true).await,
+            "shown code must open its listener"
+        );
+        assert!(ask(false));
+        assert!(
+            settles_at(addr, false).await,
+            "last hidden code left its offering-only listener reachable"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_show_over_ipc_retries_an_inherited_offering_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupied port");
+        let addr = occupied.local_addr().expect("address");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, addr.port(), 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("unused host starts");
+        // Fixture setup: an inherited shown mark can need its listener retried.
+        assert!(host.mark_offering("inherited", true));
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "inherited", Default::default())
+            .build()
+            .expect("window");
+        let ask = || {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": true})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+        };
+        let rejected = app.state::<Host>().relisten().await;
+        assert!(rejected.is_err(), "occupied offering listener must reject");
+        assert!(
+            app.state::<Host>().offering_now(),
+            "inherited mark must survive rejection"
+        );
+        drop(occupied);
+        assert!(
+            settles_at(addr, false).await,
+            "external socket must be released"
+        );
+        let prior = ask()
+            .expect("repeated show succeeds")
+            .deserialize::<bool>()
+            .expect("prior");
+        assert!(prior);
+        assert!(
+            settles_at(addr, true).await,
+            "repeated show did not retry the inherited offering listener"
+        );
+    }
+
     fn routed_app() -> tauri::AppHandle<tauri::test::MockRuntime> {
         tauri::test::mock_builder()
             .manage(phone_link::RouteBook::default())
