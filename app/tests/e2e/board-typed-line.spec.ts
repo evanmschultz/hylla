@@ -787,7 +787,164 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             (direction === "ArrowUp" && view.top === 0)
           ) {
             expect(seen.size).toBe(view.count);
-            await page.keyboard.press(direction);
+            const edgeBefore = await region.evaluate((el) => {
+              const ancestors: Element[] = [];
+              for (
+                let at: Element | null = el;
+                at !== null;
+                at = at.parentElement
+              )
+                ancestors.push(at);
+              const scrolling = document.scrollingElement;
+              if (scrolling !== null && !ancestors.includes(scrolling))
+                ancestors.push(scrolling);
+              const snapshot = () => ({
+                geometry: (() => {
+                  const words = el.querySelector("[data-composer-to-words]");
+                  const range = document.createRange();
+                  if (words !== null) range.selectNodeContents(words);
+                  const fragments = [...range.getClientRects()];
+                  const style = getComputedStyle(el);
+                  const maximum = (el as Element & { scrollTopMax?: number })
+                    .scrollTopMax;
+                  return {
+                    region: el.getBoundingClientRect().toJSON(),
+                    lastFragment: fragments.at(-1)?.toJSON() ?? null,
+                    scrollTop: el.scrollTop,
+                    scrollHeight: el.scrollHeight,
+                    clientHeight: el.clientHeight,
+                    scrollTopMax:
+                      typeof maximum === "number" ? maximum : "unsupported",
+                    devicePixelRatio: window.devicePixelRatio,
+                    padding: {
+                      top: style.paddingTop,
+                      right: style.paddingRight,
+                      bottom: style.paddingBottom,
+                      left: style.paddingLeft,
+                    },
+                    border: {
+                      top: style.borderTopWidth,
+                      right: style.borderRightWidth,
+                      bottom: style.borderBottomWidth,
+                      left: style.borderLeftWidth,
+                    },
+                  };
+                })(),
+                offsets: ancestors.map((at) => ({
+                  tag: at.tagName,
+                  role: at.getAttribute("role"),
+                  testId: at.getAttribute("data-testid"),
+                  top: at.scrollTop,
+                  left: at.scrollLeft,
+                  height: at.clientHeight,
+                  scrollHeight: at.scrollHeight,
+                  connected: at.isConnected,
+                })),
+                window: { x: window.scrollX, y: window.scrollY },
+                selectedTabs: [
+                  ...document.querySelectorAll(
+                    '[role="tab"][aria-selected="true"]',
+                  ),
+                ].map((at) => ({
+                  id: at.id,
+                  text: at.textContent,
+                  controls: at.getAttribute("aria-controls"),
+                })),
+                editor: el.closest("form")!.querySelector("textarea")!.value,
+                focused: el === document.activeElement && el.matches(":focus"),
+              });
+              const before = snapshot();
+              (
+                el as Element & { edgeProbe?: { snapshot: typeof snapshot } }
+              ).edgeProbe = { snapshot };
+              return before;
+            });
+            let edgeEvidence:
+              | { complete: boolean; reason: string; samples: unknown[] }
+              | undefined;
+            try {
+              expect(edgeBefore.offsets.every((at) => at.connected)).toBe(true);
+              await page.keyboard.press(direction);
+              edgeEvidence = await region.evaluate(
+                (el) =>
+                  new Promise<{
+                    complete: boolean;
+                    reason: string;
+                    samples: unknown[];
+                  }>((resolve) => {
+                    const probe = (
+                      el as Element & {
+                        edgeProbe?: { snapshot: () => unknown };
+                      }
+                    ).edgeProbe;
+                    if (probe === undefined) {
+                      resolve({
+                        complete: false,
+                        reason: "Missing owned edge probe",
+                        samples: [],
+                      });
+                      return;
+                    }
+                    const samples: unknown[] = [];
+                    let last = "";
+                    let stable = 0;
+                    let frame = 0;
+                    const timer = setTimeout(() => {
+                      cancelAnimationFrame(frame);
+                      resolve({
+                        complete: false,
+                        reason: "INCOMPLETE edge settling deadline",
+                        samples,
+                      });
+                    }, 5000);
+                    const sample = () => {
+                      const state = probe.snapshot();
+                      const encoded = JSON.stringify(state);
+                      samples.push(state);
+                      stable = encoded === last ? stable + 1 : 0;
+                      last = encoded;
+                      if (stable >= 12) {
+                        clearTimeout(timer);
+                        resolve({ complete: true, reason: "stable", samples });
+                      } else if (samples.length >= 300) {
+                        clearTimeout(timer);
+                        resolve({
+                          complete: false,
+                          reason: "INCOMPLETE edge frame budget",
+                          samples,
+                        });
+                      } else frame = requestAnimationFrame(sample);
+                    };
+                    frame = requestAnimationFrame(sample);
+                  }),
+              );
+            } finally {
+              console.log(
+                "recipient-edge-state",
+                JSON.stringify({
+                  direction,
+                  before: edgeBefore,
+                  evidence: edgeEvidence ?? {
+                    complete: false,
+                    reason: "dispatch/evaluate failed before evidence returned",
+                  },
+                }),
+              );
+              await region.evaluate((el) => {
+                delete (el as Element & { edgeProbe?: unknown }).edgeProbe;
+              });
+            }
+            expect(edgeEvidence.complete, JSON.stringify(edgeEvidence)).toBe(
+              true,
+            );
+            for (const sample of edgeEvidence.samples) {
+              expect(
+                (sample as typeof edgeBefore).offsets.every(
+                  (at) => at.connected,
+                ),
+              ).toBe(true);
+              expect(sample).toEqual(edgeBefore);
+            }
             expect(await region.evaluate((el) => el.scrollTop)).toBe(view.top);
             await expect(region).toBeFocused();
             if (direction === "ArrowUp") {

@@ -1487,9 +1487,9 @@ function ToLine({
               region.scrollTop + (event.key === "ArrowDown" ? line : -line),
             ),
           );
-          if (next === region.scrollTop) return;
           // Native arrow steps can skip whole wrapped lines in a short region.
           event.preventDefault();
+          if (next === region.scrollTop) return;
           region.scrollTo({ top: next, behavior: "instant" });
         }}
         className={
