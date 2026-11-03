@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
   type: "json",
@@ -5,6 +6,7 @@ import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { ownedLongCard } from "./owned-long-card";
+import { metadataCardKey, metadataCases } from "./metadata-card-key";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -237,47 +239,97 @@ const PHONES = [
 ];
 
 test.describe("answering a board question (live devserver)", () => {
-  const metadataCases = [
-    {
-      fixture: "distinct native fixture",
-      height: 600,
-      zoom: 1,
-      overflow: false,
-    },
-    {
-      fixture: "duplicate-words control",
-      height: 600,
-      zoom: 1,
-      overflow: false,
-    },
-    {
-      fixture: "distinct native fixture; short 800x480 at 150% layout",
-      height: 480,
-      zoom: 1.5,
-      overflow: true,
-    },
-    {
-      fixture:
+  for (const control of [
+    "equal-time fixtures stay distinct",
+    "distinct-time real creation control",
+    "frozen-time repeated same-fixture calls stay distinct",
+    "frozen-time same-fixture retries stay distinct",
+  ] as const) {
+    test(`metadata card key ${control}`, async ({ request }, testInfo) => {
+      const equalTime = control !== "distinct-time real creation control";
+      const repeated = control.startsWith("frozen-time");
+      const retries =
+        control === "frozen-time same-fixture retries stay distinct";
+      const fixtures = metadataCases.filter(
+        ({ height, zoom }) => height === 320 && zoom === 1,
+      );
+      expect(fixtures.map(({ fixture }) => fixture)).toEqual([
         "distinct native fixture; open note resizes 533x320 to 800x600 and back",
-      height: 320,
-      zoom: 1,
-      overflow: true,
-    },
-    {
-      fixture: "entropy placement; open note resizes with an unsent draft",
-      height: 320,
-      zoom: 1,
-      overflow: true,
-    },
-    {
-      fixture:
+        "entropy placement; open note resizes with an unsent draft",
         "entropy dismissal; metadata and title controls with an unsent draft",
-      height: 320,
-      zoom: 1,
-      overflow: true,
-    },
-  ] as const;
-  for (const { fixture, height, zoom, overflow } of metadataCases) {
+      ]);
+      const cases = retries
+        ? fixtures.flatMap(() => [fixtures[0], fixtures[0]])
+        : repeated
+          ? fixtures.map(() => fixtures[0])
+          : fixtures;
+      // Isolation belongs outside the producer so repeated control runs cannot
+      // conflict with cards left by an earlier run in the shared backend.
+      const identity = {
+        project: {
+          ...testInfo.project,
+          name: `${testInfo.project.name}-key-control-${randomUUID()}`,
+        },
+        retry: testInfo.retry,
+      };
+      const identities = cases.map((_, index) => ({
+        ...identity,
+        retry: identity.retry + (retries ? Math.floor(index / 2) : 0),
+      }));
+      const now = Date.now;
+      const start = now();
+      let keys: string[];
+      try {
+        keys = cases.map((fixture, index) => {
+          Date.now = () => start + (equalTime ? 0 : index);
+          return metadataCardKey(identities[index], fixture);
+        });
+      } finally {
+        Date.now = now;
+      }
+      await testInfo.attach("metadata-card-key-inputs", {
+        body: JSON.stringify({
+          control,
+          equalTime,
+          identities,
+          start,
+          cases,
+          keys,
+        }),
+        contentType: "application/json",
+      });
+      expect(
+        new Set(keys).size,
+        "each producer invocation needs its own card, even in one millisecond",
+      ).toBe(cases.length);
+      const created = keys.map((key, index) => {
+        const made = workWrite("hylla_card_create", {
+          card_id: key,
+          author: "e2e-orchestrator",
+          column: "backlog",
+          title: cases[index].fixture,
+          body: "Metadata card key creation control.",
+        }) as { node_id: string };
+        expect(made.node_id).toEqual(expect.any(String));
+        expect(made.node_id.length).toBeGreaterThan(0);
+        return made.node_id;
+      });
+      expect(new Set(created).size).toBe(cases.length);
+      const response = await request.get(`${BACKEND_URL}/kanban_board`);
+      expect(response.ok(), `GET /kanban_board → ${response.status()}`).toBe(
+        true,
+      );
+      const result = (await response.json()) as { free_cards: FreeCard[] };
+      for (const [index, id] of created.entries()) {
+        expect(result.free_cards.find((card) => card.id === id)).toMatchObject({
+          title: cases[index].fixture,
+          column: "backlog",
+        });
+      }
+    });
+  }
+  for (const metadataCase of metadataCases) {
+    const { fixture, height, zoom, overflow } = metadataCase;
     test(`${fixture.startsWith("entropy placement") ? "question metadata survives interrupted hover, resize and copy failure with an unsent draft" : fixture.startsWith("entropy dismissal") ? "question metadata dismissal, keyboard copy and title toggles retain an unsent draft" : fixture.includes("open note resizes") ? "question metadata stays open and usable through viewport resize" : "question metadata hover stays clear of the card title in a narrow sidebar"}: ${fixture}`, async ({
       page: settingsPage,
     }, testInfo) => {
@@ -298,7 +350,7 @@ test.describe("answering a board question (live devserver)", () => {
         height: Math.round(height / zoom),
       };
       await settingsPage.setViewportSize(viewport);
-      const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.retry}-${Date.now().toString(36)}`;
+      const key = metadataCardKey(testInfo, metadataCase);
       const distinct = fixture !== "duplicate-words control";
       const author = overflow
         ? "e2e-metadata-scroll-accessibility-review-orchestrator"
