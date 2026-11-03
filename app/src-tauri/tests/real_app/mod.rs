@@ -166,7 +166,7 @@ impl RealApp {
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        let real = Self {
+        let mut real = Self {
             app,
             client,
             base,
@@ -174,15 +174,36 @@ impl RealApp {
         };
         // WebDriver answers before the window has loaded the app's page, and a
         // page with no IPC bridge yet fails a test's first `invoke`.
-        real.until_ok(
-            "the app's page and its IPC bridge",
-            Duration::from_secs(60),
-            "const done = arguments[arguments.length - 1];
-             done({ ok: document.readyState === 'complete'
-                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
-               url: location.href, state: document.readyState });",
-        )
-        .await;
+        let within = Duration::from_secs(60);
+        let deadline = Instant::now() + within;
+        loop {
+            let value = real
+                .run_async(
+                    "const done = arguments[arguments.length - 1];
+                     done({ ok: document.readyState === 'complete'
+                         && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+                       url: location.href, state: document.readyState });",
+                )
+                .await;
+            if value["ok"] == serde_json::Value::Bool(true) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = real.app.pid;
+                let alive = real.app.alive();
+                eprintln!(
+                    "page-readiness failed: pid={pid:?} bundle={:?} alive={alive}\napp output:\n{}",
+                    real.app.bundle_id(),
+                    real.app.output()
+                );
+                until_ok_expired(
+                    &format!("the app's page and its IPC bridge: not within {within:?}"),
+                    &value,
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         real
     }
 
@@ -648,6 +669,7 @@ async fn run_specs_in(
     case: Option<&str>,
 ) {
     let bin = wdio_bin(test);
+    println!("{test}: fresh spec launch starting: {specs:?}");
     let app = RealApp::launch(&bin, data).await;
     require_visible(&app, test).await;
     // The specs open a session of their own.
