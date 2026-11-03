@@ -773,6 +773,8 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             "recipient-keyboard-step",
             JSON.stringify({
               direction,
+              words: view.words,
+              count: view.count,
               top: view.top,
               clientHeight: view.region.clientHeight,
               scrollHeight: view.region.scrollHeight,
