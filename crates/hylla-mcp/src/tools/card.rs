@@ -4328,6 +4328,7 @@ impl HyllaServer {
                 position,
                 &shows_in(&head, &ahead, &sight),
             )
+            .await
             .map_err(work_err)?;
             let decided = lay_decisions(&mut view, &fact.id, &ahead, &order);
             if params

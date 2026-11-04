@@ -639,7 +639,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
                         &card,
-                        &author("orchestrator"),
+                        &work.maker(&card.id).await.unwrap(),
                         None,
                         Some("Edited card words".into()),
                         &limits,
@@ -654,7 +654,7 @@ async fn answered_automatic_preparation_cost_is_measured_interleaved() {
                 hylla_work::Board::new(&work, &settings)
                     .edit(
                         &card,
-                        &author("orchestrator"),
+                        &work.maker(&card.id).await.unwrap(),
                         None,
                         Some("Edited card words".into()),
                         &limits,
@@ -745,7 +745,7 @@ async fn measure_answered_history(total: usize) {
             hylla_work::Board::new(&work, &settings)
                 .edit(
                     &card,
-                    &author("orchestrator"),
+                    &work.maker(&card.id).await.unwrap(),
                     None,
                     Some("Changed after the answer".into()),
                     &limits,
