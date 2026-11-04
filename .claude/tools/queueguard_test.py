@@ -71,7 +71,9 @@ class Admission(unittest.TestCase):
 
     def test_budget_capacity_public_roundtrip_and_run(self):
         root = existing.queue_root()
-        with patch.object(lanes.reap, '_root', return_value=root):
+        # A host of 48 cores, so 24 is a capacity the host could run.
+        with patch.object(lanes.reap, '_root', return_value=root), \
+                patch.object(lanes.os, 'cpu_count', return_value=48):
             self.assertEqual(lanes.main(['queue', '--budget-capacity', '24']), 0)
         lines = []
         lanes.show_queue(root, out=lines.append)
@@ -103,6 +105,97 @@ class Admission(unittest.TestCase):
         finally:
             for lease in leases:
                 lease.close()
+
+    def test_budget_uses_the_recorded_holder_share(self):
+        self.assertEqual(lanes.run_budget(7, capacity=24), 3)
+        self.assertEqual(lanes.run_budget(1, capacity=24), 24)
+        self.assertEqual(lanes.run_budget(2, capacity=24), 12)
+        self.assertEqual(lanes.run_budget(30, capacity=3), 1)
+
+    def test_admission_line_says_the_budget_and_why(self):
+        root = existing.queue_root()
+        lanes.show_queue(root, {'budget_capacity': 24, 'slots': 4}, out=lambda _: None,
+                         cores=48)
+        command, _ = existing.env_probe(root)
+        lines = []
+        self.assertEqual(lanes.queued_run('capacity', command, root=root,
+            load=lambda: (0, 0, 0), cores=12, environ={'PATH': os.environ['PATH']},
+            out=lines.append), 0)
+        admitted = [line for line in lines if ': admitted;' in line]
+        self.assertTrue(any('budget 24 (capacity 24 / 1 holder(s) = 24)' in line
+                            for line in admitted), lines)
+
+    def test_admission_with_more_holders_than_slots_waits_and_a_last_slot_gets_its_share(self):
+        # Admission needs every holder in a slot, so seven holders on four slots admit no run.
+        # The last of four slots gets capacity // slots through the real admission path.
+        root = existing.queue_root()
+        lanes.show_queue(root, {'budget_capacity': 12, 'slots': 4, 'load_limit': 1000000.0},
+                         out=lambda _: None)
+        command, _ = existing.env_probe(root)
+        leases = existing.held_by(root, 7)
+        ticks = [0]
+        try:
+            with self.assertRaisesRegex(lanes.LaneError, 'waited 15s'):
+                lanes.queued_run('capacity', command, root=root, load=lambda: (0, 0, 0),
+                    sleep=lambda _: ticks.__setitem__(0, ticks[0] + 20),
+                    clock=lambda: ticks[0], cores=12,
+                    environ={'PATH': os.environ['PATH']}, out=lambda _: None)
+        finally:
+            for lease in leases:
+                lease.close()
+        leases = existing.held_by(root, 3)
+        try:
+            self.assertEqual(lanes.queued_run('capacity', command, root=root,
+                load=lambda: (0, 0, 0), cores=12, environ={'PATH': os.environ['PATH']},
+                out=lambda _: None), 0)
+            with lanes.queue_history(root) as history:
+                self.assertEqual(history['rows'][-1]['budget'], 3)
+        finally:
+            for lease in leases:
+                lease.close()
+
+    def test_slot_share_refuses_changes_before_writing_any_declaration(self):
+        for changes in (
+            {'budget_capacity': 3, 'slots': 4, 'wait_s': None},
+            {'budget_capacity': 3, 'wait_s': None},
+            {'slots': 5, 'wait_s': None},
+        ):
+            with self.subTest(changes=changes):
+                root = existing.queue_root()
+                lanes.show_queue(root, {'budget_capacity': 12, 'slots': 4},
+                                 cores=12, out=lambda _: None)
+                paths = [os.path.join(root, name) for name in
+                         (lanes.QUEUE_STATE, lanes.QUEUE_BUDGET)]
+                before = {}
+                for path in paths:
+                    with open(path, 'rb') as source:
+                        before[path] = source.read()
+                policy = lanes.queue_policy(root)
+                with self.assertRaisesRegex(lanes.LaneError, 'slots'):
+                    lanes.show_queue(root, changes, cores=12, out=lambda _: None)
+                for path in paths:
+                    with open(path, 'rb') as source:
+                        self.assertEqual(source.read(), before[path])
+                self.assertEqual(lanes.queue_policy(root), policy)
+
+    def test_slot_share_accepts_the_boundary_and_a_joint_reduction(self):
+        root = existing.queue_root()
+        lanes.show_queue(root, {'budget_capacity': 12, 'slots': 4},
+                         cores=12, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 3, 'slots': 1},
+                         cores=12, out=lambda _: None)
+        self.assertEqual(lanes.budget_capacity(root, cores=12), 3)
+        self.assertEqual(existing.queue_snapshot(root)['settings']['slots'], 1)
+
+    def test_budget_capacity_above_the_cores_is_refused_at_the_queue_command(self):
+        root = existing.queue_root()
+        cores = os.cpu_count() or 1
+        with patch.object(lanes.reap, '_root', return_value=root):
+            with self.assertRaisesRegex(lanes.LaneError, rf'{cores} cores'):
+                lanes.main(['queue', '--budget-capacity', str(cores + 1)])
+            self.assertEqual(lanes.budget_capacity(root, cores=cores), cores)
+            self.assertEqual(lanes.main(['queue', '--budget-capacity', str(cores)]), 0)
+        self.assertEqual(lanes.budget_capacity(root, cores=cores), cores)
 
     def test_budget_capacity_defaults_and_rejects_invalid_data(self):
         root = existing.queue_root()
@@ -139,7 +232,7 @@ class Admission(unittest.TestCase):
 
     def test_budget_capacity_refuses_change_with_only_waiters(self):
         root = existing.queue_root()
-        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None, cores=48)
         waiter = {'pid': os.getpid(),
                   'identity': list(lanes.lanetest.identity(os.getpid())),
                   'job': 'capacity-waiter', 'token': 'priority-v1:capacity-waiter'}
@@ -147,32 +240,32 @@ class Admission(unittest.TestCase):
             self.assertEqual(state['holders'], [])
             state['waiters'].append(waiter)
         with self.assertRaisesRegex(lanes.LaneError, 'only while the queue is idle'):
-            lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None)
+            lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None, cores=48)
         self.assertEqual(lanes.budget_capacity(root, cores=12), 24)
         with lanes.queue_state(root) as state:
             self.assertEqual(state['holders'], [])
             self.assertEqual(state['waiters'], [waiter])
             state['waiters'].clear()
-        lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None, cores=48)
         self.assertEqual(lanes.budget_capacity(root, cores=12), 48)
 
     def test_budget_capacity_bounds_explicit_commands_before_wait(self):
         root = existing.queue_root()
-        lanes.show_queue(root, {'budget_capacity': 2}, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 3}, out=lambda _: None)
         def must_not_wait():
             self.fail('over-capacity command reached admission')
         with self.assertRaisesRegex(lanes.LaneError, 'before the wait'):
-            lanes.queued_run('capacity', ['env', 'CARGO_BUILD_JOBS=3',
+            lanes.queued_run('capacity', ['env', 'CARGO_BUILD_JOBS=4',
                 sys.executable, '-c', 'exit(0)'], root=root, load=must_not_wait,
                 cores=12, environ={'PATH': os.environ['PATH']}, out=lambda _: None)
-        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None, cores=48)
         self.assertEqual(lanes.queued_run('capacity', ['env', 'CARGO_BUILD_JOBS=24',
             sys.executable, '-c', 'exit(0)'], root=root, load=lambda: (0, 0, 0),
             cores=12, environ={'PATH': os.environ['PATH']}, out=lambda _: None), 0)
 
     def test_budget_capacity_keeps_legacy_readers_and_active_runs(self):
         root = existing.queue_root()
-        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None)
+        lanes.show_queue(root, {'budget_capacity': 24}, out=lambda _: None, cores=48)
         namespace = legacy_reader()
         self.assertNotIn('budget_capacity', namespace)
         self.assertEqual(namespace['run_budget'](1, cores=12), 12)
@@ -194,7 +287,7 @@ class Admission(unittest.TestCase):
         leases = existing.held_by(root, 1)
         try:
             with self.assertRaises(lanes.LaneError):
-                lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None)
+                lanes.show_queue(root, {'budget_capacity': 48}, out=lambda _: None, cores=48)
             self.assertEqual(lanes.budget_capacity(root, cores=12), 24)
         finally:
             for lease in leases:
@@ -326,7 +419,8 @@ class Admission(unittest.TestCase):
         # start within a few polls. A holder admitted moments ago keeps the next waiter out until
         # load5 has had one gap to see it.
         root = existing.queue_root()
-        lanes.show_queue(root, {'slots': 6}, out=lambda _: None)
+        lanes.show_queue(root, {'slots': 6, 'budget_capacity': 18},
+                             cores=18, out=lambda _: None)
         lease = lanes.queue_slot(root, 0)
         base = 1_800_000_000
         ticks = [0]
@@ -340,7 +434,7 @@ class Admission(unittest.TestCase):
             result = lanes.queued_run('next', [sys.executable, '-c', 'exit(0)'], root=root,
                 load=lambda: (0, 0, 0), clock=lambda: ticks[0],
                 sleep=lambda _: ticks.__setitem__(0, ticks[0] + 1),
-                wall=lambda: base + 10 * ticks[0], out=lambda _: None)
+                wall=lambda: base + 10 * ticks[0], cores=18, out=lambda _: None)
             self.assertEqual((result, 10 * ticks[0]), (0, 60))
         finally:
             lease.close()
@@ -352,7 +446,8 @@ class Admission(unittest.TestCase):
         for holders, rows in ((('unrecorded',), {}),
                               (('aged',), {'aged': 60, 'ended': 0})):
             root = existing.queue_root()
-            lanes.show_queue(root, {'slots': 6}, out=lambda _: None)
+            lanes.show_queue(root, {'slots': 6, 'budget_capacity': 18},
+                             cores=18, out=lambda _: None)
             leases = [lanes.queue_slot(root, n) for n in range(len(holders))]
             try:
                 with lanes.queue_state(root) as state:
@@ -365,7 +460,7 @@ class Admission(unittest.TestCase):
                         'admitted_at': lanes._stamp(base - age)})
                 self.assertEqual(lanes.queued_run('next', [sys.executable, '-c', 'exit(0)'],
                     root=root, load=lambda: (0, 0, 0), sleep=lambda _: self.fail(f'waited: {holders}'),
-                    wall=lambda: base, out=lambda _: None), 0)
+                    wall=lambda: base, cores=18, out=lambda _: None), 0)
             finally:
                 for lease in leases:
                     lease.close()
