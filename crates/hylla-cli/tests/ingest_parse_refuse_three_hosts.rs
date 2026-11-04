@@ -570,6 +570,65 @@ async fn request_trace_cli_binary_writes_only_the_declared_file() {
 }
 
 #[tokio::test]
+async fn request_trace_invalid_capacity_refuses_in_cli_and_mcp_without_evidence() {
+    let w = world(&[("notes.md", "# Trace fixture\n")]).await;
+    let capacity = usize::MAX;
+    let path = w.data_dir.join("invalid-capacity.jsonl");
+    let artifact = "trace-cli-invalid-capacity";
+    let output = settings_rows::hylla(w.data_dir.as_std_path())
+        .args([
+            "--json",
+            "ingest",
+            "repo",
+            w.repo.as_str(),
+            "--artifact-id",
+            artifact,
+            "--mode",
+            "structural",
+            "--type",
+            "docs",
+            "--prompt-profile",
+            "default",
+            "--request-trace-path",
+            path.as_str(),
+            "--request-trace-capacity",
+            &capacity.to_string(),
+        ])
+        .output()
+        .expect("real CLI refusal");
+    assert!(!output.status.success());
+    let failure: Value = serde_json::from_slice(&output.stdout).expect("structured CLI refusal");
+    assert!(
+        failure.to_string().contains("exceeds supported maximum"),
+        "{failure}"
+    );
+    assert!(!path.exists());
+    assert_nothing_written(&w, artifact, "CLI capacity refusal").await;
+
+    let artifact = "trace-mcp-invalid-capacity";
+    let response = mcp_raw(
+        &w,
+        json!({
+            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
+            "prompt_profile": "default", "request_trace_path": path.as_str(),
+            "request_trace_capacity": capacity,
+        }),
+    );
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&json!(-32602)),
+        "{response}"
+    );
+    assert!(
+        response.to_string().contains("exceeds supported maximum"),
+        "{response}"
+    );
+    assert!(!path.exists());
+    assert_nothing_written(&w, artifact, "MCP capacity refusal").await;
+}
+
+#[tokio::test]
 async fn request_trace_mcp_binary_refuses_existing_evidence_without_publication() {
     let w = world(&[("notes.md", "# Trace fixture\n")]).await;
     let path = w.data_dir.join("retained.jsonl");
