@@ -21606,6 +21606,54 @@ Broken if: the developer is asked to check the code graph anywhere but the Hylla
 work goes into converting our graph for the old prototype; stable's Graph view shows a graph that
 differs from the stored ingest.
 
+## DL-760 · NO NEW PYTHON TOOLING; ITS REMOVAL RUNS IN PARALLEL WITH INGEST ONCE BOARD-JAM, DISPATCH AND QUEUING ARE ON STABLE; INGEST WINS A CONFLICT (dev-ruled 2026-11-03, card q-small-builders-python-2026-11-03: "can't we do both at the same time ... we need both! but if pressed. I would say that ingest is needed first ... So, ingest is the priority. but we are losing a fuck ton of time because of this python shit")
+
+1. **No new Python features in the contributor tooling.** A Python change only fixes what blocks
+   work today.
+2. **Once board-jam is fixed and dispatch and queuing are on stable, the Python removal runs in
+   parallel with ingest.** It moves the tooling to Rust and TypeScript, in small slices, each
+   checked. Ingest wins any conflict for builders or the load queue.
+3. Local tooling fixes needed now do not wait for a stable install.
+
+Broken if: a new Python tool or feature lands; the removal takes builders or queue slots ingest
+needs; the removal waits after its three conditions hold.
+
+## DL-761 · A PATCH TO A PACKAGE WE DO NOT OWN: VERY CLEAR CASES GO AHEAD AND ARE REPORTED THE SAME DAY; OTHERS ASK FIRST (dev-ruled 2026-11-04, card q-cmdk-patch-2026-11-04: "don't wait on me if it is very very clear, but, I NEED to be informed!")
+
+1. **The cmdk patch ships.** It is dropped as soon as an upstream release carries the fix and passes
+   the 72-hour and other dependency rules (card drop-cmdk-patch-when-411-released-2026-11-02).
+2. **A patch to a package we do not own goes ahead without his answer only when the case is very
+   clear**, and he is told on a note card the same day. When it is not very clear, ask first.
+3. Every such patch keeps a `WHY` at the patch and a card to drop it (DL-305, DL-344).
+
+Broken if: a patch to an unowned package lands with no same-day note to him; an unclear patch lands
+without his answer; a patch outlives a qualifying upstream release.
+
+## DL-762 · A RENAMED MARKDOWN HEADING GETS A NEW NODE, LIKE CODE; NO SLOT FIELD REMAINS (dev-ruled 2026-11-04, card q-small-code-rows-2026-11-01: "our node id is by path and if the name changes the node changes"; amends SPEC INV-049 "a renamed heading keeps its id" and DL-629 "Rename tracking stays"; includes DL-498 item 4)
+
+1. **Node identity is the path.** A renamed heading closes the old node's window on every axis
+   (DL-754) and opens a new node with the new path id; its edges close and reopen (DL-669 item 2).
+2. **No slot rows and no slot field**, for code or Markdown. Each current reader moves to path ids
+   first.
+3. Children of a renamed heading get new path ids. Whether their unchanged bytes keep their version
+   follows card unchanged-node-new-edges-2026-11-01.
+
+Broken if: a renamed heading keeps its old id; a slot field or slot row remains after ingest; the
+file no longer rebuilds byte for byte from the graph (DL-348 item 7). Build card:
+ingest-heading-rename-follow-up-2026-11-04.
+
+## DL-763 · SEPARATE LINKED DATABASES ARE MVP, LOW PRIORITY, WITH NO COPYING (dev-ruled 2026-11-04, card q-backlog-11-calls-2026-11-01: "they do NOT need to copy to do it!"; supersedes RM10 "MVP ships single-file" and DL-383 item 11; follows DL-752 item 4)
+
+1. **Users may keep separate databases linked, with concept links across them, at MVP.** Nothing is
+   copied between them.
+2. **Low priority:** after board-jam, ingest, dogfood and GDD. No builder takes it before those.
+3. The work is sized first (storage trait and adapter, DL-363; where ingest writes; queries and
+   concept links across stores; the four-databases rule), then built in slices. RM10's edge query
+   fix is its first slice.
+
+Broken if: MVP ships without linked stores; a linked store works by copying; a builder takes it
+before ingest, dogfood and GDD. Card: linked-databases-follow-up-2026-11-04.
+
 ## DL-764 · FOR THE BOARD-JAM STABLE PUSH, NO CHECKER GATES; RETEST ONLY FAILURES; BUILD AND TEST ONLY WHAT CHANGED (dev-ruled 2026-11-04, card stable-update-status-2026-11-04: "skip the v- agents ... retest ONLY the failures and ONLY build and test what changes! get it FUCKKKING MERGED and green!"; temporary)
 
 1. **During the push to put board-jam on stable, only orch and the `-oai` builders work.** The
