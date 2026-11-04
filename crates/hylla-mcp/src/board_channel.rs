@@ -2205,6 +2205,88 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "turn back on and fix once the feature is built; card cardtwice-channel-missing-answer-pin-2026-11-04"]
+    async fn recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let on = card(&work, "replay-answer-pin", "asker", &[]).await;
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "replay-answer-pin-question".into(),
+                    author: author("asker"),
+                    body: on.body.clone(),
+                    to: names(&["orchestrator", "other-reader"]),
+                },
+                &[
+                    (WorkEdgeKind::On, on.id.clone()),
+                    (WorkEdgeKind::CausedBy, on.id.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let edited = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &on,
+                &author("asker"),
+                None,
+                Some("Before answer words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let open = take(&mut first).await;
+        let shown = open.iter().find(|event| event.item == question.id).unwrap();
+        assert!(
+            shown.content.contains("Before answer words"),
+            "{}",
+            shown.content
+        );
+        let answer = work
+            .answer(&question, author("reviewer"), "Unaddressed answer content")
+            .await
+            .unwrap();
+        assert!(!answer.to.iter().any(|name| name == "orchestrator"));
+        hylla_work::Board::new(&work, &settings)
+            .edit(
+                &edited,
+                &author("asker"),
+                None,
+                Some("After answer words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = take(&mut replay).await;
+        assert!(!events.iter().any(|event| event.item == answer.id));
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.content.contains("Unaddressed answer content"))
+        );
+        let shown = events
+            .iter()
+            .find(|event| event.item == question.id)
+            .unwrap();
+        assert!(shown.replay);
+        assert!(
+            shown.content.contains("Before answer words"),
+            "{}",
+            shown.content
+        );
+        assert!(
+            !shown.content.contains("After answer words"),
+            "{}",
+            shown.content
+        );
+    }
+
+    #[tokio::test]
     async fn automatic_question_events_use_current_and_answer_time_words() {
         let dir = tempfile::tempdir().unwrap();
         let work = work(&dir).await;
