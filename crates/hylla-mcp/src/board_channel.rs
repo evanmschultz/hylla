@@ -436,6 +436,7 @@ pub(crate) async fn declared_due_events(
     private: &BTreeSet<String>,
     decided: &DecisionsAhead,
     policy: Option<&hylla_settings::BoardDeliverySettings>,
+    eligibility: &mut std::collections::BTreeMap<NodeId, bool>,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
     let events = due_events(head, channel, names, sent, private, decided)?;
     let Some(policy) = policy else {
@@ -445,18 +446,22 @@ pub(crate) async fn declared_due_events(
         .skip_states
         .contains(&hylla_settings::BoardDeliveryState::Waiting);
     let mut excluded = BTreeSet::new();
-    let mut checked = BTreeSet::new();
+    // The caller owns this cache for one pinned scan, including every pending page batch.
     for event in &events {
         let item = head.node_ref(&event.item)?;
         let Some(card_id) = card_of(head, item)? else {
             continue;
         };
-        if !checked.insert(card_id.clone()) {
+        if let Some(skipped) = eligibility.get(&card_id) {
+            if *skipped {
+                excluded.insert(card_id);
+            }
             continue;
         }
         let card = head.node_ref(&card_id)?;
         let column = decided.column_of(&card_id, card.column.as_deref());
         if policy.skips(card.archived, false, column) {
+            eligibility.insert(card_id.clone(), true);
             excluded.insert(card_id);
             continue;
         }
@@ -476,9 +481,13 @@ pub(crate) async fn declared_due_events(
                     break;
                 }
             }
-            if policy.skips(card.archived, waiting, column) {
+            let skipped = policy.skips(card.archived, waiting, column);
+            eligibility.insert(card_id.clone(), skipped);
+            if skipped {
                 excluded.insert(card_id);
             }
+        } else {
+            eligibility.insert(card_id, false);
         }
     }
     let mut kept = Vec::new();
@@ -944,6 +953,7 @@ impl Watcher {
             &private,
             &decided,
             policy.as_ref(),
+            &mut Default::default(),
         )
         .await?;
         #[cfg(test)]

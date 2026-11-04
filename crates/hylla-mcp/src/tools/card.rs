@@ -6134,6 +6134,7 @@ impl HyllaServer {
             .peekable();
         let mut items = Vec::new();
         let target = params.limit.map(|limit| limit as usize + 1);
+        let mut eligibility = Default::default();
         while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
             let take = target.map_or(256, |target| target - items.len());
             let batch: Vec<_> = candidates.by_ref().take(take).collect();
@@ -6171,6 +6172,7 @@ impl HyllaServer {
                 &private,
                 &decided,
                 policy.as_ref(),
+                &mut eligibility,
             )
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;

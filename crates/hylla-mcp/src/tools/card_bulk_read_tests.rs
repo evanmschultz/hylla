@@ -3547,6 +3547,111 @@ fn pending_keys(pending: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+#[tokio::test]
+async fn pending_waiting_prefix_hydrates_its_thread_once_across_batches() {
+    const AGENT: &str = "agent-a";
+    const PREFIX: usize = 12;
+    let rig = Rig::new().await;
+    rig.settings()
+        .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+            skip_states: vec![hylla_settings::BoardDeliveryState::Waiting],
+            skip_columns: Vec::new(),
+        })
+        .await
+        .expect("skip unanswered cards");
+    rig.question_on("parent").await;
+    let work = rig.work();
+    let waiting = work.id_for(WorkNodeKind::Card, "parent").expect("card");
+    let visible = work.id_for(WorkNodeKind::Card, "other").expect("card");
+    // An unaddressed comment is payload only a whole-thread read needs.
+    let probe = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "unaddressed-hydration-probe".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "not addressed to the pending reader".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, waiting.clone())],
+        )
+        .await
+        .expect("probe");
+    let mut prefix_ids = Vec::new();
+    for index in 0..PREFIX {
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: format!("a-waiting-{index:02}"),
+                    author: Author::new(ORCH).expect("author"),
+                    body: "addressed but waiting".into(),
+                    to: vec![AGENT.into()],
+                },
+                &[(WorkEdgeKind::On, waiting.clone())],
+            )
+            .await
+            .expect("waiting item");
+        prefix_ids.push(item.id);
+    }
+    let last = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "z-visible".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "visible after the waiting prefix".into(),
+                to: vec![AGENT.into()],
+            },
+            &[(WorkEdgeKind::On, visible)],
+        )
+        .await
+        .expect("visible item");
+    assert!(prefix_ids.iter().all(|id| id < &last.id));
+    let reads = || {
+        rig.faulty
+            .tracked_node_reads
+            .lock()
+            .expect("counter")
+            .as_ref()
+            .expect("armed counter")
+            .1
+    };
+    *rig.faulty.tracked_node_reads.lock().expect("counter") = Some((probe.id.clone(), 0));
+    work.card_thread_head_at(&waiting, work.high_water().await.expect("pin"))
+        .await
+        .expect("whole-thread positive control");
+    assert_eq!(reads(), 1, "the counter sees one real thread hydration");
+    *rig.faulty.tracked_node_reads.lock().expect("counter") = Some((probe.id, 0));
+    let reader = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            None,
+        ));
+    let page = reader
+        .run_board_pending(BoardPendingParams {
+            limit: Some(1),
+            cursor: None,
+        })
+        .await
+        .expect("pending reads through the waiting prefix");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].card_id, "other");
+    assert_eq!(page.items[0].item_id, last.id.to_string());
+    assert!(
+        !page.truncated,
+        "no eligible item remains after the visible card"
+    );
+    assert_eq!(
+        reads(),
+        1,
+        "one pinned pending request must hydrate the waiting thread once, not once per two-item batch"
+    );
+}
+
 /// A recorded move into a private column takes an item off `pending`, though the card's
 /// row still says the open column: its key and its item's id tell a reader it is there.
 #[tokio::test]

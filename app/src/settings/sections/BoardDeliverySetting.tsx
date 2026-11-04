@@ -68,7 +68,7 @@ export function BoardDeliverySetting({ client: injected }: Props = {}) {
       setSaved(true);
     } catch (cause) {
       setError(
-        `Not saved. ${cause instanceof Error ? cause.message : String(cause)}`,
+        `Could not confirm the save. Reopen this section to check the stored policy before trying again. ${cause instanceof Error ? cause.message : String(cause)}`,
       );
     } finally {
       setSaving(false);

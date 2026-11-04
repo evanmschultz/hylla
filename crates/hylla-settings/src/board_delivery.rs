@@ -203,6 +203,34 @@ mod tests {
     }
 
     #[test]
+    fn delivery_policy_column_ids_reject_blank_and_surrounding_space() {
+        for column in ["", " ", " done", "done "] {
+            let policy = BoardDeliverySettings {
+                skip_states: vec![],
+                skip_columns: vec![column.to_owned()],
+            };
+            assert!(policy.validate().is_err(), "invalid column {column:?}");
+        }
+        let valid = BoardDeliverySettings {
+            skip_states: vec![],
+            skip_columns: vec!["done".to_owned()],
+        };
+        assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn delivery_policy_active_is_the_inverse_of_archived() {
+        let policy = BoardDeliverySettings {
+            skip_states: vec![BoardDeliveryState::Active],
+            skip_columns: vec![],
+        };
+        assert!(policy.skips(false, false, None));
+        assert!(policy.skips(false, true, None));
+        assert!(!policy.skips(true, false, None));
+        assert!(!policy.skips(true, true, None));
+    }
+
+    #[test]
     fn delivery_policy_matches_independent_states_or_columns() {
         let policy = BoardDeliverySettings {
             skip_states: vec![BoardDeliveryState::Waiting],
