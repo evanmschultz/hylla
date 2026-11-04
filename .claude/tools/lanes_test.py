@@ -6639,7 +6639,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     assert captured == [command], captured
     assert error is None, error
     assert code == 2, (code, diagnostic)
-    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
+    # Bash 3.2 adds "syntax error: unexpected end of file"; bash 5.3 prints only the first line.
+    assert "unexpected EOF while looking for matching" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():

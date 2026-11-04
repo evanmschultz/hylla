@@ -272,7 +272,7 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
-        name: "frontend-unit",
+        name: FRONTEND_UNIT,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
@@ -514,14 +514,19 @@ enum E2eScope {
 /// gate's `GATE_HEAVY=e2e` want: there the run has no job time limit to fit.
 pub const E2E_SHARD_ENV: &str = "XTASK_CI_E2E_SHARD";
 
-/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded. A value that is not
+/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded.
+fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+    shard_value(E2E_SHARD_ENV, value)
+}
+
+/// The shard a sharded job's variable `var` names: `Ok(None)` runs unsharded. A value that is not
 /// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
 /// every test on every shard would blow each shard's time limit and say nothing about why.
-fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+fn shard_value(var: &str, value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let bad = || format!("{E2E_SHARD_ENV}={v:?} is not `<index>/<total>` with 1 <= index <= total");
+    let bad = || format!("{var}={v:?} is not `<index>/<total>` with 1 <= index <= total");
     let (i, n) = v.split_once('/').ok_or_else(bad)?;
     let (i, n): (u32, u32) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
     if i == 0 || i > n {
@@ -536,6 +541,65 @@ fn e2e_shard_refused(_: &Path) -> Result<()> {
         Err(why) => bail!("{why}"),
         Ok(_) => bail!("{E2E_SHARD_ENV} changed while the job ran"),
     }
+}
+
+/// The frontend unit job's entry point.
+pub const FRONTEND_UNIT: &str = "frontend-unit";
+
+/// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
+/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite and the lanes suites
+/// never started. Each shard runs a third of app's spec files (vitest splits by file); the first
+/// also runs mobile's suite and the lanes suites. `workflow_drift` holds ci.yml's shard list and
+/// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
+pub const FRONTEND_UNIT_SHARDS: u32 = 3;
+
+/// The one shard a hosted frontend unit job runs, as `<index>/<total>` (vitest's `--shard` form).
+/// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
+pub const FRONTEND_UNIT_SHARD_ENV: &str = "XTASK_CI_FRONTEND_UNIT_SHARD";
+
+/// The vitest project whose spec files every shard splits. The rest run whole, on the first shard.
+const FRONTEND_UNIT_SPLIT_PROJECT: &str = "app";
+
+/// The step a malformed [`FRONTEND_UNIT_SHARD_ENV`] runs instead of the suites.
+fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
+    match shard_value(
+        FRONTEND_UNIT_SHARD_ENV,
+        std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+    ) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{FRONTEND_UNIT_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The frontend unit job's steps for `shard`; `None` runs every suite whole.
+///
+/// `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run from each
+/// project dir so vitest finds that project's config. `--allowOnly=false` because vitest's default
+/// is `!process.env.CI`: unset locally, a stray `.only` narrows the suite to itself and the local
+/// verdict disagrees with the hosted one. Independent, so a red project cannot hide another's
+/// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
+fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let first = shard.is_none_or(|(i, _)| i == 1);
+    let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
+        let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
+        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+        match shard {
+            Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
+            Some(_) if !first => return None,
+            _ => {}
+        }
+        let dir = root.join(p);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(in_dir(
+            cmd(root, dir.join("node_modules/.bin/vitest"), &args),
+            dir,
+        ))
+    });
+    std::iter::once(task("vitest projects", vitest_projects_check))
+        .chain(vitest)
+        .chain(first.then(|| task("lanes declare and pair suites", lanes_suites_check)))
+        .map(independent)
+        .collect()
 }
 
 /// The script the hosted e2e job mirrors without the pnpm indirection.
@@ -1127,29 +1191,13 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 task("licence lists current", licences::check),
             ]
         }
-        // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
-        // from each project dir so vitest finds that project's config. `--allowOnly=false`
-        // because vitest's default is `!process.env.CI`: unset locally, a stray `.only` narrows the
-        // suite to itself and the local verdict disagrees with the hosted one. Independent, so a red
-        // project cannot hide another's verdict.
-        "frontend-unit" => std::iter::once(task("vitest projects", vitest_projects_check))
-            .chain(VITEST_PROJECTS.iter().map(|p| {
-                let dir = root.join(p);
-                in_dir(
-                    cmd(
-                        root,
-                        dir.join("node_modules/.bin/vitest"),
-                        &["run", "--allowOnly=false"],
-                    ),
-                    dir,
-                )
-            }))
-            .chain(std::iter::once(task(
-                "lanes declare and pair suites",
-                lanes_suites_check,
-            )))
-            .map(independent)
-            .collect(),
+        FRONTEND_UNIT => match shard_value(
+            FRONTEND_UNIT_SHARD_ENV,
+            std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+        ) {
+            Ok(shard) => frontend_unit_steps(root, shard),
+            Err(_) => vec![task("frontend unit shard", frontend_unit_shard_refused)],
+        },
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
         // entry included, is red until fixed or ignored with a dated reason in osv-scanner.toml.
         // An explicit `--config` applies that one file to every lockfile; without it osv-scanner
@@ -2787,6 +2835,62 @@ pub(crate) mod tests {
             assert!(root().join(suite).is_file(), "{suite}");
         }
         assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
+    }
+
+    /// Across the shards, app's vitest runs once per shard with that shard's slice, and every
+    /// other suite runs exactly once, on the first shard. Together they are the unsharded job.
+    #[test]
+    fn the_frontend_unit_shards_together_run_every_suite_once() {
+        assert_eq!(FRONTEND_UNIT_SHARDS, 3);
+        let unsharded: Vec<String> = frontend_unit_steps(&root(), None)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels(FRONTEND_UNIT), unsharded, "unset runs unsharded");
+        let n = FRONTEND_UNIT_SHARDS;
+        let mut every: Vec<String> = Vec::new();
+        for i in 1..=n {
+            let s = frontend_unit_steps(&root(), Some((i, n)));
+            assert!(s.iter().all(|x| x.independent), "shard {i}");
+            let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
+            assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
+            let app = format!("app/node_modules/.bin/vitest run --allowOnly=false --shard={i}/{n}");
+            assert_eq!(
+                l.iter().filter(|s| s.ends_with(&app)).count(),
+                1,
+                "shard {i}: {l:?}"
+            );
+            let runs = l.iter().filter(|s| s.contains("/vitest ")).count();
+            let want = if i == 1 { VITEST_PROJECTS.len() } else { 1 };
+            assert_eq!(runs, want, "shard {i}: {l:?}");
+            assert_eq!(
+                l.iter().any(|s| s == "lanes declare and pair suites"),
+                i == 1,
+                "shard {i}: {l:?}"
+            );
+            every.extend(l.into_iter().skip(1));
+        }
+        // Beside app's slices, the shards run exactly the unsharded job's other steps.
+        let unsplit = |l: &[String]| -> Vec<String> {
+            l.iter()
+                .filter(|s| !s.contains("app/node_modules/.bin/vitest "))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(unsplit(&every), unsplit(&unsharded[1..]));
+        assert_eq!(every.len() - unsplit(&every).len(), n as usize);
+    }
+
+    /// A malformed shard value fails the job naming it, never runs every suite on every shard.
+    #[test]
+    fn a_malformed_frontend_unit_shard_is_refused() {
+        let var = FRONTEND_UNIT_SHARD_ENV;
+        assert_eq!(shard_value(var, None), Ok(None));
+        assert_eq!(shard_value(var, Some(" 2/3 ")), Ok(Some((2, 3))));
+        for bad in ["0/3", "4/3", "1", "a/3", "1/b"] {
+            let e = shard_value(var, Some(bad)).unwrap_err();
+            assert!(e.starts_with(var), "{bad}: {e}");
+        }
     }
 
     /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real

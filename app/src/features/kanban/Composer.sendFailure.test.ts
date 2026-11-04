@@ -48,14 +48,14 @@ describe("send outcome knowledge", () => {
     new HyllaClientError("tauri", "link ended", {
       cause: { name: "RemoteError", kind: "protocol", unsent: false },
     }),
-  ])("does not infer no commit from missing confirmation: %s", (error) => {
+  ])("does not infer no commit from missing confirmation (case %#): %s", (error) => {
     expect(sendFailure(error).unsure).toBe(true);
   });
 
   it.each([
     new RemoteNotConnected("hylla_card_comment"),
     { name: "RemoteError", kind: "protocol", unsent: true },
-  ])("keeps explicit never-sent evidence ahead of uncertainty", (cause) => {
+  ])("keeps explicit never-sent evidence ahead of uncertainty (case %#)", (cause) => {
     for (const kind of ["tauri", "network", "decode"] as const) {
       expect(
         sendFailure(new HyllaClientError(kind, "not sent", { cause })).unsure,
@@ -72,7 +72,7 @@ describe("send outcome knowledge", () => {
       body: { error: "Write something first." },
     }),
     new Error("local validation"),
-  ])("keeps definite refusals distinct: %s", (error) => {
+  ])("keeps definite refusals distinct (case %#): %s", (error) => {
     expect(sendFailure(error).unsure).toBe(false);
   });
 });
