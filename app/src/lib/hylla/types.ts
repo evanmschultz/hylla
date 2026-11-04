@@ -1360,6 +1360,8 @@ export interface FileTrustRow {
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {
+  /** A scoped read failure; no question words may stand in for it. */
+  error?: string;
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
