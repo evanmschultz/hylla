@@ -90,6 +90,26 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
+  sets `build.target-dir`). `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so the
+  build goes to the mutants target. Its path deps point above its folder, which cargo-mutants' copy
+  of the tree cannot follow (its Troubleshooting page: such a tree needs `--in-place`). So:
+  - **`--in-place`, in a lane of its own** that nothing else uses while it runs, never in `main`: it
+    edits the lane's files and puts them back.
+  - **No `--jobs`:** cargo-mutants refuses it with `--in-place`.
+  - From `app/src-tauri` itself, with a diff relative to that folder. No `-d`, `--dir` or
+    `--manifest-path`.
+  - **`git status --short` empty before and after.** A run killed midway can leave a mutated file;
+    the orchestrator restores it, and nothing lands from the lane until it is clean.
+  - Each baseline builds and tests the whole crate: about ten minutes under load.
+
+```bash
+git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
+cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
+  CARGO_BUILD_JOBS=4 cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
+```
+
 - Mutation builds can replace cached test binaries. Every artifact destination, including env,
   Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
   `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
@@ -467,9 +487,9 @@ Run the recipe on a quiet tree: no agent building and no other Cargo process.
 session's priority, and no hook changes it. Heavy runs wait their turn in `lanes.py run` instead.
 
 **`lanes.py sim` BOOTS ONE SIMULATOR AT A TIME on this host**, and only while the 1-minute load is
-under three per core (36 on a 12-core host). The developer's ruling on board card c7effde4 governs
-it: one simulator at a time, booted only under the load limit. No ruling names the figure; it borrows
-DL-600 item 1's number, which rules the 5-minute load before a new lane starts. It waits, reporting, up to 30 minutes,
+under `sim_boot_load1_limit` (`lanes.py queue --sim-boot-load1-limit N`, no compiled value) and the
+run guards hold. The developer's ruling on board card c7effde4 governs it: one simulator at a time,
+booted only under the load limit. It waits, reporting, up to 30 minutes,
 then refuses with nothing created. A job with a simulator already booted is refused; `lanes.py
 release <job>` deletes it.
 
@@ -601,6 +621,7 @@ fi
 # The plan always skips coverage (DL-591): `cargo xtask ci` and the weekly workflow run it.
 runs coverage && step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 runs size && step size env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+runs feature-checks && step feature-checks env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask feature-checks
 # The partitions above skip crates/hylla-foundation (nextest default-filter): it is red BY DESIGN
 # until the founding behaviours exist (DL-348 item 10). This step is its gate — a listed test that
 # passes, or an unlisted one that fails, is red. Needs the declared language servers on PATH.

@@ -913,26 +913,93 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         [360, 640],
       ]) {
         await wd.setSize(width, height);
+        let resizeBefore: string | null = null;
+        await wd.until("the resized sidebar settled", async () => {
+          const now = await wd.run<string>(`
+            const d = document.querySelector('[data-testid="kanban-card-detail"]');
+            const r = d?.getBoundingClientRect();
+            const panel = d?.closest('[data-slot="resizable-panel"]');
+            return JSON.stringify({viewport:innerWidth,id:d?.dataset.cardId,width:r?.width,
+              panel:panel?.getBoundingClientRect().width});
+          `);
+          const settled = now === resizeBefore;
+          resizeBefore = now;
+          return settled ? true : null;
+        });
+        await showBoard({ keepCard: true });
+        await wd.until("the builder comment bar in view", async () => {
+          if (!(await wd.find('[data-testid="kanban-card-detail"]'))) {
+            await showBoard({ keepCard: true });
+            return null;
+          }
+          return wd.run<boolean | null>(
+            `
+          const d = document.querySelector('[data-testid="kanban-card-detail"]');
+          if (d?.dataset.cardId !== arguments[0]) return null;
+          const press = d.querySelector('button[aria-label="Hide comment by builder"]');
+          const bar = press?.closest('[data-fold-bar]');
+          if (!bar) return null;
+          bar.scrollIntoView({block:'center'});
+          const r = bar.getBoundingClientRect();
+          const body = d.querySelector('[data-testid="kanban-card-body"]').getBoundingClientRect();
+          return r.width > 0 && r.top >= body.top && r.top < body.bottom ? true : null;
+        `,
+            q.cardId,
+          );
+        });
         const at = await wd.size();
         // Settled: the side column eases to its new width after a resize,
         // and a bar caught on the way is judged at no width the app rests at.
         // Every bar where it was a moment ago.
         const where = () =>
-          wd.run<string>(
-            `return [...document.querySelectorAll("[data-fold-bar]")]
+          wd.run<string | null>(
+            `const detail = document.querySelector('[data-testid="kanban-card-detail"]');
+             if (detail?.dataset.cardId !== arguments[0]) return null;
+             for (let p = detail; p; p = p.parentElement) {
+               if (p.getAnimations().some(a => a.pending || a.playState === 'running' || a.playState === 'paused')) return null;
+             }
+             const target = detail.querySelector('button[aria-label="Hide comment by builder"]')?.closest('[data-fold-bar]');
+             if (!target?.checkVisibility({visibilityProperty:true})) return null;
+             return [...detail.querySelectorAll("[data-fold-bar]")]
                .map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(","); })
-               .join(";");`,
+               .join(";") || null;`,
+            q.cardId,
           );
         let before = await where();
         await wd.until("the card at rest", async () => {
           await new Promise((r) => setTimeout(r, 250));
           const now = await where();
+          if (now === null) {
+            before = null;
+            await showBoard({ keepCard: true });
+            await wd.run(
+              `document.querySelector('button[aria-label="Hide comment by builder"]')?.closest('[data-fold-bar]')?.scrollIntoView({block:'center'}); return true;`,
+            );
+            return null;
+          }
           const still = now === before;
           before = now;
           return still ? true : null;
         });
+        const layout = await wd.run<{
+          faults: string[];
+          visible: number;
+        }>(`
+          const detail = document.querySelector('[data-testid="kanban-card-detail"]');
+          const visible = detail ? [...detail.querySelectorAll('[data-fold-bar]')].filter(b => {
+            const r = b.getBoundingClientRect();
+            return b.checkVisibility({visibilityProperty:true}) && r.width > 0 && r.height > 0 && r.left < innerWidth && r.right > 0;
+          }).length : 0;
+          return {visible, faults:(${foldBarFaults.toString()})()};
+        `);
+        if (layout.faults.length || layout.visible === 0)
+          await shot(`board-6b-failed-${at.width}x${at.height}`);
         expect(
-          await wd.run<string[]>(`return (${foldBarFaults.toString()})();`),
+          layout.visible,
+          `visible fold bars in ${at.width}x${at.height}`,
+        ).toBeGreaterThan(0);
+        expect(
+          layout.faults,
           `fold bars in a ${at.width}x${at.height} window`,
         ).toEqual([]);
         await shot(`board-6b-bars-${at.width}x${at.height}`);
@@ -1117,7 +1184,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
    * (DL-495 item 6). DL-605 item 3: it opens folded, box and all. DL-497: the
    * card has one Send.
    */
-  it("opens and folds the header at a press on its title, one bar, no arrow, with one Send", async () => {
+  it("opens and folds the header by semantic title activation, one bar, no arrow, with one Send", async () => {
     await showBoard();
     const q = mint("header", "Plain text.", "Fold the header?");
     const opener = await wd.until(
@@ -1134,7 +1201,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         titles: number;
         sends: number;
         boxOpen: boolean;
-        typing: boolean;
+        draft: string | null;
         headerPx: number;
       }>(
         `const d = document.querySelector('[data-testid="kanban-card-detail"]');
@@ -1147,7 +1214,7 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
            titles: [...(d?.querySelectorAll("*") ?? [])].filter((el) => el.children.length === 0 && el.textContent === title).length,
            sends: [...(d?.querySelectorAll("button") ?? [])].filter((b) => /send/i.test(b.textContent ?? "")).length,
            boxOpen: d?.querySelector('[data-testid="composer-fold"]')?.getAttribute("aria-expanded") === "true",
-           typing: document.activeElement?.tagName === "TEXTAREA",
+           draft: d?.querySelector('[data-testid="kanban-answer-form"] textarea')?.value ?? null,
            headerPx: header?.getBoundingClientRect().height ?? -1,
          };`,
       );
@@ -1164,26 +1231,11 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     expect(opened.headerPx).toBeLessThanOrEqual(56);
     await shot("board-10-card-opened-folded");
 
-    // Pressed where a person presses it, by AppKit's own mouse: on the
-    // title's words.
-    const reports = path.join(path.dirname(DATA as string), "head-native");
-    mkdirSync(reports, { recursive: true });
-    let n = 0;
     const pressTitle = async (what: string) => {
-      const at = await wd.until(what, () =>
-        wd.run<{ x: number; y: number; dpr: number; on: boolean } | null>(
-          `const press = document.querySelector('[data-testid="kanban-card-detail"] [data-card-head-toggle]');
-           if (!press) return null;
-           const r = press.getBoundingClientRect();
-           const x = r.left + Math.min(r.width, 60) / 2;
-           const y = r.top + r.height / 2;
-           const hit = document.elementFromPoint(x, y);
-           return { x, y, dpr: window.devicePixelRatio, on: hit !== null && press.contains(hit) };`,
-        ),
+      const title = await wd.until(what, () =>
+        wd.find('[data-testid="kanban-card-detail"] [data-card-head-toggle]'),
       );
-      // What is under the title is the title's own press.
-      expect(at.on).toBe(true);
-      await wd.nativeClickAt(path.join(reports, `click-${n++}.json`), at);
+      await wd.click(title);
     };
 
     await pressTitle("the title");
@@ -1203,8 +1255,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     expect(folded).toMatchObject({ expanded: "false", titles: 1 });
     await shot("board-12-header-folded-again");
 
-    // Writing: the box opened as the person opens it, still one Send, and a
-    // press on the title moves no focus, so the box being written in keeps it.
+    // Semantic activation proves state and draft retention, not pointer focus:
+    // the element-click driver explicitly focuses its target.
     await wd.click(
       await wd.until("the box's fold", () =>
         wd.find(
@@ -1217,10 +1269,8 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     );
     await wd.type(box, "Half typed");
     const writing = await wd.until("the writing settled", async () => {
-      const a = await state();
-      await new Promise((r) => setTimeout(r, 300));
-      const b = await state();
-      return a.head === b.head && b.typing ? b : null;
+      const s = await state();
+      return s.draft === "Half typed" && s.boxOpen ? s : null;
     });
     expect(writing).toMatchObject({ titles: 1, sends: 1, boxOpen: true });
     await pressTitle("the title while writing");
@@ -1228,8 +1278,133 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
       const s = await state();
       return s.head !== writing.head ? s : null;
     });
-    expect(pressed.typing).toBe(true);
+    expect(pressed).toMatchObject({
+      expanded: pressed.head === "shown" ? "true" : "false",
+      titles: 1,
+      arrows: 0,
+      sends: 1,
+      boxOpen: true,
+      draft: "Half typed",
+    });
     await shot("board-12b-header-pressed-while-writing");
+    await wd.click(
+      await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
+    );
+  }, 120_000);
+
+  it("keeps the same answer box, draft and selection through a native title press and continued typing", async () => {
+    await showBoard();
+    const q = mint("header-native-focus", "Plain text.", "Keep writing?");
+    await wd.click(
+      await wd.until(
+        "the native focus card",
+        () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+        30_000,
+      ),
+    );
+    await wd.click(
+      await wd.until("the answer box's fold", () =>
+        wd.find(
+          '[data-testid="kanban-answer-form"] [data-testid="composer-fold"]',
+        ),
+      ),
+    );
+    const box = await wd.until("the answer box", () =>
+      wd.find('[data-testid="kanban-answer-form"] textarea'),
+    );
+    const reference = { "element-6066-11e4-a52e-4f735466cecf": box };
+    const draft = "Half typed";
+    await wd.type(box, draft);
+    await wd.until("the native control's draft", async () =>
+      (await wd.run<string>("return arguments[0].value;", reference)) === draft
+        ? true
+        : null,
+    );
+    // A non-empty selection makes caret loss observable as well as focus loss.
+    await wd.run(
+      `const box = arguments[0];
+       if (document.activeElement !== box) throw new Error("The answer box is not active before the native title press.");
+       box.setSelectionRange(5, 10, "forward");`,
+      reference,
+    );
+    const state = () =>
+      wd.run<{
+        same: boolean;
+        active: boolean;
+        draft: string;
+        start: number;
+        end: number;
+        direction: string;
+        head: string | null;
+      }>(
+        `const box = arguments[0];
+         const d = document.querySelector('[data-testid="kanban-card-detail"]');
+         return {
+           same: d?.querySelector('[data-testid="kanban-answer-form"] textarea') === box,
+           active: document.activeElement === box,
+           draft: box.value,
+           start: box.selectionStart,
+           end: box.selectionEnd,
+           direction: box.selectionDirection,
+           head: d?.getAttribute("data-card-head") ?? null,
+         };`,
+        reference,
+      );
+    const before = await state();
+    expect(before).toMatchObject({
+      same: true,
+      active: true,
+      draft,
+      start: 5,
+      end: 10,
+      direction: "forward",
+      head: "hidden",
+    });
+    // Do not dismiss an obstruction or move the pointer to find another target.
+    const at = await wd.run<PagePoint>(
+      `const title = document.querySelector('[data-testid="kanban-card-detail"] [data-card-head-toggle]');
+       if (!title) throw new Error("Native title target is missing.");
+       const r = title.getBoundingClientRect();
+       const x = r.left + r.width / 2;
+       const y = r.top + r.height / 2;
+       const hit = document.elementFromPoint(x, y);
+       if (r.width <= 0 || r.height <= 0 || !hit || !title.contains(hit))
+         throw new Error("Native title obstruction / card gap: intended title point hits " + (hit?.outerHTML ?? "nothing"));
+       return { x, y, dpr: window.devicePixelRatio };`,
+    );
+    const reports = path.join(path.dirname(DATA as string), "fold-native");
+    mkdirSync(reports, { recursive: true });
+    await wd.nativeClickAt(path.join(reports, "header-focus-click.json"), at);
+    expect(
+      await state(),
+      "native title down/up must retain the original answer box and selection",
+    ).toEqual({
+      ...before,
+      head: "shown",
+    });
+    // AppKit sends to the current responder: no element typing or refocus here.
+    await wd.nativeInput(path.join(reports, "header-focus-key.json"), {
+      kind: "key",
+      chars: "x",
+      key_code: 7,
+      window: "main",
+    });
+    const continued = await wd.until(
+      "native continuation in the same answer box",
+      async () => {
+        const s = await state();
+        return s.draft !== draft ? s : null;
+      },
+    );
+    expect(continued).toMatchObject({
+      same: true,
+      active: true,
+      draft: "Half x",
+      start: 6,
+      end: 6,
+      head: "shown",
+    });
+    await shot("board-12c-native-title-keeps-answer-focus");
     await wd.click(
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
@@ -1849,19 +2024,27 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
         `Second note.\n\n${long}`,
       ]);
       await wd.until(
-        "its thread",
-        async () =>
-          (await wd.run<number>(
-            `return document.querySelectorAll('[data-testid="kanban-card-detail"] [data-entry-id]').length;`,
-          )) === 2
-            ? true
-            : null,
+        "both initial comments in the current thread",
+        () =>
+          wd.run<true | null>(
+            `const panel = document.querySelector('[data-testid="kanban-card-detail"]');
+             const entries = [...(panel?.querySelectorAll('[data-testid="kanban-thread"] [data-entry-id]') ?? [])];
+             const ready = panel && entries.length === 2 &&
+               !panel.querySelector('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]') &&
+               entries.some((entry) => entry.textContent?.includes("First note.")) &&
+               entries.some((entry) => entry.textContent?.includes("Second note."));
+             return ready ? true : null;`,
+          ),
         30_000,
       );
       await wd.run(
         `const b = document.querySelector('[data-testid="kanban-card-body"]');
+         if (!b || b.scrollHeight - b.clientHeight <= 48)
+           throw new Error("The initial thread has no reader-away position.");
          b.scrollTop = 0;
-         b.dispatchEvent(new Event("scroll"));`,
+         b.dispatchEvent(new Event("scroll"));
+         if (b.scrollHeight - b.scrollTop - b.clientHeight <= 48)
+           throw new Error("The reader did not leave the thread's end.");`,
       );
       workWrite("hylla_card_comment", {
         card_key: key,

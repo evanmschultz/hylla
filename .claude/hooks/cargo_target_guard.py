@@ -1101,8 +1101,15 @@ def _mutation_config(cwd, assigned):
     merged, why = merged_config(cwd)
     if why:
         return [], why
+    # Cargo takes the target dir from `--target-dir`, then CARGO_TARGET_DIR, then the config's
+    # `build.target-dir`, where CARGO_BUILD_TARGET_DIR outranks every file (`target_dir()` in
+    # cargo's src/context/mod.rs). A file's `build.target-dir` under either variable is never where
+    # this run builds; the variable itself is judged as a destination like any other.
+    overridden = any((name in assigned and assigned[name] is not None) or name in os.environ
+                     for name in (VAR, "CARGO_BUILD_TARGET_DIR"))
     named = [(f"{path} build.{key}", target, None)
-             for key, (target, path) in merged.items() if key in FILE_KEYS]
+             for key, (target, path) in merged.items()
+             if key in FILE_KEYS and not (key == "target-dir" and overridden)]
     directory = os.path.realpath(cwd)
     while not os.path.lexists(os.path.join(directory, ".git")):
         parent = os.path.dirname(directory)

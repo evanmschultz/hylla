@@ -71,7 +71,7 @@ pub fn declared_client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hylla_llm::ChatModel;
+    use hylla_llm::{ChatModel, ConversationMessage, ConversationRequest};
     use hylla_test_support::fixture_server::spawn_recording_fixture_server;
 
     const OK_REPLY: &[u8] = br#"{"choices":[{"message":{"content":"OK"}}]}"#;
@@ -167,6 +167,30 @@ mod tests {
             "an undeclared pin must not appear: {}",
             posted[1].json()
         );
+    }
+
+    #[tokio::test]
+    async fn a_declared_client_carries_its_settings_into_a_conversation() {
+        let (base_url, seen) = spawn_recording_fixture_server(200, OK_REPLY.to_vec());
+        let providers = cascade(&provider(
+            "p",
+            &base_url,
+            "response_format = '{\"type\":\"json_object\"}'\nrequest_extra = '{\"provider\":{\"only\":[\"together\"]}}'\n",
+        ));
+        let history = vec![ConversationMessage::user("hello")];
+        declared_client(&providers, "p".to_owned(), "m".to_owned(), Some("high"))
+            .expect("client")
+            .complete_conversation(ConversationRequest {
+                messages: &history,
+                tools: &[],
+            })
+            .await
+            .expect("conversation");
+        let posted = seen.lock().expect("request log");
+        let body = posted[0].json();
+        assert_eq!(body["response_format"]["type"], "json_object");
+        assert_eq!(body["provider"]["only"][0], "together");
+        assert_eq!(body["reasoning_effort"], "high");
     }
 
     /// The request bound must be `timeout_ms`, not `connect_timeout_ms`. A

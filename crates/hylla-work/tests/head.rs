@@ -3759,6 +3759,74 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     );
 }
 
+/// A run's card holds its column in its body. Read here and not through a tool,
+/// because `hylla_board_get` and `hylla_card_get` give a run's card no position.
+#[tokio::test]
+async fn the_order_around_a_run_card_is_the_column_its_body_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let older = work
+        .create_card(card("older"), &columns())
+        .await
+        .expect("older");
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "a-run".into(),
+                author: who("orch"),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
+    let step = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: "a-step".into(),
+                author: who("orch"),
+                body: "todo".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id)],
+        )
+        .await
+        .expect("step card");
+    let newer = work
+        .create_card(card("newer"), &columns())
+        .await
+        .expect("newer");
+    let at = work.high_water().await.expect("pin");
+    let named = work
+        .card_facts_of_at(std::slice::from_ref(&step.id), at)
+        .await
+        .expect("the run card's facts");
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].column, None);
+    assert_eq!(named[0].step_column.as_deref(), Some("todo"));
+
+    let order = work
+        .board_order_around_at(
+            &named,
+            &hylla_work::settings_request::DecisionsAhead::default(),
+            at,
+        )
+        .await
+        .expect("the order around the card");
+    assert_eq!(order.position("todo", &step.id), Some(1), "{order:?}");
+    assert_eq!(
+        order.columns["todo"],
+        vec![newer.id.clone(), step.id.clone(), older.id.clone()]
+    );
+    assert_eq!(
+        order,
+        whole_order(&work, at).await.expect("the whole board")
+    );
+}
+
 #[tokio::test]
 async fn targeted_thread_head_ignores_unrelated_discussion_growth() {
     let dir = tempfile::tempdir().expect("tempdir");

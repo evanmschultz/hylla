@@ -2773,7 +2773,8 @@ pub struct CardDto {
     pub colour: Option<String>,
     /// Its place in its column's order ("Your order": pinned cards first,
     /// then new arrivals newest first, then the cards in the order the person
-    /// put them), counted from 0; absent for an archived card.
+    /// put them), counted from 0; absent for an archived card and for a run's
+    /// card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<usize>,
     /// The card version this read saw; a new one on every change to the card.
@@ -6324,12 +6325,23 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            let decided = match &self.settings {
+                Some(settings) => {
+                    let sent = Default::default();
+                    let scan = (channel, names.as_slice(), &sent);
+                    crate::board_channel::decisions_a_scan_needs(work, &head, scan, settings)
+                        .await
+                        .map_err(|source| CardToolError::work(TOOL, source))?
+                }
+                None => DecisionsAhead::default(),
+            };
             let events = crate::board_channel::due_events(
                 &head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
+                &decided,
             )
             .map_err(|source| CardToolError::work(TOOL, source))?;
             items.extend(

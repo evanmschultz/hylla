@@ -17,6 +17,8 @@ pub mod settings_cmds;
 pub mod settings_groups;
 #[cfg(unix)]
 mod terminal_env;
+#[cfg(test)]
+mod test_dirs;
 pub mod trust;
 #[cfg(unix)]
 pub mod update_now;
