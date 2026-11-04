@@ -404,7 +404,9 @@ impl From<IngestToolError> for rmcp::ErrorData {
         {
             use hylla_ingest::lsp::trace::TraceFailureKind;
             return match trace.kind {
-                TraceFailureKind::DestinationExists | TraceFailureKind::InvalidPath => {
+                TraceFailureKind::DestinationExists
+                | TraceFailureKind::InvalidPath
+                | TraceFailureKind::InvalidCapacity => {
                     rmcp::ErrorData::invalid_params(message, None)
                 }
                 TraceFailureKind::Open
@@ -3353,6 +3355,11 @@ mod tests {
     trace_failure_arm!(
         request_trace_bad_path_is_invalid_params,
         InvalidPath,
+        INVALID_PARAMS
+    );
+    trace_failure_arm!(
+        request_trace_invalid_capacity_is_invalid_params,
+        InvalidCapacity,
         INVALID_PARAMS
     );
     trace_failure_arm!(request_trace_open_failure_is_internal, Open, INTERNAL_ERROR);
