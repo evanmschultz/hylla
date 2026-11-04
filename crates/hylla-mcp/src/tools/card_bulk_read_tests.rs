@@ -3652,6 +3652,197 @@ async fn pending_waiting_prefix_hydrates_its_thread_once_across_batches() {
     );
 }
 
+#[tokio::test]
+async fn pending_refuses_typed_when_external_policy_changes_during_thread_read() {
+    const AGENT: &str = "agent-a";
+    let rig = Rig::new().await;
+    rig.question_on("parent").await;
+    rig.settings()
+        .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+            skip_states: vec![hylla_settings::BoardDeliveryState::Waiting],
+            skip_columns: vec![],
+        })
+        .await
+        .expect("policy");
+    let work = rig.work();
+    let parent = work.id_for(WorkNodeKind::Card, "parent").expect("parent");
+    let probe = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "mid-read-unaddressed-probe".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "probe".into(),
+                to: vec![],
+            },
+            &[(WorkEdgeKind::On, parent.clone())],
+        )
+        .await
+        .expect("probe");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "mid-read-addressed".into(),
+            author: Author::new(ORCH).expect("author"),
+            body: "due".into(),
+            to: vec![AGENT.into()],
+        },
+        &[(WorkEdgeKind::On, parent)],
+    )
+    .await
+    .expect("due");
+    let external = hylla_settings::SettingsDb::open(&rig.settings_path)
+        .await
+        .expect("external handle");
+    *rig.faulty.before_selected_node.lock().expect("hook") = Some((
+        probe.id,
+        Box::pin(async move {
+            external
+                .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                    skip_states: vec![],
+                    skip_columns: vec![],
+                })
+                .await
+                .expect("external change");
+        }),
+    ));
+    let reader = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            None,
+        ));
+    let error = reader
+        .run_board_pending(BoardPendingParams {
+            limit: Some(1),
+            cursor: None,
+        })
+        .await
+        .expect_err("mixed settings must refuse the whole response");
+    assert!(matches!(error, CardToolError::DeliverySettingsChanged));
+    let wire: rmcp::ErrorData = error.into();
+    let data = wire.data.expect("typed data");
+    assert_eq!(data["hylla_error"], "delivery-settings-changed");
+    assert_eq!(data["retryable"], true);
+    assert!(wire.message.contains("ask again"));
+    assert!(
+        rig.faulty
+            .before_selected_node
+            .lock()
+            .expect("hook")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pending_rechecks_cached_waiting_eligibility_when_policy_changes_between_batches() {
+    const AGENT: &str = "agent-a";
+    for initially_waiting in [false, true] {
+        let rig = Rig::new().await;
+        rig.card("blocked", "ready", None).await;
+        rig.card("switch", "ready", None).await;
+        rig.question_on("parent").await;
+        let policy = |waiting| hylla_settings::BoardDeliverySettings {
+            skip_states: if waiting {
+                vec![hylla_settings::BoardDeliveryState::Waiting]
+            } else {
+                Vec::new()
+            },
+            skip_columns: vec!["ready".into()],
+        };
+        rig.settings()
+            .board_delivery_set(&policy(initially_waiting))
+            .await
+            .expect("initial policy");
+        let work = rig.work();
+        let mut ids = Vec::new();
+        for (key, card) in [
+            ("a-parent-first", "parent"),
+            ("b-blocked", "blocked"),
+            ("c-blocked", "blocked"),
+            ("d-switch", "switch"),
+            ("e-parent-next", "parent"),
+            ("f-visible", "other"),
+        ] {
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: key.into(),
+                        author: Author::new(ORCH).expect("author"),
+                        body: key.into(),
+                        to: vec![AGENT.into()],
+                    },
+                    &[(
+                        WorkEdgeKind::On,
+                        work.id_for(WorkNodeKind::Card, card).expect("card"),
+                    )],
+                )
+                .await
+                .expect("addressed item");
+            ids.push(item.id);
+        }
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        let settings = rig.settings().clone();
+        let changed_policy = policy(!initially_waiting);
+        // The switch is on another card, so waiting-thread hydration cannot fire it early.
+        *rig.faulty.before_selected_node.lock().expect("hook") = Some((
+            ids[3].clone(),
+            Box::pin(async move {
+                settings
+                    .board_delivery_set(&changed_policy)
+                    .await
+                    .expect("changed policy");
+            }),
+        ));
+        let reader =
+            rig.server
+                .clone()
+                .with_board_channel(crate::board_channel::BoardChannel::new(
+                    std::time::Duration::from_millis(1),
+                    Author::new(AGENT).expect("author"),
+                    None,
+                ));
+        // The first three candidates cache the parent's answer but cannot fill this page.
+        let page = reader
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("pending across a policy change");
+        assert!(
+            rig.faulty
+                .before_selected_node
+                .lock()
+                .expect("hook")
+                .is_none(),
+            "the next batch must commit the policy change"
+        );
+        let actual: Vec<_> = page
+            .items
+            .iter()
+            .map(|item| (item.card_id.as_str(), item.item_id.as_str()))
+            .collect();
+        let parent_item = ids[if initially_waiting { 4 } else { 0 }].to_string();
+        let visible_item = ids[5].to_string();
+        assert_eq!(
+            actual,
+            vec![
+                ("parent", parent_item.as_str()),
+                ("other", visible_item.as_str())
+            ],
+            "initial waiting exclusion: {initially_waiting}"
+        );
+        assert!(
+            !page.truncated,
+            "only these two item identities are eligible"
+        );
+    }
+}
+
 /// A recorded move into a private column takes an item off `pending`, though the card's
 /// row still says the open column: its key and its item's id tell a reader it is there.
 #[tokio::test]
