@@ -108,6 +108,26 @@ pub enum LlmError {
         finish_reason: Option<String>,
     },
 
+    /// A conversation cannot be sent without losing call/result correlation.
+    #[error("invalid conversation: {reason}")]
+    InvalidConversation { reason: String },
+
+    /// One provider call repeated an ID within its assistant turn.
+    #[error("duplicate tool call id `{id}` at index {index}")]
+    DuplicateToolCallId { id: String, index: usize },
+
+    /// One result repeated an earlier result's call ID.
+    #[error("duplicate tool result for call `{id}`")]
+    DuplicateToolResult { id: String },
+
+    /// A provider named a tool absent from this request's declarations.
+    #[error("provider called undeclared tool `{name}` with id `{id}`")]
+    UnknownToolCall { id: String, name: String },
+
+    /// Arguments were not one complete JSON object.
+    #[error("tool call `{id}` has invalid arguments: {reason}")]
+    InvalidToolArguments { id: String, reason: String },
+
     /// The response body could not be deserialized into the expected shape —
     /// distinct from `Transport`/`Status` because the request succeeded but the
     /// provider's response shape didn't match what this adapter expects.

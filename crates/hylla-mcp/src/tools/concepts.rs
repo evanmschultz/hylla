@@ -385,6 +385,53 @@ impl From<ConceptToolError> for rmcp::ErrorData {
                 | hylla_llm::LlmError::NonObjectRequestExtra { .. }
                 | hylla_llm::LlmError::RequestExtraCollision { .. },
             ) => internal_tagged(other.to_string(), "invalid-declaration"),
+            // Conversation state belongs to the server, not the MCP request.
+            // Free-form reasons can quote argument content, so expose correlation
+            // fields without replaying those reasons to the client.
+            ConceptToolError::Llm(hylla_llm::LlmError::InvalidConversation { .. }) => {
+                internal_tagged(
+                    "invalid LLM conversation".into(),
+                    "llm-invalid-conversation",
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::DuplicateToolCallId { id, index }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM conversation repeated a tool call ID",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-duplicate-tool-call-id",
+                        "id": id,
+                        "index": index,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::DuplicateToolResult { id }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM conversation repeated a tool result",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-duplicate-tool-result",
+                        "id": id,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::UnknownToolCall { id, name }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM provider called an undeclared tool",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-unknown-tool-call",
+                        "id": id,
+                        "name": name,
+                    })),
+                )
+            }
+            ConceptToolError::Llm(hylla_llm::LlmError::InvalidToolArguments { id, .. }) => {
+                rmcp::ErrorData::internal_error(
+                    "LLM tool call arguments must be one complete JSON object",
+                    Some(serde_json::json!({
+                        "hylla_error": "llm-invalid-tool-arguments",
+                        "id": id,
+                    })),
+                )
+            }
             // The same split one carrier deeper. `link_corpus` reads both
             // per-model thresholds and the over-cap fallback policy out of the
             // user's declared rows before it touches an embedder or a judge, so a
@@ -1936,6 +1983,209 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
+
+    #[test]
+    fn conversation_errors_preserve_protocol_tags_and_safe_context() {
+        use hylla_llm::LlmError;
+
+        let cases = [
+            (
+                LlmError::InvalidConversation {
+                    reason: "private conversation content".into(),
+                },
+                "invalid LLM conversation",
+                serde_json::json!({ "hylla_error": "llm-invalid-conversation" }),
+            ),
+            (
+                LlmError::DuplicateToolCallId {
+                    id: "call-duplicate".into(),
+                    index: 7,
+                },
+                "LLM conversation repeated a tool call ID",
+                serde_json::json!({
+                    "hylla_error": "llm-duplicate-tool-call-id",
+                    "id": "call-duplicate",
+                    "index": 7,
+                }),
+            ),
+            (
+                LlmError::DuplicateToolResult {
+                    id: "result-duplicate".into(),
+                },
+                "LLM conversation repeated a tool result",
+                serde_json::json!({
+                    "hylla_error": "llm-duplicate-tool-result",
+                    "id": "result-duplicate",
+                }),
+            ),
+            (
+                LlmError::UnknownToolCall {
+                    id: "call-unknown".into(),
+                    name: "undeclared-tool".into(),
+                },
+                "LLM provider called an undeclared tool",
+                serde_json::json!({
+                    "hylla_error": "llm-unknown-tool-call",
+                    "id": "call-unknown",
+                    "name": "undeclared-tool",
+                }),
+            ),
+            (
+                LlmError::InvalidToolArguments {
+                    id: "call-invalid".into(),
+                    reason: "private argument content".into(),
+                },
+                "LLM tool call arguments must be one complete JSON object",
+                serde_json::json!({
+                    "hylla_error": "llm-invalid-tool-arguments",
+                    "id": "call-invalid",
+                }),
+            ),
+        ];
+        for (error, message, data) in cases {
+            let wire: rmcp::ErrorData = ConceptToolError::Llm(error).into();
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+            assert_eq!(wire.message.as_ref(), message);
+            assert_eq!(wire.data, Some(data));
+        }
+
+        let timeout: rmcp::ErrorData = ConceptToolError::Llm(LlmError::Timeout {
+            connect_phase: true,
+        })
+        .into();
+        assert_eq!(
+            timeout.data,
+            Some(serde_json::json!({
+                "hylla_error": "llm-timeout",
+                "connect_phase": true,
+            }))
+        );
+        let transport: rmcp::ErrorData =
+            ConceptToolError::Llm(LlmError::Transport("connection refused".into())).into();
+        assert_eq!(transport.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(transport.data, None);
+    }
+
+    #[tokio::test]
+    async fn empty_prefilter_preserves_unexpressed_sense_ids() {
+        let server = server().await;
+        let sense = submit_link_sense(
+            &server,
+            "Unexpressed meaning",
+            hylla_concept::SenseSelection::Auto,
+        )
+        .await;
+        let Json(output) = server
+            .hylla_submit_concepts_tool(Parameters(SubmitConceptsParams {
+                artifact_id: artifact().artifact_id.to_string(),
+                branch: "main".into(),
+                edge_version: 1,
+                concepts: vec![ConceptRequestParam {
+                    name: "Unexpressed meaning".into(),
+                    summary: "The grounded meaning without an expressing source".into(),
+                    domain: "docs".into(),
+                    node_ids: Vec::new(),
+                    selection: SenseSelectionParam::Exact {
+                        sense_id: sense.to_string(),
+                    },
+                }],
+                node_id: None,
+            }))
+            .await
+            .expect("submit reports an empty unexpressed plan");
+        let wire = serde_json::to_value(output.prefilter).expect("serialize reporting consumer");
+        assert_eq!(wire["unexpressed"], serde_json::json!([sense.to_string()]));
+        assert_eq!(wire["already_queued"], 0);
+        assert_eq!(wire["queued"], 0);
+        assert_eq!(wire["considered"], 0);
+    }
+
+    #[tokio::test]
+    async fn empty_prefilter_preserves_already_queued_pair_count() {
+        let first = artifact();
+        let second = ArtifactRef::new("github.com/hylla-io/other-concepts", "main").unwrap();
+        let server = server_seeded(&first, vec![seed_node(&first, "source", true)]).await;
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Artifact(second.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed_node(&second, "source", true)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed the second real artifact");
+        let mut senses = Vec::new();
+        for (artifact, name) in [(&first, "Interval search"), (&second, "Interval halving")] {
+            let outcome = hylla_concept::handlers::submit_selected_concepts(
+                server.storage(),
+                artifact,
+                Snapshot::committed(1).unwrap(),
+                vec![hylla_concept::handlers::SelectedSubmitConceptRequest {
+                    name: name.into(),
+                    summary: format!("The grounded meaning of {name}").into(),
+                    domain: "docs".into(),
+                    node_ids: vec![seed_node(artifact, "source", true).core.id],
+                    selection: hylla_concept::SenseSelection::Auto,
+                }],
+            )
+            .await
+            .expect("submit an expressed sense")
+            .remove(0);
+            assert_eq!(outcome.expresses_written, 1);
+            senses.push(outcome.sense_id);
+        }
+        let plan = hylla_concept::handlers::plan_candidates(server.storage(), &senses)
+            .await
+            .expect("read the real cross-artifact plan");
+        assert_eq!(plan.pairs().len(), 1);
+        let pair = &plan.pairs()[0];
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![Edge {
+                    from: pair.low().as_node_id().clone(),
+                    to: pair.high().as_node_id().clone(),
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some(hylla_concept::handlers::ANALOGY_CANDIDATE.into()),
+                    scope: Scope::Corpus,
+                    algo_provenance: "prefilter-fixture".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Inferred,
+                    veracity: None,
+                    span: None,
+                    version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+                }],
+            })
+            .await
+            .expect("persist the already queued pair");
+        let Json(output) = server
+            .hylla_submit_concepts_tool(Parameters(SubmitConceptsParams {
+                artifact_id: first.artifact_id.to_string(),
+                branch: first.branch.to_string(),
+                edge_version: 1,
+                concepts: vec![ConceptRequestParam {
+                    name: "Interval search".into(),
+                    summary: "The grounded meaning of Interval search".into(),
+                    domain: "docs".into(),
+                    node_ids: vec![seed_node(&first, "source", true).core.id.to_string()],
+                    selection: SenseSelectionParam::Exact {
+                        sense_id: senses[0].to_string(),
+                    },
+                }],
+                node_id: None,
+            }))
+            .await
+            .expect("submit reports the already queued pair");
+        let wire = serde_json::to_value(output.prefilter).expect("serialize reporting consumer");
+        assert_eq!(wire["already_queued"], 1);
+        assert_eq!(wire["unexpressed"], serde_json::json!([]));
+        assert_eq!(wire["queued"], 0);
+        assert_eq!(wire["considered"], 0);
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "main").unwrap()

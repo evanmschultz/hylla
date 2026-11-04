@@ -136,9 +136,18 @@ pub enum AuditError {
     /// A row read back from storage could not be reconstructed into a valid
     /// domain value (unknown column shape, out-of-range integer). This crate is
     /// the sole writer of every column, so this signals real corruption —
-    /// surfaced loudly, never coerced to a default.
-    #[error("stored audit row failed to reconstruct a valid value: {0}")]
-    CorruptRow(String),
+    /// surfaced loudly, never coerced to a default. The run the row belongs to is a typed field,
+    /// so a caller that already names the run can say what is wrong without naming it twice.
+    #[error(
+        "stored audit row failed to reconstruct a valid value: {}",
+        corrupt_row(.run_id.as_deref(), .detail)
+    )]
+    CorruptRow {
+        /// The run whose row is malformed, when the row is a run's own.
+        run_id: Option<String>,
+        /// What is wrong with the row, in words that follow the run's id.
+        detail: String,
+    },
 
     /// A time handed to the store has no stored form: every audit time is
     /// stored as RFC 3339 UTC with milliseconds, which holds the years 0000
@@ -221,6 +230,32 @@ pub enum AuditError {
         /// Masked primary result code of the last refusal: 5 or 6.
         primary_code: i32,
     },
+}
+
+/// [`AuditError::CorruptRow`]'s words: the run, when there is one, then what is wrong.
+fn corrupt_row(run_id: Option<&str>, detail: &str) -> String {
+    match run_id {
+        Some(run_id) => format!("run {run_id} {detail}"),
+        None => detail.to_owned(),
+    }
+}
+
+impl AuditError {
+    /// A malformed row that belongs to no one run.
+    pub(crate) fn corrupt(detail: impl Into<String>) -> Self {
+        Self::CorruptRow {
+            run_id: None,
+            detail: detail.into(),
+        }
+    }
+
+    /// A malformed row of run `run_id`; `detail` reads after the run's id.
+    pub(crate) fn corrupt_run(run_id: &str, detail: impl Into<String>) -> Self {
+        Self::CorruptRow {
+            run_id: Some(run_id.to_owned()),
+            detail: detail.into(),
+        }
+    }
 }
 
 /// The storage driver's own failure, sealed.

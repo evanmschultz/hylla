@@ -721,6 +721,57 @@ describe("the list of who gets it, opened while writing (card aeab5a86)", () => 
 });
 
 describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
+  it("keeps unavailable writer actions blocked until the whole thread arrives", () => {
+    const state = { thread_stale: true, thread_held: true };
+    const c = client();
+    const props = {
+      person: ME,
+      recipientsDefault: ["planner"],
+      client: c.client,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(
+      <KanbanCardDetail
+        card={boardCard({ ...state, to: ["planner"], writers: ["lead", ME] })}
+        {...props}
+      />,
+    );
+    openPinnedBox();
+    const head = within(entry("c-builder"));
+    const one = head.getByRole("button", { name: "Respond to builder" });
+    const all = head.getByRole("button", { name: "Respond all: lead" });
+    expect(one.getAttribute("aria-disabled")).toBe("true");
+    expect(all.getAttribute("aria-disabled")).toBe("true");
+    if (state.thread_stale)
+      expect(
+        screen.getByTestId("kanban-thread-stale").getAttribute("role"),
+      ).toBe("status");
+    const focused = document.activeElement;
+    fireEvent.click(one);
+    expect(chips()).toEqual(["planner"]);
+    expect(document.activeElement).toBe(focused);
+    fireEvent.click(all);
+    expect(chips()).toEqual(["planner"]);
+    expect(document.activeElement).toBe(focused);
+    view.rerender(
+      <KanbanCardDetail card={boardCard({ thread_held: true })} {...props} />,
+    );
+    const fresh = head.getByRole("button", {
+      name: "Respond all: lead, builder, planner",
+    });
+    expect(
+      head
+        .getByRole("button", { name: "Respond to builder" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(fresh.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(fresh);
+    expect(chips()).toEqual(["lead", "builder", "planner"]);
+  });
   it("Respond all on a card another session started reaches everyone on it but the reader (DL-619 item 4)", async () => {
     const c = panel(
       boardCard({

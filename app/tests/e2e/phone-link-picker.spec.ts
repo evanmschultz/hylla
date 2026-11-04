@@ -179,11 +179,261 @@ test.describe("phone: the [[ picker keeps its search field in sight (live devser
       });
     await expectHeadShown(page, info, "list scrolled to its end");
 
+    const shifted = await form
+      .locator("[data-link-picker]")
+      .evaluate((picker) => {
+        const area = picker.closest<HTMLElement>("[data-card-dock]");
+        if (!area) throw new Error("no pinned picker area");
+        const before = picker.getBoundingClientRect();
+        const scroll = area.scrollTop;
+        if (scroll < 24)
+          throw new Error("picker has no 24px scroll-only replay room");
+        area.scrollTop = scroll - 24;
+        const after = picker.getBoundingClientRect();
+        area.dispatchEvent(new Event("scroll"));
+        return {
+          heightBefore: before.height,
+          heightAfter: after.height,
+          drop: after.top - before.top,
+        };
+      });
+    expect(shifted.heightAfter).toBe(shifted.heightBefore);
+    expect(shifted.drop).toBe(24);
+    await expectHeadShown(page, info, "scroll-only dock shift is corrected");
+    const settled = await form
+      .locator("[data-link-picker]")
+      .evaluate(async (picker) => {
+        const area = picker.closest<HTMLElement>("[data-card-dock]");
+        if (!area) throw new Error("no pinned picker area");
+        const samples: number[] = [];
+        for (let i = 0; i < 6; i++) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+          samples.push(area.scrollTop);
+        }
+        return samples;
+      });
+    expect(
+      new Set(settled).size,
+      "correcting scroll settles without a loop",
+    ).toBe(1);
+
     // The arrow keys walk down the list; cmdk brings each row into view.
     for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
     await expectHeadShown(page, info, "arrowed down");
     await page.screenshot({
       path: info.outputPath(`picker-arrowed-${info.project.name}.png`),
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a pinned mention list recovers a scroll-only shift and keeps keyboard selection", async ({
+    page,
+  }, info) => {
+    test.setTimeout(120_000);
+    const errors = collectBrowserErrors(page);
+    const id = mint(info);
+    const prefix = `mention-${stamp(info)}`;
+    const names = Array.from(
+      { length: 20 },
+      (_, i) => `${prefix}-${String(i).padStart(2, "0")}`,
+    );
+    for (const author of names)
+      workWrite("hylla_card_comment", {
+        card_key: id.split("/").at(-1),
+        author,
+        body: "A mention choice.",
+      });
+    await page.addInitScript(fakeKeyboard);
+    await page.goto(KANBAN_URL);
+    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    await expect(opener).toBeVisible({ timeout: 60_000 });
+    await opener.click();
+    await mountPhoneHandling(page);
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.getByRole("textbox");
+    await box.focus();
+    await showKeyboard(
+      page,
+      Math.round((page.viewportSize()?.height ?? 0) * 0.45),
+    );
+    await page.keyboard.type(`Hello @${prefix}`);
+    const list = form.getByRole("listbox", { name: "Who to mention" });
+    await expect(list.getByRole("option")).toHaveCount(names.length);
+    await expect(box).toBeFocused();
+    const faults = (active: boolean) =>
+      form.locator("[data-mention-picker]").evaluate((picker, checkActive) => {
+        const area = picker.closest<HTMLElement>("[data-card-dock]");
+        const form = picker.closest("form");
+        const box = form?.querySelector<HTMLTextAreaElement>("textarea");
+        if (!area || !box || !visualViewport)
+          return ["missing mention geometry"];
+        let top = area.getBoundingClientRect().top + area.clientTop;
+        for (const held of form?.querySelectorAll<HTMLElement>(
+          "[data-composer-held]",
+        ) ?? [])
+          if (held.offsetHeight > 0)
+            top = Math.max(top, held.getBoundingClientRect().bottom);
+        const bottom = Math.min(
+          area.getBoundingClientRect().bottom,
+          visualViewport.offsetTop + visualViewport.height,
+        );
+        const bounds = picker.getBoundingClientRect();
+        const faults: string[] = [];
+        if (bounds.top < top - 0.5 || bounds.bottom > bottom + 0.5)
+          faults.push(
+            `mention picker ${bounds.top}..${bounds.bottom} outside ${top}..${bottom}`,
+          );
+        if (document.activeElement !== box) faults.push("textbox lost focus");
+        const selected = document.getElementById(
+          box.getAttribute("aria-activedescendant") ?? "",
+        );
+        if (
+          !selected ||
+          !picker.contains(selected) ||
+          selected.getAttribute("aria-selected") !== "true"
+        )
+          faults.push("no selected mention");
+        else if (checkActive) {
+          const at = selected.getBoundingClientRect();
+          if (
+            at.top < Math.max(top, bounds.top) - 0.5 ||
+            at.bottom > Math.min(bottom, bounds.bottom) + 0.5
+          )
+            faults.push("selected mention outside list");
+        }
+        return faults;
+      }, active);
+    await expect.poll(() => faults(true)).toEqual([]);
+    expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(
+      true,
+    );
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => faults(false)).toEqual([]);
+    for (let i = 0; i < 12; i++) await page.keyboard.press("ArrowDown");
+    await expect.poll(() => faults(true)).toEqual([]);
+    const shifted = await form
+      .locator("[data-mention-picker]")
+      .evaluate((picker) => {
+        const area = picker.closest<HTMLElement>("[data-card-dock]");
+        if (!area || area.scrollTop < 24)
+          throw new Error("mention picker has no 24px replay room");
+        const before = picker.getBoundingClientRect();
+        area.scrollTop -= 24;
+        const after = picker.getBoundingClientRect();
+        area.dispatchEvent(new Event("scroll"));
+        return {
+          heightBefore: before.height,
+          heightAfter: after.height,
+          drop: after.top - before.top,
+        };
+      });
+    expect(shifted.heightAfter).toBe(shifted.heightBefore);
+    expect(shifted.drop).toBe(24);
+    await expect
+      .poll(() => faults(true), {
+        message: "mention scroll-only dock shift is corrected",
+      })
+      .toEqual([]);
+    const settled = await list.evaluate(async (el) => {
+      const area = el.closest<HTMLElement>("[data-card-dock]");
+      const picker = el.closest<HTMLElement>("[data-mention-picker]");
+      const form = el.closest("form");
+      const box = form?.querySelector<HTMLTextAreaElement>("textarea");
+      if (!area || !picker || !box) throw new Error("no mention geometry");
+      const samples: { scrollTop: number; faults: string[] }[] = [];
+      for (let i = 0; i < 6; i++) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        const faults: string[] = [];
+        let top = area.getBoundingClientRect().top + area.clientTop;
+        for (const held of form?.querySelectorAll<HTMLElement>(
+          "[data-composer-held]",
+        ) ?? [])
+          if (held.offsetHeight > 0)
+            top = Math.max(top, held.getBoundingClientRect().bottom);
+        if (!visualViewport) throw new Error("no visual viewport");
+        const bottom = Math.min(
+          area.getBoundingClientRect().bottom,
+          visualViewport.offsetTop + visualViewport.height,
+        );
+        const bounds = picker.getBoundingClientRect();
+        if (bounds.top < top - 0.5 || bounds.bottom > bottom + 0.5)
+          faults.push("mention picker outside dock or keyboard bounds");
+        if (document.activeElement !== box) faults.push("textbox lost focus");
+        const selected = document.getElementById(
+          box.getAttribute("aria-activedescendant") ?? "",
+        );
+        if (
+          !selected ||
+          !picker.contains(selected) ||
+          selected.getAttribute("aria-selected") !== "true"
+        )
+          faults.push("no selected mention");
+        else {
+          const at = selected.getBoundingClientRect();
+          const listBounds = el.getBoundingClientRect();
+          if (
+            at.top < Math.max(top, bounds.top, listBounds.top) - 0.5 ||
+            at.bottom > Math.min(bottom, bounds.bottom, listBounds.bottom) + 0.5
+          )
+            faults.push("selected mention outside list");
+        }
+        samples.push({ scrollTop: area.scrollTop, faults });
+      }
+      return samples;
+    });
+    expect(
+      settled.map((sample) => sample.faults),
+      JSON.stringify(settled),
+    ).toEqual(Array.from({ length: 6 }, () => []));
+    const positions = settled
+      .map((sample) => sample.scrollTop)
+      .filter((position, i, all) => i === 0 || position !== all[i - 1]);
+    const directions = positions
+      .slice(1)
+      .map((position, i) => Math.sign(position - positions[i]));
+    // No reversal in these six frames; this does not prove convergence past the window.
+    expect(
+      new Set(directions).size,
+      `mention correction does not reverse: ${JSON.stringify(settled)}`,
+    ).toBeLessThanOrEqual(1);
+    const chosen = await list
+      .locator('[aria-selected="true"]')
+      .getAttribute("data-mention-name");
+    expect(chosen).not.toBeNull();
+    await page.screenshot({
+      path: info.outputPath(`mention-open-corrected-${info.project.name}.png`),
+    });
+    expect(
+      await faults(true),
+      "mention remains visible after screenshot",
+    ).toEqual([]);
+    await page.keyboard.press("Enter");
+    await expect(list).toHaveCount(0);
+    await expect(form.locator("[data-mention-shown]")).toHaveText(`@${chosen}`);
+    await expect(form.locator("[data-composer-to]")).toHaveAttribute(
+      "data-recipients",
+      JSON.stringify(["e2e-orchestrator", chosen]),
+    );
+    const kept = await box.inputValue();
+    await page.keyboard.type(` @${prefix}`);
+    await expect(list).toBeVisible();
+    const beforeEscape = await box.inputValue();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(box).toHaveValue(beforeEscape);
+    expect(beforeEscape.startsWith(kept)).toBe(true);
+    await expect(box).toBeFocused();
+    await page.screenshot({
+      path: info.outputPath(`mention-scroll-${info.project.name}.png`),
     });
     expect(errors, errors.join("\n")).toHaveLength(0);
   });

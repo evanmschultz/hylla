@@ -159,10 +159,8 @@ pub(crate) fn store() -> Result<&'static IdFile, String> {
 /// Tests share one file of their own, as the app's terminals share the app's.
 #[cfg(test)]
 pub(crate) fn store() -> Result<&'static IdFile, String> {
-    static TEST: std::sync::LazyLock<IdFile> = std::sync::LazyLock::new(|| {
-        let dir = tempfile::tempdir().expect("an id dir").keep();
-        IdFile::at(&dir)
-    });
+    static TEST: std::sync::LazyLock<IdFile> =
+        std::sync::LazyLock::new(|| IdFile::at(&crate::test_dirs::for_process("hylla-test-ids-")));
     Ok(IDS.get().unwrap_or(&TEST))
 }
 
@@ -198,6 +196,30 @@ pub(crate) fn allocate(next: &AtomicU32, ids: &IdFile) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run alone by the test below, in a child process: uses the shared test
+    /// store, so its directory exists while the child runs.
+    #[test]
+    #[ignore = "run by the_test_store_is_gone_once_its_process_exits"]
+    fn uses_the_test_store() {
+        let ids = store().expect("the test store");
+        let next = AtomicU32::new(1);
+        allocate(&next, ids).expect("an id");
+        assert!(ids.path.is_file(), "{}", ids.path.display());
+    }
+
+    #[test]
+    fn the_test_store_is_gone_once_its_process_exits() {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            "modules::pty::ids::tests::uses_the_test_store",
+            true,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "the test store outlived its process"
+        );
+    }
 
     /// A launch with no daemon to ask, after one that handed out ids whose
     /// shells are all gone, still never hands one of them out again.

@@ -2185,7 +2185,7 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
-            "work_card_facts",
+            "work_card_facts_of",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
@@ -2457,7 +2457,15 @@ mod tests {
                 "work-board-read-unsupported",
             ),
             (
-                door("work_card_facts", view.work_card_facts(&scope, band).await),
+                door(
+                    "work_card_facts_of",
+                    view.work_card_facts_of(
+                        &scope,
+                        &hylla_storage::WorkCardSelection::Ids(Vec::new()),
+                        band,
+                    )
+                    .await,
+                ),
                 "work-board-read-unsupported",
             ),
             (
