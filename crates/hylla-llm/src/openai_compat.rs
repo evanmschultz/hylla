@@ -9,6 +9,7 @@
 //! ([`OpenAiCompat::new`]'s `api_key`) so an authless local endpoint and an
 //! authed hosted one share this code.
 
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::bounded::BoundedEmbedder;
+use crate::conversation::{
+    ConversationCompletion, ConversationMessage, ConversationRequest, WireMessage, WireTool,
+};
 use crate::traits::{ChatModel, Embedder, LlmError};
 
 /// The vector width an operator declared for one embedding model.
@@ -211,7 +215,9 @@ impl OpenAiCompat {
             });
         };
         let owned = chat_keys_hylla_sets()?;
-        if let Some(key) = extra.keys().find(|key| owned.contains(key)) {
+        if let Some(key) = extra.keys().find(|key| {
+            owned.contains(key) || matches!(key.as_str(), "tool_choice" | "parallel_tool_calls")
+        }) {
             return Err(LlmError::RequestExtraCollision { key: key.clone() });
         }
         self.request_extra = extra;
@@ -265,12 +271,19 @@ fn json_kind(value: &serde_json::Value) -> &'static str {
 fn chat_keys_hylla_sets() -> Result<Vec<String>, LlmError> {
     let empty = serde_json::Map::new();
     let populated = serde_json::Value::Object(serde_json::Map::new());
+    let tools = [crate::ToolDefinition {
+        name: String::new(),
+        description: None,
+        parameters: populated.clone(),
+        strict: None,
+    }];
     let probe = ChatCompletionsRequest {
         model: "",
-        messages: &[],
+        messages: vec![],
         stream: false,
         response_format: Some(&populated),
         reasoning_effort: Some(""),
+        tools: tools.iter().map(WireTool::from).collect(),
         extra: &empty,
     };
     // A body that does not serialize here would not serialize on send either,
@@ -333,7 +346,7 @@ struct EmbeddingsResponse {
 #[derive(Debug, Serialize)]
 struct ChatCompletionsRequest<'a> {
     model: &'a str,
-    messages: &'a [ChatMessage<'a>],
+    messages: Vec<WireMessage<'a>>,
     stream: bool,
     /// Omitted entirely when undeclared: a `null` here is a value the endpoint
     /// may reject, and Hylla declares no schema of its own.
@@ -344,16 +357,12 @@ struct ChatCompletionsRequest<'a> {
     /// even carrying `null`.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    tools: Vec<WireTool<'a>>,
     /// Declared extra fields, inlined at the top level. Collisions with the
     /// fields above are refused when the client is built.
     #[serde(flatten)]
     extra: &'a serde_json::Map<String, serde_json::Value>,
-}
-
-#[derive(Debug, Serialize)]
-struct ChatMessage<'a> {
-    role: &'a str,
-    content: &'a str,
 }
 
 /// One choice's message body inside a chat-completions response. `content`
@@ -362,6 +371,14 @@ struct ChatMessage<'a> {
 #[derive(Debug, Deserialize)]
 struct ResponseMessage {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<crate::ToolCall>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
+    reasoning_details: Option<serde_json::Value>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -409,6 +426,8 @@ struct ChatCompletionsResponse {
     choices: Vec<Choice>,
     #[serde(default)]
     usage: Option<WireUsage>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[async_trait::async_trait]
@@ -489,26 +508,59 @@ impl OpenAiCompat {
     /// Errors: as `generate`, plus [`LlmError::NoContent`] when the first
     /// choice's text is null or empty.
     pub async fn complete(&self, prompt: &str) -> Result<Completion, LlmError> {
-        let url = format!("{}/chat/completions", self.base_url);
-        let messages = [ChatMessage {
-            role: "user",
-            content: prompt,
-        }];
+        let messages = [ConversationMessage::user(prompt)];
+        let done = self
+            .send_chat(ConversationRequest {
+                messages: &messages,
+                tools: &[],
+            })
+            .await?;
+        let content = match done.message.content {
+            Some(text) if !text.is_empty() => text,
+            _ => {
+                return Err(LlmError::NoContent {
+                    finish_reason: done.finish_reason,
+                });
+            }
+        };
+        Ok(Completion {
+            content,
+            finish_reason: done.finish_reason,
+            usage: done.usage,
+        })
+    }
+
+    /// Sends one ordered conversation. Dropping this future drops its HTTP work.
+    pub async fn complete_conversation(
+        &self,
+        request: ConversationRequest<'_>,
+    ) -> Result<ConversationCompletion, LlmError> {
+        self.send_chat(request).await
+    }
+
+    async fn send_chat(
+        &self,
+        request: ConversationRequest<'_>,
+    ) -> Result<ConversationCompletion, LlmError> {
+        validate_history(request.messages)?;
         let body = ChatCompletionsRequest {
             model: &self.model,
-            messages: &messages,
+            messages: request.messages.iter().map(WireMessage::from).collect(),
             stream: false,
             response_format: self.response_format.as_ref(),
             reasoning_effort: self.reasoning_effort.as_deref(),
+            tools: request.tools.iter().map(WireTool::from).collect(),
             extra: &self.request_extra,
         };
-
         let resp = self
-            .authed(self.client.post(&url).json(&body))
+            .authed(
+                self.client
+                    .post(format!("{}/chat/completions", self.base_url))
+                    .json(&body),
+            )
             .send()
             .await
             .map_err(map_transport)?;
-
         let status = resp.status();
         let text = resp.text().await.map_err(map_transport)?;
         if !status.is_success() {
@@ -517,29 +569,104 @@ impl OpenAiCompat {
                 body: text,
             });
         }
-
         let mut parsed: ChatCompletionsResponse =
             serde_json::from_str(&text).map_err(|e| LlmError::Decode(e.to_string()))?;
-
         if parsed.choices.is_empty() {
             return Err(LlmError::EmptyResult(
                 "chat/completions response had zero choices".to_string(),
             ));
         }
-
         let first = parsed.choices.remove(0);
-        let content = match first.message.content {
-            Some(text) if !text.is_empty() => text,
-            _ => {
-                return Err(LlmError::NoContent {
-                    finish_reason: first.finish_reason,
+        let message = crate::AssistantMessage {
+            content: first.message.content,
+            tool_calls: first.message.tool_calls,
+            reasoning: first.message.reasoning,
+            reasoning_details: first.message.reasoning_details,
+            extra: first.message.extra,
+        };
+        let mut ids = HashSet::new();
+        for (index, call) in message.tool_calls.iter().enumerate() {
+            if !ids.insert(call.id.clone()) {
+                return Err(LlmError::DuplicateToolCallId {
+                    id: call.id.clone(),
+                    index,
                 });
             }
-        };
-        Ok(Completion {
-            content,
+            if !request.tools.is_empty() && !request.tools.iter().any(|tool| tool.name == call.name)
+            {
+                return Err(LlmError::UnknownToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                });
+            }
+        }
+        Ok(ConversationCompletion {
+            message,
             finish_reason: first.finish_reason,
             usage: parsed.usage.map(Usage::from),
+            extra: parsed.extra,
+        })
+    }
+}
+
+fn validate_history(messages: &[ConversationMessage]) -> Result<(), LlmError> {
+    if messages.is_empty() {
+        return Err(LlmError::InvalidConversation {
+            reason: "at least one message is required".to_owned(),
+        });
+    }
+    let mut pending = HashSet::new();
+    for (index, message) in messages.iter().enumerate() {
+        match message {
+            ConversationMessage::Assistant(assistant) => {
+                ensure_resolved(&pending, index)?;
+                pending.clear();
+                let mut ids = HashSet::new();
+                for call in &assistant.tool_calls {
+                    if !ids.insert(call.id.clone()) {
+                        return Err(LlmError::DuplicateToolCallId {
+                            id: call.id.clone(),
+                            index,
+                        });
+                    }
+                }
+                pending = ids;
+            }
+            ConversationMessage::Tool { tool_call_id, .. } => {
+                if pending.is_empty() {
+                    return Err(LlmError::InvalidConversation {
+                        reason: format!(
+                            "tool result `{tool_call_id}` has no preceding pending call"
+                        ),
+                    });
+                }
+                if !pending.remove(tool_call_id) {
+                    return Err(LlmError::DuplicateToolResult {
+                        id: tool_call_id.clone(),
+                    });
+                }
+            }
+            ConversationMessage::System { .. } | ConversationMessage::User { .. } => {
+                ensure_resolved(&pending, index)?;
+                pending.clear();
+            }
+        }
+    }
+    if matches!(messages.last(), Some(ConversationMessage::Assistant(assistant)) if !assistant.tool_calls.is_empty())
+    {
+        return Err(LlmError::InvalidConversation {
+            reason: "an outbound history cannot end with unresolved tool calls".to_owned(),
+        });
+    }
+    ensure_resolved(&pending, messages.len())
+}
+
+fn ensure_resolved(pending: &HashSet<String>, index: usize) -> Result<(), LlmError> {
+    if pending.is_empty() {
+        Ok(())
+    } else {
+        Err(LlmError::InvalidConversation {
+            reason: format!("unresolved tool calls before message {index}: {pending:?}"),
         })
     }
 }
@@ -947,16 +1074,14 @@ mod tests {
     /// user message.
     #[test]
     fn chat_completions_request_serializes_single_user_message() {
-        let messages = [ChatMessage {
-            role: "user",
-            content: "Say OK",
-        }];
+        let messages = [ConversationMessage::user("Say OK")];
         let req = ChatCompletionsRequest {
             model: "z-ai/glm-5.3-flash",
-            messages: &messages,
+            messages: messages.iter().map(WireMessage::from).collect(),
             stream: false,
             response_format: None,
             reasoning_effort: None,
+            tools: vec![],
             extra: &serde_json::Map::new(),
         };
         let json = serde_json::to_value(&req).expect("serialize");

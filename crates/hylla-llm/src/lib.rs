@@ -11,6 +11,7 @@
 
 pub mod batch;
 pub mod bounded;
+pub mod conversation;
 pub mod fallback;
 pub mod fence;
 pub mod guard;
@@ -21,6 +22,10 @@ pub mod traits;
 
 pub use batch::{BatchLimits, ItemCost, plan_batches};
 pub use bounded::BoundedEmbedder;
+pub use conversation::{
+    AssistantMessage, ConversationCompletion, ConversationMessage, ConversationRequest, ToolCall,
+    ToolDefinition,
+};
 pub use fallback::{
     FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,
     MAX_RESUMMARIZE_ATTEMPTS, resolve_fallback,

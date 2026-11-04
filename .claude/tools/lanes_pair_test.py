@@ -1287,6 +1287,108 @@ def _element(label, x, y, w=80, h=40, kind="Button"):
             "frame": {"x": x, "y": y, "width": w, "height": h}}
 
 
+class HitTestIdb(FakeIdb):
+    """An idb boundary whose frontmost child can occupy part of a parent's frame."""
+
+    def __init__(self, listed=(), hits=()):
+        super().__init__([(200, 240)])
+        self.listed, self.hits = list(listed), list(hits)
+
+    def __call__(self, argv, **kw):
+        if argv[:3] == ["idb", "ui", "describe-all"]:
+            self.calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, json.dumps([
+                {"frame": {"x": 0, "y": 0, **SCREEN}}, *self.listed]), "")
+        if argv[:3] == ["idb", "ui", "describe-point"]:
+            self.calls.append(list(argv))
+            x, y = int(argv[-2]), int(argv[-1])
+            # Later entries are frontmost, as a child is over its editor container.
+            for el in reversed(self.hits):
+                f = el["frame"]
+                if f["x"] <= x < f["x"] + f["width"] \
+                        and f["y"] <= y < f["y"] + f["height"]:
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(el), "")
+            return subprocess.CompletedProcess(argv, 1, "", NO_ELEMENT.format(x=x, y=y))
+        return super().__call__(argv, **kw)
+
+
+def _editor_hits():
+    # The parent is met at y=24; the nested text first occupies a later grid row, y=48.
+    return (_element("Editor", 22, 24, 88, 72, kind="TextView"),
+            _element("Nested editor text", 44, 48, 44, 12, kind="StaticText"))
+
+
+@case
+def phone_grid_keeps_nested_text_below_a_previously_met_editor():
+    parent, child = _editor_hits()
+    fake = HitTestIdb(listed=[WEB_VIEW], hits=[parent, child])
+    with fake_phone(fake) as p:
+        got = p._grid()
+    if parent not in got or child not in got:
+        fail(f"grid lost nested text after meeting its editor: {got}")
+    points = {(int(c[-2]), int(c[-1])) for c in fake.calls
+              if c[:3] == ["idb", "ui", "describe-point"]}
+    if (44, 48) not in points:
+        fail("grid skipped the nested text's later-row hit point (44, 48)")
+
+
+@case
+def phone_matches_finds_exact_nested_editor_static_text():
+    parent, child = _editor_hits()
+    fake = HitTestIdb(listed=[WEB_VIEW], hits=[parent, child])
+    with fake_phone(fake) as p:
+        got = p.matches("Nested editor text", "StaticText")
+    if got != [{**child, "source": "web"}]:
+        fail(f"matches lost exact nested editor StaticText: {got}")
+
+
+@case
+def phone_matches_keeps_a_same_label_child_with_a_different_role():
+    parent = _element("Editor text", 22, 24, 88, 72, kind="TextView")
+    child = _element("Editor text", 44, 48, 44, 12, kind="StaticText")
+    # Only the child is hit, so frame skipping cannot hide the native merge defect.
+    fake = HitTestIdb(listed=[WEB_VIEW, parent], hits=[child])
+    with fake_phone(fake) as p:
+        got = p.matches("Editor text", "StaticText")
+    if got != [{**child, "source": "web"}]:
+        fail(f"native editor swallowed a same-label child of another role: {got}")
+
+
+@case
+def phone_matches_preserves_same_frame_different_role_ambiguity():
+    parent = _element("Editor text", 44, 48, 44, 12, kind="TextView")
+    child = _element("Editor text", 44, 48, 44, 12, kind="StaticText")
+    fake = HitTestIdb(listed=[WEB_VIEW, parent], hits=[child])
+    with fake_phone(fake) as p:
+        got = p.matches("Editor text")
+    expected = [{**parent, "source": "native"}, {**child, "source": "web"}]
+    if got != expected:
+        fail(f"same-frame different-role matches lost ambiguity: {got}, wanted {expected}")
+
+
+@case
+def phone_matches_preserves_exact_roles_absence_ambiguity_and_native_dedup():
+    first = _element("Allow", 22, 24, 44, 12)
+    second = _element("Allow", 110, 96, 44, 12)
+    text = _element("Allow", 22, 144, 44, 12, kind="StaticText")
+    # A listed control met again with a smaller frame remains one native match.
+    met_first = _element("Allow", 22, 24, 22, 12)
+    fake = HitTestIdb(listed=[first, second, text], hits=[met_first, second, text])
+    with fake_phone(fake) as p:
+        for label, role, expected in (
+                ("Allow", "Button", [first, second]),
+                ("Allow", "StaticText", [text]),
+                ("Allow", "Link", []),
+                ("allow", None, []),
+                ("All", None, []),
+                ("Not There", None, []),
+                ("Allow", None, [first, second, text])):
+            got = p.matches(label, role)
+            want = [{**el, "source": "native"} for el in expected]
+            if got != want:
+                fail(f"matches conservation for {label!r}, {role!r}: {got}, wanted {want}")
+
+
 # iOS's notification prompt: two buttons side by side, neither on the centre column.
 PROMPT = [_element("Don't Allow", 10, 150), _element("Allow", 110, 150)]
 # The app's web view, filling the stand-in screen. The fields that name it a web view are an

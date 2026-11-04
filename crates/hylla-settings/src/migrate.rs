@@ -119,7 +119,40 @@ use crate::db::{Connection, Query, Transaction, TransactionBehavior, Value};
 use crate::{SealDriverError, SettingsError, retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = TERMINAL_LIVENESS_STEP;
+pub const SCHEMA_VERSION: i64 = COMMAND_CONTINUATION_STEP;
+
+pub(crate) const COMMAND_CONTINUATION_STEP: i64 = TERMINAL_LIVENESS_STEP + 1;
+
+pub(crate) fn command_uuid_sql() -> String {
+    UUID_V4_SQL.replace("abs(random()) % 4", "random() & 3")
+}
+
+fn command_continuation_ddl() -> String {
+    let uuid = command_uuid_sql();
+    format!(
+        "CREATE TABLE command_continuations (
+        request_id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(request_id)) > 0),
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid}
+    );
+    CREATE TABLE command_outbox (
+        request_id TEXT NOT NULL REFERENCES command_continuations(request_id),
+        cause TEXT NOT NULL CHECK(length(trim(cause)) > 0),
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid}
+    );
+    CREATE INDEX command_outbox_request ON command_outbox(request_id);
+    CREATE TABLE command_reattach_operations (
+        request_id TEXT NOT NULL REFERENCES command_continuations(request_id),
+        operation_id TEXT NOT NULL CHECK(length(trim(operation_id)) > 0),
+        controller_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        body TEXT NOT NULL CHECK(json_valid(body)),
+        uuid TEXT NOT NULL UNIQUE DEFAULT {uuid},
+        PRIMARY KEY(request_id, operation_id)
+    );"
+    )
+}
 
 /// The version the step writing the shipped `liveness_check_ms` into a
 /// `terminal.sessions` row that predates it stamps. ONE constant, so its place
@@ -2878,6 +2911,9 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
                 .seal()?;
             }
         }
+        from if from == COMMAND_CONTINUATION_STEP - 1 => {
+            tx.execute_batch(&command_continuation_ddl()).seal()?;
+        }
         // Unreachable while every version below SCHEMA_VERSION has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
@@ -2886,6 +2922,25 @@ fn apply_step_on(tx: &Transaction, from: i64, fresh: bool) -> Result<(), Setting
         }
     }
     Ok(())
+}
+
+/// Legacy fixtures must omit command tables as well as their version stamp.
+#[cfg(test)]
+pub(crate) async fn before_command_step(conn: &Connection) -> Result<(), SettingsError> {
+    migrate(conn).await?;
+    conn.with_conn(|conn| {
+        let tx = begin_migration_tx(conn)?;
+        tx.execute_batch(
+            "DROP TABLE command_reattach_operations;
+             DROP TABLE command_outbox;
+             DROP TABLE command_continuations;",
+        )
+        .seal()?;
+        tx.execute_batch(&stamp_sql(COMMAND_CONTINUATION_STEP - 1))
+            .seal()?;
+        commit_migration_tx(tx)
+    })
+    .await
 }
 
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
@@ -3103,6 +3158,88 @@ mod tests {
             commit_migration_tx(tx)
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn command_schema_upgrade_is_atomic_and_preserves_legacy_rows() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..COMMAND_CONTINUATION_STEP - 1 {
+            advance(&conn, from).await.expect("legacy step");
+        }
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('legacy', 'true', 'then')",
+            (),
+        )
+        .await
+        .expect("legacy row");
+        migrate(&conn).await.expect("upgrade");
+        for table in [
+            "command_continuations",
+            "command_outbox",
+            "command_reattach_operations",
+        ] {
+            assert!(table_present(&conn, table).await, "missing {table}");
+        }
+        migrate(&conn).await.expect("current reopen");
+        let mut rows = conn
+            .query("SELECT value FROM settings WHERE key = 'legacy'", ())
+            .await
+            .expect("query");
+        assert_eq!(
+            rows.next().expect("row").get::<String>(0).expect("value"),
+            "true"
+        );
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            COMMAND_CONTINUATION_STEP
+        );
+    }
+
+    #[tokio::test]
+    async fn command_schema_stamp_failure_rolls_back_all_command_tables() {
+        fn fail_command_stamp(version: i64) -> String {
+            if version == COMMAND_CONTINUATION_STEP {
+                format!(
+                    "{}; INSERT INTO no_such_stamp_target VALUES (1)",
+                    stamp_sql(version)
+                )
+            } else {
+                stamp_sql(version)
+            }
+        }
+        let conn = Connection::open_in_memory().await.expect("open");
+        before_command_step(&conn).await.expect("legacy schema");
+        assert!(migrate_with_stamp(&conn, fail_command_stamp).await.is_err());
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            COMMAND_CONTINUATION_STEP - 1
+        );
+        for table in [
+            "command_continuations",
+            "command_outbox",
+            "command_reattach_operations",
+        ] {
+            assert!(!table_present(&conn, table).await, "partial {table}");
+        }
+        migrate(&conn).await.expect("retry succeeds");
+    }
+
+    #[tokio::test]
+    async fn command_schema_refuses_partial_schema_without_stamping_or_new_tables() {
+        let conn = Connection::open_in_memory().await.expect("open");
+        for from in 0..COMMAND_CONTINUATION_STEP - 1 {
+            advance(&conn, from).await.expect("legacy step");
+        }
+        conn.execute_batch("CREATE TABLE command_continuations (request_id TEXT);")
+            .await
+            .expect("inconsistent schema");
+        assert!(migrate(&conn).await.is_err());
+        assert_eq!(
+            user_version(&conn).await.expect("version"),
+            COMMAND_CONTINUATION_STEP - 1
+        );
+        assert!(!table_present(&conn, "command_outbox").await);
+        assert!(!table_present(&conn, "command_reattach_operations").await);
     }
 
     /// Upgrade path: a real v4-shaped db (base + trust + events + lsp,
@@ -5490,7 +5627,9 @@ mod tests {
     /// rule table exists, and the step replays cleanly.
     #[tokio::test]
     async fn v22_carries_a_legacy_registration_without_inventing_a_hint() {
-        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let db = crate::SettingsDb::memory_before_command_step()
+            .await
+            .expect("open");
         db.lsp_set(&crate::LspServer {
             language: "rust".into(),
             command: "ra-fork".into(),
@@ -5528,7 +5667,9 @@ mod tests {
     /// nothing further.
     #[tokio::test]
     async fn v25_moves_unedited_typescript_defaults_and_keeps_edits() {
-        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let db = crate::SettingsDb::memory_before_command_step()
+            .await
+            .expect("open");
         let prior = |language: &str, hint: &str| {
             format!(
                 "INSERT INTO lsp_servers \
@@ -6633,11 +6774,12 @@ mod tests {
                 LSP_QUERY_BOUNDS_STEP,
                 FILE_TRUST_OWN_ATTACH_STEP,
                 LSP_MISSING_EXECUTABLE_PATTERNS_STEP,
-                SCHEMA_VERSION,
+                TERMINAL_LIVENESS_STEP,
+                COMMAND_CONTINUATION_STEP,
             ],
             [
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-                56, 57, 58, 59, 60, 61, 62
+                56, 57, 58, 59, 60, 61, 62, 63
             ],
             "a shipped step number never moves; a new step appends"
         );
@@ -6881,7 +7023,7 @@ mod tests {
     /// A newer build's schema must not be opened with incomplete readers.
     #[tokio::test]
     async fn the_last_step_and_a_later_version_are_refused() {
-        assert_eq!(SCHEMA_VERSION, TERMINAL_LIVENESS_STEP);
+        assert_eq!(SCHEMA_VERSION, COMMAND_CONTINUATION_STEP);
         let conn = Connection::open_in_memory().await.expect("open");
         let past_last = run_step(&conn, SCHEMA_VERSION)
             .await

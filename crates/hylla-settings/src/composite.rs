@@ -633,7 +633,9 @@ mod tests {
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db"))
             .expect("utf8 tempdir");
         {
-            let db = SettingsDb::open(&path).await.expect("open");
+            let db = SettingsDb::open_before_command_step(&path)
+                .await
+                .expect("open");
             db.conn()
                 .execute_batch(&format!(
                     "ALTER TABLE shipped_seed_rows DROP COLUMN seeded_hash;
