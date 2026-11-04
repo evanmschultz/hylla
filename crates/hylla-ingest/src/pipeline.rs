@@ -2762,6 +2762,7 @@ where
             candidate: version,
             publication_mapping: publication_mapping.as_ref(),
             changes: &cs,
+            retained_summary_invalidations: &[],
             embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
                 (None, None) => EmbeddingRequest::Vectorless {
                     nodes_seen: cs.nodes.len(),
@@ -2966,6 +2967,7 @@ where
                 request_digest: request.clone(),
                 write_digest: write,
                 changes: cs,
+                retained_summary_invalidations: Vec::new(),
                 embeddings: writes,
                 payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                 receipt_seed,
