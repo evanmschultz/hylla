@@ -1143,6 +1143,72 @@ def _owned_by(ident, owners):
                for o in (o.lower() for o in owners))
 
 
+def _lane_dir_owner(ident, lanes):
+    """The ONE lane that owns the dir named `ident`, or None.
+
+    Only a `-` joins a lane to its suffixed dir, and the LONGEST matching lane name wins, so a
+    dir can name exactly one owner: `a-rel` is lane `a`'s `-rel` dir only while no lane `a-rel`
+    is registered. The `.` join `_owned_by` also allows is excluded here ON PURPOSE: this answer
+    CLEANS, where `_owned_by` only keeps, so over-matching would clean a stranger's build.
+    """
+    i = ident.lower()
+    best = None
+    for o in (o.lower() for o in lanes):
+        if (i == o or i.startswith(o + "-")) and (best is None or len(o) > len(best)):
+            best = o
+    if best is None:
+        return None
+    for lane in lanes:
+        if lane.lower() == best:
+            return lane
+    return None
+
+
+def _lane_owned_dir_names(lane, lanes, prefix=LANE_PREFIX):
+    """The `prefix+lane+suffix` dirs suffixes name, whose one owner is `lane` itself."""
+    return [prefix + lane + suffix for suffix in LANE_BUILD_SUFFIXES
+            if _lane_dir_owner(lane + suffix, lanes) == lane]
+
+
+def _lane_idle(paths, now, idle_s, report):
+    """(idle, why not) for a lane's worktree and build dirs: idle only when NONE was touched
+    within the window.
+
+    A path that provably does not exist cannot change, so it counts idle — proved by an
+    `ENOENT` from `lstat` on the path itself with the parent directory listable. Any other
+    error, on the path or anywhere inside it, is undecidable, and undecidable keeps. The walk
+    stats every entry without following symlinks (`_newest_mtime`), so a link to a fresh file
+    outside the lane says nothing about the lane.
+
+    THE COST OF A WRONG GUESS IS A REBUILD, NEVER WORK: a lane whose agent only reads for
+    hours looks idle, and its next build is then cold. Nothing here deletes a dir or a
+    worktree; the caller cargo-cleans the build dirs, and `cargo clean` removes a build dir
+    WHOLE (the next build recreates it). Worktrees and source are never touched.
+    """
+    for path in paths:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            try:
+                os.listdir(os.path.dirname(path) or os.sep)
+            except OSError as e:
+                report["notes"].append(f"lane idleness undecidable at {path} ({e}): keeping")
+                return False, "undecidable"
+            continue
+        except OSError as e:
+            report["notes"].append(f"lane idleness undecidable at {path} ({e}): keeping")
+            return False, "undecidable"
+        try:
+            newest = _newest_mtime(path)
+        except OSError as e:
+            report["notes"].append(f"lane idleness undecidable at {path} ({e}): keeping")
+            return False, "undecidable"
+        age = now - newest
+        if age < idle_s:
+            return False, f"touched {age / 3600:.1f}h ago, under {IDLE_VAR}={idle_s / 3600:g}"
+    return True, None
+
+
 def _still_unowned(repo, ident, report=None):
     """Re-ask git, at the moment of the delete, whether any lane worktree claims `ident`.
 
@@ -1523,7 +1589,7 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     du_unknown = du or (lambda p: _du_bytes(p, UNKNOWN_DU_TIMEOUT_S))
     du = du or _du_bytes
     report = {"deleted": [], "kept": [], "failed": [], "notes": [], "unknown": [], "leftovers": [],
-              "leftover_failed": [], "dry_run": dry_run}
+              "leftover_failed": [], "cleaned": [], "dry_run": dry_run}
     units = live_units(registry or registry_path(repo))
     snap = (lsof or lsof_snapshot)()
     held = _held_paths(snap, root_real)
@@ -1624,14 +1690,64 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         else:
             consider(path, container, "unit not live, idle", True, base)
 
+    def clean_idle_lane_dir(path):
+        """`cargo clean` one build dir of an IDLE registered lane, which removes the dir WHOLE
+        (the next build recreates it); keep it with its ownership named when anything refuses.
+        Runs OUTSIDE the worktrees lock: a clean takes seconds per dir, and `lanes.py new` must
+        not wait behind it. A lane minted meanwhile cannot own an old idle lane's dir — a job
+        name is not reused while its dir exists — and the worst case is a rebuild, never work.
+        Worktrees and source are never touched."""
+        why = (protected_refusal(path) or cargo_made_refusal(path)
+               or held_refusal(path, root_real, held))
+        if why:
+            return keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree; {why}")
+        size = du(path)
+        if dry_run:
+            return report["cleaned"].append(
+                (path, size, "would cargo clean: its lane is idle past the window"))
+        status, detail = cargo_clean(path, repo)
+        if status == "cleaned":
+            left = du(path) if os.path.lexists(path) else 0
+            report["cleaned"].append((path, size - max(left, 0) if size >= 0 else -1,
+                                      f"its lane is idle past {IDLE_VAR}"))
+        else:
+            keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree; {detail}")
+
+    clean_queue: list[str] = []
     with contextlib.ExitStack() as lock:
         try:
             if hold_worktrees_lock:
                 lock.enter_context(worktrees_lock(repo))
-            lanes = _live_lanes(_registered_worktrees(repo))
+            worktree_paths = _registered_worktrees(repo)
+            lanes = _live_lanes(worktree_paths)
         except (ReapError, OSError) as e:
             lanes = None
             report["notes"].append(f"lane liveness undecidable, keeping every lane dir: {e}")
+
+        # Which registered lanes have gone quiet: the LANE is the unit, its worktree plus every
+        # dir it exactly owns. Measured and noted per lane on a dry run, so the walk's cost
+        # ships with a number. Undecidable keeps. The CLEANS themselves queue for after the
+        # lock: the decision is made here, the seconds-long cargo runs happen outside it.
+        idle_lanes = set()
+        if lanes:
+            lane_worktrees = {}
+            for p in worktree_paths:
+                base = os.path.basename(p)
+                for prefix in LANE_WORKTREE_PREFIXES:
+                    if base.startswith(prefix):
+                        lane_worktrees[base[len(prefix):]] = p
+            for lane in lanes:
+                owned = _lane_owned_dir_names(lane, lanes)
+                paths = ([lane_worktrees[lane]] if lane in lane_worktrees else []) \
+                    + [os.path.join(root_real, n) for n in owned]
+                started = time.monotonic()
+                idle, why = _lane_idle(paths, now, idle_s, report)
+                if dry_run:
+                    report["notes"].append(
+                        f"lane {lane}: idleness walk over {len(paths)} paths took "
+                        f"{(time.monotonic() - started) * 1000:.0f} ms")
+                if idle:
+                    idle_lanes.add(lane)
         names = sorted(os.listdir(root_real))
         stamped = set()
         for name in names:
@@ -1649,13 +1765,24 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             if lanes is None:
                 keep(path, "git worktree list failed")
             elif _owned_by(name[len(LANE_PREFIX):], lanes):
-                keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree")
+                ident = name[len(LANE_PREFIX):]
+                owner = _lane_dir_owner(ident, lanes)
+                if (owner is not None and owner in idle_lanes
+                        and any(ident == owner + s for s in LANE_BUILD_SUFFIXES)
+                        and os.path.isdir(path) and not os.path.islink(path)):
+                    clean_queue.append(path)
+                else:
+                    keep(path, f"owned by a registered {WORKTREE_PREFIX}* lane worktree")
             elif not _still_unowned(repo, name[len(LANE_PREFIX):], report):
                 keep(path, "a lane worktree claimed it between the listing and the delete")
             else:
                 consider(path, root_real, "no registered lane worktree owns it", False)
         if lanes is not None:
             _sweep_dispositions(repo, dry_run, report)
+
+    # The cleans run after the worktrees lock is released (see clean_idle_lane_dir).
+    for path in clean_queue:
+        clean_idle_lane_dir(path)
 
     for name in names:
         path = os.path.join(root_real, name)
@@ -2068,10 +2195,13 @@ def _gib(n):
 
 def _print_sweep(report):
     verb = "would delete" if report["dry_run"] else "deleted"
+    clean_verb = "would cargo clean" if report["dry_run"] else "cargo cleaned"
     for note in report["notes"]:
         print(f"NOTE {note}")
     for path, size, why in report["deleted"]:
         print(f"{verb} {path} ({_gib(size)}): {why}")
+    for path, size, why in report.get("cleaned", []):
+        print(f"{clean_verb} {path} ({_gib(size)}): {why}")
     for path, why in report["kept"]:
         print(f"keep {path}: {why}")
     for path, err in report["failed"]:
@@ -2089,7 +2219,10 @@ def _print_sweep(report):
         print(f"UNKNOWN {path} ({_gib(size)}, modified {when}, {held or 'not held'}): "
               "no arm recognises it; reported, never deleted")
     total = sum(s for _, s, _ in report["deleted"] if s > 0)
-    print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; kept {len(report['kept'])}; "
+    cleaned = report.get("cleaned", [])
+    print(f"{verb} {len(report['deleted'])} paths, {_gib(total)}; "
+          f"{clean_verb} {len(cleaned)} dirs, {_gib(sum(s for _, s, _ in cleaned if s > 0))}; "
+          f"kept {len(report['kept'])}; "
           f"failed {len(report['failed'])}; leftover passes failed "
           f"{len(report.get('leftover_failed', []))}; unknown {len(unknown)} "
           f"({_gib(sum(s for _, s, _, _ in unknown if s > 0))})")
