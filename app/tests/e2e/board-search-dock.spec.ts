@@ -9,6 +9,7 @@ import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { openPinnedBox } from "./card-box";
+import { ownedWorkWrite } from "./work-writes";
 import embeddingDeclaration from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -380,6 +381,64 @@ test.describe("the search's line on the real board page", () => {
   test.afterAll(async () => {
     await backend?.stop();
     await model?.close();
+  });
+
+  test("a generated question's failed embedding is a persisted app warning", async ({
+    page,
+  }, testInfo) => {
+    model.down = false;
+    const owned = { dataDir: backend.dir, providerBase: model.base };
+    const card = (await ownedWorkWrite(
+      "hylla_card_create",
+      {
+        card_id: "generated-warning",
+        author: "e2e-orchestrator",
+        title: "Generated warning choice",
+        body: "Keep the generated question.",
+        column: "backlog",
+      },
+      owned,
+    )) as { node_id: string; embedding: { failure: unknown } };
+    expect(card.embedding.failure).toBeNull();
+    const admitted = await page.request.get(`${backend.origin}/kanban_card`, {
+      params: { id: card.node_id },
+    });
+    expect(admitted.ok(), await admitted.text()).toBe(true);
+    expect((await admitted.json()).free_card.id).toBe(card.node_id);
+    model.down = true;
+    const moved = (await ownedWorkWrite(
+      "hylla_card_move",
+      {
+        card_key: "generated-warning",
+        author: "e2e-orchestrator",
+        column: "waiting_on_human",
+      },
+      owned,
+    )) as { needs_you: { question_id: string; raised: boolean } };
+    expect(moved.needs_you.raised).toBe(true);
+    const read = await page.request.get(`${backend.origin}/kanban_card`, {
+      params: { id: card.node_id },
+    });
+    expect(read.ok(), await read.text()).toBe(true);
+    const saved = (await read.json()) as {
+      embedding_warnings: { node_id: string; failure: { kind: string } }[];
+    };
+    const question = saved.embedding_warnings.find(
+      (report) => report.node_id === moved.needs_you.question_id,
+    );
+    expect(question?.failure.kind).toBe("failed");
+    await carryTo(page, backend);
+    await page.goto("/kanban.html");
+    await page.getByText("Generated warning choice", { exact: true }).click();
+    const warning = page
+      .getByTestId("kanban-card-detail")
+      .getByRole("alert")
+      .filter({ hasText: "Saved. Meaning search is not ready" });
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("data-tone", "error");
+    await page.screenshot({
+      path: testInfo.outputPath("generated-question-warning.png"),
+    });
   });
 
   test("a failed write stays saved, shows its meaning warning, and search repair clears it", async ({
