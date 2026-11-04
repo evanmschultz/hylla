@@ -455,6 +455,10 @@ async fn request_trace_persistent_mcp_cold_then_warm_measurement() {
         None::<gix::ObjectId>,
     )
     .expect("isolated fixture commit");
+    repo.index_from_tree(&tree)
+        .expect("fixture index matches committed tree")
+        .write(Default::default())
+        .expect("persist clean fixture index");
     let mut policy = hylla_settings::shipped_lsp_session_pool().expect("declared policy");
     policy.idle_timeout_ms = 60_000;
     policy.max_idle_sessions = 1;
