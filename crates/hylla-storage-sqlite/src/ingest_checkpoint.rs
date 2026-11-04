@@ -1799,11 +1799,16 @@ mod tests {
             .configure_embedding_dim(NonZeroU32::new(3).unwrap())
             .unwrap();
         storage.ensure_schema().await.unwrap();
+        let mut malformed_retry = request.clone();
+        malformed_retry.retained_summary_invalidations[0].expected_uuid =
+            "malformed replay target".into();
+        malformed_retry.retained_summary_invalidations[0].expected_version_start = c2;
         let replay = storage
-            .apply_ingest_candidate(request.clone())
+            .apply_ingest_candidate(malformed_retry)
             .await
             .unwrap();
         assert!(!replay.newly_applied);
+        assert_eq!(replay.checkpoint, applied.checkpoint);
         let due_rows = database_dump(&storage).await;
         for table in ["nodes", "node_embeddings"] {
             assert_eq!(
@@ -1874,7 +1879,40 @@ mod tests {
         request.request_digest = digest('e');
         request.expected_mutation_epoch =
             storage.artifact_mutation_epoch(&artifact()).await.unwrap();
+        let added = eligible_node("new-structural-write", c3);
+        request.changes.nodes.push(added.clone());
+        request.changes.edges.push(contains_edge(&node, &added, c3));
+        request
+            .embeddings
+            .push(embedding_write(&added, vec![0.7, 0.2, 0.1]));
+        let before_fault = database_dump(&storage).await;
+        let epoch_before = epoch_of(&storage, &artifact()).await;
+        storage.conn.execute_batch(
+            "CREATE TRIGGER refuse_due_insert BEFORE INSERT ON summary_replacements_due BEGIN SELECT RAISE(ABORT, 'direct due insert refusal'); END;"
+        ).await.unwrap();
+        let failure = storage
+            .apply_ingest_candidate(request.clone())
+            .await
+            .expect_err("direct due insert must refuse");
+        assert!(matches!(failure, SqliteError::Backend(_)), "{failure}");
+        assert_eq!(
+            database_dump(&storage).await,
+            before_fault,
+            "due insertion failure must conserve graph, vectors, checkpoint and prior due rows"
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch_before);
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER refuse_due_insert")
+            .await
+            .unwrap();
         storage.apply_ingest_candidate(request).await.unwrap();
+        assert!(
+            storage
+                .get_node(&Scope::Artifact(artifact()), &added.core.id)
+                .await
+                .is_ok()
+        );
         storage
             .abandon_ingest_candidate(&artifact(), c3)
             .await
@@ -1883,6 +1921,15 @@ mod tests {
             let due: Vec<i64> = conn.prepare("SELECT invalidated_at FROM summary_replacements_due ORDER BY invalidated_at")?
                 .query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
             assert_eq!(due, vec![c2.value()], "abandon preserves earlier published obligations");
+            let uuid: String = conn.query_row("SELECT uuid FROM summary_replacements_due", [], |row| row.get(0))?;
+            assert_eq!(uuid.len(), 36);
+            assert!(uuid.bytes().enumerate().all(|(i, byte)| {
+                if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+            }), "due row UUID must use canonical UUID spelling: {uuid}");
+            assert_eq!(uuid.as_bytes()[14], b'4');
+            assert!(matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+            let duplicate = conn.execute("INSERT INTO summary_replacements_due SELECT * FROM summary_replacements_due", []);
+            assert!(duplicate.is_err(), "duplicate due row/UUID must be refused");
             Ok(())
         }).await.unwrap();
     }
