@@ -1279,15 +1279,12 @@ describe.skipIf(!declared)(
                 read: true,
               },
             });
-            expect(added).toHaveProperty("ok");
-            const retained = await wd.invoke("hylla_bell_list");
-            expect(retained).toMatchObject({
-              ok: expect.arrayContaining([
-                expect.objectContaining({
-                  id: fixtureNotice,
-                  questionId: ownRead.comments[0].id,
-                }),
-              ]),
+            // The notice names a comment on the card the person has open, and
+            // an open card takes its own notices out of the bell. So the app
+            // may retire it as soon as it hears of it, and the test reads
+            // only what the add itself returned, never a later list.
+            expect(added).toMatchObject({
+              ok: { id: fixtureNotice, questionId: ownRead.comments[0].id },
             });
             const creationMark = await wd.invoke("hylla_kanban_board_mark");
             if (!("ok" in creationMark))
@@ -1305,11 +1302,17 @@ describe.skipIf(!declared)(
             const cleared = await wd.invoke("hylla_bell_clear", {
               ids: [fixtureNotice],
             });
-            expect(cleared).toEqual({ ok: 1 });
+            // 1 when the test retired it, 0 when the open card already had.
+            expect([{ ok: 0 }, { ok: 1 }]).toContainEqual(cleared);
             const retirementMark = await wd.invoke("hylla_kanban_board_mark");
             if (!("ok" in retirementMark))
               throw new Error(JSON.stringify(retirementMark));
-            expect(band(retirementMark.ok)).toBeGreaterThan(
+            // Creation and retirement are two commits after the failure,
+            // whichever side retired it.
+            expect(band(retirementMark.ok)).toBeGreaterThanOrEqual(
+              band(markAtFailure.ok) + 2,
+            );
+            expect(band(retirementMark.ok)).toBeGreaterThanOrEqual(
               band(creationMark.ok),
             );
             const retired = await wd.invoke("hylla_bell_list");
