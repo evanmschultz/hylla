@@ -290,6 +290,179 @@ async fn a_valid_batch_lands_every_item_in_order_with_one_audit_row_each() {
     }
 }
 
+// An independent SHA-1 implementation checks only bytes supplied on stdin.
+// No audit hashing code or host files participate in this oracle.
+fn sha1(bytes: &[u8]) -> String {
+    let mut child = settings_rows::fixture_command("shasum")
+        .args(["-a", "1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("system shasum must be available");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(bytes)
+        .expect("hash owned bytes");
+    let output = child.wait_with_output().expect("wait for shasum");
+    assert!(
+        output.status.success(),
+        "shasum failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("shasum utf8");
+    let digest = stdout.split_whitespace().next().expect("digest");
+    assert_eq!(digest.len(), 40, "{stdout}");
+    assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{stdout}");
+    digest.to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_move_replies_report_the_actor_and_actual_change() {
+    assert_eq!(sha1(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    for (writer, mover) in [(ORCH, "planner"), ("planner", ORCH)] {
+        let env = env();
+        for key in ["target", "peer"] {
+            ok(
+                &env.data_dir,
+                "hylla_card_create",
+                json!({"card_id": key, "author": writer,
+                "column": "backlog", "title": key, "body": "b"}),
+            );
+        }
+        let out = ok(
+            &env.data_dir,
+            "hylla_board_batch",
+            json!({"author": mover, "items": [
+                {"op": "move", "card_key": "target", "column": "backlog", "position": 0},
+                {"op": "move", "card_key": "target", "column": "backlog", "position": 0},
+                {"op": "move", "card_key": "target", "column": "ready"}
+            ]}),
+        );
+        for (i, (changed, author)) in [(true, writer), (false, writer), (true, mover)]
+            .into_iter()
+            .enumerate()
+        {
+            let item = &out["items"][i];
+            assert_eq!(item["status"], json!("landed"), "{out}");
+            assert_eq!(item["result"]["actor"], json!(mover), "{out}");
+            assert_eq!(item["result"]["changed"], json!(changed), "{out}");
+            assert_eq!(item["result"]["author"], json!(author), "{out}");
+        }
+        assert_eq!(
+            out["items"][0]["result"]["version"],
+            out["items"][1]["result"]["version"]
+        );
+        assert_ne!(
+            out["items"][1]["result"]["version"],
+            out["items"][2]["result"]["version"]
+        );
+        let audit = hylla_audit::AuditDb::open(
+            camino::Utf8PathBuf::from_path_buf(env.data_dir.join("audit.db")).expect("utf8"),
+            hylla_test_support::shipped_lock_policy(),
+        )
+        .await
+        .expect("audit.db");
+        let mut seen = 0;
+        for run in audit
+            .runs_by_agent(CLIENT_NAME, None)
+            .await
+            .expect("runs")
+            .items
+        {
+            for row in audit
+                .tool_call_lifecycles(&run.run_id, None)
+                .await
+                .expect("calls")
+                .items
+            {
+                let args: Value = serde_json::from_str(&row.record.args_json).expect("args");
+                if row.record.tool_name != "hylla_card_move" || args["batch_index"].is_null() {
+                    continue;
+                }
+                let index = args["batch_index"].as_u64().expect("index") as usize;
+                assert_eq!(args["author"], json!(mover), "{args}");
+                let payload = serde_json::to_vec(&out["items"][index]).expect("outcome");
+                assert_eq!(row.record.result_digest, sha1(&payload));
+                for field in ["actor", "changed"] {
+                    let mut stripped = out["items"][index].clone();
+                    assert!(
+                        stripped["result"]
+                            .as_object_mut()
+                            .expect("move result")
+                            .remove(field)
+                            .is_some(),
+                        "the control must remove {field}"
+                    );
+                    assert_ne!(
+                        row.record.result_digest,
+                        sha1(&serde_json::to_vec(&stripped).expect("stripped outcome")),
+                        "the digest must cover {field}"
+                    );
+                }
+                assert_eq!(row.record.result_bytes, payload.len() as i64);
+                assert!(!row.record.is_error);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 3);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_batch_moves_are_no_ops_even_with_positions() {
+    let env = env();
+    for key in ["archived", "peer"] {
+        ok(
+            &env.data_dir,
+            "hylla_card_create",
+            json!({"card_id": key, "author": ORCH, "column": "backlog",
+                "title": key, "body": "b"}),
+        );
+    }
+    let archived = ok(
+        &env.data_dir,
+        "hylla_card_archive",
+        json!({"card_key": "archived", "author": ORCH}),
+    );
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).expect("defaults"),
+    );
+    cascade.push(hylla_config::Layer::from_pairs(std::iter::once((
+        "HYLLA_DATA_DIR".to_owned(),
+        env.data_dir.to_str().expect("utf8").to_owned(),
+    ))));
+    let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("dirs");
+    let work = hylla_work::WorkGraph::open(&dirs, &cascade)
+        .await
+        .expect("work.db");
+    let before = work.high_water().await.expect("before");
+    let stored = cards(&env.data_dir);
+    for position in [None, Some(0), Some(1), Some(999)] {
+        let out = ok(
+            &env.data_dir,
+            "hylla_board_batch",
+            json!({"author": "planner", "items": [
+                {"op": "move", "card_key": "archived", "column": "backlog",
+                    "position": position}
+            ]}),
+        );
+        let item = &out["items"][0];
+        assert_eq!(item["status"], json!("landed"), "{out}");
+        let result = &item["result"];
+        assert_eq!(result["actor"], json!("planner"), "{out}");
+        assert_eq!(result["changed"], json!(false), "{out}");
+        assert_eq!(result["author"], archived["author"], "{out}");
+        assert_eq!(result["version"], archived["version"], "{out}");
+        assert_eq!(result["archived"], json!(true), "{out}");
+        assert_eq!(work.high_water().await.expect("after"), before);
+        assert_eq!(cards(&env.data_dir), stored);
+    }
+}
+
 /// One bad item anywhere refuses the whole batch before any write, naming the
 /// item and its single tool's code.
 #[test]

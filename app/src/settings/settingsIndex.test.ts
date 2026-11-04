@@ -94,7 +94,7 @@ describe("settings text is never wordy", () => {
   });
 
   it("the check sees a sentence of explanation, and a long phrase", () => {
-    expect(wordy("Blank uses Inter.")).toBe(false);
+    expect(wordy("Blank uses the system font.")).toBe(false);
     expect(wordy("On: it uses its own. Off: General.")).toBe(true);
     expect(wordy("a".repeat(LONGEST + 1))).toBe(true);
   });

@@ -272,8 +272,8 @@ export const FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
  */
 export const EDITOR_DESIGN_SIZE = 13;
 
-/** The interface face when the General setting is blank. Bundled, so always present. */
-export const UI_FONT_FALLBACK = "'Inter Variable', sans-serif";
+/** The system interface face when the General setting is blank. */
+export const UI_FONT_FALLBACK = "system-ui, -apple-system, sans-serif";
 
 /** Settings stored before this version had no General font or override switches. */
 export const FONT_SETTINGS_VERSION = 1;
@@ -501,7 +501,7 @@ export function editorFontSizeCss(
   return `var(${roleVar("body")})`;
 }
 
-/** The CSS stack for the interface face the user named, or the bundled one. */
+/** The CSS stack for the interface face the user named, or the system one. */
 export function uiFontStack(input: string): string {
   const name = input.trim();
   if (!name) return UI_FONT_FALLBACK;

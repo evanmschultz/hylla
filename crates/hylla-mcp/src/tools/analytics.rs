@@ -187,9 +187,8 @@ pub struct ConceptGroupDto {
     pub concept_id: String,
     /// The concept's stable slug.
     pub slug: String,
-    /// A human-readable group label: the concept's slug, the same value as
-    /// `slug`. It is NOT a grounded summary; the concept node holds that as
-    /// its `content`, which this tool does not return.
+    /// The concept's grounded summary, as its mint wrote it. Never the slug and never empty: a
+    /// concept without one refuses the whole call as `concept-summary-missing`.
     pub summary: String,
     /// Every node expressing this concept, scope-filtered.
     pub members: Vec<String>,
@@ -1159,8 +1158,10 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn hylla_concept_group_lists_a_concept_with_its_members() {
+    const BINARY_SEARCH_SUMMARY: &str = "halves a sorted range each step until the key is found";
+
+    /// A server over one `binary-search` concept, its `content` as given, expressed by one member.
+    async fn one_concept_server(content: Option<String>) -> (HyllaServer, Node, Node) {
         let artifact = artifact();
         let concept_artifact = corpus_concept_namespace();
         let concept = Node {
@@ -1172,7 +1173,7 @@ mod tests {
                 kind: "concept.Concept".into(),
                 name: "binary-search".into(),
                 locator: None,
-                content: None,
+                content,
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
@@ -1218,16 +1219,44 @@ mod tests {
             .await
             .expect("member apply");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        (server, concept, member)
+    }
 
+    #[tokio::test]
+    async fn hylla_concept_group_lists_a_concept_with_its_members_and_grounded_summary() {
+        let (server, _, member) = one_concept_server(Some(BINARY_SEARCH_SUMMARY.into())).await;
         let out = server
-            .run_concept_group(concept_group_params(&artifact, PIN_BAND_1))
+            .run_concept_group(concept_group_params(&artifact(), PIN_BAND_1))
             .await
             .expect("concept group");
         assert_eq!(out.concept_groups.len(), 1);
         assert_eq!(out.concept_groups[0].slug, "binary-search");
+        assert_eq!(out.concept_groups[0].summary, BINARY_SEARCH_SUMMARY);
         assert_eq!(
             out.concept_groups[0].members,
             vec![member.core.id.to_string()]
+        );
+    }
+
+    /// A concept with no grounded summary fails the whole read, tagged so a client branches on
+    /// the data rather than the sentence, and naming the concept to repair.
+    #[tokio::test]
+    async fn hylla_concept_group_refuses_a_concept_with_no_grounded_summary() {
+        let (server, concept, _) = one_concept_server(None).await;
+        let err = server
+            .run_concept_group(concept_group_params(&artifact(), PIN_BAND_1))
+            .await
+            .expect_err("a concept with no grounded summary must be refused");
+        let data = rmcp::ErrorData::from(err)
+            .data
+            .expect("the refusal carries data");
+        assert_eq!(
+            data["hylla_error"],
+            serde_json::json!("concept-summary-missing")
+        );
+        assert_eq!(
+            data["concept_id"],
+            serde_json::json!(concept.core.id.to_string())
         );
     }
 
@@ -1252,7 +1281,7 @@ mod tests {
                 kind: "concept.Concept".into(),
                 name: "shared".into(),
                 locator: None,
-                content: None,
+                content: Some("one idea both branches express".into()),
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),
@@ -1423,7 +1452,7 @@ mod tests {
                 kind: "concept.Concept".into(),
                 name: "wipconcept".into(),
                 locator: None,
-                content: None,
+                content: Some("an in-flight edit shared by the working rows".into()),
                 veracity: None,
                 embedding_rejected: false,
                 external_calls: Vec::new(),

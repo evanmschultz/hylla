@@ -7,9 +7,15 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+# The constitution document's typed, exact parse (`deny_unknown_fields`); already in the workspace graph.
+serde.workspace = true
 # Reads `cargo metadata` and `pnpm licenses` for the licence lists; already in the workspace graph.
 serde_json.workspace = true
+# The constitution install's stamp: digests of the document, each written file and the hook binary.
+sha2.workspace = true
 toml.workspace = true
+# Reuse the production MCP handshake, bounded calls and child lifecycle.
+hylla-runtime = { path = "../crates/hylla-runtime" }
 
 [dev-dependencies]
 tempfile.workspace = true

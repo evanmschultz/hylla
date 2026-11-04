@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./protocol-capture";
 
 /**
  * Locks the readiness bound on every regex in this tree that the behavioural
@@ -173,6 +173,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "bell-place.spec.ts": "not-readiness",
   "board-activity-order.spec.ts": "not-readiness",
   "board-answer-header.spec.ts": "not-readiness",
+  "board-answer-reconcile.spec.ts": "not-readiness",
+  "board-respond-stale.spec.ts": "not-readiness",
   "board-archived-lane.spec.ts": "not-readiness",
   "board-attachments.spec.ts": "not-readiness",
   "board-card.spec.ts": "not-readiness",
@@ -187,6 +189,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-card-markdown.spec.ts": "not-readiness",
   "board-columns-focus.spec.ts": "not-readiness",
   "board-control-client.spec.ts": "not-readiness",
+  "board-drafts.spec.ts": "not-readiness",
+  "board-drafts.ts": "not-readiness",
   // Its `ready` is `document.fonts.ready`, never the graph renderer.
   "board-finder-narrow.spec.ts": "not-readiness",
   "board-fold-keys.spec.ts": "not-readiness",
@@ -205,6 +209,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "board-own-column.ts": "not-readiness",
   // Its `Ready` is a comment's own words, never the graph renderer.
   "board-phone-compose.spec.ts": "not-readiness",
+  "board-picker-many.spec.ts": "not-readiness",
   "board-poll.spec.ts": "not-readiness",
   // The board's search line against its own devserver; it reads no renderer state.
   "board-search-dock.spec.ts": "not-readiness",
@@ -226,6 +231,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "client-routes.spec.ts": "not-readiness",
   "concept-groups.spec.ts": "not-readiness",
   "concept-pane.spec.ts": "not-readiness",
+  "concept-summary-missing.spec.ts": "not-readiness",
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
@@ -237,6 +243,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "fixtures/make-ask-first.py": "not-readiness",
   "fixtures/make-twelve-pages.py": "not-readiness",
   "fixtures/reload-control.html": "not-readiness",
+  // Builds a PDF naming the standard 14 fonts; it reads no renderer state.
+  "fixtures/standard14Pdf.ts": "not-readiness",
   "fixtures/twelve-pages.pdf": "not-readiness",
   "fold-bars.ts": "not-readiness",
   "fonts.spec.ts": "not-readiness",
@@ -263,6 +271,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "kanban.spec.ts": "not-readiness",
   "keyring-toast.spec.ts": "not-readiness",
   "launch-command-dialog.spec.ts": "not-readiness",
+  "listen-refused.spec.ts": "not-readiness",
   "mount/boardFinder.tsx": "not-readiness",
   // Mounts a card's files with a stand-in desk; it reads no renderer state.
   "mount/cardFiles.tsx": "not-readiness",
@@ -308,6 +317,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-link-picker.spec.ts": "not-readiness",
   "phone-link-refused.spec.ts": "not-readiness",
   "phone-markup-pdf.spec.ts": "not-readiness",
+  "owned-long-card.ts": "not-readiness",
+  "owned-long-card.spec.ts": "not-readiness",
   "phone-nav.spec.ts": "not-readiness",
   "phone-select-copy.spec.ts": "not-readiness",
   "phone-status-strip.spec.ts": "not-readiness",
@@ -324,6 +335,8 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "phone-vite.ts": "not-readiness",
   "picture.ts": "not-readiness",
   "press-on.ts": "not-readiness",
+  "protocol-capture.spec.ts": "not-readiness",
+  "protocol-capture.ts": "not-readiness",
   // The anchored entry is a readiness literal the bound check cannot reach. It is
   // declared, not blessed: the declaration is what a dropped bound-check filter
   // would silently invalidate.
@@ -358,6 +371,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "tauri-shell-bridge.spec.ts": "not-readiness",
   "tauri-shell-bridge.ts": "not-readiness",
   "tauri-stub.ts": "not-readiness",
+  "terminal-cover-focus.spec.ts": "not-readiness",
   "text-roles.spec.ts": "not-readiness",
   "transport-timeout.spec.ts": "not-readiness",
   "trust-gate.spec.ts": "not-readiness",

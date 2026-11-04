@@ -129,11 +129,8 @@ test.describe("Settings > Trusted folders (live devserver, 3 viewports)", () => 
     await expect(general).toHaveAttribute("aria-selected", "true", {
       timeout: 30_000,
     });
-    // Inter swaps in (`font-display: swap`) wider than the fallback, and at
-    // 375 px that adds a tab row. Measure the settled layout, and all of it in
-    // one frame, so header and tabs come from the same layout pass.
+    // Header and tabs must come from the same settled layout pass.
     const layout = await page.evaluate(async () => {
-      await document.fonts.load('11.5px "Inter Variable"');
       await document.fonts.ready;
       const rect = (el: Element | null) => {
         const r = el?.getBoundingClientRect();

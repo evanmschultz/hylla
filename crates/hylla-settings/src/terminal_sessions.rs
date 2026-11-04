@@ -51,6 +51,10 @@ pub struct TerminalSessionBounds {
     /// `nohup` ignores the hang-up, and closing a terminal ends everything in
     /// it.
     pub close_grace_ms: NonZeroU64,
+    /// How long an attached terminal may hear nothing before the app asks the
+    /// daemon, on a new connection, whether it still answers; no answer
+    /// within `connect_timeout_ms` says the terminal is lost, never dark.
+    pub liveness_check_ms: NonZeroU64,
 }
 
 /// The shipped seed, parsed.
@@ -168,7 +172,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(TERMINAL_SESSIONS_KEY, &older)
             .await
             .expect("the old row is written");
@@ -195,6 +201,9 @@ mod tests {
             ..shipped
         };
         db.terminal_sessions_set(&chosen).await.expect("edit");
+        crate::migrate::before_command_step(db.conn())
+            .await
+            .expect("legacy schema");
         db.conn()
             .execute_batch(&format!(
                 "PRAGMA user_version = {}",
@@ -202,6 +211,63 @@ mod tests {
             ))
             .await
             .expect("rewind");
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(db.terminal_sessions().await.expect("read"), Some(chosen));
+    }
+
+    /// An install whose row predates the liveness check reads cleanly after
+    /// the upgrade, with the shipped check written into its row where the user
+    /// can see and edit it; a row that holds its own keeps it.
+    #[tokio::test]
+    async fn a_row_from_before_the_liveness_check_gains_the_shipped_one() {
+        let shipped = shipped_terminal_sessions().expect("seed parses");
+        let mine = TerminalSessionBounds {
+            input_timeout_ms: NonZeroU64::new(7).expect("nonzero"),
+            ..shipped
+        };
+        let mut older = serde_json::to_value(mine).expect("json");
+        older
+            .as_object_mut()
+            .expect("an object")
+            .remove("liveness_check_ms");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf-8 path");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
+        db.setting_set(TERMINAL_SESSIONS_KEY, &older)
+            .await
+            .expect("the old row is written");
+        let rewind = format!(
+            "PRAGMA user_version = {}",
+            crate::migrate::TERMINAL_LIVENESS_STEP - 1
+        );
+        db.conn()
+            .execute_batch(&rewind)
+            .await
+            .expect("the file predates the step");
+        assert!(
+            db.terminal_sessions().await.is_err(),
+            "the row without the field must read as corrupt, or this test proves nothing"
+        );
+        drop(db);
+        let db = SettingsDb::open(&path).await.expect("reopen migrates");
+        assert_eq!(
+            db.terminal_sessions().await.expect("reads cleanly"),
+            Some(mine)
+        );
+
+        let chosen = TerminalSessionBounds {
+            liveness_check_ms: NonZeroU64::new(900).expect("nonzero"),
+            ..shipped
+        };
+        db.terminal_sessions_set(&chosen).await.expect("edit");
+        crate::migrate::before_command_step(db.conn())
+            .await
+            .expect("legacy schema");
+        db.conn().execute_batch(&rewind).await.expect("rewind");
         drop(db);
         let db = SettingsDb::open(&path).await.expect("reopen migrates");
         assert_eq!(db.terminal_sessions().await.expect("read"), Some(chosen));

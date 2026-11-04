@@ -363,7 +363,6 @@ export class DesktopMirror {
 
   /** One frame of the attached session's stream, as the desktop sends it. */
   send(frame: ServerFrame): void {
-    const id = this.stream();
     const message =
       frame.kind === "output"
         ? frame.data.slice().buffer
@@ -379,7 +378,11 @@ export class DesktopMirror {
                     sizes: frame.sizes.map((s) => [s.at, s.cols, s.rows]),
                   }
                 : frame;
-    internals().runCallback(id, { message, index: this.sent++ });
+    this.sendRaw(message);
+  }
+
+  sendRaw(message: unknown): void {
+    internals().runCallback(this.stream(), { message, index: this.sent++ });
   }
 
   /** The desktop ending the attached session's stream. */

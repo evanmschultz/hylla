@@ -381,6 +381,12 @@ export interface PinnedParts {
   /** The box at one line. */
   boxLeast: number;
   send: number;
+  /**
+   * The area's own padding under its last part. Counted only where all is
+   * to show unscrolled: left out there, the area scrolled by it, and the
+   * held "To" row covered the top of what is said.
+   */
+  foot?: number;
 }
 
 export interface PinnedFit {
@@ -392,6 +398,32 @@ export interface PinnedFit {
   boxMax: number | null;
   /** Not even the least of each part fits: the thread above gives way. */
   squeeze: boolean;
+}
+
+/**
+ * The least of what is said over a pinned box that may show. Something the
+ * person must read whole to choose (`whole`, as the draft clash) takes all
+ * of its room, so the thread gives way rather than it scrolling in a small
+ * box. A refusal keeps its title and Dismiss with a little of what follows,
+ * which says what went wrong and that there is more; unmeasured, as much as
+ * the "To" row takes.
+ */
+export function saidLeastOf(m: {
+  whole: boolean;
+  said: number;
+  titleFoot: number;
+  edgeTop: number;
+  gap: number;
+  lastBottom: number;
+  edgeBottom: number;
+  whoRoom: number;
+}): number {
+  if (m.whole) return Math.ceil(m.said);
+  return Math.ceil(
+    m.titleFoot > 0
+      ? m.edgeTop + m.titleFoot + m.gap + m.lastBottom + m.edgeBottom
+      : m.whoRoom,
+  );
 }
 
 /**
@@ -408,12 +440,12 @@ export interface PinnedFit {
  * brought into view as the box takes focus.
  */
 export function fitPinned(p: PinnedParts): PinnedFit {
-  const whole = p.row + p.said + p.gap + p.box + p.send;
+  const whole = p.row + p.said + p.gap + p.box + p.send + (p.foot ?? 0);
   if (p.room >= p.head + whole)
     return { held: "both", saidMax: null, boxMax: null, squeeze: false };
   if (p.room >= whole)
     return { held: "row", saidMax: null, boxMax: null, squeeze: false };
-  const left = p.room - p.row - p.gap - p.send;
+  const left = p.room - p.row - p.gap - p.send - (p.foot ?? 0);
   if (left >= p.saidLeast + p.boxLeast) {
     const extra = left - p.saidLeast - p.boxLeast;
     let box = Math.min(p.box, p.boxLeast + Math.floor(extra / 2));
@@ -442,11 +474,14 @@ export function fitPinned(p: PinnedParts): PinnedFit {
 const RESIZE_SETTLE_MS = 200;
 
 /**
- * From the foot of a form's box to the foot of the row Send is on, past what
- * lies between, as files waiting to go: what must show under the box for
- * Send and the words beside it to. The row, not Send alone: where files go
- * wraps to two lines beside Send on a phone, and its second went under the
- * tab bar. 0 where Send is not drawn.
+ * From the foot of a form's box to the foot of the last part laid out under
+ * it: what lies between, as files waiting to go, the row Send is on, and
+ * what is said under Send, as why it is held. All of it must show under the
+ * box with a refusal over it: left out, the area scrolled to show it, and
+ * the held "To" row covered the refusal. The row, not Send alone: where
+ * files go wraps to two lines beside Send on a phone, and its second went
+ * under the tab bar. A part taken out of the flow, as words kept for a
+ * screen reader alone, takes no room. 0 where Send is not drawn.
  */
 function sendFoot(form: HTMLElement, gap: number): number {
   const body = form.querySelector<HTMLElement>("[data-composer-body]");
@@ -454,6 +489,7 @@ function sendFoot(form: HTMLElement, gap: number): number {
   if (body == null || send == null || send.offsetHeight === 0) return 0;
   let foot = 0;
   let past = false;
+  let sendIn = false;
   for (const part of body.children) {
     if (!(part instanceof HTMLElement)) continue;
     if (part.matches("[data-composer-box]")) {
@@ -461,11 +497,15 @@ function sendFoot(form: HTMLElement, gap: number): number {
       continue;
     }
     if (!past || part.offsetHeight === 0) continue;
-    if (part.contains(send)) return foot + gap + part.offsetHeight;
+    if (part.contains(send)) sendIn = true;
+    else if (OUT_OF_FLOW.has(getComputedStyle(part).position)) continue;
     foot += gap + part.offsetHeight;
   }
-  return 0;
+  return sendIn ? foot : 0;
 }
+
+/** Positions that take a part out of the flow, so it takes no room. */
+const OUT_OF_FLOW = new Set(["absolute", "fixed"]);
 
 /**
  * How far the foot of the row Send is on lies below `shown`'s, the box or
@@ -2187,20 +2227,27 @@ export function Composer({
         const edgeTop = edgeAt(said.parentElement, "Top");
         const edgeBottom = edgeAt(said.parentElement, "Bottom");
         const lastBottom = edgeAt(said.lastElementChild, "Bottom");
+        const saidWhole = said.scrollHeight + edgeTop + edgeBottom;
         fit = fitPinned({
           room,
           gap,
           head: restRoom,
           row: whoRoom,
-          said: said.scrollHeight + edgeTop + edgeBottom,
-          saidLeast: Math.ceil(
-            titleFoot > 0
-              ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
-              : whoRoom,
-          ),
+          said: saidWhole,
+          saidLeast: saidLeastOf({
+            whole: said.querySelector("[data-composer-whole]") !== null,
+            said: saidWhole,
+            titleFoot,
+            edgeTop,
+            gap,
+            lastBottom,
+            edgeBottom,
+            whoRoom,
+          }),
           box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
+          foot: Number.parseFloat(getComputedStyle(area).paddingBottom) || 0,
         });
       } else {
         // The box at its shortest, so a box that grows as text is typed
@@ -2446,7 +2493,12 @@ export function Composer({
     const observer = new ResizeObserver(fitList);
     observer.observe(shown);
     observer.observe(area);
-    return () => observer.disconnect();
+    // A scroll can move the picker under the keyboard without resizing it.
+    area.addEventListener("scroll", fitList);
+    return () => {
+      area.removeEventListener("scroll", fitList);
+      observer.disconnect();
+    };
   }, [pinned, linkOpen, mentionOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
@@ -2845,8 +2897,12 @@ export function Composer({
             data-composer-send-row=""
             className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
+            {/* Its own part of the row, so in a narrow pane it takes a line
+                above Send rather than pushing Send past the pane's edge. */}
+            {beforeSend ? (
+              <span className="flex shrink-0 items-center">{beforeSend}</span>
+            ) : null}
             <span className="flex shrink-0 items-center gap-x-3">
-              {beforeSend}
               <Button
                 ref={setSendButton}
                 type="submit"

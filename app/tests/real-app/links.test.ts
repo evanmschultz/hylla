@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { withLinksDiagnostic } from "./links-diagnostic";
 import { openScratchFile } from "./scratch-file";
+import { terminalTypingSurface } from "./terminal-typing";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
@@ -1021,7 +1022,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await wd.click(
       await pick(
         "Send reply",
-        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        `return [...document.querySelectorAll(arguments[0] + ' button:not([aria-disabled="true"])')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
         reply,
       ),
     );
@@ -1705,6 +1706,15 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       }
     }
     await wd.setSize(before.width, before.height);
+    await wd.until("the visual tour's original viewport restored", async () =>
+      (await wd.run<boolean>(
+        "return innerWidth === arguments[0] && innerHeight === arguments[1];",
+        before.width,
+        before.height,
+      ))
+        ? true
+        : null,
+    );
   }
 
   /** AppKit's virtual key for Tab. */
@@ -1814,10 +1824,6 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           LINK,
         );
       expect(await focusLink()).toBe(true);
-      const scrolled = await wd.run<number>(
-        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
-        LINK,
-      );
 
       // T7: Space on the focused link asks first; no code is drawn.
       await key(" ", KVK_SPACE);
@@ -1896,7 +1902,25 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
       // T6: Space on the focused link: one preview, focus on the code, the
       // page not scrolled; Space closes it, focus back on the link.
+      let beforeLayout: string | null = null;
+      await wd.until(
+        "the window and sidebar settled after the visual tour",
+        async () => {
+          const now = await wd.run<string>(`
+          const b = document.querySelector('[data-testid="kanban-card-body"]');
+          const r = b.getBoundingClientRect();
+          return JSON.stringify([innerWidth,innerHeight,r.left,r.top,r.width,r.height,b.scrollHeight]);
+        `);
+          const settled = now === beforeLayout;
+          beforeLayout = now;
+          return settled ? true : null;
+        },
+      );
       expect(await focusLink()).toBe(true);
+      const scrolled = await wd.run<number>(
+        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
+        LINK,
+      );
       await key(" ", KVK_SPACE);
       await wd.until("focus on the code", async () =>
         (await focusIs()) === "Lines 540 to 585 of attachment.rs, highlighted"
@@ -2040,7 +2064,10 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
            link.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
            el.focus();
            if (document.activeElement !== el)
-             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable };
+             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable,
+               disabled: 'disabled' in el ? el.disabled : null, connected: el.isConnected,
+               visibility: getComputedStyle(el).visibility, display: getComputedStyle(el).display,
+               clientRects: el.getClientRects().length, pageVisibility: document.visibilityState };
            return { text: el.value ?? el.textContent ?? "", expanded: el.getAttribute("aria-expanded") };`,
           LINK,
           SPACED,
@@ -2223,18 +2250,23 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       };
       const before = new Set(await sessions());
       await wd.press(RETURN);
+      const terminal = await wd.until("the new terminal session", async () => {
+        const fresh = (await sessions()).filter((id) => !before.has(id));
+        for (const id of fresh) if (!terminals.includes(id)) terminals.push(id);
+        return fresh.length === 1 ? fresh[0] : null;
+      });
+      const typing = `(${terminalTypingSurface.toString()})(${terminal})`;
       await wd.until(
-        "the terminal",
+        "the active terminal's visible typing surface",
         () =>
           wd.run<boolean | null>(
-            `return [...document.querySelectorAll(".xterm-helper-textarea")].some((t) => t.closest(".xterm")?.offsetParent !== null) || null;`,
+            `if (document.querySelector(arguments[0])) return null;
+           return ${typing} !== null || null;`,
+            OPEN_PALETTE,
           ),
         30_000,
       );
-      terminals.push(...(await sessions()).filter((id) => !before.has(id)));
-      await focusUnderHover(
-        `return [...document.querySelectorAll(".xterm-helper-textarea")].find((t) => t.closest(".xterm")?.offsetParent !== null) ?? null;`,
-      );
+      await focusUnderHover(`return ${typing};`);
       expect(await afterSpace()).toMatchObject({ previews: 0, kept: true });
     } finally {
       // The terminal ends with the test, so no later step types into it.

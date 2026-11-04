@@ -54,7 +54,7 @@
   even `-Zgc`/`cargo clean gc` is global-cache-only (`unstable.md:1654`), and #13136 is still open.
   `cargo xtask reclaim` REPORTS gate-dir sizes and NEVER deletes a directory; `--execute` adds only
   Cargo's own cleans (`reclaim()` in `xtask/src/reclaim.rs`). That is by design: scratch holds
-  acceptance evidence (agent transcripts, probe stdout) until promoted into `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
+  acceptance evidence (agent transcripts, probe stdout) until it is attached to its card. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
   Reclaim deliberately: `cargo llvm-cov clean --workspace`,
   `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
   **Finished scratch under the declared scratch root is reclaimed by `reap.py sweep` (DL-350 item 1):**

@@ -6,12 +6,14 @@
 # run can restore it, while a cache saved on main can be restored by every pull
 # request into main. The test, changes and e2e jobs in ci.yml, and e2e-full.yml's
 # job, restore this one, so every input of rust-cache's key below must equal
-# theirs: `shared-key`, `prefix-key`, the toolchain, and the CARGO*/RUST* env
-# (rust-cache hashes env vars by those prefixes, Context7 /swatinem/rust-cache,
-# `env-vars`). `cargo xtask ci-job lint` holds them equal (workflow_drift). It also builds xtask as `cargo
-# xtask` does, so the changes job's build of the map is a restore, and the
-# three binaries the e2e job's Playwright config builds, with its arguments
-# (app/tests/e2e-bins.ts). The other jobs keep their own caches.
+# theirs: `shared-key`, `prefix-key`, the toolchain, its rustup home, and the
+# CARGO*/RUST* env, workflow and job level (rust-cache hashes env vars by those
+# prefixes, Context7 /swatinem/rust-cache, `env-vars`). `cargo xtask ci-job
+# lint` holds them equal (workflow_drift). Besides the test build it builds the
+# foundation ratchet's own (`-p hylla-foundation --all-features` resolves other
+# features), xtask as `cargo xtask` does, so the changes job's build of the map
+# is a restore, and the three binaries the e2e job's Playwright config builds,
+# with its arguments (app/tests/e2e-bins.ts). The other jobs keep their own caches.
 #
 # WHY this file's own hash is in the key (DL-716): this workflow is an input of
 # what the warm builds, and rust-cache does not hash it. Without it, a change
@@ -70,6 +72,15 @@ jobs:
         runs-on: ubuntu-24.04
         # The cold build alone measured ~50-60 min on the 2-core runner.
         timeout-minutes: 90
+        # WHY a rustup home of its own (PINNED_RUSTUP_HOME in xtask/src/workflow_drift.rs):
+        # rust-cache hashes the rustc of every toolchain the rustup home holds, not only the
+        # active one (getRustVersions, src/config.ts at the pin below), and the image ships its
+        # own `stable` in the default home. There, an image update moves the key while the pin
+        # stays put. Here the only toolchain is the pin, and the path is in the hashed env.
+        # `add-rust-environment-hash-key: false` would drop the lockfile hash and its restore
+        # key with it. Every restoring job declares the same home; `ci-job lint` holds them.
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

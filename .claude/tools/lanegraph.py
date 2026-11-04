@@ -36,6 +36,10 @@ stamp is "cannot tell", never "fresh".
 WHY THE BUILD UNSETS GRAPHIFY_OUT: graphify writes wherever it names, and a build that wrote
 elsewhere would stamp the old graph.json as current.
 
+WHY THE BUILD SETS GRAPHIFY_NO_BACKUP: graphify copies a labelled graph to a dated folder in
+graphify-out before each overwrite (one folder per day). Nothing reads those copies, and a
+full rebuild recreates any graph from the tree.
+
 WHY THE LOG CARRIES cwd, HEAD AND A TIMESTAMP: the hooks, land and lanes all append to one file,
 and without them a line in it cannot be tied to a checkout, a commit or a moment.
 """
@@ -240,7 +244,7 @@ def busy(checkout):
 
 
 def _build(cwd, timeout, log, argv):
-    env = {**os.environ, "PYTHONHASHSEED": "0",
+    env = {**os.environ, "PYTHONHASHSEED": "0", "GRAPHIFY_NO_BACKUP": "1",
            "GRAPHIFY_MAX_WORKERS": os.environ.get("GRAPHIFY_MAX_WORKERS", WORKERS)}
     env.pop("GRAPHIFY_OUT", None)
     head = full_head(cwd)
@@ -341,6 +345,17 @@ def wait(checkout, timeout=None, log=None, argv=None):
     here when it is stale and nobody is. Raises GraphError past `timeout`."""
     timeout = TIMEOUT_S if timeout is None else timeout
     cwd = os.path.realpath(checkout)
+    try:
+        registration = subprocess.run(
+            ["git", "-C", cwd, "worktree", "list", "--porcelain", "-z"],
+            capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise GraphError(f"{cwd} is not a readable registered worktree: {error}") from None
+    records = registration.stdout.split(b"\0\0")
+    if registration.returncode or not any(
+            record.split(b"\0")[0] == b"worktree " + os.fsencode(cwd)
+            and b"bare" not in record.split(b"\0") for record in records):
+        raise GraphError(f"{cwd} is not an exact registered worktree root")
     deadline = time.monotonic() + timeout
     why = "never checked"
     while time.monotonic() < deadline:

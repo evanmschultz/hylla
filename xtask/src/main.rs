@@ -25,6 +25,8 @@
 //!              profile is named as a merge failure, never as a shortfall (coverage.rs)
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli; REPORT its size and the biggest growth by crate, never fail
+//!   feature-checks
+//!              cargo check hylla-fe-api with each declared feature alone, and none
 //!   unused-deps
 //!              cargo-shear over every Cargo graph: a declared but unused dependency fails
 //!              unless ignored with a reason in that manifest's cargo-shear metadata
@@ -67,10 +69,24 @@
 //!              gate ran on the same clean tree (`--no-stamps` runs it), and `--record` is how
 //!              the recipe records such a pass (gate_stamp.rs, DL-676 item 4)
 //!   gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <vitest args>]
+//!              | real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> -- <nextest>
 //!              | note --run <dir> | load <label>: one recipe step under DL-600's load-flake
 //!              rule — failed tests from the tool's reports, each timeout (or its whole serial
 //!              group) re-run alone twice, anything else real; `note` prints the verdict's
 //!              `(N flakes re-run: ...)`; `load` prints the machine's load (gate_flakes.rs)
+//!   gate-run record ... | fix-plan --after <digest> | accept --run <digest>: the schema-3 gate-run
+//!              payload; `record` writes one per run, `fix-plan` says what a fix run on top of one
+//!              must re-run, `accept` checks a run and its whole chain cover this tree;
+//!              `prune [--dry-run]` removes the payloads and stamps no live commit reaches
+//!              (gate_run.rs)
+//!   constitution <check|seal|install|hook> [--root <dir>]: the contributor constitutions and
+//!              skills from constitutions/hylla.json; `install` writes only on a typed `yes`, and
+//!              `hook` is the SessionStart hook that loads the role XTASK_ROLE names (constitution.rs)
+//!   perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n,...>]
+//!              launch the job's lane app in the background, open the declared terminal counts
+//!              with a declared workload plus idle controls, record CPU, RSS, wakeups, frames,
+//!              IPC and render counters (each unreadable one with its reason), release the app
+//!              and write one JSON result. Run it through `lanes.py run <job> --` (perf_terminals)
 //! ```
 
 mod act;
@@ -80,6 +96,7 @@ mod bench;
 mod cargo_delta;
 mod case_guard;
 mod ci_job;
+mod constitution;
 mod coverage;
 mod dep_hygiene;
 mod dependency_guard;
@@ -88,13 +105,17 @@ mod doc_foundation;
 mod doctor;
 mod env_guard;
 mod exact_pins;
+mod feature_checks;
 mod fmt_gate;
 mod foundation;
 mod gate_flakes;
 mod gate_map;
+mod gate_run;
 mod gate_stamp;
 mod licences;
+mod no_fonts;
 mod owned_pins;
+mod perf_terminals;
 mod prepush;
 mod reclaim;
 mod size;
@@ -135,15 +156,27 @@ fn main() -> Result<()> {
         Some("coverage") => coverage(),
         Some("doctests") => doctests(),
         Some("size") => size::size(&workspace_root()?),
+        Some("feature-checks") => feature_checks::check(&workspace_root()?),
         Some("env-guard") => env_guard::check(&workspace_root()?),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()?),
         Some("tree-leaks") => tree_leaks::check(&workspace_root()?),
         Some("exact-pins") => exact_pins::check(&workspace_root()?),
+        Some("no-fonts") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            match args.as_slice() {
+                [] => no_fonts::check(&workspace_root()?),
+                [flag] if flag == "--built" => no_fonts::built(&workspace_root()?),
+                _ => anyhow::bail!("usage: cargo xtask no-fonts [--built]"),
+            }
+        }
         Some("unused-deps") => dep_hygiene::unused(&workspace_root()?),
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
         Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
-        Some("tool-suites") => tool_suites::check(&workspace_root()?),
+        Some("tool-suites") => tool_suites::cli(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("owned-pins") => owned_pins::check(&workspace_root()?),
         Some("licences") => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -174,6 +207,10 @@ fn main() -> Result<()> {
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
         Some("doctor") => doctor::run(&workspace_root()?),
+        Some("constitution") => constitution::run(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+            workspace_root,
+        ),
         Some("gate-plan") => gate_map::run(
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
@@ -182,17 +219,32 @@ fn main() -> Result<()> {
             &workspace_root()?,
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
+        Some("perf-terminals") => perf_terminals::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
+        Some("gate-run") => gate_run::run(
+            &workspace_root()?,
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|env-guard|test-doubles-guard|tree-leaks\
-                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation|tool-suites|owned-pins\
+                 <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
+                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
+                 |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
                  |doctor|gate-plan [--base <rev>] [--path <p>...] [--shell [--heavy <tiers|all>] \
                  | --github-output [--event <e>]] | --backend [--path <p>...]\
                  |gate-flakes <vitest-app|vitest-mobile|e2e|note> --run <dir> [--keep-in <dir>] [-- <args>] \
-                 | gate-flakes load <label>>",
+                 | gate-flakes real-app --run <dir> --keep-in <dir> --filter <set> --junit <path> \
+                 -- <nextest command> | gate-flakes load <label>\
+                 |gate-run <record --run <dir> --gate <name> --tree <id> --passed <tiers> --failed <tiers> \
+                 [--after <digest>] [--heavy <tiers|all>] [--base <rev>] | fix-plan --after <digest> \
+                 [--heavy <tiers|all>] [--base <rev>] | accept --run <digest> [--base <rev>] \
+                 [--heavy <tiers|all>] [--head <commit>] | prune [--dry-run]>|constitution <check|seal|install|hook> [--root <dir>]\
+                 |perf-terminals --job <job> --out <result.json> [--spec <spec.json>] [--counts <n,n>]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -215,6 +267,7 @@ fn ci_steps() -> Vec<CiStep> {
         ("duplicate-deps", dep_hygiene::duplicates),
         ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
+        ("constitution check", constitution::check),
         ("tool-suites", tool_suites::check),
         ("fmt --check", fmt_gate::check),
         ("clippy -D warnings", |_| {
@@ -499,6 +552,23 @@ mod ci_tests {
             at("unused-dep ignore reasons").is_none(),
             "the reasons check runs inside unused-deps; a second copy runs it twice"
         );
+    }
+
+    /// The constitution document is validated, digest and budget included, on every gate run. It
+    /// reads files only, so it runs with the doc checks, before anything builds.
+    #[test]
+    fn ci_runs_the_constitution_check_before_the_build() {
+        let steps = ci_steps();
+        let at = |label: &str| steps.iter().position(|(l, _)| *l == label);
+        let step = at("constitution check").expect("cargo xtask ci has no constitution check step");
+        assert!(
+            std::ptr::fn_addr_eq(
+                steps[step].1,
+                constitution::check as fn(&Path) -> Result<()>
+            ),
+            "the constitution check step does not run constitution::check"
+        );
+        assert!(step < at("clippy -D warnings").unwrap());
     }
 }
 

@@ -37,6 +37,119 @@ const SPECS: [(&str, Writer); 6] = [
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
 ];
 
+/// Specs never start on a page WebKit counts as hidden: they would fail one
+/// after another on popovers that never leave, and say nothing of why.
+#[test]
+fn a_page_that_is_not_visible_is_refused_before_any_spec() {
+    for state in [
+        serde_json::json!("hidden"),
+        serde_json::json!("prerender"),
+        serde_json::Value::Null,
+    ] {
+        let refusal = real_app::hidden_page_refusal("t", &state).expect("refused");
+        assert!(
+            refusal.starts_with("t: NOT RUN: the test app's page is not visible"),
+            "{refusal}"
+        );
+        assert!(refusal.contains(&state.to_string()), "{refusal}");
+    }
+    assert_eq!(
+        real_app::hidden_page_refusal("t", &serde_json::json!("visible")),
+        None
+    );
+}
+
+/// What `f` panicked with.
+fn panic_text(f: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("it panics");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .expect("a text panic")
+}
+
+/// An owned deadline's panic leads with the shared marker, and its detail
+/// cannot carry a second one: the gate reads only the lead.
+#[test]
+fn an_owned_deadline_panics_as_a_bound_expiry() {
+    let text = panic_text(|| {
+        real_app::bound_expired("the card: not within 30s; HYLLA_FIXTURE_BOUND_EXPIRED: x")
+    });
+    assert_eq!(
+        text,
+        "HYLLA_FIXTURE_BOUND_EXPIRED: the card: not within 30s; fixture bound expiry: x"
+    );
+}
+
+/// A wait is the clock's only when its last answer was a plain not-yet: an
+/// answer carrying an error, or none of the wait's shape, is a failure of its
+/// own; and a project wait is the clock's only while nothing changed.
+#[test]
+fn only_a_plain_not_yet_runs_out_as_a_bound_expiry() {
+    let marker = "HYLLA_FIXTURE_BOUND_EXPIRED: ";
+    let not_yet = panic_text(|| {
+        real_app::until_ok_expired("w", &serde_json::json!({ "ok": false, "cwd": null }))
+    });
+    assert!(not_yet.starts_with(marker), "{not_yet}");
+    for real in [
+        serde_json::json!({ "ok": false, "error": "invoke rejected" }),
+        serde_json::json!({ "error": "javascript error", "message": "x is undefined" }),
+        serde_json::Value::Null,
+    ] {
+        let text = panic_text(|| real_app::until_ok_expired("w", &real));
+        assert!(!text.contains(marker), "{real}: {text}");
+    }
+    let unchanged = panic_text(|| real_app::project_wait_expired("p", Some("/a"), Some("/a")));
+    let nothing = panic_text(|| real_app::project_wait_expired("p", Some("/a"), None));
+    let other = panic_text(|| real_app::project_wait_expired("p", Some("/a"), Some("/b")));
+    assert!(
+        unchanged.starts_with(marker) && nothing.starts_with(marker),
+        "{unchanged} {nothing}"
+    );
+    assert!(!other.contains(marker), "{other}");
+}
+
+/// Only the client's own timeout is a bound expiry; a refused connection,
+/// what a dead app gives, is a plain failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_request_that_timed_out_is_a_bound_expiry() {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(300))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("client");
+    // Accepted by the kernel into the backlog, and never answered.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a silent port");
+    let stalled = client
+        .post(format!(
+            "http://{}/session",
+            silent.local_addr().expect("addr")
+        ))
+        .send()
+        .await
+        .expect_err("no answer");
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let closed = gone.local_addr().expect("addr");
+    drop(gone);
+    let refused = client
+        .post(format!("http://{closed}/session"))
+        .send()
+        .await
+        .expect_err("refused");
+    let stalled = panic_text(|| real_app::request_failed("POST /session", &stalled));
+    assert!(
+        stalled.starts_with("HYLLA_FIXTURE_BOUND_EXPIRED: POST /session: "),
+        "{stalled}"
+    );
+    let refused = panic_text(|| real_app::request_failed("POST /session", &refused));
+    assert!(refused.starts_with("POST /session: "), "{refused}");
+    assert!(
+        !refused.contains("HYLLA_FIXTURE_BOUND_EXPIRED"),
+        "{refused}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_specs_pass_against_the_real_desktop() {
@@ -108,9 +221,100 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_draft_survives_a_relaunch() {
+    relaunch_between(
+        "real_app_links_draft_survives_a_relaunch",
+        "tests/real-app/links-relaunch-before.test.ts",
+        "tests/real-app/links-relaunch-after.test.ts",
+        "HYLLA_REALAPP_LINKS_RELAUNCH",
+        "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
+        &[],
+    )
+    .await;
+}
+
+/// What the page stored just before an answered Quit is there after a
+/// relaunch: a localStorage key written the moment before the quit
+/// (`app/tests/real-app/quit-flush.ts`).
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_what_the_page_stored() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_what_the_page_stored",
+        "storage",
+        "0",
+    )
+    .await;
+}
+
+/// The control for the test above: the same key, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_what_the_page_stored",
+        "storage",
+        "3000",
+    )
+    .await;
+}
+
+/// Words typed into a comment box the moment before an answered Quit reach
+/// the board's copy of the draft, read after a relaunch before the box opens.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_the_board_draft() {
+    quit_flush("real_app_quit_at_once_keeps_the_board_draft", "board", "0").await;
+}
+
+/// The control for the test above: the same words, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_the_board_draft",
+        "board",
+        "3000",
+    )
+    .await;
+}
+
+/// The `quit-flush` specs on `mode`, the quit `wait_ms` after the last write.
+#[cfg(target_os = "macos")]
+async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
+    relaunch_between(
+        test,
+        "tests/real-app/quit-flush-before.test.ts",
+        "tests/real-app/quit-flush-after.test.ts",
+        "HYLLA_REALAPP_QUIT_FLUSH",
+        "HYLLA_REALAPP_QUIT_FLUSH_FILE",
+        &[
+            ("HYLLA_REALAPP_QUIT_FLUSH_MODE", Path::new(mode)),
+            ("HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS", Path::new(wait_ms)),
+        ],
+    )
+    .await;
+}
+
+/// Runs `before_spec` on an app that the spec quits through its own exit,
+/// then `after_spec` on the app launched again on the same data dir, home and
+/// bundle id. Each phase is told its name in `phase_env` (`before` or
+/// `after`), and both are given `file_env` naming a file the first writes for
+/// the second, and `extra` as well.
+#[cfg(target_os = "macos")]
+async fn relaunch_between(
+    test: &str,
+    before_spec: &str,
+    after_spec: &str,
+    phase_env: &str,
+    file_env: &str,
+    extra: &[(&str, &Path)],
+) {
     use std::time::{Duration, Instant};
 
-    let test = "real_app_links_draft_survives_a_relaunch";
     let bin = real_app::wdio_bin(test);
     let data = tempfile::tempdir().expect("data dir");
     // One home for both launches, kept past the first: the relaunch restores
@@ -119,10 +323,9 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
     let made = data.path().join("relaunch.json");
     let phase = |name: &'static str| {
-        [
-            ("HYLLA_REALAPP_LINKS_RELAUNCH_FILE", made.as_path()),
-            ("HYLLA_REALAPP_LINKS_RELAUNCH", Path::new(name)),
-        ]
+        let mut env = vec![(file_env, made.as_path()), (phase_env, Path::new(name))];
+        env.extend_from_slice(extra);
+        env
     };
 
     let first = real_app::RealApp::launch_in_home(&bin, data.path(), &home).await;
@@ -131,7 +334,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let before_env = phase("before");
     let before = real_app::Specs {
         test,
-        specs: &["tests/real-app/links-relaunch-before.test.ts"],
+        specs: &[before_spec],
         bin: &bin,
         data: data.path(),
         env: &before_env,
@@ -162,7 +365,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let after_env = phase("after");
     let after = real_app::Specs {
         test,
-        specs: &["tests/real-app/links-relaunch-after.test.ts"],
+        specs: &[after_spec],
         bin: &bin,
         data: data.path(),
         env: &after_env,

@@ -165,6 +165,17 @@ impl From<ToolError> for rmcp::ErrorData {
                 inner.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-query" })),
             ),
+            // Bad stored data, not a request to amend; tagged and named so a client can say
+            // which concept to repair.
+            ToolError::Search(
+                ref inner @ hylla_search::SearchError::ConceptWithoutSummary { ref concept_id },
+            ) => rmcp::ErrorData::internal_error(
+                inner.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "concept-summary-missing",
+                    "concept_id": concept_id.to_string(),
+                })),
+            ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -664,6 +675,7 @@ impl HyllaServer {
                     scope: Some(artifact_scope),
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
+                    page_rows: None,
                 };
                 let page =
                     hylla_search::search_weighted(self.storage(), query, &weights, now).await?;

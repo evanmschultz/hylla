@@ -45,6 +45,7 @@ afterEach(() => {
   cleanup();
   clearMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 const CARD = "hylla.work@main/card/send";
@@ -72,6 +73,8 @@ function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
     questions: [],
     outcomes: [],
     writers: ["lead", "builder", ME, "planner"],
+    // Made for the defaults, as a card made with no one else picked is.
+    to: [...DEFAULT_TO],
     ...over,
   };
 }
@@ -229,9 +232,14 @@ describe("the comment box's recipients", () => {
     // After the send, the next comment still starts without lead.
     expect(chips()).toEqual(["planner"]);
     cleanup();
-    panel({ ...boardCard(), id: "hylla.work@main/card/other" }, client(), {
-      defaults: ["lead", "planner"],
-    });
+    panel(
+      {
+        ...boardCard({ to: ["lead", "planner"] }),
+        id: "hylla.work@main/card/other",
+      },
+      client(),
+      { defaults: ["lead", "planner"] },
+    );
     expect(chips()).toEqual(["lead", "planner"]);
   });
 
@@ -341,7 +349,49 @@ describe("the comment box's recipients", () => {
       client(),
       { defaults: ["lead", "planner"] },
     );
-    expect(chips()).toEqual(["lead", "planner"]);
+    // In the order the card names them.
+    expect(chips()).toEqual(["planner", "lead"]);
+  });
+
+  it("start as the card's own recipients, never the board's defaults, and again after a send (card 98ade94c item 4)", async () => {
+    const c = panel(boardCard({ to: ["planner"] }), client(), {
+      defaults: ["lead"],
+    });
+    expect(chips()).toEqual(["planner"]);
+    await sendComment("To planner.");
+    expect(c.comment).toHaveBeenLastCalledWith(
+      CARD,
+      expect.any(String),
+      "To planner.",
+      ["planner"],
+      [],
+    );
+    expect(chips()).toEqual(["planner"]);
+  });
+
+  for (const build of ["desktop", "phone"] as const) {
+    it(`start with the card's author where the card names no one, which the reader can untick (${build})`, async () => {
+      if (build === "phone") vi.stubEnv("MODE", "mobile");
+      const c = panel(boardCard({ to: [ME] }));
+      expect(chips()).toEqual(["lead"]);
+      fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
+      expect(chips()).toEqual([]);
+      await sendComment("Who gets this?");
+      expect(c.comment).not.toHaveBeenCalled();
+    });
+
+    it(`start with exactly whom the card names, its author not added (${build})`, () => {
+      if (build === "phone") vi.stubEnv("MODE", "mobile");
+      panel(boardCard({ to: ["planner", "builder"] }));
+      expect(chips()).toEqual(["planner", "builder"]);
+    });
+  }
+
+  it("start with no one on the reader's own card that names no one, and Send waits for a pick", async () => {
+    const c = panel(boardCard({ author: ME, to: [] }));
+    expect(chips()).toEqual([]);
+    await sendComment("Who gets this?");
+    expect(c.comment).not.toHaveBeenCalled();
   });
 
   it("offer the default recipients and the card's writers, never the reader", async () => {
@@ -474,9 +524,11 @@ describe("the comment box's recipients", () => {
   });
 
   it("keep the order the person put them in once a comment is sent", async () => {
-    const c = panel(boardCard(), client(), {
-      defaults: ["lead", "builder", "planner"],
-    });
+    const c = panel(
+      boardCard({ to: ["lead", "builder", "planner"] }),
+      client(),
+      { defaults: ["lead", "builder", "planner"] },
+    );
     expect(chips()).toEqual(["lead", "builder", "planner"]);
     // Taken off and put back: last now.
     fireEvent.click(screen.getByRole("button", { name: "Remove lead" }));
@@ -508,7 +560,7 @@ describe("the comment box's recipients", () => {
   // reads the aliases.
   it("keep an older name's place once a comment is sent, by the name it goes by now", async () => {
     keepRecipients(commentToKey(CARD), ["planner", "orchestrator", "lead"]);
-    const c = panel(boardCard(), client(), {
+    const c = panel(boardCard({ to: ["orch", "lead", "planner"] }), client(), {
       defaults: ["orch", "lead", "planner"],
       participants: ["orch", ME],
       aliases: { orchestrator: "orch" },
@@ -669,6 +721,57 @@ describe("the list of who gets it, opened while writing (card aeab5a86)", () => 
 });
 
 describe("Respond and Respond all (DL-554 item 3, DL-555 item 3)", () => {
+  it("keeps unavailable writer actions blocked until the whole thread arrives", () => {
+    const state = { thread_stale: true, thread_held: true };
+    const c = client();
+    const props = {
+      person: ME,
+      recipientsDefault: ["planner"],
+      client: c.client,
+      onAnswered: vi.fn(),
+      onClose: vi.fn(),
+      onDeleted: vi.fn(),
+      onArchived: vi.fn(),
+      onMoved: vi.fn(),
+    };
+    const view = render(
+      <KanbanCardDetail
+        card={boardCard({ ...state, to: ["planner"], writers: ["lead", ME] })}
+        {...props}
+      />,
+    );
+    openPinnedBox();
+    const head = within(entry("c-builder"));
+    const one = head.getByRole("button", { name: "Respond to builder" });
+    const all = head.getByRole("button", { name: "Respond all: lead" });
+    expect(one.getAttribute("aria-disabled")).toBe("true");
+    expect(all.getAttribute("aria-disabled")).toBe("true");
+    if (state.thread_stale)
+      expect(
+        screen.getByTestId("kanban-thread-stale").getAttribute("role"),
+      ).toBe("status");
+    const focused = document.activeElement;
+    fireEvent.click(one);
+    expect(chips()).toEqual(["planner"]);
+    expect(document.activeElement).toBe(focused);
+    fireEvent.click(all);
+    expect(chips()).toEqual(["planner"]);
+    expect(document.activeElement).toBe(focused);
+    view.rerender(
+      <KanbanCardDetail card={boardCard({ thread_held: true })} {...props} />,
+    );
+    const fresh = head.getByRole("button", {
+      name: "Respond all: lead, builder, planner",
+    });
+    expect(
+      head
+        .getByRole("button", { name: "Respond to builder" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(fresh.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(fresh);
+    expect(chips()).toEqual(["lead", "builder", "planner"]);
+  });
   it("Respond all on a card another session started reaches everyone on it but the reader (DL-619 item 4)", async () => {
     const c = panel(
       boardCard({

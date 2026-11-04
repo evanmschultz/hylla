@@ -43,9 +43,9 @@ use hylla_fe_api::work_board::{
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
-    CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
+    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -608,7 +608,7 @@ fn board_person() -> Result<Author, String> {
 pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
-) -> Result<CardChangeOutcome, String> {
+) -> Result<CardMoveOutcome, String> {
     kanban_card_move(
         state.work(),
         state.settings(),
@@ -667,6 +667,42 @@ pub async fn hylla_card_pin(
     request: CardPinRequest,
 ) -> Result<CardChangeOutcome, String> {
     board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
+/// a comment or an answer, which every device opens (DL-738).
+#[tauri::command]
+pub async fn hylla_draft_get(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftTargetRequest,
+) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, String> {
+    hylla_fe_api::drafts::kanban_draft_get(state.work(), &request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
+/// declared work limits.
+#[tauri::command]
+pub async fn hylla_draft_save(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftSaveRequest,
+) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+    hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_clear`.
+#[tauri::command]
+pub async fn hylla_draft_clear(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftClearRequest,
+) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
 }

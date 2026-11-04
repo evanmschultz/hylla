@@ -1,5 +1,5 @@
-import { expect, type Locator, test } from "@playwright/test";
 import { pressOn } from "./press-on";
+import { expect, type Locator, test } from "./protocol-capture";
 
 /**
  * The concept pane renders, navigates, and COVERS NOTHING — at every viewport
@@ -102,8 +102,10 @@ test.describe("concept pane (live devserver, seeded concepts)", () => {
     // not reach a surface a person reads.
     const text = (await page.getByTestId("concept-pane").textContent()) ?? "";
     expect(text.toLowerCase()).not.toContain("communit");
-    // The served `summary` IS the slug; a pane printing it would show this.
+    // Rows are labelled from the slug in words; the raw slug and the served
+    // summary sentence are not shown.
     expect(text).not.toContain("money-in-minor-units");
+    expect(text).not.toContain("Money is carried as whole minor units");
   });
 
   test("every aria-controls names an element that exists", async ({ page }) => {

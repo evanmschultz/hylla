@@ -6,6 +6,7 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,6 +45,8 @@ pub(crate) struct Link {
     /// Why the service before the one this app last started is gone, so a
     /// saved tab whose shell went with it can say so (DL-661 item 2).
     ended: Mutex<Option<super::ShellsEnded>>,
+    /// The log said once that the service does not say its input bound.
+    unsaid_bound: std::sync::atomic::AtomicBool,
 }
 
 /// What a notice about the terminal service says happened: its title says
@@ -109,11 +112,8 @@ pub(crate) mod test_support {
     /// test process, with the shipped bounds.
     pub(crate) fn in_process() -> Link {
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
-        let dir = tempfile::Builder::new()
-            .prefix("hl")
-            .tempdir()
-            .expect("a socket dir")
-            .keep();
+        // Short: the socket's whole path must fit a Unix socket address.
+        let dir = crate::test_dirs::for_process("hl");
         let link = Link::new(&dir, Ok(Some(bounds))).expect("a test link");
         serve(&link.socket, bounds);
         link
@@ -145,7 +145,30 @@ pub(crate) mod test_support {
     /// every session never touches another test's. Leaked, as the app's is
     /// static: a session holds its link for as long as it lives.
     pub(crate) fn private() -> (&'static Link, tempfile::TempDir) {
-        let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
+        private_with(hylla_settings::shipped_terminal_sessions().expect("the shipped bounds"))
+    }
+
+    /// A daemon serving `running`, and this app's link to it declaring
+    /// `ours`: the setting changed while the service ran on.
+    pub(crate) fn private_changed(
+        running: TerminalSessionBounds,
+        ours: TerminalSessionBounds,
+    ) -> (&'static Link, tempfile::TempDir) {
+        let dir = tempfile::Builder::new()
+            .prefix("hl")
+            .tempdir()
+            .expect("a socket dir");
+        let theirs = Link::new(dir.path(), Ok(Some(running))).expect("the service's link");
+        serve(&theirs.socket, running);
+        let link = Link::new(dir.path(), Ok(Some(ours))).expect("the app's link");
+        (Box::leak(Box::new(link)), dir)
+    }
+
+    /// A daemon of its own, serving `bounds`: a test that waits out one of
+    /// them declares it short.
+    pub(crate) fn private_with(
+        bounds: TerminalSessionBounds,
+    ) -> (&'static Link, tempfile::TempDir) {
         let dir = tempfile::Builder::new()
             .prefix("hl")
             .tempdir()
@@ -171,6 +194,33 @@ pub(crate) mod test_support {
         program: PathBuf,
     ) -> Link {
         Link::at(dir, Ok(Some(bounds)), exe, program).expect("a test link")
+    }
+}
+
+#[cfg(test)]
+mod process_dir_tests {
+    use super::*;
+
+    /// Run alone by the test below, in a child process: reaches the shared
+    /// test daemon, so its socket dir exists while the child runs.
+    #[test]
+    #[ignore = "run by the_test_daemons_socket_dir_is_gone_once_its_process_exits"]
+    fn uses_the_test_daemon() {
+        let link = link().expect("the test daemon");
+        assert!(link.socket.exists(), "{}", link.socket.display());
+    }
+
+    #[test]
+    fn the_test_daemons_socket_dir_is_gone_once_its_process_exits() {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            "modules::pty::daemon::process_dir_tests::uses_the_test_daemon",
+            true,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "the socket dir outlived its process"
+        );
     }
 }
 
@@ -304,6 +354,7 @@ impl Link {
             checked: Mutex::new(false),
             notice: Mutex::new(None),
             ended: Mutex::new(None),
+            unsaid_bound: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -488,6 +539,39 @@ impl Link {
 
     pub(crate) fn timeout(&self) -> Duration {
         Duration::from_millis(self.bounds.connect_timeout_ms.get())
+    }
+
+    /// How long a write the daemon would not take waits for its word that the
+    /// input stalled: the input bound the serving daemon says it runs with,
+    /// and one connect bound over it for the word to travel. Past it, the
+    /// daemon hangs. `theirs` is what the daemon just attached said.
+    pub(crate) fn bound_stall_wait(
+        &self,
+        writer: &mut hylla_sessions::client::Writer,
+        theirs: Option<u64>,
+    ) {
+        let declared = Duration::from_millis(self.bounds.input_timeout_ms.get());
+        writer.set_stall_wait(self.timeout(), declared);
+        // A daemon that does not say keeps whatever bound it started with,
+        // which can differ from this app's setting: the wait is a guess.
+        if theirs.is_none() && !self.unsaid_bound.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "terminal sessions: the running terminal service does not say how long it waits \
+                 on a shell that takes no input, so a stalled paste waits on this app's own \
+                 setting ({} ms); if the service started with a longer one, a stall can show \
+                 the terminal as lost before the service says the input was dropped",
+                declared.as_millis()
+            );
+        }
+    }
+
+    /// After the declared quiet spell, a terminal asks the daemon whether it
+    /// still answers, within one connect bound: one that does not is lost.
+    pub(crate) fn bound_liveness(&self, reader: &mut hylla_sessions::client::Reader) {
+        reader.set_liveness(
+            Duration::from_millis(self.bounds.liveness_check_ms.get()),
+            self.timeout(),
+        );
     }
 
     /// Every session the daemon holds, starting it first if none is running.
@@ -949,6 +1033,74 @@ mod tests {
         NonZeroU64::new(n).expect("nonzero")
     }
 
+    /// The setting changed while the terminal service ran on with the bound it
+    /// started with: a stalled paste waits on the service's bound, never the
+    /// app's new one, so the service's word of the stall still arrives in time.
+    #[test]
+    fn a_stall_waits_on_the_input_bound_the_running_service_started_with() {
+        let shipped = hylla_settings::shipped_terminal_sessions().expect("shipped bounds");
+        let theirs = TerminalSessionBounds {
+            input_timeout_ms: ms(4333),
+            ..shipped
+        };
+        let ours = TerminalSessionBounds {
+            input_timeout_ms: ms(60_000),
+            connect_timeout_ms: ms(700),
+            ..shipped
+        };
+        let dir = tempfile::Builder::new().prefix("hl").tempdir().unwrap();
+        let running = Link::new(dir.path(), Ok(Some(theirs))).expect("the running service's link");
+        super::test_support::serve(&running.socket, theirs);
+        let app = Link::new(dir.path(), Ok(Some(ours))).expect("the app's link now");
+        let client =
+            hylla_sessions::Client::open(&app.socket, &sh_open("s"), app.timeout()).expect("open");
+        let theirs_said = client.attached().input_timeout_ms;
+        let mut writer = client.into_parts().expect("split").writer;
+        app.bound_stall_wait(&mut writer, theirs_said);
+
+        assert_eq!(theirs_said, Some(4333));
+        assert_eq!(writer.stall_wait(), Some(Duration::from_millis(4333 + 700)));
+    }
+
+    /// An older service that does not say its bound: the app's own setting is
+    /// used, and the log says once, for that service, that the wait is a guess.
+    #[test]
+    fn a_service_that_does_not_say_its_input_bound_is_waited_on_by_the_setting_loudly_once() {
+        crate::modules::remote::log_capture::install();
+        let bounds = TerminalSessionBounds {
+            input_timeout_ms: ms(4321),
+            connect_timeout_ms: ms(700),
+            ..hylla_settings::shipped_terminal_sessions().expect("shipped bounds")
+        };
+        let (link, _dir) = test_support::private_with(bounds);
+        // Said with the first shell, then never again.
+        for (name, expected) in [("one", 1), ("two", 0), ("three", 0)] {
+            let client = hylla_sessions::Client::open(&link.socket, &sh_open(name), link.timeout())
+                .expect("open");
+            let mut writer = client.into_parts().expect("split").writer;
+            link.bound_stall_wait(&mut writer, None);
+            assert_eq!(writer.stall_wait(), Some(Duration::from_millis(4321 + 700)));
+            let said = crate::modules::remote::log_capture::take_containing("(4321 ms)");
+            let warned = said
+                .iter()
+                .filter(|line| line.starts_with("WARN") && line.contains("does not say how long"))
+                .count();
+            assert_eq!(warned, expected, "shell {name}: {said:?}");
+        }
+    }
+
+    fn sh_open(name: &str) -> Open {
+        Open {
+            session: name.into(),
+            argv: vec!["/bin/sh".into()],
+            cwd: None,
+            env: vec![("PS1".into(), "$ ".into())],
+            cols: 80,
+            rows: 24,
+            ring_bytes: 64 * 1024,
+        }
+    }
+
     /// A daemon that accepts and then says nothing costs the app exactly the
     /// declared connect timeout, never a compiled one.
     #[test]
@@ -1005,6 +1157,7 @@ mod tests {
             handover_timeout_ms: ms(4444),
             name_max_chars: ms(120),
             close_grace_ms: ms(1000),
+            liveness_check_ms: ms(5000),
         };
         let link = test_support::starting(
             dir.path(),

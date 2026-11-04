@@ -188,6 +188,50 @@ async fn answer_to(
     .map_err(unread)
 }
 
+async fn answer_to_at(
+    work: &WorkGraph,
+    head: &WorkHead,
+    settings: &SettingsDb,
+    decision: &DecidedRequest,
+    asked: &WorkNode,
+    card_id: &NodeId,
+) -> Result<Vec<String>, WorkError> {
+    if let Some(to) = &decision.recipients {
+        return Ok(to.clone());
+    }
+    let names = settings
+        .board_names()
+        .await
+        .map_err(|e| WorkError::SettingsDecision(Box::new(e)))?;
+    let mut off = Vec::new();
+    let card = crate::decode(
+        &work
+            .storage
+            .get_node_at(&work.scope, card_id, head.at())
+            .await?,
+    )?;
+    {
+        for removed in work.recipient_removals_at(&card.id, head.at()).await? {
+            for name in removed {
+                let current = names.current(&name);
+                if !card.to.iter().any(|to| names.current(to) == current)
+                    && !off.iter().any(|name| name == current)
+                {
+                    off.push(current.to_owned());
+                }
+            }
+        }
+    }
+    declared_recipients(
+        settings,
+        crate::DEVELOPER,
+        Some(asked.author.as_str()),
+        &off,
+    )
+    .await
+    .map_err(|e| WorkError::SettingsDecision(Box::new(e)))
+}
+
 /// At most this many settings are named in a denial; the rest are counted.
 const DENIAL_NAMES: usize = 5;
 
@@ -531,6 +575,30 @@ pub struct DecidedAhead {
     pub outcome: String,
 }
 
+/// The card the settings request `id` is on in `head`, if its edge is open there.
+async fn request_card(
+    work: &WorkGraph,
+    head: &WorkHead,
+    id: &NodeId,
+) -> Result<Option<NodeId>, WorkError> {
+    use futures::TryStreamExt;
+
+    let edges: Vec<hylla_model::Edge> = work
+        .storage
+        .edges(hylla_model::EdgeQuery {
+            scope: Some(work.scope.clone()),
+            from: Some(id.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
+            ..hylla_model::EdgeQuery::default()
+        })
+        .try_collect()
+        .await?;
+    Ok(edges
+        .into_iter()
+        .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
+        .map(|e| e.to))
+}
+
 /// Every [`DecidedAhead`] on one view of the board.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionsAhead {
@@ -554,13 +622,46 @@ impl DecisionsAhead {
         head: &WorkHead,
         settings: &SettingsDb,
     ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, None).await
+    }
+
+    /// [`Self::read`] of the decisions on `cards` alone. A decision's row is keyed by
+    /// its request and the request's own edge names its card, so a call touching one
+    /// card never reads, and never fails on, a decision about another. A declared
+    /// column is read only when one of `cards` holds a decision.
+    ///
+    /// # Errors
+    /// As [`Self::read`], for a decision on one of `cards`; a request's edge row that
+    /// cannot be read, which no card can be blamed for.
+    pub async fn read_on_cards(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        cards: &BTreeSet<NodeId>,
+    ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, Some(cards)).await
+    }
+
+    async fn read_where(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        only: Option<&BTreeSet<NodeId>>,
+    ) -> Result<Self, WorkError> {
+        use futures::TryStreamExt;
+
         let mut ahead = Self::default();
-        for id in head.ids_of(WorkNodeKind::Question) {
-            let question = head.node(&id)?;
-            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
-                continue;
-            };
-            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
+        let ids: Vec<NodeId> = work
+            .storage
+            .work_pending_request_ids(work.scope.clone(), head.at())
+            .try_collect()
+            .await?;
+        for id in ids {
+            if let Some(cards) = only
+                && !request_card(work, head, &id)
+                    .await?
+                    .is_some_and(|card| cards.contains(&card))
+            {
                 continue;
             }
             let Some(decision) = settings
@@ -570,12 +671,18 @@ impl DecisionsAhead {
             else {
                 continue;
             };
-            let Some(card) = head
-                .edges_from(&id)?
-                .into_iter()
-                .find(|e| e.kind == WorkEdgeKind::On)
-                .map(|e| e.to)
-            else {
+            let row = work
+                .storage
+                .get_node_at(&work.scope, &id, head.at())
+                .await?;
+            let question = crate::decode(&row)?;
+            let Some(SettingsApproval::Request { shown, .. }) = &question.settings_approval else {
+                continue;
+            };
+            if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
+                continue;
+            }
+            let Some(card) = request_card(work, head, &id).await? else {
                 continue;
             };
             if ahead.column.is_none() {
@@ -584,10 +691,17 @@ impl DecisionsAhead {
             ahead.by_question.insert(
                 id.clone(),
                 DecidedAhead {
-                    answer_id: work.id_for(WorkNodeKind::Answer, head.key(&id)?)?,
+                    // The name is the store's, so `id_for` refusing it is damage
+                    // on this row and not a mistake a caller can fix.
+                    answer_id: work
+                        .id_for(WorkNodeKind::Answer, row.core.name.as_str())
+                        .map_err(|error| WorkError::Corrupt {
+                            id: id.clone(),
+                            reason: format!("the stored name makes no answer id: {error}"),
+                        })?,
                     answer: decision_words(&decision, shown),
                     outcome: outcome_words(&decision, shown),
-                    to: answer_to(work, settings, &decision, &question).await?,
+                    to: answer_to_at(work, head, settings, &decision, &question, &card).await?,
                     asker: question.author.as_str().to_owned(),
                     question: id,
                     card,
@@ -644,27 +758,57 @@ impl DecisionsAhead {
     /// # Errors
     /// A card the order names with no open row in `head`.
     pub fn reorder(&self, head: &WorkHead, order: &mut BoardOrder) -> Result<(), WorkError> {
+        self.reorder_with(order, |id| {
+            let node = head.node_ref(id)?;
+            Ok((node.column.clone(), node.archived, node.pinned))
+        })
+    }
+
+    /// Applies decision moves using compact card facts at the order's pin.
+    ///
+    /// # Errors
+    /// A card named by the order or a decision has no current fact row.
+    pub fn reorder_from_facts(
+        &self,
+        facts: &[hylla_storage::WorkCardFacts],
+        order: &mut BoardOrder,
+    ) -> Result<(), WorkError> {
+        let by_id: BTreeMap<_, _> = facts.iter().map(|fact| (&fact.id, fact)).collect();
+        self.reorder_with(order, |id| {
+            let fact = by_id.get(id).ok_or_else(|| WorkError::Corrupt {
+                id: id.clone(),
+                reason: "ordered card has no compact fact row".into(),
+            })?;
+            Ok((fact.column.clone(), fact.archived, fact.pinned))
+        })
+    }
+
+    fn reorder_with(
+        &self,
+        order: &mut BoardOrder,
+        card_flags: impl Fn(&NodeId) -> Result<(Option<String>, bool, bool), WorkError>,
+    ) -> Result<(), WorkError> {
         let Some(done) = &self.column else {
             return Ok(());
         };
         for card in self.cards() {
-            let node = head.node(&card)?;
-            let Some(from) = &node.column else {
+            let (column, archived, pinned) = card_flags(&card)?;
+            let Some(from) = &column else {
                 continue;
             };
-            if node.archived || from == done {
+            if archived || from == done {
                 continue;
             }
             for list in order.columns.values_mut() {
                 list.retain(|id| *id != card);
             }
             let list = order.columns.entry(done.clone()).or_default();
-            let at = if node.pinned {
+            let at = if pinned {
                 0
             } else {
                 let mut pinned = 0;
                 for id in list.iter() {
-                    if !head.node(id)?.pinned {
+                    if !card_flags(id)?.2 {
                         break;
                     }
                     pinned += 1;

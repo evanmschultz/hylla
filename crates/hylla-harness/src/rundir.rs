@@ -19,6 +19,11 @@ use thiserror::Error;
 /// segment to this module — minting/uniqueness is the caller's (lagom mint lifecycle) job.
 pub type RunId = String;
 
+/// A fresh run keeps a stable session name from sharing retained state across launches.
+pub fn fresh_run_id() -> RunId {
+    uuid::Uuid::now_v7().to_string()
+}
+
 /// Typed seed/GC failures — one variant per fallible fs op so callers branch on kind instead
 /// of string-matching (HYLLA.md §8).
 #[derive(Debug, Error)]

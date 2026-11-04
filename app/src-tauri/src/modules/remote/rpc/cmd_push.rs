@@ -150,6 +150,7 @@ mod tests {
     /// one phone replaces its own token, environment, topic and all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn each_paired_phone_registers_its_own_token_over_the_link() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -208,6 +209,7 @@ mod tests {
     /// carries back what was sent: a wrong paste may be something else.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_malformed_registration_writes_nothing_and_echoes_nothing() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -248,6 +250,7 @@ mod tests {
     /// topic.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_registration_without_a_topic_is_kept_naming_none() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;

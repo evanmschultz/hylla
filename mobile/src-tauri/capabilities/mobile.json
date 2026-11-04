@@ -3,5 +3,10 @@
   "identifier": "mobile",
   "description": "Capability for the mobile shell's main window",
   "windows": ["main"],
-  "permissions": ["core:default", "store:default"]
+  "permissions": [
+    "core:default",
+    "store:default",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
+  ]
 }
