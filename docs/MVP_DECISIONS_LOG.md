@@ -21605,3 +21605,35 @@ red; Widen reaches past declared projects or lets an agent past its reach.
 Broken if: the developer is asked to check the code graph anywhere but the Hylla app on stable;
 work goes into converting our graph for the old prototype; stable's Graph view shows a graph that
 differs from the stored ingest.
+
+## DL-764 · FOR THE BOARD-JAM STABLE PUSH, NO CHECKER GATES; RETEST ONLY FAILURES; BUILD AND TEST ONLY WHAT CHANGED (dev-ruled 2026-11-04, card stable-update-status-2026-11-04: "skip the v- agents ... retest ONLY the failures and ONLY build and test what changes! get it FUCKKKING MERGED and green!"; temporary)
+
+1. **During the push to put board-jam on stable, only orch and the `-oai` builders work.** The
+   independent check (v- agents) gates nothing; checkers only make or mark cards.
+2. **A failed tier is rerun alone; passing tiers are not rerun.** A build or test runs only for what
+   changed.
+3. **Hosted CI on the pull request still gates the merge.**
+
+Broken if: a v- verdict holds a board-jam landing during the push; a whole gate is rerun for one
+failed tier; a merge lands with hosted CI red.
+
+## DL-765 · UNTIL MVP, A RARE EDGE CASE NEVER BLOCKS; SLOW, UNSAFE OR CORE-BREAKING WORK DOES; MERGE SMALL AND UPDATE STABLE OFTEN (dev-ruled 2026-11-04, card order-mvp-edge-cases-never-block-2026-11-04: "we DO NOT let minor things like this stop us, but we DO mark it in code and tests ... comment out tests with a comment that they should be turned back on"; "we need the CORE good and right ... it should NOT be fucking in ANY slow or unsafe"; "make merges and stable updates smaller than our batches"; standing until MVP, removed only on his confirmation)
+
+1. **We need the MVP, working, now.** These block: anything slow (a Rust and TS app; nothing may
+   be slow); anything unsafe (a leak, data loss, a security hole); anything that stops a core idea of
+   Hylla working (ingest, the db schema, proper refactors, GDD, search, the board, and the like);
+   core look, and UI/UX not solid in normal use.
+2. **A rare edge case does not block, even in core** (landscape on a small phone, an unlikely race,
+   an a11y corner). It is found, commented in the code naming its card, its test turned off as a
+   declared skip ("turn back on and fix once the feature is built; card <key>"), and carded as a
+   child of the release card 7a432ca1. It fails neither the local gate nor hosted CI. Foundation
+   tests (DL-348 item 10) are core and are never turned off. Accessibility is deferred to before
+   release, never dropped.
+3. **Merge small.** A ready piece lands, its pull request goes up at once, CI goes green, stable is
+   updated. A pull request holds what is ready, never a big batch (narrows DL-675's "one pull
+   request per batch" until MVP).
+4. **Checkers (v- agents):** a rare-edge finding is a card, never a block.
+5. **Every agent puts this order in its handoff.**
+
+Broken if: a rare edge case holds a merge; a slow, unsafe or core-breaking change merges; a ready
+piece waits for a big batch; an edge case is turned off with no card or no code comment.
