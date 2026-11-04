@@ -653,17 +653,34 @@ fn recipients(
     Ok(to)
 }
 
-/// Everyone who has written on `card`: its maker and each entry's writer.
-/// A card an earlier item of the same batch makes is not written yet, so
-/// no one has written on it.
-fn card_writers(head: &hylla_work::WorkHead, card: &NodeId) -> Result<Vec<String>, WorkError> {
-    let maker = match head.node(card) {
-        Ok(node) => node.author,
-        Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
-            return Ok(Vec::new());
-        }
-        Err(other) => return Err(other),
+/// Everyone who has written on `card`: its maker, who wrote its first
+/// version as the board read names it, and each entry's writer. A card an
+/// earlier item of the same batch makes is not written yet, so no one has
+/// written on it.
+///
+/// Every addressed write asks this, so it reads this card's rows alone: a
+/// whole-board read would make each send slower as the board grows.
+async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, WorkError> {
+    let at = work.high_water().await?;
+    let Some(fact) = work
+        .card_facts_of_at(std::slice::from_ref(card), at)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
     };
+    // HEAD's author is whoever last moved or archived the card.
+    let maker = work
+        .card_at(card, fact.first_start)
+        .await?
+        .ok_or_else(|| WorkError::Corrupt {
+            id: card.clone(),
+            reason: "a card at HEAD with no first version".to_owned(),
+        })?
+        .node
+        .author;
+    let head = work.card_thread_head_at(card, at).await?;
     let mut names = vec![maker.as_str().to_owned()];
     for entry in head.sources_into(card, WorkEdgeKind::On) {
         names.push(head.node(&entry)?.author.as_str().to_owned());
@@ -710,12 +727,10 @@ impl HyllaServer {
         );
         if let Some(card) = card {
             let work = self.work_for(tool)?;
-            let head = work
-                .head()
-                .await
-                .map_err(|source| CardToolError::work(tool, source))?;
             others.extend(
-                card_writers(&head, card).map_err(|source| CardToolError::work(tool, source))?,
+                card_writers(work, card)
+                    .await
+                    .map_err(|source| CardToolError::work(tool, source))?,
             );
         }
         hylla_work::address(&names, &others, author.as_str(), &to).map_err(|e| {
@@ -11133,6 +11148,139 @@ mod tests {
             said(&ghost.node_id),
             Some((named(&["orch"]), "@ghost are you there?".to_owned()))
         );
+    }
+
+    /// Every addressed write checks its recipients against its own card's
+    /// writers, so a send reads the same rows beside any number of other
+    /// cards. Each size sends on a fresh card, so the sent card's own thread
+    /// is the same at every size.
+    #[tokio::test]
+    async fn an_addressed_comment_reads_no_row_of_another_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        let work = orch.work_for("test").expect("work");
+        // (other cards, rows the send read)
+        let mut measured: Vec<(usize, u64)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                orch.run_card_create(CardCreateParams {
+                    card_id: Some(format!("other-{index}")),
+                    author: "planner".into(),
+                    column: "backlog".into(),
+                    title: "other".into(),
+                    body: "b".into(),
+                    ..CardCreateParams::default()
+                })
+                .await
+                .expect("other card");
+                let other = work
+                    .id_for(WorkNodeKind::Card, &format!("other-{index}"))
+                    .expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: Vec::new(),
+                        },
+                        &[(WorkEdgeKind::On, other.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let key = format!("sent-on-{unrelated}");
+            orch.run_card_create(CardCreateParams {
+                card_id: Some(key.clone()),
+                author: "planner".into(),
+                column: "backlog".into(),
+                title: "sent on".into(),
+                body: "b".into(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("card sent on");
+            let before = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let sent = orch
+                .run_card_comment(CardCommentParams {
+                    card_key: Some(key),
+                    author: Some("orchestrator".into()),
+                    body: "over to you".into(),
+                    notify: Some(false),
+                    to: named(&["planner"]),
+                    ..CardCommentParams::default()
+                })
+                .await
+                .expect("the card's maker is a writer on it");
+            measured.push((
+                unrelated,
+                work.reader_payload_row_count().expect("observer") - before,
+            ));
+            let persisted = work
+                .node(&super::super::search::parse_node_id(sent.node_id))
+                .await
+                .expect("independent persisted read");
+            assert_eq!(persisted.to, named(&["planner"]));
+        }
+        println!("ADDRESSED_SEND_ROWS {measured:?}");
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in &measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards a send read {rows} rows; beside none it read \
+                 {alone}: {measured:?}"
+            );
+        }
+    }
+
+    /// A card's maker is whoever wrote its first version, as the board read
+    /// names it: a pin by someone else writes HEAD under their name, and the
+    /// maker stays a writer on the card.
+    #[tokio::test]
+    async fn a_card_pinned_by_another_writer_keeps_its_maker_addressable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("plan".into()),
+            author: "planner".into(),
+            column: "backlog".into(),
+            title: "plan".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("card");
+        orch.run_card_pin(CardPinParams {
+            card_key: "plan".into(),
+            author: "reviewer".into(),
+            pinned: true,
+        })
+        .await
+        .expect("pin");
+        let work = orch.work_for("test").expect("work");
+        let card = work.id_for(WorkNodeKind::Card, "plan").expect("card id");
+        assert_eq!(
+            work.node(&card).await.expect("card").author.as_str(),
+            "reviewer",
+            "control: HEAD is the pinner's, so a maker taken from HEAD would be wrong"
+        );
+        let say = |to: &[&str]| CardCommentParams {
+            card_key: Some("plan".into()),
+            author: Some("orchestrator".into()),
+            body: "over to you".into(),
+            notify: Some(false),
+            to: named(to),
+            ..CardCommentParams::default()
+        };
+        orch.run_card_comment(say(&["planner"]))
+            .await
+            .expect("the maker is a writer on the card it made");
     }
 
     /// An agent changes who a card goes to with `hylla_card_edit`'s `to`
