@@ -428,17 +428,14 @@ STEPS = {
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
-    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
-    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
-    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
-    # which in a seed's throwaway checkout is nobody's.
+    # The unsigned simulator seed keeps the tracked production identity so its materialized
+    # inputs stay valid for publication. Lane builds apply their own identity.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
-                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
-                     "{override}"]),
+                     "--no-sign", "--config", "{override}"]),
     ],
 }
 
@@ -967,6 +964,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         inputs = materialized_inputs(src)
         _placeholder_frontend(src, set_name)
         env = cargo_env(build)
+        if set_name == "mobile":
+            # Unsigned seeds must not bake a caller's signing team into tracked Xcode inputs.
+            env.pop("APPLE_DEVELOPMENT_TEAM", None)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
@@ -3191,12 +3191,10 @@ LABEL_STEP_PX = 12
 # `tap` reads web content off a walk of the whole frame instead, since a control may sit anywhere:
 # a point every GRID_STEP_X_PX across, half Apple's 44-point minimum hit target, so a control that
 # wide is met at least twice; and every LABEL_STEP_PX down, as the centre column steps, since a
-# line of text is shorter than that target. GRID_WORKERS describe-points run at once. A point
-# inside an element already met that is smaller than SKIP_AREA of the frame is not read: that
-# element is known, and a big one (the web view itself) may hide smaller ones inside it.
+# line of text is shorter than that target. GRID_WORKERS describe-points run at once.
+# A previously met frame can contain a different element at any later grid point.
 GRID_STEP_X_PX = 22
 GRID_WORKERS = 8
-SKIP_AREA = 0.25
 # The prompt needs a moment after Unlock before a match answers it; the terminal one to attach.
 UNLOCK_SETTLE_S = 2
 SHOT_SETTLE_S = 6
@@ -3275,12 +3273,15 @@ def _centre(el):
 
 
 def _holds(listed, met):
-    """Whether `met`, an element the walk met, is `listed`, one describe-all lists: the same
-    label, and `met`'s centre inside `listed`'s frame (the two frames need not agree)."""
+    """Whether a listed element holds a hit of the same label and kind.
+
+    Frames can differ, but a same-label child of another kind is a distinct element.
+    """
     box = _box(listed)
     if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
         return False
-    return _inside(_centre(met), box)
+    kind = listed.get("type") or listed.get("role") or listed.get("role_description")
+    return bool(kind and _is_role(met, kind)) and _inside(_centre(met), box)
 
 
 def _inside(point, box):
@@ -3442,7 +3443,9 @@ class Phone:
             else:
                 source = "native"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
-                found.setdefault(_frame_key(el), {**el, "source": source})
+                kind = tuple(str(el.get(k) or "").strip().lower()
+                             for k in ("type", "role", "role_description"))
+                found.setdefault((_frame_key(el), kind), {**el, "source": source})
         # For a refusal to name what is there instead.
         self.last_seen = sorted(seen)
         return list(found.values())
@@ -3496,20 +3499,17 @@ class Phone:
 
     def _grid(self, listed=None):
         """Each element describe-point names at a point every GRID_STEP_X_PX across and
-        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row. A point inside an element already
-        met that is smaller than SKIP_AREA of the frame is not read again: that element is
-        already known. The frame is corrected once when idb proves it wrong, as `_column` does.
+        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row.
+        Every grid point matters: even a small frame can contain a different child element.
+        The frame is corrected once when idb proves it wrong, as `_column` does.
         Once walked, `last_walk` says the frame, the step and how many points were read."""
         w, h = self.frame(listed)
         wrong = None
         while True:
-            met, refused, read, skipped = [], None, 0, 0
-            covered = []
+            met, refused, read = [], None, 0
             with concurrent.futures.ThreadPoolExecutor(GRID_WORKERS) as pool:
                 for y in range(0, h, LABEL_STEP_PX):
-                    row = [x for x in range(0, w, GRID_STEP_X_PX)
-                           if not any(f[0] <= x < f[2] and f[1] <= y < f[3] for f in covered)]
-                    skipped += len(range(0, w, GRID_STEP_X_PX)) - len(row)
+                    row = range(0, w, GRID_STEP_X_PX)
                     got = list(pool.map(lambda x, y=y: self._point(x, y), row))
                     read += len(row)
                     refused = next((g for g in got if isinstance(g, str)), None)
@@ -3519,9 +3519,6 @@ class Phone:
                         if el is None:
                             continue
                         met.append(el)
-                        box = _box(el)
-                        if box and (box[2] - box[0]) * (box[3] - box[1]) < SKIP_AREA * w * h:
-                            covered.append(box)
             if refused is None:
                 break
             bounds = _point_bounds(refused)
@@ -3536,8 +3533,7 @@ class Phone:
                                      else "swapped, as its refusal names none") + ")")
         self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
                           + f", every {GRID_STEP_X_PX}px across and {LABEL_STEP_PX}px down: "
-                          f"{read} points read, "
-                          f"{skipped} inside elements already met")
+                          f"{read} points read")
         return met
 
     def hinge(self):

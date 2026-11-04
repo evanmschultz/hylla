@@ -21507,3 +21507,101 @@ Broken if: part of HYLLA.md survives once its rules load elsewhere; a rule leave
 2. **Worktree completion is consent-gated only where it discards unmerged work.** Removal after a merge stands. The old line also gated fetch, pull, merge, rebase, push and branch removal. No DL ruled that wide gate, and DL-675 and `process.md` §6 already give those acts their own rules. Every other outward or destructive act still asks.
 
 Broken if: a stale detail line is cited over a DL on a question the DL rules; an agent discards unmerged work without consent; a merged lane stays because its removal waits on consent.
+
+## DL-757 · ASYNC-EXECUTOR STEPS BACK FROM YANKED 1.14.0 TO 1.13.3 IN BOTH TAURI LOCKFILES (orch-ruled 2026-11-03 under DL-337 item 10, card pr25-async-executor-yanked-2026-11-03; a recorded deviation under DL-305)
+
+1. **What moved:** `async-executor` 1.14.0 → 1.13.3 in `app/src-tauri/Cargo.lock` and `mobile/src-tauri/Cargo.lock`. It is transitive, through `zbus` 5.17.0 (under `notify-rust` and `tauri-plugin-opener`), which asks `^1.11.0`. No manifest names it.
+2. **Why:** upstream yanked 1.14.0, so `cargo deny … check advisories` fails both Tauri crates. The only newer release, 1.14.1, was published 2026-11-02 18:53 UTC: under the 72-hour rule, and no named security advisory lets it skip the wait. 1.13.3 (2025-08-27) is the newest release that is neither yanked nor too new.
+3. **Until:** move to 1.14.1 or newer once it is 72 hours old, no earlier than `2026-11-05T18:53:51.122336Z` (its crates.io `created_at` plus 72 h), checked for yanks and RUSTSEC first.
+
+Broken if: either Tauri lockfile holds a yanked `async-executor`; 1.13.3 stays after a newer release passes the 72-hour rule; this step back is repeated for another crate without its own entry.
+
+## DL-746 · PROJECTS OWN THEIR NESTED WORLD; HYLLA'S LOOK STAYS THE DEFAULT; APPLETS, PROTOTYPES INCLUDED, ARE PINNED; ONE BOARD PER PROJECT; OPENUI IS ADOPTED; A BOTTOM-RIGHT HELPER; iOS INCLUDED (dev-ruled 2026-10-29 and 2026-11-03, recorded 2026-11-03, cards q-openui-layout-2026-10-29 Q1, q-navdemo-rev3-2026-10-29, q-four-lanes-keep-or-drop-2026-11-03: "our ui is good, we just need to fix some nav things, particularly the side bar"; "I WANT the general look and feel of hylla as it is to be the default"; "we have decided on using openui")
+
+He answered items 1-7 from stills: "it is hard to tell witought being about to interact with it".
+A live demo may correct them.
+
+1. **Project picker with trees.** One picker holds projects, nested sub-projects and branches. It
+   sits above the sidebar, keeps the chosen path visible when closed, and works the same on iPhone
+   and iPad.
+2. **A project owns its terminals, spaces, applets, file picker and source control, "nested to
+   branches".** They stay in the current bottom rail, scoped to the chosen project and branch. Spaces
+   stay as today; projects add levels and do not rename spaces.
+3. **Applets may stand alone and are pinned by the user.** A project's Applets section never fills
+   itself. A picker lists all the user's applets to pin from. Prototypes are applets: "the applets
+   and the prototypes (as applets) in the projects". Pinning grants no source access (DL-665).
+   "we don't ship applets with hylla"; examples and templates live in the repo.
+4. **One board per project, with a setting allowing links to other projects' cards.** No merged
+   board. Branches are a field on one board (DL-758 item 1). A link grants no access (DL-752 item 6),
+   and every agent stays inside its lagom reach (DL-758 item 2). Agent search of other boards,
+   temporary pass-down to a child agent and temporary MCP access sit on DECIDE before release.
+5. **Hylla's current look stays the default.** No redesign. The work is navigation fixes, the sidebar
+   most of all, plus projects, nesting and applets.
+6. **OpenUI is adopted as how users change look and feel, through MCP and tools, iOS included.**
+   The default stays today's look. OpenUI renders bundled components only; a user change is a
+   validated document, and each host function it may call is a declared, reviewed action. On iOS,
+   host UI changes stay validated data and mostly CSS; applets are isolated HTML5/JavaScript
+   packages under App Store guideline 4.7. OpenUI changes need the connected host (DL-749 item 4).
+   The exact package and pin follow DL-357, DL-382's written justification and the 72-hour rule.
+7. **An in-app AI helper, bottom-right by default,** for settings, learning the app and updating the
+   user's UI, on a plain API with Hylla's tools and prompts or a stripped Claude Code. No route is
+   chosen here. It sits flush to the corner. DL-403 item 8 governs shipped builds until he rules.
+8. **Live markup belongs to the applet engine, not to any one view.** A user marks up an element of
+   a running demo and sends a comment linked to a card or as a new card. The chosen agents get what
+   they need about the element, "like id", plus the screen grab. The same mechanism can be switched
+   on for the whole app through MCP or settings, and on iOS "if appstore allows it".
+9. **The board card's corner is the maximum rounding anywhere; no colour or similar value is
+   hard-coded.** "those are ALWAYS the themes the user picks".
+10. DL-749, DL-751, DL-752 and DL-758 win where they speak. DL-294, DL-419 item 1, DL-403 item 11,
+    DL-438 item 6 and DL-643 stand.
+11. **Not decided here:** where the project record lives; tree order and what differs per branch; a
+    board per sub-project; the link setting's default; the helper's route and whether it ships
+    visible; OpenUI's exact package and pin; the applet host; the exact iOS gate set and any Apple
+    discussion; the markup design.
+12. **Sequence:** "the priorities stand. But we can get everything ready and planned so we can hit the
+    ground running as soon as we have the priorities done!" The build waits for DL-755 item 3's board
+    and ingest work; planning goes on now.
+
+Broken if: a project's applet list fills itself; a link or pin grants access or copies content; a
+redesign replaces today's default look; a corner exceeds the board card's or a colour bypasses the
+theme; an OpenUI change happens offline or calls an undeclared host action; markup is wired per
+surface; the helper ships visible with no ruling on DL-403 item 8.
+
+## DL-758 · ONE BOARD PER PROJECT WITH A BRANCH FIELD, LAGOM-GATED FOR EVERY AGENT; AUDIT DOTS ARE RUNS; `relies_on` EVERYWHERE; CONSUMER TESTS BEFORE MERGE BY DEFAULT; WIDEN REACHES DECLARED PROJECTS (dev-ruled 2026-11-03, card q-planning-batch-1-2026-10-31: "one, but we lagom gate agents through the hylla workflows and so on so agents one one branch don't get search results from another!"; "yes, but, remember, lagom gating of agents however the user configs it. that even goes for orchs and so on!")
+
+1. **A project keeps one board; each card names its branch.** Moving a card to another branch changes
+   that one field; its address and links stay. Each branch keeps its board home as a filter. The
+   compiled word "main" becomes a declared list. DL-403's board per project and DL-534's hidden
+   siblings stand. The merge-back tool (DL-419) stays owed.
+2. **Every agent, the project's top agent included, sees only what its user-declared lagom reach
+   allows,** on every read: search, Widen, key, children, links and history. An agent whose reach
+   is one branch never gets another branch's cards. A card outside its reach is answered exactly as
+   a card that never existed. DL-752 item 5's cross-branch default for the top agent is a default the
+   user may narrow, never an exemption from the gate.
+3. **In the audit graph, each run and session is a node.** Its tool calls stay rows opened from the
+   run. Retention and deletion of old logs need no new node-delete path. This settles DL-466 item 1's
+   scope.
+4. **The board's relation is "relies on" everywhere:** screen, stored field and tool fields
+   (`relies_on`), changed once in the data step. The code graph's own `depends_on` stays.
+5. **A shipped default merge check waits until the tests of a change's consumers pass.** It is a
+   declared definition, so a user can turn it off. The consumer list shown to the agent stays owed.
+6. **The person's Widen goes folder, then project, then all declared projects,** never the whole
+   machine. Widen never widens an agent past its declared reach (item 2).
+
+Broken if: moving a card changes its address or breaks a link; an agent gets a card outside its
+declared reach in any read or count; the top agent bypasses a narrowed reach; a tool call becomes
+an audit node; a board tool still names `depends_on`; a default merge lands with a consumer test
+red; Widen reaches past declared projects or lets an agent past its reach.
+
+## DL-759 · THE CODE GRAPH IS CHECKED ONLY IN THE HYLLA APP, ON STABLE; THE OLD PROTOTYPE'S DUTY ENDS (dev-ruled 2026-11-03, card q-old-prototype-code-graph-dl617-2026-10-31: "I want to only have to do it from the hylla app. the actual thing. I want it in stable and to do it there and KNOW that we are seeing the same thing and it is correct!"; supersedes DL-617)
+
+1. **The developer checks Hylla's own code graph in the Hylla app's Graph view, on stable.** Not in
+   the old prototype, not in a lane build.
+2. **DL-617 ends.** The old prototype no longer owes a fresh structural ingest of Hylla. No converter
+   to its format is built.
+3. **What stable must show is the same graph the ingest wrote,** at full size, so what he sees is
+   correct. The Graph view drawing the fresh ingest and its full-size proof are owed before he checks.
+
+Broken if: the developer is asked to check the code graph anywhere but the Hylla app on stable;
+work goes into converting our graph for the old prototype; stable's Graph view shows a graph that
+differs from the stored ingest.
