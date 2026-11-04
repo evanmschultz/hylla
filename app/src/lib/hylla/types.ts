@@ -1740,6 +1740,8 @@ export interface BoardSearchSettings {
   keyword_weight: number;
   /** How much the meaning ranking counts in a mixed search, 0 to 1. */
   vector_weight: number;
+  /** How long one board search may run, in milliseconds, before it is cut off. */
+  search_deadline_ms: number;
 }
 
 /** Card eligibility controls delivery, not durable acknowledgement receipts. */

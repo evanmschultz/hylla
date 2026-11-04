@@ -2808,6 +2808,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             });
             if let Some(m) = model {
                 s["embedding_model"] = serde_json::json!(m);
@@ -2931,6 +2932,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             } }),
         );
         read_only(false);

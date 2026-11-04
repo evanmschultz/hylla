@@ -1836,17 +1836,19 @@ def build_graph(lane, job):
 
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
-    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
         return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
-                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
-        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+        return " ".join(f"{k}={v}" for k, v in
+                        lane_vars(job, set_name, root, repo, jobs=False).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
+    lines.append("# lanes.py run sets the job budget at admission")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
@@ -5778,8 +5780,6 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
                     budget_capacity(root))
         all_cores = cores or os.cpu_count() or 1
         if capacity_change and capacity > all_cores:
-            # build_jobs and cargo_target_guard refuse more jobs than cores, so such a budget
-            # would only fail later, inside the run.
             raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
                             f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
@@ -5984,10 +5984,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 if slot is not None:
                     # Written under the queue lock, so the next waiter's gap already counts it.
                     _, weighted_holders = queue_occupancy(state)
-                    capacity = budget_capacity(root, cores)
-                    budget = run_budget(weighted_holders, capacity=capacity)
-                    budget_why = (f"capacity {capacity} / {weighted_holders} holder(s) = "
-                                  f"{budget}")
+                    budget = run_budget(weighted_holders, capacity=budget_capacity(root, cores))
                     row = {"token": ticket["token"], "job": job,
                            "program": os.path.basename(command[0]), "slot": number,
                            "holders": len(holder_rows), "budget": budget,
@@ -6034,7 +6031,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
         out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; {memory_said}; "
-            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} ({budget_why}) "
+            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
@@ -6473,8 +6470,7 @@ def main(argv):
     queue.add_argument("--simulator-weight", type=int,
                        help="budget holders per owned simulator; positive integer; idle only")
     queue.add_argument("--budget-capacity", type=int,
-                       help="parallelism capacity, 1 to the logical cores (the default); "
-                            "idle queue only")
+                       help="positive parallelism capacity; default logical cores; idle queue only")
     queue.add_argument("--wait-s", type=float)
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")

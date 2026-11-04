@@ -576,29 +576,59 @@ fn test_packages_env() -> String {
     format!("{TEST_PACKAGES_ENV}: ${{{{ needs.{SELECTOR_JOB}.outputs.{TEST_PACKAGES_OUTPUT} }}}}")
 }
 
-/// The env line each e2e shard's entry step reads its `<index>/<total>` through.
-fn e2e_shard_env(n: u32) -> String {
-    format!("{}: ${{{{ matrix.shard }}}}/{n}", ci_job::E2E_SHARD_ENV)
+/// A sharded job's rule: its shard count, the constant holding it, and the variable its entry
+/// step reads its `<index>/<total>` through.
+struct Shards {
+    n: u32,
+    constant: &'static str,
+    env: &'static str,
 }
 
-/// The sharded e2e jobs, each with its shard count and the constant that holds it.
-fn e2e_shards(id: &str) -> Option<(u32, &'static str)> {
-    match id {
-        ci_job::E2E => Some((ci_job::E2E_SHARDS, "E2E_SHARDS")),
-        ci_job::E2E_FULL => Some((ci_job::E2E_FULL_SHARDS, "E2E_FULL_SHARDS")),
-        _ => None,
+/// The sharded jobs.
+fn shards(id: &str) -> Option<Shards> {
+    let (n, constant, env) = match id {
+        ci_job::E2E => (ci_job::E2E_SHARDS, "E2E_SHARDS", ci_job::E2E_SHARD_ENV),
+        ci_job::E2E_FULL => (
+            ci_job::E2E_FULL_SHARDS,
+            "E2E_FULL_SHARDS",
+            ci_job::E2E_SHARD_ENV,
+        ),
+        ci_job::FRONTEND_UNIT => (
+            ci_job::FRONTEND_UNIT_SHARDS,
+            "FRONTEND_UNIT_SHARDS",
+            ci_job::FRONTEND_UNIT_SHARD_ENV,
+        ),
+        _ => return None,
+    };
+    Some(Shards { n, constant, env })
+}
+
+/// The env line each shard's entry step reads its `<index>/<total>` through.
+fn shard_env(var: &str, n: u32) -> String {
+    format!("{var}: ${{{{ matrix.shard }}}}/{n}")
+}
+
+/// The name a sharded job carries, its total in it so a stale one is visible.
+fn shard_name(id: &str, n: u32) -> String {
+    let shard = format!("shard ${{{{ matrix.shard }}}}/{n}");
+    if id == ci_job::FRONTEND_UNIT {
+        format!("name: frontend unit (app vitest · mobile vitest · {shard})")
+    } else {
+        format!("name: {id} (Playwright · {shard})")
     }
 }
 
-/// Problems with a hosted e2e job's sharding into `n`. Its matrix is one key, `shard`, listing
+/// Problems with a hosted sharded job's sharding into `n`. Its matrix is one key, `shard`, listing
 /// exactly `1..=n`: a shard missing from the list is a part of the matrix no runner runs, and an
 /// extra key, `include` or `exclude` reshapes the shards out of this rule's sight. The total each
 /// shard is handed is the same number, or some tests run twice and others never. `fail-fast` is
 /// off so one red shard cannot cancel the others' verdicts, and the name carries the total so a
 /// stale one is visible. A roll-up needing the job covers every shard: a matrix job's result is
 /// all of its shards'.
-fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
-    let constant = e2e_shards(&job.id).map_or("its shard constant", |(_, c)| c);
+fn shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
+    let rule = shards(&job.id);
+    let constant = rule.as_ref().map_or("its shard constant", |r| r.constant);
+    let var = rule.as_ref().map_or(ci_job::E2E_SHARD_ENV, |r| r.env);
     let mut out = Vec::new();
     let mut say = |what: String| {
         out.push(format!(
@@ -632,12 +662,12 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
             }
         }
     }
-    let env = e2e_shard_env(n);
+    let env = shard_env(var, n);
     let env_lines: Vec<&str> = job
         .body
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with(&format!("{}:", ci_job::E2E_SHARD_ENV)))
+        .filter(|l| l.starts_with(&format!("{var}:")))
         .collect();
     if env_lines != [env.as_str()] {
         say(format!(
@@ -664,10 +694,7 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
             "must declare {want_capture:?} for the e2e protocol capture, found {capture_lines:?}"
         ));
     }
-    let name = format!(
-        "name: {} (Playwright · shard ${{{{ matrix.shard }}}}/{n})",
-        job.id
-    );
+    let name = shard_name(&job.id, n);
     if !job.body.lines().any(|l| l.trim() == name) {
         say(format!("must be named `{name}`"));
     }
@@ -994,10 +1021,10 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
             }
         }
         out.extend(host_problem(file, job));
-        if let Some((n, _)) = e2e_shards(&job.id)
+        if let Some(rule) = shards(&job.id)
             && ci_job::job(&job.id).is_some_and(|j| j.workflow == file)
         {
-            out.extend(e2e_shard_problems(file, job, n));
+            out.extend(shard_problems(file, job, rule.n));
         }
         let refs_selector = job
             .if_expr
@@ -2801,14 +2828,46 @@ mod tests {
     /// Every way a shard of job `id` in `file` can drop out of the verdict is red: a shard missing
     /// from the matrix or one too many, a matrix reshaped by another key or `include`, fail-fast
     /// cancelling the other shards, the env line wrong or gone, a stale name, no strategy at all.
-    fn every_way_a_shard_drops_out_is_red(file: &str, id: &str, n: u32) {
+    /// `file`'s problems with `from` replaced by `to` once, inside job `id`'s own lines: two
+    /// sharded jobs in one workflow share lines a whole-file replace would hit in the wrong job.
+    fn mutated_in_job(file: &str, id: &str, from: &str, to: &str) -> Vec<String> {
+        let src = real(file);
+        let head = format!("\n    {id}:\n");
+        let start = src
+            .find(&head)
+            .unwrap_or_else(|| panic!("{file} has a `{id}` job"))
+            + 1;
+        let body = start + head.len() - 1;
+        let end = src[body..]
+            .match_indices('\n')
+            .map(|(at, _)| body + at + 1)
+            .find(|&at| {
+                let rest = &src[at..];
+                rest.starts_with("    ") && !rest[4..].starts_with([' ', '\n'])
+            })
+            .unwrap_or(src.len());
+        let job = &src[start..end];
+        assert!(
+            job.contains(from),
+            "mutation anchor `{from}` absent from {file}'s `{id}` job"
+        );
+        let src = format!(
+            "{}{}{}",
+            &src[..start],
+            job.replacen(from, to, 1),
+            &src[end..]
+        );
+        problems_of(file, &src)
+    }
+
+    fn every_way_a_shard_drops_out_is_red(file: &str, id: &str, n: u32, var: &str, name: &str) {
         let job = parse(&real(file))
             .unwrap()
             .jobs
             .into_iter()
             .find(|j| j.id == id)
             .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
-        assert_eq!(e2e_shard_problems(file, &job, n), Vec::<String>::new());
+        assert_eq!(shard_problems(file, &job, n), Vec::<String>::new());
         let all = shard_list(1, n);
         let s = job.strategy.as_ref().expect("the job has a strategy");
         assert_eq!(
@@ -2817,8 +2876,9 @@ mod tests {
             "the parser reads the matrix"
         );
         let line = format!("                shard: {all}\n");
-        let env = format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{n}");
-        let name = format!("name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+        let env = format!("{var}: ${{{{ matrix.shard }}}}/{n}");
+        let name = format!("name: {name} · shard ${{{{ matrix.shard }}}}/{n})");
+        let stale_name = name.replace(&format!("/{n})"), &format!("/{})", n + 1));
         let fewer = if n > 1 {
             shard_list(1, n - 1)
         } else {
@@ -2865,22 +2925,15 @@ mod tests {
             ),
             (
                 env.clone(),
-                format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{}", n + 1),
-                "must pass `XTASK_CI_E2E_SHARD",
+                format!("{var}: ${{{{ matrix.shard }}}}/{}", n + 1),
+                &format!("must pass `{var}"),
             ),
             (
                 format!("              env:\n                  {env}\n"),
                 String::new(),
-                "must pass `XTASK_CI_E2E_SHARD",
+                &format!("must pass `{var}"),
             ),
-            (
-                name.clone(),
-                format!(
-                    "name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{})",
-                    n + 1
-                ),
-                "must be named",
-            ),
+            (name.clone(), stale_name, "must be named"),
             (
                 format!(
                     "        strategy:\n            fail-fast: false\n            matrix:\n{line}"
@@ -2889,7 +2942,7 @@ mod tests {
                 "must shard by a `strategy:`",
             ),
         ] {
-            let p = mutated(file, &from, &to);
+            let p = mutated_in_job(file, id, &from, &to);
             assert!(
                 p.iter()
                     .any(|m| m.contains(&format!("job `{id}`")) && m.contains(want)),
@@ -2903,7 +2956,13 @@ mod tests {
     #[test]
     fn every_e2e_shard_counts_toward_the_roll_up() {
         assert_eq!(ci_job::E2E_SHARDS, 1);
-        every_way_a_shard_drops_out_is_red(CI_WORKFLOW, ci_job::E2E, ci_job::E2E_SHARDS);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::E2E,
+            ci_job::E2E_SHARDS,
+            "XTASK_CI_E2E_SHARD",
+            "e2e (Playwright",
+        );
         let p = mutated(CI_WORKFLOW, "            - e2e\n", "");
         assert!(
             p.iter()
@@ -2920,6 +2979,28 @@ mod tests {
             ci_job::E2E_FULL_WORKFLOW,
             ci_job::E2E_FULL,
             ci_job::E2E_FULL_SHARDS,
+            "XTASK_CI_E2E_SHARD",
+            "e2e-full (Playwright",
+        );
+    }
+
+    /// The frontend unit tier runs in `FRONTEND_UNIT_SHARDS` shards, held to the same rule, and
+    /// the roll-up needs it, which is every shard's result.
+    #[test]
+    fn every_frontend_unit_shard_counts_toward_the_roll_up() {
+        assert_eq!(ci_job::FRONTEND_UNIT_SHARDS, 3);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::FRONTEND_UNIT,
+            ci_job::FRONTEND_UNIT_SHARDS,
+            "XTASK_CI_FRONTEND_UNIT_SHARD",
+            "frontend unit (app vitest · mobile vitest",
+        );
+        let p = mutated(CI_WORKFLOW, "            - frontend-unit\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: frontend-unit`")),
+            "{p:?}"
         );
     }
 
@@ -2960,7 +3041,7 @@ mod tests {
             .into_iter()
             .find(|j| j.id == ci_job::E2E)
             .unwrap();
-        let p = e2e_shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
+        let p = shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
         assert!(
             p.iter().any(|m| m.contains("job `e2e`")
                 && m.contains("must declare [] for the e2e protocol capture")),

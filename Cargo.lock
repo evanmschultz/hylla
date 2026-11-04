@@ -2494,6 +2494,7 @@ dependencies = [
  "anyhow",
  "camino",
  "clap",
+ "gix",
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
