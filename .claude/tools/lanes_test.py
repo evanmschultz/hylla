@@ -350,8 +350,7 @@ def unsigned_mobile_seed_drops_only_the_signing_team():
 
 
 def lane_env_matches_the_seed():
-    """The job bound and the gate's profile env reach the env line, every cargo child, and the
-    seed's stamp; a seed stamped under another env is stale."""
+    """Profile settings match seeds and printed env; only cargo children carry the job bound."""
     cores = os.cpu_count() or 1
     saved = os.environ.pop(lanes.JOBS_VAR, None)
     try:
@@ -369,7 +368,7 @@ def lane_env_matches_the_seed():
                 fail(f"cargo_env carries {k}={env.get(k)!r}, not {v!r}")
         repo, root = make_case("envline")
         lines = lanes.env_lines("envline", root)
-        for k, v in lanes.lane_env().items():
+        for k, v in lanes.PROFILE_ENV.items():
             if not all(f"{k}={v}" in line for line in lines[:3]):
                 fail(f"an env line lacks {k}={v}: {lines[:3]}")
         # No compiler wrapper: sccache keys a Rust unit by its source path and CARGO_TARGET_DIR, so
@@ -6058,6 +6057,14 @@ def run_applies_the_lane_env_and_its_target_rules():
         assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
     # The env line `lanes.py env` prints is the same derivation.
     lines = lanes.env_lines(job, root)
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    for foreign in (False, True):
+        repo = foreign_repo if foreign else reap.REPO
+        emitted = lanes.env_lines(job, root, repo=repo, foreign=foreign)
+        assert not any(f"{lanes.JOBS_VAR}=" in line for line in emitted), emitted
     assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
     own = os.path.join(root, "hylla-gate-lane-other")
     notes = []
@@ -7273,7 +7280,7 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
     known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
-             + (unsigned_mobile_seed_drops_only_the_signing_team,)}
+             + (unsigned_mobile_seed_drops_only_the_signing_team, lane_env_matches_the_seed,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
