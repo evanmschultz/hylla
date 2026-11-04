@@ -330,7 +330,7 @@ function EntryHead({
       >
         <p
           data-entry-by=""
-          className="min-w-[min(12rem,100%)] flex-[1_1_12rem] text-small wrap-anywhere text-muted-foreground"
+          className="min-w-0 flex-[1_1_auto] text-small wrap-anywhere text-muted-foreground"
         >
           {children}
         </p>
@@ -352,11 +352,13 @@ function EntryHead({
       arrowLeads
     >
       {/* A name of one word, an agent's id among them, breaks anywhere
-          rather than running out of its room. Room for a short name first,
-          or the controls take the next line. */}
+          rather than running out of its room. As wide as its words: a short
+          line keeps the controls beside it; one too long for both sends the
+          controls to the next line and has the whole line itself, never
+          squeezed to a sliver. */}
       <p
         data-entry-by=""
-        className="min-w-[min(12rem,100%)] flex-[1_1_12rem] text-small wrap-anywhere text-muted-foreground"
+        className="min-w-0 flex-[1_1_auto] text-small wrap-anywhere text-muted-foreground"
       >
         {children}
       </p>
@@ -4062,8 +4064,13 @@ export function KanbanCardDetail({
 
   if (card === null) return null;
   const title = isBoardCard(card) ? card.title : card.step_key;
-  // The title needs readable room even in a narrow pane. Controls can wrap
-  // below it; opening the title reveals its full words.
+  // Folded, the bar is ONE line (DL-607 item 1: it never wraps before it is
+  // pressed). On a narrow bar the title takes whatever the controls leave,
+  // cut short, and a press shows it whole; on a wide one it keeps at least
+  // 12rem, so the view's controls take the line under it before they squeeze
+  // the title to a word. Pressed, it is as wide as its words, at least 12rem
+  // or the row beside back, so a long title takes the row and the controls
+  // the line under it.
   const cardTitle = (
     <h2
       id={titleId}
@@ -4073,7 +4080,7 @@ export function KanbanCardDetail({
       // (the one place a card's title leaves its role).
       className={`text-foreground ${
         head.hidden
-          ? "min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_min(12rem,calc(100%-3.5rem))] truncate text-body"
+          ? "min-w-0 flex-[1_1_0] truncate text-body @min-[40rem]/cardbar:flex-[1_1_min(12rem,calc(100%-3.5rem))]"
           : "max-w-[calc(100%-3.5rem)] min-w-[min(12rem,calc(100%-3.5rem))] flex-[1_1_auto] text-panel break-words"
       }`}
     >
