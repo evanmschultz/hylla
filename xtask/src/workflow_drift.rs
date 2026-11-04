@@ -49,6 +49,8 @@ pub struct Step {
     pub uses: Option<String>,
     pub id: Option<String>,
     pub if_expr: Option<String>,
+    pub working_directory: Option<String>,
+    pub continue_on_error: Option<String>,
     /// The step's `with:` inputs, as written, values unquoted.
     pub with: Vec<(String, String)>,
     /// The step's own `env:` entries, as written, values unquoted.
@@ -529,6 +531,8 @@ fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
             "uses" => step.uses = Some(unquote(value)),
             "id" => step.id = Some(unquote(value)),
             "if" => step.if_expr = Some(unquote(value)),
+            "working-directory" => step.working_directory = Some(unquote(value)),
+            "continue-on-error" => step.continue_on_error = Some(unquote(value)),
             "with" | "env" => {
                 if !value.is_empty() {
                     bail!(
@@ -743,6 +747,126 @@ fn path_filters(wf: &Workflow) -> Vec<String> {
     block.chain(flow).collect()
 }
 
+/// The workspace suites load Playwright from the app install, after language-server setup.
+fn playwright_prerequisite_problems(file: &str, job: &Job) -> Vec<String> {
+    if ![
+        (ci_job::CI_WORKFLOW, "test"),
+        (ci_job::COVERAGE_WORKFLOW, "coverage"),
+    ]
+    .contains(&(file, job.id.as_str()))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut say = |why: String| {
+        out.push(format!(
+            "{file}: job `{}` Playwright prerequisite: {why}",
+            job.id
+        ));
+    };
+    let servers = job.steps.iter().position(|s| {
+        s.uses
+            .as_deref()
+            .is_some_and(|u| label(u) == "./.github/actions/language-servers")
+    });
+    let pnpm = job.steps.iter().position(|s| {
+        s.uses.as_deref().is_some_and(|u| {
+            let target = label(u);
+            target == "pnpm/action-setup" || target.starts_with("pnpm/action-setup@")
+        })
+    });
+    let install = job.steps.iter().position(|s| {
+        s.run
+            .as_deref()
+            .is_some_and(|r| r.starts_with("pnpm install"))
+    });
+    let entry = format!("cargo xtask ci-job {}", job.id);
+    let checks = job
+        .steps
+        .iter()
+        .position(|s| s.run.as_deref() == Some(entry.as_str()));
+    if checks.is_none() {
+        say(format!(
+            "missing entry point; add `{entry}` after the app install"
+        ));
+    }
+    for (name, at) in [
+        ("language-servers", servers),
+        ("pnpm/action-setup", pnpm),
+        ("app install", install),
+        ("entry point", checks),
+    ] {
+        match at {
+            None => say(format!(
+                "missing {name}; add an unconditional step before `{entry}`"
+            )),
+            Some(at) if job.steps[at].if_expr.is_some() => say(format!(
+                "{name} at step {} is conditional; remove its `if:`",
+                at + 1
+            )),
+            Some(_) => {}
+        }
+        if let Some(at) = at
+            && job.steps[at]
+                .continue_on_error
+                .as_deref()
+                .is_some_and(|value| value != "false")
+        {
+            say(format!(
+                "{name} at step {} permits failure through `continue-on-error`; remove it or set it to false",
+                at + 1
+            ));
+        }
+    }
+    if let Some(at) = pnpm {
+        let step = &job.steps[at];
+        let pin = "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413";
+        if step.uses.as_deref().map(label).as_deref() != Some(pin) {
+            say(format!(
+                "pnpm/action-setup has wrong pin {:?}; use `{pin}`",
+                step.uses
+            ));
+        }
+        if with_value(step, "package_json_file").as_deref() != Some("app/package.json") {
+            say("pnpm/action-setup has missing or wrong `package_json_file`; set `with.package_json_file: app/package.json`".into());
+        }
+    }
+    if let Some(at) = install {
+        let step = &job.steps[at];
+        if step.run.as_deref() != Some("pnpm install --frozen-lockfile") {
+            say(format!(
+                "app install has wrong command {:?}; run exactly `pnpm install --frozen-lockfile`",
+                step.run
+            ));
+        }
+        if step.working_directory.as_deref() != Some("app") {
+            say(format!(
+                "app install has missing or wrong `working-directory` {:?}; set `working-directory: app`",
+                step.working_directory
+            ));
+        }
+    }
+    // Compare all pairs so a missing intermediate step cannot hide a second ordering defect.
+    let ordered = [
+        ("language-servers", servers),
+        ("pnpm/action-setup", pnpm),
+        ("app install", install),
+        ("entry point", checks),
+    ];
+    for (i, (before, a)) in ordered.iter().enumerate() {
+        for (after, b) in &ordered[i + 1..] {
+            if let (Some(a), Some(b)) = (a, b)
+                && a >= b
+            {
+                say(format!(
+                    "{before} is after {after}; move {before} before {after}"
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Problems with `wf` (the text of workflow file `file`) against the registered jobs.
 pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     let mut out = Vec::new();
@@ -779,6 +903,7 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
         .collect();
 
     for job in &wf.jobs {
+        out.extend(playwright_prerequisite_problems(file, job));
         if job.id == ROLLUP_JOB {
             out.extend(rollup_problems(file, wf, job));
             continue;
@@ -2164,6 +2289,352 @@ mod tests {
             "mutation anchor `{from}` absent from {file}"
         );
         problems_of(file, &src.replacen(from, to, 1))
+    }
+
+    fn playwright_control(file: &str, id: &str) -> Workflow {
+        let wf = parse(&real(file)).unwrap();
+        assert!(wf.jobs.iter().any(|j| j.id == id));
+        let clean = problems(file, &wf);
+        assert!(clean.is_empty(), "{file}: provisioned control: {clean:?}");
+        wf
+    }
+
+    fn playwright_step(job: &Job, name: &str) -> usize {
+        let matches: Vec<usize> = job
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(at, s)| (s.name.as_deref() == Some(name)).then_some(at))
+            .collect();
+        assert_eq!(matches.len(), 1, "{}: {name}", job.id);
+        matches[0]
+    }
+
+    fn playwright_prerequisite_is_red(change: impl Fn(&mut Job)) {
+        let mut missed = Vec::new();
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            change(wf.jobs.iter_mut().find(|j| j.id == id).unwrap());
+            let p = problems(file, &wf);
+            if !p.iter().any(|m| {
+                m.contains(&format!("job `{id}`"))
+                    && m.to_ascii_lowercase().contains("playwright")
+                    && m.to_ascii_lowercase().contains("prerequisite")
+                    && ["missing", "wrong", "conditional", "after"]
+                        .iter()
+                        .any(|reason| m.contains(reason))
+                    && ["add ", "use ", "set ", "run exactly ", "remove ", "move "]
+                        .iter()
+                        .any(|action| m.contains(action))
+            }) {
+                missed.push(format!("{file}: {p:?}"));
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "missing dedicated Playwright-prerequisite diagnostic: {missed:?}"
+        );
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_working_directory_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].working_directory = None;
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_pin_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].uses = Some("pnpm/action-setup".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_input_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].with.clear();
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps.remove(playwright_step(job, "Language servers"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Language servers");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_pnpm_before_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            let setup = job.steps.remove(at);
+            let before = playwright_step(job, "Language servers");
+            job.steps.insert(before, setup);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_whole_yaml_controls_and_deletions() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            assert!(problems_of(file, &src).is_empty(), "{file}");
+            let wf = parse(&src).unwrap();
+            let job = wf.jobs.iter().find(|j| j.id == id).unwrap();
+            let install = &job.steps[playwright_step(job, "Install app dependencies")];
+            assert_eq!(install.working_directory.as_deref(), Some("app"));
+            let start = src.find(&format!("\n    {id}:\n")).unwrap();
+            for name in [
+                "Language servers",
+                "Install pnpm",
+                "Install app dependencies",
+            ] {
+                let at = start
+                    + src[start..]
+                        .find(&format!("            - name: {name}\n"))
+                        .unwrap();
+                let end = src[at + 1..]
+                    .find("\n            - ")
+                    .map_or(src.len(), |next| at + 1 + next + 1);
+                let mut deleted = src.clone();
+                deleted.replace_range(at..end, "");
+                let p = problems_of(file, &deleted);
+                assert!(
+                    p.iter().any(|m| m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("missing")),
+                    "{file}: {name}: {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_is_semantic_not_step_names() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            let job = wf.jobs.iter_mut().find(|j| j.id == id).unwrap();
+            for step in &mut job.steps {
+                step.name = Some("Install renamed setup".into());
+            }
+            assert!(problems(file, &wf).is_empty());
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_is_scoped_to_file_and_job() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            wf.jobs
+                .iter_mut()
+                .find(|j| j.id == id)
+                .unwrap()
+                .steps
+                .clear();
+            let other = if file == CI_WORKFLOW {
+                COVERAGE_WORKFLOW
+            } else {
+                CI_WORKFLOW
+            };
+            assert!(
+                !problems(other, &wf)
+                    .iter()
+                    .any(|m| m.contains("Playwright prerequisite"))
+            );
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_setup_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps.remove(playwright_step(job, "Install pnpm"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_app_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps
+                .remove(playwright_step(job, "Install app dependencies"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_nonfrozen_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].run = Some("pnpm install".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_working_directory_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            assert_eq!(job.steps[at].working_directory.as_deref(), Some("app"));
+            job.steps[at].working_directory = Some("mobile".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_setup_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_entry_is_red() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            let entry = format!("              run: cargo xtask ci-job {id}\n");
+            assert_eq!(src.matches(&entry).count(), 1);
+            let conditional = src.replacen(
+                &entry,
+                &format!("              if: ${{{{ false }}}}\n{entry}"),
+                1,
+            );
+            let p = problems_of(file, &conditional);
+            assert!(
+                p.iter().any(|m| {
+                    m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("entry point")
+                        && m.contains("conditional")
+                }),
+                "{file}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_before_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let before = playwright_step(job, "Language servers");
+            job.steps.insert(before, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_before_pnpm_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let before = playwright_step(job, "Install pnpm");
+            job.steps.insert(before, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_setup_after_entry_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            let setup = job.steps.remove(at);
+            let entry = playwright_step(job, "Checks");
+            job.steps.insert(entry + 1, setup);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_after_entry_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let entry = playwright_step(job, "Checks");
+            job.steps.insert(entry + 1, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_pnpm_pin_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].uses = Some("pnpm/action-setup@v6".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_pnpm_input_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            assert_eq!(
+                job.steps[at].with,
+                [(
+                    "package_json_file".to_owned(),
+                    "app/package.json".to_owned()
+                )]
+            );
+            job.steps[at].with[0].1 = "mobile/package.json".into();
+        });
+    }
+
+    fn playwright_continue_on_error_is_red(value: &str) {
+        let mut missed = Vec::new();
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            assert!(problems_of(file, &src).is_empty(), "{file}: control");
+            let start = src.find(&format!("\n    {id}:\n")).unwrap();
+            for name in [
+                "Language servers",
+                "Install pnpm",
+                "Install app dependencies",
+                "Checks",
+            ] {
+                let anchor = format!("            - name: {name}\n");
+                let at = start + src[start..].find(&anchor).unwrap() + anchor.len();
+                let with_value = |value: &str| {
+                    let mut changed = src.clone();
+                    changed.insert_str(at, &format!("              continue-on-error: {value}\n"));
+                    problems_of(file, &changed)
+                };
+                let control = with_value("false");
+                assert!(
+                    control.is_empty(),
+                    "{file}: {name}: false control: {control:?}"
+                );
+                let p = with_value(value);
+                if !p.iter().any(|m| {
+                    m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("continue-on-error")
+                }) {
+                    missed.push(format!("{file}: {name}: {value}: {p:?}"));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "continue-on-error bypass: {missed:?}");
+    }
+
+    #[test]
+    fn playwright_prerequisite_continue_on_error_true_is_red() {
+        playwright_continue_on_error_is_red("true");
+    }
+
+    #[test]
+    fn playwright_prerequisite_continue_on_error_expression_is_red() {
+        playwright_continue_on_error_is_red("${{ !env.ACT }}");
     }
 
     #[test]
@@ -3798,7 +4269,7 @@ mod tests {
         let wf = parse(
             "on:\n  push:\njobs:\n  a:\n    needs: [x, \"y\"]\n    steps:\n      - name: one\n        \
              run: |\n          echo hi\n\n          echo there\n      # comment\n      - uses: foo@v1\n        \
-             with:\n          k: v\n      - run: 'inline'\n  b:\n    needs:\n      - a\n    if: ${{ x }}\n",
+             with:\n          k: v\n      - run: 'inline'\n        working-directory: 'app'\n  b:\n    needs:\n      - a\n    if: ${{ x }}\n",
         )
         .unwrap();
         assert_eq!(wf.jobs.len(), 2);
@@ -3810,6 +4281,10 @@ mod tests {
         );
         assert_eq!(wf.jobs[0].steps[1].run, None);
         assert_eq!(wf.jobs[0].steps[2].run.as_deref(), Some("inline"));
+        assert_eq!(
+            wf.jobs[0].steps[2].working_directory.as_deref(),
+            Some("app")
+        );
         assert_eq!(wf.jobs[1].needs, ["a"]);
         assert_eq!(wf.jobs[1].if_expr.as_deref(), Some("${{ x }}"));
     }
