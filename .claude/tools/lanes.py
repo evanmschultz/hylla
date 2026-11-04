@@ -1836,17 +1836,19 @@ def build_graph(lane, job):
 
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
-    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
         return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
-                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
-        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+        return " ".join(f"{k}={v}" for k, v in
+                        lane_vars(job, set_name, root, repo, jobs=False).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
+    lines.append("# lanes.py run sets the job budget at admission")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
