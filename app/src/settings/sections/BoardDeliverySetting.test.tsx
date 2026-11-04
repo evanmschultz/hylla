@@ -277,7 +277,6 @@ it("locks controls while saving and clears a rejected reply when retrying", asyn
     (
       screen.getByRole("button", {
         name: "Saving…",
-        exact: true,
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -308,7 +307,6 @@ it("locks controls while saving and clears a rejected reply when retrying", asyn
     (
       screen.getByRole("button", {
         name: "Saving…",
-        exact: true,
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);

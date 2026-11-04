@@ -430,15 +430,11 @@ pub(crate) fn due_events(
 pub(crate) async fn declared_due_events(
     work: &WorkGraph,
     head: &WorkHead,
-    channel: &BoardChannel,
-    names: &[String],
-    sent: &HashSet<NodeId>,
-    private: &BTreeSet<String>,
+    events: Vec<ChannelEvent>,
     decided: &DecisionsAhead,
     policy: Option<&hylla_settings::BoardDeliverySettings>,
     eligibility: &mut std::collections::BTreeMap<NodeId, bool>,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
-    let events = due_events(head, channel, names, sent, private, decided)?;
     let Some(policy) = policy else {
         return Ok(events);
     };
@@ -944,13 +940,11 @@ impl Watcher {
             Some(db) => Some(db.require_board_delivery().await?),
             None => None,
         };
+        let events = due_events(&head, &self.channel, &names, &self.sent, &private, &decided)?;
         let events = declared_due_events(
             &self.work,
             &head,
-            &self.channel,
-            &names,
-            &self.sent,
-            &private,
+            events,
             &decided,
             policy.as_ref(),
             &mut Default::default(),

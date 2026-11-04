@@ -6180,13 +6180,19 @@ impl HyllaServer {
             if eligibility_settings != settings_before {
                 eligibility.clear();
             }
-            let events = crate::board_channel::declared_due_events(
-                work,
+            let events = crate::board_channel::due_events(
                 &head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
+                &decided,
+            )
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+            let events = crate::board_channel::declared_due_events(
+                work,
+                &head,
+                events,
                 &decided,
                 policy.as_ref(),
                 &mut eligibility,

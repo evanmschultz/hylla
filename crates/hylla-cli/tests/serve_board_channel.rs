@@ -62,7 +62,12 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
     for _ in 0..2 {
         let mut serve = Serve::spawn(&fixture.data_dir, true);
         serve.initialize();
-        let pending = serve.call("hylla_board_pending", json!({}));
+        let (pending, events) = serve.call_with_events("hylla_board_pending", json!({}));
+        assert!(
+            events
+                .iter()
+                .all(|event| event["meta"]["item_id"] != hidden.id.to_string())
+        );
         let items = pending["result"]["structuredContent"]["items"]
             .as_array()
             .expect("pending items");
@@ -87,7 +92,7 @@ async fn delivery_policy_archived_pending_restores_without_receipts() {
         .expect("restore");
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     serve.initialize();
-    let pending = serve.call("hylla_board_pending", json!({}));
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
     assert!(
         pending["result"]["structuredContent"]["items"]
             .as_array()
