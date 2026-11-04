@@ -54,6 +54,20 @@ pub async fn kanban_card_edit(
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
+    if let Some(editors) = request.editors {
+        if request.title.is_some()
+            || request.body.is_some()
+            || request.links.is_some()
+            || request.to.is_some()
+        {
+            return Err(CardChangeError::EditorsWithOther);
+        }
+        let named = Board::new(work, settings)
+            .set_editors(&card, &by, editors)
+            .await
+            .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        return Ok(changed(&named));
+    }
     if let Some(to) = request.to {
         if request.title.is_some() || request.body.is_some() || request.links.is_some() {
             return Err(CardChangeError::RecipientsWithText);

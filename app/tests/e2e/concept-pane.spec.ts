@@ -1,5 +1,5 @@
-import { expect, type Locator, test } from "@playwright/test";
 import { pressOn } from "./press-on";
+import { expect, type Locator, test } from "./protocol-capture";
 
 /**
  * The concept pane renders, navigates, and COVERS NOTHING — at every viewport

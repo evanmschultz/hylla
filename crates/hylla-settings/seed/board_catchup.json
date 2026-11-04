@@ -1,0 +1,8 @@
+{
+  "lease_ms": 60000,
+  "renew_ms": 20000,
+  "rescan_ms": 30000,
+  "recovery_page_items": 256,
+  "recovery_page_bytes": 4194304,
+  "shutdown_ms": 10000
+}

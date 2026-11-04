@@ -82,6 +82,8 @@ function hostCard(): KanbanFreeCard {
       },
     ],
     outcomes: [],
+    // A reply starts with the card's own recipients.
+    to: ["lead"],
   };
 }
 

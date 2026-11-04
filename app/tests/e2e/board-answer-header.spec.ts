@@ -1,9 +1,10 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
+import { writeFile } from "node:fs/promises";
 import seedBoard from "../../../fixtures/e2e-seed-board.json" with {
   type: "json",
 };
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
@@ -11,7 +12,14 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite, workWrites } from "./work-writes";
+import {
+  installTauriShellBridge,
+  KANBAN_ROUTES,
+  seededStoreWrites,
+  SHIPPED_DEFAULTS_ROUTES,
+} from "./tauri-shell-bridge";
 
 /**
  * Replying to a board question against the LIVE devserver (HYLLA.md §9): the
@@ -21,8 +29,8 @@ import { workWrite, workWrites } from "./work-writes";
  *
  * The keyboard is a stand-in (`fake-keyboard.ts` says what it cannot show).
  *
- * SEED CONTRACT — reads the long card `fixtures/e2e-seed-board.json` writes
- * for this project's size. It never sends and never confirms a delete.
+ * The long question uses the declared fixture for this project's size.
+ * Each reply-writing case owns its card so parallel drafts cannot collide.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -75,19 +83,12 @@ async function board(page: Page): Promise<{
   return res.json();
 }
 
-async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const card = (await board(page)).free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-  return card;
+async function longCard(
+  page: Page,
+  testInfo: TestInfo,
+  fixedCase: string,
+): Promise<FreeCard> {
+  return ownedLongCard(page, testInfo, "header", fixedCase);
 }
 
 /**
@@ -236,6 +237,1310 @@ const PHONES = [
 ];
 
 test.describe("answering a board question (live devserver)", () => {
+  const metadataCases = [
+    {
+      fixture: "distinct native fixture",
+      height: 600,
+      zoom: 1,
+      overflow: false,
+    },
+    {
+      fixture: "duplicate-words control",
+      height: 600,
+      zoom: 1,
+      overflow: false,
+    },
+    {
+      fixture: "distinct native fixture; short 800x480 at 150% layout",
+      height: 480,
+      zoom: 1.5,
+      overflow: true,
+    },
+    {
+      fixture:
+        "distinct native fixture; open note resizes 533x320 to 800x600 and back",
+      height: 320,
+      zoom: 1,
+      overflow: true,
+    },
+    {
+      fixture: "entropy placement; open note resizes with an unsent draft",
+      height: 320,
+      zoom: 1,
+      overflow: true,
+    },
+    {
+      fixture:
+        "entropy dismissal; metadata and title controls with an unsent draft",
+      height: 320,
+      zoom: 1,
+      overflow: true,
+    },
+  ] as const;
+  for (const { fixture, height, zoom, overflow } of metadataCases) {
+    test(`${fixture.startsWith("entropy placement") ? "question metadata survives interrupted hover, resize and copy failure with an unsent draft" : fixture.startsWith("entropy dismissal") ? "question metadata dismissal, keyboard copy and title toggles retain an unsent draft" : fixture.includes("open note resizes") ? "question metadata stays open and usable through viewport resize" : "question metadata hover stays clear of the card title of a card opened from a narrow sidebar"}: ${fixture}`, async ({
+      page: settingsPage,
+    }, testInfo) => {
+      test.skip(
+        !["desktop-1280x800", "webkit-1280x800"].includes(
+          testInfo.project.name,
+        ),
+        "one desktop project per engine; each case sets its own layout viewport",
+      );
+      // Widening across 768 px moves the open card's host and closes the
+      // note. Card note-closes-on-resize-across-768-2026-11-04.
+      test.fixme(
+        fixture.includes("open note resizes"),
+        "turn back on and fix once the feature is built; card note-closes-on-resize-across-768-2026-11-04",
+      );
+      // Match zoom.spec.ts: CSS viewport reflow, not native webview zoom.
+      // The browser bridge does not apply the desktop's page-zoom command.
+      const entropy = fixture.startsWith("entropy");
+      const entropyPlacement = fixture.startsWith("entropy placement");
+      const entropyDismissal = fixture.startsWith("entropy dismissal");
+      const dynamicResize = fixture.includes("open note resizes");
+      const viewport = {
+        width: dynamicResize || entropyDismissal ? 533 : Math.round(800 / zoom),
+        height: Math.round(height / zoom),
+      };
+      await settingsPage.setViewportSize(viewport);
+      const key = `e2e-header-tip-${testInfo.project.name}-${height}-${zoom}-${testInfo.retry}-${Date.now().toString(36)}`;
+      const distinct = fixture !== "duplicate-words control";
+      const author = overflow
+        ? "e2e-metadata-scroll-accessibility-review-orchestrator"
+        : distinct
+          ? "realapp-orchestrator"
+          : "e2e-orchestrator";
+      const title = distinct
+        ? "Real app header"
+        : "Choose the board question layout";
+      const body = distinct
+        ? "Plain text."
+        : "Keep the card title readable while its question details are open.";
+      const questionTitle = distinct ? "Fold the header?" : title;
+      const questionBody = distinct
+        ? "Asked by the real-app board test."
+        : body;
+      const made = workWrite("hylla_card_create", {
+        card_id: key,
+        author,
+        column: "backlog",
+        title,
+        body,
+      }) as { node_id: string };
+      const asked = workWrite("hylla_question_ask", {
+        card_id: key,
+        author,
+        title: questionTitle,
+        body: questionBody,
+      }) as { node_id: string };
+      const backend = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+      const routes = { ...KANBAN_ROUTES, ...SHIPPED_DEFAULTS_ROUTES };
+      await installTauriShellBridge(settingsPage, backend, routes, {
+        store: "settings",
+        entries: [],
+      });
+      // Use the declared Appearance control, not injected classes or colours.
+      await settingsPage.goto("/settings.html");
+      await settingsPage
+        .getByRole("tab", { name: "General", exact: true })
+        .click();
+      await settingsPage
+        .getByRole("button", { name: "Dark", exact: true })
+        .click();
+      await expect
+        .poll(
+          async () =>
+            (await seededStoreWrites(settingsPage)).some(
+              ({ key, value }) => key === "theme" && value === "dark",
+            ),
+          {
+            message: "Appearance must write theme=dark before leaving settings",
+          },
+        )
+        .toBe(true);
+      await expect(settingsPage.locator("html")).toHaveClass(
+        /(^|\s)dark(\s|$)/,
+      );
+      const settings = new Map(
+        (await seededStoreWrites(settingsPage)).map(
+          ({ key, value }) => [key, value] as const,
+        ),
+      );
+      expect(settings.get("theme")).toBe("dark");
+      // Native settings durability is unproven: the bridge holds each document's
+      // store in memory, so only captured UI writes seed the next document.
+      const page = await settingsPage.context().newPage();
+      await page.setViewportSize(viewport);
+      await installTauriShellBridge(page, backend, routes, {
+        store: "settings",
+        entries: [...settings],
+      });
+      await settingsPage.close();
+      // Copy is an external browser boundary; never touch the host clipboard.
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (text: string) => {
+              if (
+                (window as unknown as { __metadataCopyRefused?: boolean })
+                  .__metadataCopyRefused
+              ) {
+                throw new Error("Isolated clipboard refused the copy");
+              }
+              Object.assign(window, { __metadataCopied: text });
+            },
+          },
+        });
+      });
+      if (entropyPlacement) await page.clock.install();
+      await page.goto("/");
+      await expect(page.locator("html")).toHaveClass(/(^|\s)dark(\s|$)/);
+      const sidebar = page.getByRole("complementary", {
+        name: "Hylla",
+        exact: true,
+      });
+      await expect(sidebar).toBeVisible();
+      const show = sidebar.getByRole("button", {
+        name: "Show Hylla",
+        exact: true,
+      });
+      if (await show.isVisible()) await show.click();
+      await sidebar
+        .getByRole("toolbar", { name: "Hylla panels" })
+        .getByRole("button", { name: "Board", exact: true })
+        .click();
+      // The right sidebar's real divider, not a synthetic narrow container.
+      const handle = page.locator('[data-slot="resizable-handle"]').last();
+      await handle.hover();
+      const divider = await handle.boundingBox();
+      const side = await sidebar.boundingBox();
+      if (!divider || !side)
+        throw new Error("the sidebar has no resize divider");
+      await page.mouse.down();
+      await page.mouse.move(
+        divider.x + divider.width / 2 + side.width - 219,
+        divider.y + divider.height / 2,
+        { steps: 8 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async () =>
+          Math.abs(((await sidebar.boundingBox())?.width ?? 0) - 219),
+        )
+        .toBeLessThanOrEqual(2);
+      const opener = sidebar.locator(`[data-board-card-id="${made.node_id}"]`);
+      await expect(opener).toBeVisible({ timeout: 30_000 });
+      await opener.click();
+      // Below 768 px the open card leaves the sidebar for the window's full
+      // width, and goes back when the window widens: one card, found where it
+      // is, so the resize cases follow it.
+      const detail = page.getByTestId("kanban-card-detail");
+      const cardHome =
+        viewport.width < 768
+          ? page.locator("main [data-full-width-card]")
+          : sidebar;
+      await expect(cardHome.getByTestId("kanban-card-detail")).toBeVisible();
+      const question = detail.locator(`[data-question-id="${asked.node_id}"]`);
+      await expect(detail).toHaveAttribute("data-card-head", "hidden");
+      await expect(
+        detail.getByTestId("kanban-card-head-toggle"),
+      ).toHaveAttribute("aria-expanded", "false");
+      const details = detail.getByRole("button", {
+        name: "Hide details",
+        exact: true,
+      });
+      await expect(details).toHaveAttribute("aria-expanded", "true");
+      await expect(detail.getByText(body, { exact: true })).toBeVisible();
+      const questionHeading = question.getByRole("heading", {
+        name: questionTitle,
+        exact: true,
+      });
+      if (distinct) {
+        await expect(questionHeading).toBeVisible();
+        await expect(question).toHaveClass(/(^|\s)border(\s|$)/);
+      } else {
+        await expect(questionHeading).toHaveCount(0);
+      }
+      const trigger = question.getByRole("button", {
+        name: new RegExp(`^Details of question by ${author}:`),
+      });
+      const label = await trigger.getAttribute("aria-label");
+      if (!label) throw new Error("the question details trigger has no name");
+      const popup = page.getByRole("dialog", { name: label, exact: true });
+      const back = detail.getByTestId("kanban-card-back");
+      const draft = "Unsent metadata review.";
+      const box = detail.getByRole("textbox", {
+        name: `Your reply to: ${questionTitle}`,
+      });
+      if (entropy) {
+        await openPinnedBox(detail);
+        await box.fill(draft);
+        await trigger.scrollIntoViewIfNeeded();
+      }
+      await back.focus();
+      await trigger.hover();
+      await expect(popup).toBeVisible();
+      const openNote = dynamicResize
+        ? await popup.evaluateHandle((el, entropy) => {
+            const state = { element: el, interrupted: false };
+            const events: {
+              type: string;
+              target: string;
+              relatedTarget: string;
+              state: string | null;
+              timestamp: number;
+            }[] = [];
+            let overflow = 0;
+            const label = (target: EventTarget | null) => {
+              if (!(target instanceof Element))
+                return target === null ? "null" : "non-element";
+              const node =
+                target.closest("button, [data-testid], [role]") ?? target;
+              return [
+                node.tagName.toLowerCase(),
+                node.getAttribute("data-testid"),
+                node.getAttribute("role"),
+                node.getAttribute("aria-label") ?? node.textContent?.trim(),
+              ]
+                .filter(Boolean)
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .slice(0, 120);
+            };
+            const record = (event: Event) => {
+              if (events.length === 80) {
+                events.shift();
+                overflow += 1;
+              }
+              events.push({
+                type: event.type,
+                target: label(event.target),
+                relatedTarget: label(
+                  (event as FocusEvent | PointerEvent).relatedTarget,
+                ),
+                state: el.getAttribute("data-state"),
+                timestamp: event.timeStamp,
+              });
+            };
+            const types = ["focusin", "focusout", "pointerover", "pointerout"];
+            if (entropy)
+              for (const type of types)
+                document.addEventListener(type, record, {
+                  capture: true,
+                  passive: true,
+                });
+            const observer = new MutationObserver((records) => {
+              for (const record of records) {
+                if (
+                  record.type === "childList" &&
+                  [...record.removedNodes].some(
+                    (removed) => removed === el || removed.contains(el),
+                  )
+                )
+                  state.interrupted = true;
+                if (
+                  record.target === el &&
+                  record.type === "attributes" &&
+                  record.attributeName === "data-state" &&
+                  record.oldValue === "closed"
+                ) {
+                  state.interrupted = true;
+                }
+              }
+              if (!el.isConnected || el.getAttribute("data-state") !== "open")
+                state.interrupted = true;
+            });
+            observer.observe(document.body, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+              attributeFilter: ["data-state"],
+              attributeOldValue: true,
+            });
+            return {
+              state,
+              observer,
+              events,
+              get overflow() {
+                return overflow;
+              },
+              label,
+              cleanup: () => {
+                observer.disconnect();
+                if (entropy)
+                  for (const type of types)
+                    document.removeEventListener(type, record, true);
+              },
+            };
+          }, entropy)
+        : null;
+      const measure = () =>
+        popup.evaluate((el) => {
+          const heading = document.querySelector(
+            '[data-testid="kanban-card-detail"] [data-slot="card-title"]',
+          );
+          if (!heading) throw new Error("the card title is absent");
+          const walker = document.createTreeWalker(
+            heading,
+            NodeFilter.SHOW_TEXT,
+          );
+          const textRects: DOMRect[] = [];
+          let node: Node | null;
+          while ((node = walker.nextNode()) !== null) {
+            if (!node.textContent?.trim()) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            textRects.push(...range.getClientRects());
+          }
+          const toggle = heading.querySelector(
+            '[data-testid="kanban-card-head-toggle"]',
+          );
+          if (!toggle) throw new Error("the card title toggle is absent");
+          const toggleBox = toggle.getBoundingClientRect();
+          const center = {
+            x: toggleBox.left + toggleBox.width / 2,
+            y: toggleBox.top + toggleBox.height / 2,
+          };
+          const hit = document.elementFromPoint(center.x, center.y);
+          const box = el.getBoundingClientRect();
+          const panel = heading.closest('[data-testid="kanban-card-detail"]');
+          const header = panel?.querySelector('[data-slot="card-header"]');
+          const body = panel?.querySelector('[data-testid="kanban-card-body"]');
+          const trigger = Array.from(
+            panel?.querySelectorAll('[data-slot="info-tip"]') ?? [],
+          ).find(
+            (button) =>
+              button.getAttribute("aria-label") ===
+              el.getAttribute("aria-label"),
+          );
+          if (!header || !body || !trigger)
+            throw new Error("metadata placement landmarks are absent");
+          const triggerBox = trigger.getBoundingClientRect();
+          const viewportTop = window.visualViewport?.offsetTop ?? 0;
+          const viewportBottom =
+            viewportTop + (window.visualViewport?.height ?? window.innerHeight);
+          const readingTop =
+            Math.max(viewportTop, body.getBoundingClientRect().top) + 8;
+          // Either side is valid, but a long note must use the larger available
+          // reading area: 4px trigger gap and 8px window/header clearance.
+          const usefulHeight = Math.min(
+            el.scrollHeight,
+            Math.max(
+              triggerBox.top - 4 - readingTop,
+              viewportBottom - 8 - Math.max(readingTop, triggerBox.bottom + 4),
+            ),
+          );
+          const style = getComputedStyle(el);
+          const popper = el.closest("[data-radix-popper-content-wrapper]");
+          const clip = heading.getBoundingClientRect();
+          const text = textRects
+            .map((rect) => ({
+              left: Math.max(rect.left, clip.left),
+              right: Math.min(rect.right, clip.right),
+              top: Math.max(rect.top, clip.top),
+              bottom: Math.min(rect.bottom, clip.bottom),
+            }))
+            .filter((rect) => rect.right > rect.left && rect.bottom > rect.top);
+          return {
+            popup: box.toJSON(),
+            trigger: triggerBox.toJSON(),
+            header: header.getBoundingClientRect().toJSON(),
+            body: body.getBoundingClientRect().toJSON(),
+            bodyScroll: {
+              top: body.scrollTop,
+              clientHeight: body.clientHeight,
+              scrollHeight: body.scrollHeight,
+            },
+            popupStyle: {
+              side: el.getAttribute("data-side"),
+              state: el.getAttribute("data-state"),
+              maxHeight: style.maxHeight,
+              availableWidth: style.getPropertyValue(
+                "--radix-popper-available-width",
+              ),
+              availableHeight: style.getPropertyValue(
+                "--radix-popper-available-height",
+              ),
+            },
+            popper: popper
+              ? {
+                  rect: popper.getBoundingClientRect().toJSON(),
+                  transform: getComputedStyle(popper).transform,
+                }
+              : null,
+            usefulHeight,
+            viewport: {
+              top: viewportTop,
+              bottom: viewportBottom,
+              left: window.visualViewport?.offsetLeft ?? 0,
+              right:
+                (window.visualViewport?.offsetLeft ?? 0) +
+                (window.visualViewport?.width ?? window.innerWidth),
+            },
+            titleHeading: clip.toJSON(),
+            titleToggle: toggleBox.toJSON(),
+            titleToggleCenter: center,
+            titleToggleCenterHit: hit
+              ? {
+                  tag: hit.tagName.toLowerCase(),
+                  testId: hit.getAttribute("data-testid"),
+                  role: hit.getAttribute("role"),
+                }
+              : null,
+            titleToggleCenterUncovered: hit !== null && toggle.contains(hit),
+            headingIntersection: {
+              x:
+                Math.min(box.right, clip.right) - Math.max(box.left, clip.left),
+              y:
+                Math.min(box.bottom, clip.bottom) - Math.max(box.top, clip.top),
+            },
+            titleText: text,
+            intersections: text
+              .map((rect) => ({
+                x:
+                  Math.min(box.right, rect.right) -
+                  Math.max(box.left, rect.left),
+                y:
+                  Math.min(box.bottom, rect.bottom) -
+                  Math.max(box.top, rect.top),
+              }))
+              .filter((overlap) => overlap.x > 0.5 && overlap.y > 0.5),
+          };
+        });
+      if (entropyDismissal) {
+        await page.keyboard.press("Escape");
+        await expect(popup).toBeHidden();
+        await expect(trigger).toBeFocused();
+        await page.mouse.move(4, 4);
+        await trigger.hover();
+        await expect(popup).toBeVisible();
+        await page.mouse.move(4, 4);
+        await expect(popup).toBeHidden();
+        await expect(box).toHaveValue(draft);
+
+        await trigger.hover();
+        await expect(popup).toBeVisible();
+        await trigger.click();
+        await page.mouse.move(4, 4);
+        // A clicked hover note must outlast the hover leave grace in real time.
+        await page.waitForTimeout(200);
+        await expect(popup).toBeVisible();
+        const titleToggle = detail.getByTestId("kanban-card-head-toggle");
+        expect(
+          (await measure()).titleToggleCenterUncovered,
+          "outside dismissal uses the uncovered title toggle",
+        ).toBe(true);
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "false");
+        await titleToggle.click();
+        await expect(popup).toBeHidden();
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "true");
+        await expect(detail).toBeVisible();
+        await expect(box).toHaveValue(draft);
+        await titleToggle.click();
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "false");
+        await expect(box).toHaveValue(draft);
+
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+        await expect(popup).toBeVisible();
+        const copyId = popup.getByRole("button", {
+          name: "Copy ID",
+          exact: true,
+        });
+        await copyId.focus();
+        await expect(copyId).toBeFocused();
+        await expect(copyId).toBeInViewport({ ratio: 1 });
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(() =>
+            page.evaluate(
+              () =>
+                (window as unknown as { __metadataCopied?: string })
+                  .__metadataCopied,
+            ),
+          )
+          .toBe(asked.node_id);
+        await expect(
+          popup.getByRole("status").filter({ hasText: "Copied." }),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(popup).toBeHidden();
+        await expect(trigger).toBeFocused();
+        await box.focus();
+        await page.keyboard.press("End");
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "false");
+        await titleToggle.click();
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "true");
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(draft);
+        await page.keyboard.type(" Still writing.");
+        let typed = `${draft} Still writing.`;
+        await expect(box).toHaveValue(typed);
+        await expect(
+          titleToggle,
+          "typing in the short 533x320 window auto-folds the header",
+        ).toHaveAttribute("aria-expanded", "false");
+        await expect(box).toBeFocused();
+        await page.keyboard.type(" Not sent.");
+        typed += " Not sent.";
+        await expect(box).toHaveValue(typed);
+        await expect(box).toBeFocused();
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "false");
+        await page.screenshot({
+          path: testInfo.outputPath(
+            "question-metadata-entropy-short-draft.png",
+          ),
+        });
+
+        await page.setViewportSize({ width: 800, height: 600 });
+        await expect(titleToggle).toHaveAttribute("aria-expanded", "false");
+        await expect(box).toBeFocused();
+        await expect(box).toHaveValue(typed);
+        for (const [expanded, suffix] of [
+          ["true", " More room."],
+          ["false", " Still unsent."],
+        ] as const) {
+          await titleToggle.click();
+          await expect(titleToggle).toHaveAttribute("aria-expanded", expanded);
+          await expect(box).toBeFocused();
+          await expect(box).toHaveValue(typed);
+          await page.keyboard.type(suffix);
+          typed += suffix;
+          await expect(box).toHaveValue(typed);
+          await expect(box).toBeFocused();
+          await expect(titleToggle).toHaveAttribute("aria-expanded", expanded);
+        }
+        await page.screenshot({
+          path: testInfo.outputPath("question-metadata-entropy-draft.png"),
+        });
+        await expect(
+          page.locator('[role="alert"], [data-tone="error"]'),
+        ).toHaveCount(0);
+        return;
+      }
+      if (dynamicResize && openNote) {
+        const samples: unknown[] = [];
+        let phase = "interrupted-hover";
+        let lastGeometry: Awaited<ReturnType<typeof measure>> | null = null;
+        let geometryPollCount = 0;
+        const attachFailure = async (checkpoint: string) => {
+          const note = await openNote.evaluate((handle) => {
+            const original = handle.state.element;
+            const current = [
+              ...document.querySelectorAll('[role="dialog"]'),
+            ].find(
+              (el) =>
+                el.getAttribute("aria-label") ===
+                original.getAttribute("aria-label"),
+            );
+            return {
+              identity: current === original,
+              connected: original.isConnected,
+              state: original.getAttribute("data-state") === "open",
+              interrupted: handle.state.interrupted,
+              currentState: current?.getAttribute("data-state") ?? null,
+              originalState: original.getAttribute("data-state"),
+              activeElement: handle.label(document.activeElement),
+              events: handle.events,
+              overflow: handle.overflow,
+            };
+          });
+          await testInfo.attach(`question-metadata-${phase}-${checkpoint}`, {
+            body: JSON.stringify(
+              { phase, checkpoint, geometryPollCount, lastGeometry, note },
+              null,
+              2,
+            ),
+            contentType: "application/json",
+          });
+          await testInfo.attach(
+            `question-metadata-${phase}-${checkpoint}-screenshot`,
+            {
+              body: await page.screenshot(),
+              contentType: "image/png",
+            },
+          );
+        };
+        const sameOpenNote = async (expectBackFocus = true) => {
+          try {
+            expect(
+              await popup.evaluate(
+                (el, handle) =>
+                  el === handle.state.element &&
+                  el.isConnected &&
+                  el.getAttribute("data-state") === "open" &&
+                  !handle.state.interrupted,
+                openNote,
+              ),
+              "the original hover note stays mounted and open; never close/reopen",
+            ).toBe(true);
+            if (expectBackFocus) await expect(back).toBeFocused();
+          } catch (error) {
+            try {
+              await attachFailure("same-open-note");
+            } catch (attachmentError) {
+              throw new AggregateError(
+                [error, attachmentError],
+                "Note continuity failed; failure evidence could not be attached",
+              );
+            }
+            throw error;
+          }
+        };
+        const pointInsideNote = async () => {
+          const box = await popup.boundingBox();
+          if (!box)
+            throw new Error("the open metadata note lost its box on resize");
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        };
+        try {
+          if (entropy) {
+            const destination = await popup.boundingBox();
+            if (!destination)
+              throw new Error("the open metadata note has no return target");
+            // Browser time, not protocol latency, defines the interrupted leave.
+            await page.clock.pauseAt(
+              await page.evaluate(() => Date.now() + 1_000),
+            );
+            try {
+              await page.mouse.move(4, 4);
+              await page.clock.runFor(50);
+              await page.mouse.move(
+                destination.x + destination.width / 2,
+                destination.y + destination.height / 2,
+              );
+              await page.clock.runFor(200);
+              await sameOpenNote();
+            } finally {
+              await page.clock.resume();
+            }
+            await expect(box).toHaveValue(draft);
+          }
+          for (const [nextPhase, size] of [
+            ["short-open", { width: 533, height: 320 }],
+            ["expanded-open", { width: 800, height: 600 }],
+            ["short-again-open", { width: 533, height: 320 }],
+          ] as const) {
+            phase = nextPhase;
+            lastGeometry = null;
+            geometryPollCount = 0;
+            if (entropy && phase !== "short-open") {
+              // Protocol round trips must not consume the person's hover transit budget.
+              await page.clock.pauseAt(
+                await page.evaluate(() => Date.now() + 1_000),
+              );
+              try {
+                await page.setViewportSize(size);
+                await page.clock.runFor(50);
+                await pointInsideNote();
+                await page.clock.runFor(200);
+              } finally {
+                await page.clock.resume();
+              }
+            } else {
+              if (phase !== "short-open") await page.setViewportSize(size);
+              await pointInsideNote();
+            }
+            try {
+              await expect
+                .poll(
+                  async () => {
+                    geometryPollCount += 1;
+                    const at = await measure();
+                    lastGeometry = at;
+                    const problems: string[] = [];
+                    if (
+                      Math.abs(
+                        at.viewport.right - at.viewport.left - size.width,
+                      ) > 0.5 ||
+                      Math.abs(
+                        at.viewport.bottom - at.viewport.top - size.height,
+                      ) > 0.5
+                    )
+                      problems.push("viewport not resized");
+                    if (
+                      at.popup.left < at.viewport.left - 0.5 ||
+                      at.popup.right > at.viewport.right + 0.5 ||
+                      at.popup.top <
+                        Math.max(at.viewport.top, at.body.top) + 8 - 0.5 ||
+                      at.popup.bottom > at.viewport.bottom - 8 + 0.5
+                    )
+                      problems.push("popup outside reading viewport");
+                    if (
+                      !at.titleText.length ||
+                      at.intersections.length ||
+                      (at.headingIntersection.x > 0.5 &&
+                        at.headingIntersection.y > 0.5) ||
+                      !at.titleToggleCenterUncovered
+                    )
+                      problems.push("title covered");
+                    if (at.popup.height < at.usefulHeight - 1)
+                      problems.push("available reading height unused");
+                    return problems;
+                  },
+                  {
+                    message: `${phase}: current title clearance, containment and actual above/below reading room`,
+                  },
+                )
+                .toEqual([]);
+            } catch (error) {
+              try {
+                await attachFailure("geometry");
+              } catch (attachmentError) {
+                throw new AggregateError(
+                  [error, attachmentError],
+                  "Note geometry failed; failure evidence could not be attached",
+                );
+              }
+              throw error;
+            }
+            await pointInsideNote();
+            await sameOpenNote();
+            const thread = detail.getByTestId("kanban-card-body");
+            const threadTop = await thread.evaluate((el) => el.scrollTop);
+            const scrollState = () =>
+              popup.evaluate((el) => ({
+                top: el.scrollTop,
+                max: el.scrollHeight - el.clientHeight,
+                horizontalOverflow: el.scrollWidth - el.clientWidth,
+              }));
+            const before = await scrollState();
+            expect(
+              before.horizontalOverflow,
+              `${phase}: no hidden horizontal content`,
+            ).toBeLessThanOrEqual(1);
+            if (size.height === 320)
+              expect(
+                before.max,
+                `${phase}: short note really overflows`,
+              ).toBeGreaterThan(1);
+            if (before.max > 1) await page.mouse.wheel(0, before.max + 100);
+            await expect
+              .poll(
+                async () => {
+                  const at = await scrollState();
+                  return at.max - at.top;
+                },
+                {
+                  message: `${phase}: wheel reaches Copy without focus or scripted scrolling`,
+                },
+              )
+              .toBeLessThanOrEqual(1);
+            const copy = popup.getByRole("button", { name: /^Copy / }).last();
+            await expect(copy).toBeInViewport({ ratio: 1 });
+            expect(
+              await copy.evaluate((button) => {
+                const rect = button.getBoundingClientRect();
+                const hit = document.elementFromPoint(
+                  rect.left + rect.width / 2,
+                  rect.top + rect.height / 2,
+                );
+                const surface = button.closest('[role="dialog"]');
+                if (!surface) throw new Error("Copy lost its note");
+                const bounds = surface.getBoundingClientRect();
+                return (
+                  hit !== null &&
+                  button.contains(hit) &&
+                  rect.top >= bounds.top + surface.clientTop - 0.5 &&
+                  rect.bottom <=
+                    bounds.top + surface.clientTop + surface.clientHeight + 0.5
+                );
+              }),
+              `${phase}: Copy is inside the note and uncovered`,
+            ).toBe(true);
+            expect(
+              await thread.evaluate((el) => el.scrollTop),
+              `${phase}: wheel leaves thread in place`,
+            ).toBe(threadTop);
+            await sameOpenNote();
+            if (entropy && phase === "short-again-open") {
+              const expectedCopy = await copy.evaluate(
+                (button) =>
+                  button.closest("dd")?.querySelector("span")?.textContent,
+              );
+              expect(
+                expectedCopy,
+                "the last Copy has a real metadata value",
+              ).toBeTruthy();
+              await page.evaluate(() =>
+                Object.assign(window, { __metadataCopyRefused: true }),
+              );
+              try {
+                await copy.click();
+                const error = popup.getByRole("alert");
+                await expect(error).toHaveText(
+                  "Couldn't copy. Select the text and copy it. Reason: Isolated clipboard refused the copy",
+                );
+                await expect(error).toHaveAttribute("data-tone", "error");
+                await error.scrollIntoViewIfNeeded();
+                await expect(error).toBeInViewport({ ratio: 1 });
+                await expect(box).toHaveValue(draft);
+                expect(
+                  await page.evaluate(
+                    () =>
+                      (window as unknown as { __metadataCopied?: string })
+                        .__metadataCopied,
+                  ),
+                ).toBeUndefined();
+              } finally {
+                await page.evaluate(() =>
+                  Object.assign(window, { __metadataCopyRefused: false }),
+                );
+              }
+              await copy.click();
+              await expect
+                .poll(() =>
+                  page.evaluate(
+                    () =>
+                      (window as unknown as { __metadataCopied?: string })
+                        .__metadataCopied,
+                  ),
+                )
+                .toBe(expectedCopy);
+              await expect(
+                popup.getByRole("status").filter({ hasText: "Copied." }),
+              ).toBeVisible();
+              await expect(popup.getByRole("alert")).toHaveCount(0);
+              await expect(box).toHaveValue(draft);
+              await sameOpenNote(false);
+            }
+            samples.push({
+              phase,
+              size,
+              geometry: await measure(),
+              scroll: await scrollState(),
+            });
+            await page.screenshot({
+              path: testInfo.outputPath(`question-metadata-${phase}.png`),
+            });
+            await sameOpenNote(!entropy || phase !== "short-again-open");
+            if (before.max > 1) await page.mouse.wheel(0, -(before.max + 100));
+            await expect
+              .poll(async () => (await scrollState()).top, {
+                message: `${phase}: wheel returns to the note's start`,
+              })
+              .toBeLessThanOrEqual(1);
+          }
+          await testInfo.attach("question-metadata-open-resize", {
+            body: JSON.stringify(
+              {
+                samples,
+                ...(entropyPlacement
+                  ? {
+                      hoverTransit: {
+                        clock: "paused only during transit",
+                        leaveMs: 50,
+                        settledMs: 200,
+                      },
+                    }
+                  : {}),
+                oracle:
+                  "same DOM note with mutation history; actual viewport reflow, no native zoom; sampled geometry and Copy hit testing",
+              },
+              null,
+              2,
+            ),
+            contentType: "application/json",
+          });
+          await sameOpenNote(!entropy);
+        } finally {
+          await openNote.evaluate(({ cleanup }) => cleanup());
+          await openNote.dispose();
+        }
+        if (entropy) {
+          // Outside focus must leave a real focused control inside the note.
+          const copyId = popup.getByRole("button", {
+            name: "Copy ID",
+            exact: true,
+          });
+          await copyId.focus();
+          await expect(copyId).toBeFocused();
+          await back.focus();
+          await expect(popup).toBeHidden();
+          await expect(back).toBeFocused();
+          await expect(box).toHaveValue(draft);
+          await trigger.focus();
+          await page.keyboard.press("Enter");
+          await expect(popup).toBeVisible();
+          await expect(box).toHaveValue(draft);
+        }
+        await page.keyboard.press("Escape");
+        await expect(popup).toBeHidden();
+        await expect(trigger).toBeFocused();
+        await expect(
+          page.locator('[role="alert"], [data-tone="error"]'),
+        ).toHaveCount(0);
+        return;
+      }
+      const opening = await measure();
+      await expect(back).toBeFocused();
+      await expect(
+        popup.locator(`[data-entry-details="${asked.node_id}"]`),
+      ).toBeVisible();
+      expect(
+        await popup.evaluate(
+          (el) => el.closest('[data-testid="kanban-card-detail"]') === null,
+        ),
+        "the named metadata surface is portalled outside the card",
+      ).toBe(true);
+      await popup.evaluate(async (el) => {
+        await Promise.all(
+          el.getAnimations().map((animation) => animation.finished),
+        );
+      });
+      const settled = await measure();
+      const geometry = {
+        fixture,
+        layoutZoom: zoom,
+        physicalWindow: { width: 800, height },
+        zoomOracle:
+          "CSS viewport reflow only; native webview zoom not exercised",
+        viewport: page.viewportSize(),
+        // The sidebar, or the full-width slot that holds the card below 768 px.
+        cardHome: await cardHome.boundingBox(),
+        head: await detail.getAttribute("data-card-head"),
+        detailsExpanded: await details.getAttribute("aria-expanded"),
+        questionHeading: await questionHeading.count(),
+        opening,
+        settled,
+      };
+      const geometryPath = testInfo.outputPath(
+        "question-metadata-title-geometry.json",
+      );
+      await writeFile(geometryPath, JSON.stringify(geometry, null, 2));
+      await testInfo.attach("question-metadata-title-geometry", {
+        path: geometryPath,
+        contentType: "application/json",
+      });
+      await page.screenshot({
+        path: testInfo.outputPath("question-metadata-header.png"),
+      });
+      for (const [phase, at] of Object.entries({ opening, settled })) {
+        expect
+          .soft(
+            at.popup.left,
+            `${phase}: metadata popup left edge stays inside the visual viewport`,
+          )
+          .toBeGreaterThanOrEqual(at.viewport.left - 0.5);
+        expect
+          .soft(
+            at.popup.right,
+            `${phase}: metadata popup right edge stays inside the visual viewport`,
+          )
+          .toBeLessThanOrEqual(at.viewport.right + 0.5);
+        expect
+          .soft(at.titleText.length, `${phase}: real title text is drawn`)
+          .toBeGreaterThan(0);
+        expect
+          .soft(
+            at.headingIntersection.x > 0.5 && at.headingIntersection.y > 0.5,
+            `${phase}: question metadata must not overlap the card h2`,
+          )
+          .toBe(false);
+        expect
+          .soft(
+            at.intersections,
+            `${phase}: question metadata must not overlap card title text by more than 0.5px on both axes`,
+          )
+          .toEqual([]);
+        expect
+          .soft(
+            at.titleToggleCenterUncovered,
+            `${phase}: the title-toggle center must still hit its real button; hit=${at.titleToggleCenterHit}`,
+          )
+          .toBe(true);
+      }
+
+      expect
+        .soft(
+          settled.popup.height,
+          `metadata uses the available reading height; geometry=${JSON.stringify(settled)}`,
+        )
+        .toBeGreaterThanOrEqual(settled.usefulHeight - 1);
+      expect
+        .soft(
+          settled.popup.bottom,
+          "metadata stays above the visual viewport bottom",
+        )
+        .toBeLessThanOrEqual(settled.viewport.bottom - 8 + 0.5);
+
+      const note = await popup.boundingBox();
+      if (!note) throw new Error("the metadata popup has no box");
+      await page.mouse.move(note.x + note.width / 2, note.y + note.height / 2, {
+        steps: 8,
+      });
+      await page.waitForTimeout(200);
+      await expect(popup).toBeVisible();
+      await expect(back).toBeFocused();
+      const contents = popup.locator(`[data-entry-details="${asked.node_id}"]`);
+      await expect(contents.locator("dt").first()).toBeVisible();
+      await expect(contents).toContainText(asked.node_id);
+      const scrollState = () =>
+        popup.evaluate((el) => ({
+          top: el.scrollTop,
+          max: el.scrollHeight - el.clientHeight,
+          horizontalOverflow: el.scrollWidth - el.clientWidth,
+          overflowY: getComputedStyle(el).overflowY,
+        }));
+      const initialScroll = await scrollState();
+      const lastCopy = popup.getByRole("button", { name: /^Copy / }).last();
+      const lastCopyBelow = () =>
+        lastCopy.evaluate((button) => {
+          const surface = button.closest('[role="dialog"]');
+          if (!surface) throw new Error("Copy has no metadata dialog");
+          const bounds = surface.getBoundingClientRect();
+          const bottom = Math.min(
+            window.innerHeight,
+            bounds.top + surface.clientTop + surface.clientHeight,
+          );
+          return button.getBoundingClientRect().top - bottom;
+        });
+      const initialLastCopyBelow = await lastCopyBelow();
+      if (overflow) {
+        expect(
+          initialScroll.max,
+          "the short layout must exercise real metadata overflow",
+        ).toBeGreaterThan(1);
+        expect(
+          initialScroll.top,
+          "metadata starts at its first content",
+        ).toBeLessThanOrEqual(1);
+        expect(
+          initialLastCopyBelow,
+          "the last Copy starts below the popup's visible area",
+        ).toBeGreaterThan(1);
+      }
+      expect
+        .soft(
+          initialScroll.horizontalOverflow,
+          "metadata has no hidden horizontal content",
+        )
+        .toBeLessThanOrEqual(1);
+      const popupWheel = async (dy: number) => {
+        const box = await popup.boundingBox();
+        if (!box) throw new Error("the metadata popup has no wheel target");
+        const viewport = page.viewportSize();
+        if (!viewport) throw new Error("the metadata popup has no viewport");
+        // Stay in the visible part even when the containment assertion fails.
+        await page.mouse.move(
+          (Math.max(0, box.x) + Math.min(viewport.width, box.x + box.width)) /
+            2,
+          (Math.max(0, box.y) + Math.min(viewport.height, box.y + box.height)) /
+            2,
+        );
+        await page.mouse.wheel(0, dy);
+      };
+      const threadTop = await detail
+        .getByTestId("kanban-card-body")
+        .evaluate((el) => el.scrollTop);
+      if (initialScroll.max > 1) {
+        expect(
+          initialScroll.overflowY,
+          "overflowing metadata owns its vertical scroll",
+        ).toMatch(/^(auto|scroll)$/);
+        await popupWheel(initialScroll.max + 100);
+        await expect
+          .poll(
+            async () => {
+              const at = await scrollState();
+              return at.max - at.top;
+            },
+            { message: "a real wheel reaches the metadata's last content" },
+          )
+          .toBeLessThanOrEqual(1);
+        expect(
+          await detail
+            .getByTestId("kanban-card-body")
+            .evaluate((el) => el.scrollTop),
+          "a forward metadata wheel does not move the question thread",
+        ).toBe(threadTop);
+        await expect(lastCopy).toBeInViewport({ ratio: 1 });
+        const reverseThreadTop = await detail
+          .getByTestId("kanban-card-body")
+          .evaluate((el) => el.scrollTop);
+        await popupWheel(-(initialScroll.max + 100));
+        await expect
+          .poll(async () => (await scrollState()).top, {
+            message: "a reverse wheel reaches the metadata's first content",
+          })
+          .toBeLessThanOrEqual(1);
+        expect(
+          await detail
+            .getByTestId("kanban-card-body")
+            .evaluate((el) => el.scrollTop),
+          "a reverse metadata wheel does not move the question thread",
+        ).toBe(reverseThreadTop);
+        if (overflow)
+          expect(
+            await lastCopyBelow(),
+            "reverse wheel returns to the clipped last Copy state",
+          ).toBeGreaterThan(1);
+      }
+      // Text rectangles prove popup/viewport containment only, not visibility
+      // through nested clipping ancestors or overlapping content.
+      const contained = new Set<number>();
+      const scrollSamples: { top: number; max: number }[] = [];
+      const scanContent = async () => {
+        const at = await popup.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const left = Math.max(0, box.left + el.clientLeft);
+          const right = Math.min(
+            window.innerWidth,
+            box.left + el.clientLeft + el.clientWidth,
+          );
+          const top = Math.max(0, box.top + el.clientTop);
+          const bottom = Math.min(
+            window.innerHeight,
+            box.top + el.clientTop + el.clientHeight,
+          );
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const parts: { label: string; shown: boolean }[] = [];
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (
+              !node.textContent?.trim() ||
+              node.parentElement?.closest('[aria-hidden="true"]')
+            )
+              continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) {
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              parts.push({
+                label: node.textContent,
+                shown:
+                  rect.left >= left - 0.5 &&
+                  rect.right <= right + 0.5 &&
+                  rect.top >= top - 0.5 &&
+                  rect.bottom <= bottom + 0.5,
+              });
+            }
+          }
+          for (const button of el.querySelectorAll("button")) {
+            const rect = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              rect.left + rect.width / 2,
+              rect.top + rect.height / 2,
+            );
+            parts.push({
+              label:
+                button.getAttribute("aria-label") ??
+                button.textContent ??
+                "button",
+              shown:
+                rect.left >= left - 0.5 &&
+                rect.right <= right + 0.5 &&
+                rect.top >= top - 0.5 &&
+                rect.bottom <= bottom + 0.5 &&
+                hit !== null &&
+                button.contains(hit),
+            });
+          }
+          return {
+            parts,
+            step: Math.max(1, el.clientHeight / 2),
+            top: el.scrollTop,
+            max: el.scrollHeight - el.clientHeight,
+          };
+        });
+        at.parts.forEach((part, index) => {
+          if (part.shown) contained.add(index);
+        });
+        scrollSamples.push({ top: at.top, max: at.max });
+        return at;
+      };
+      let scanned = await scanContent();
+      const scanBudget = Math.ceil(scanned.max / scanned.step) + 2;
+      for (
+        let turn = 0;
+        scanned.max - scanned.top > 1 && turn < scanBudget;
+        turn += 1
+      ) {
+        const target = Math.min(scanned.max, scanned.top + scanned.step);
+        await popupWheel(target - scanned.top);
+        await expect
+          .poll(
+            async () => {
+              const at = await scrollState();
+              return at.top >= target - 1 || at.max - at.top <= 1;
+            },
+            {
+              message: `metadata wheel reaches observed-position target ${target} or its endpoint`,
+            },
+          )
+          .toBe(true);
+        expect(
+          await detail
+            .getByTestId("kanban-card-body")
+            .evaluate((el) => el.scrollTop),
+          "each intermediate metadata wheel leaves the question thread in place",
+        ).toBe(threadTop);
+        scanned = await scanContent();
+      }
+      expect(
+        scanned.max - scanned.top,
+        "the bounded scan reaches the observed metadata endpoint",
+      ).toBeLessThanOrEqual(1);
+      expect
+        .soft(
+          scanned.parts
+            .filter((_, index) => !contained.has(index))
+            .map((part) => part.label),
+          "each sampled metadata rectangle fits the popup and viewport at some observed scroll position; not a text visibility proof",
+        )
+        .toEqual([]);
+      await testInfo.attach("question-metadata-scroll", {
+        body: JSON.stringify(
+          {
+            initialScroll,
+            initialLastCopyBelow,
+            requiredOverflow: overflow,
+            finalScroll: await scrollState(),
+            oracle:
+              "observed wheel targets and popup/viewport rectangle containment only; continuous settling, nested clipping and text occlusion unmeasured",
+            scrollSamples,
+            contained: contained.size,
+            parts: scanned.parts,
+          },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+      await expect(back).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(popup).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await page.mouse.move(viewport.width / 2, viewport.height - 10);
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await expect(popup).toBeVisible();
+      const copy = popup.getByRole("button", { name: "Copy ID", exact: true });
+      await copy.focus();
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Enter");
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __metadataCopied?: string })
+                .__metadataCopied,
+          ),
+        )
+        .toBe(asked.node_id);
+      await expect(
+        popup.getByRole("status").filter({ hasText: "Copied." }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(popup).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await expect(detail).toBeVisible();
+      await expect(
+        page.locator('[role="alert"], [data-tone="error"]'),
+      ).toHaveCount(0);
+    });
+  }
   for (const phone of PHONES) {
     test(`phone ${phone.name}: the header gives way to the thread while a reply is typed`, async ({
       page,
@@ -245,7 +1550,7 @@ test.describe("answering a board question (live devserver)", () => {
         "sets its own phone size; one project per engine runs it",
       );
       const errors = collectBrowserErrors(page);
-      const card = await longCard(page, testInfo);
+      const card = await longCard(page, testInfo, `phone${phone.width}`);
       await page.setViewportSize({ width: phone.width, height: phone.height });
       const { detail, question, box } = await open(page, card, true);
       const shot = (step: string) =>
@@ -454,7 +1759,7 @@ test.describe("answering a board question (live devserver)", () => {
           "one phone project per engine runs each zoom",
         );
         const errors = collectBrowserErrors(page);
-        let card = await longCard(page, testInfo);
+        let card: FreeCard;
         const names = [
           "e2e-accessibility-review-team",
           "e2e-frontend-build-team",
@@ -483,13 +1788,16 @@ test.describe("answering a board question (live devserver)", () => {
               { cardKey: key, agentId },
             );
           }
+          const seeded = seedBoard.cards.find(
+            (c) => c.key === "e2e-long-mobile-375x667",
+          );
+          if (seeded === undefined)
+            throw new Error("the seed declares no e2e-long-mobile-375x667");
           workWrite("hylla_question_ask", {
             card_id: key,
             author: "e2e-orchestrator",
             title: HEADLINE,
-            body: seedBoard.cards.find(
-              (c) => c.key === "e2e-long-mobile-375x667",
-            )!.questions[0].body,
+            body: seeded.questions[0].body,
           });
           card = {
             id: made.node_id,
@@ -497,6 +1805,8 @@ test.describe("answering a board question (live devserver)", () => {
             column: "backlog",
             questions: [{ answers: [] }],
           };
+        } else {
+          card = await longCard(page, testInfo, `routing${zoom * 100}`);
         }
         await page.setViewportSize({
           width: Math.round(402 / zoom),
@@ -767,6 +2077,9 @@ test.describe("answering a board question (live devserver)", () => {
           await showKeyboard(page, Math.round(405 / zoom));
           const body = detail.getByTestId("kanban-card-body");
           const end = body.getByText(endText, { exact: true });
+          // The thread is read after the card opens; scrolled before its
+          // comments are drawn, there is no place to keep.
+          await expect(end).toBeAttached();
           if (away) {
             await body.evaluate((el) => {
               el.scrollTop = Math.max(
@@ -816,13 +2129,17 @@ test.describe("answering a board question (live devserver)", () => {
       page,
     }, testInfo) => {
       const errors = collectBrowserErrors(page);
-      const card = await longCard(page, testInfo);
       const viewport = testInfo.project.use.viewport;
       if (viewport == null) throw new Error("project has no viewport");
       const phone = viewport.width < 768;
       test.skip(
         extraPhone && !phone,
         "390 control runs only in phone projects",
+      );
+      const card = await longCard(
+        page,
+        testInfo,
+        extraPhone ? "recipients390" : "recipients",
       );
       if (extraPhone) await page.setViewportSize({ width: 390, height: 844 });
       const { detail, box } = await open(page, card, phone);
@@ -1049,7 +2366,7 @@ test.describe("answering a board question (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await longCard(page, testInfo, "draft-reload");
     const { detail, box } = await open(page, card, false);
     const typed = "Half an answer,\nwritten before the link dropped.";
     const oneLine = (await box.boundingBox())?.height ?? 0;
@@ -1094,7 +2411,7 @@ test.describe("answering a board question (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await longCard(page, testInfo, "scroll-header");
     const { detail, question } = await open(page, card, false);
     await question.getByRole("button", { name: /^Show full question/ }).click();
     const shot = (step: string) =>
@@ -1158,7 +2475,7 @@ test.describe("answering a board question (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const card = await longCard(page, testInfo, "delete-dialog");
     const { detail } = await open(page, card, false);
     // The one bar: Back, the title, then the card's one ⋯ at the right, on
     // every size (DL-607, DL-610 item 1).
@@ -1243,7 +2560,13 @@ test.describe("answering a board question (live devserver)", () => {
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    const card = await longCard(page, testInfo);
+    const viewport = testInfo.project.use.viewport;
+    if (viewport == null) throw new Error("the project declares no viewport");
+    const size = `${viewport.width}x${viewport.height}`;
+    const card = (await board(page)).free_cards.find(
+      (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
+    );
+    if (card === undefined) throw new Error(`no long card seeded for ${size}`);
     const declared = (await board(page)).columns.find(
       (c) => c.name === card.column,
     );
@@ -1302,13 +2625,86 @@ test.describe("answering a board question (live devserver)", () => {
     expectBrowserErrors(errors, testInfo);
   });
 
-  /**
-   * A card entering a column that needs the developer asks him in its own
-   * title and text (`card_question_text`). Those show once, in the header and
-   * its Details (DL-521 item 11), and the question shows once with one reply
-   * box: nothing points back at it and the box does not restate it (DL-559
-   * item 3). The card is this case's own and is never answered.
-   */
+  for (const mode of ["light", "dark"] as const) {
+    for (const blank of [false, true]) {
+      test(`an edited waiting card shows its current words once (${mode}${blank ? ", blank body" : ""})`, async ({
+        page,
+      }, testInfo) => {
+        const errors = collectBrowserErrors(page);
+        await page.emulateMedia({ colorScheme: mode });
+        await page.addInitScript((theme) => {
+          localStorage.setItem("hylla-ui-theme-shadow", theme);
+        }, mode);
+        const stamp = `${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+        const oldTitle = `Before editing ${stamp}`;
+        const oldBody = "The first copy of the question.";
+        const title = `After editing ${stamp}`;
+        const body = blank ? "" : "The current choice, shown only once.";
+        const card = workWrite("hylla_card_create", {
+          card_id: `e2e-edited-question-${stamp}`,
+          author: "e2e-orchestrator",
+          column: "waiting_on_human",
+          title: oldTitle,
+          body: oldBody,
+        }) as { node_id: string };
+        await page.goto(KANBAN_URL);
+        const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+        await expect(opener).toBeVisible();
+        workWrite("hylla_card_edit", {
+          card_key: `e2e-edited-question-${stamp}`,
+          author: "e2e-orchestrator",
+          title,
+          body,
+        });
+        await expect(opener).toBeVisible();
+        await page.reload();
+        await expect(opener).toBeAttached();
+        await opener.scrollIntoViewIfNeeded();
+        await opener.click();
+        const detail = page.getByTestId("kanban-card-detail");
+        await expect(detail.getByText(title, { exact: true })).toHaveCount(1);
+        if (!blank) {
+          await detail
+            .getByRole("button", { name: "Show details", exact: true })
+            .click();
+          await expect(detail.getByText(body, { exact: true })).toHaveCount(1);
+          await expect(detail.getByText(body, { exact: true })).toBeVisible();
+        }
+        await expect(detail.getByText(oldTitle, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(detail.getByText(oldBody, { exact: true })).toHaveCount(0);
+        await expect(
+          detail.getByText(
+            `Renamed from “${oldTitle}” to “${title}” and edited the text.`,
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(
+          detail.getByText("Full question", { exact: true }),
+        ).toHaveCount(0);
+        await expect(detail.getByRole("listitem", { name: title })).toHaveCount(
+          1,
+        );
+        const audit = await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(
+          audit.violations,
+          JSON.stringify(audit.violations, null, 2),
+        ).toEqual([]);
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `edited-question-${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}.png`,
+          ),
+        });
+        expectBrowserErrors(errors, testInfo);
+      });
+    }
+  }
+
+  /** The card supplies the question's words, so the reply box must not repeat them. It is never answered. */
   test("a question asked in the card's own words shows once, with one reply box", async ({
     page,
   }, testInfo) => {

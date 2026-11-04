@@ -376,7 +376,61 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_sessions", get(board_sessions_get))
         .route("/board_sessions_set", post(board_sessions_set))
         .route("/board_tag", post(board_tag_route))
+        .route("/draft_get", post(draft_get_route))
+        .route("/draft_save", post(draft_save_route))
+        .route("/draft_clear", post(draft_clear_route))
         .with_state(state)
+}
+
+impl From<crate::drafts::DraftApiError> for SettingsHttpError {
+    fn from(e: crate::drafts::DraftApiError) -> Self {
+        match e {
+            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::Bad(said),
+            crate::drafts::DraftApiError::Work(inner) => {
+                SettingsHttpError::Internal(inner.to_string())
+            }
+        }
+    }
+}
+
+/// `POST /draft_get`: the person's draft of a comment or an answer.
+async fn draft_get_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftTargetRequest>,
+) -> Result<Json<Option<crate::drafts::KanbanDraft>>, SettingsHttpError> {
+    board_person(&state)?;
+    Ok(Json(
+        crate::drafts::kanban_draft_get(&state.work, &req).await?,
+    ))
+}
+
+/// `POST /draft_save`: the person saves a draft over the version read.
+async fn draft_save_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftSaveRequest>,
+) -> Result<Json<crate::drafts::DraftSaveOutcome>, SettingsHttpError> {
+    board_person(&state)?;
+    let cascade = state.board_cascade.as_deref().ok_or_else(|| {
+        SettingsHttpError::NotHosted(
+            "this host holds no work.limits declaration, so no draft can be sized".to_owned(),
+        )
+    })?;
+    let limits = hylla_work::WorkLimits::resolve(cascade)
+        .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
+    Ok(Json(
+        crate::drafts::kanban_draft_save(&state.work, &limits, req).await?,
+    ))
+}
+
+/// `POST /draft_clear`: the person's draft was sent or thrown away.
+async fn draft_clear_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftClearRequest>,
+) -> Result<Json<crate::drafts::DraftClearOutcome>, SettingsHttpError> {
+    board_person(&state)?;
+    Ok(Json(
+        crate::drafts::kanban_draft_clear(&state.work, &req).await?,
+    ))
 }
 
 async fn list_artifacts(
@@ -1289,7 +1343,7 @@ fn outside_open_folder(state: &RouterState, path: &str) -> Option<Response> {
 
 /// A place outside the folders open on this host: refused before anything is
 /// read or written, in the words every host uses.
-fn outside_open_folders(refusal: crate::attachment_save::AttachmentSaveRefusal) -> Response {
+fn outside_open_folders(refusal: Box<crate::attachment_save::AttachmentSaveRefusal>) -> Response {
     (StatusCode::FORBIDDEN, Json(refusal)).into_response()
 }
 
@@ -1821,10 +1875,12 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::Recipients(inner) => {
                 SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
             }
-            CardChangeError::RecipientsWithText => SettingsHttpError::Bad(e.to_string()),
-            CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
+            CardChangeError::RecipientsWithText | CardChangeError::EditorsWithOther => {
                 SettingsHttpError::Bad(e.to_string())
             }
+            CardChangeError::Refused(_)
+            | CardChangeError::NotApproved(_)
+            | CardChangeError::NotAllowed(_) => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Board(inner) => inner.into(),
             CardChangeError::Work(_) | CardChangeError::SessionUnknown { .. } => {
                 SettingsHttpError::Internal(e.to_string())
@@ -4386,14 +4442,14 @@ mod tests {
         let (status, _) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0}"#,
+            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, unnamed) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1}"#,
+            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "on with no model named");
@@ -4402,7 +4458,7 @@ mod tests {
         let (status, set) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1}"#,
+            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{set}");
@@ -4465,7 +4521,7 @@ mod tests {
             axum::http::Request::post("/board_search_settings")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1}"#,
+                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
                 ))
                 .expect("request"),
         )
@@ -5466,12 +5522,13 @@ mod tests {
             .declared()
             .expect("declared");
         let mut made = Vec::new();
-        for key in ["a", "b"] {
+        // The person made B, so the person may change its words.
+        for (key, maker) in [("a", "agent"), ("b", "developer")] {
             made.push(
                 work.create_card(
                     hylla_work::NewCard {
                         key: key.into(),
-                        author: hylla_work::Author::new("agent").expect("author"),
+                        author: hylla_work::Author::new(maker).expect("author"),
                         title: key.into(),
                         column: "backlog".into(),
                         body: "b".into(),
@@ -5910,6 +5967,203 @@ mod tests {
         );
     }
 
+    /// A host writing cards and comments as its person on a real work graph,
+    /// with a folder open, and a second handle reading what the routes wrote.
+    async fn hosted_card_routes() -> (
+        Router,
+        SettingsDb,
+        WorkGraph,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        Vec<String>,
+    ) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_unsent_upload_keep()
+            .await
+            .expect("keep");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings
+            .seed_default_board_recipients()
+            .await
+            .expect("recipients");
+        let to = hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default;
+        let root = tempfile::tempdir().expect("root");
+        let open = std::fs::canonicalize(root.path()).expect("real");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let hosted = router(
+            RouterState::new(
+                api,
+                settings.clone(),
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_open_folders(
+                crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
+            )
+            .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        (hosted, settings, work, root, open, to)
+    }
+
+    async fn post_json(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = oneshot(app.clone(), request).await.expect("infallible");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// A key used again is refused with the node it saved, so a composer that
+    /// sent the same words can treat them as saved. The refusal says so in a
+    /// field, never only in words, and nothing new is written.
+    #[tokio::test]
+    async fn a_key_used_again_is_refused_naming_the_node_it_saved() {
+        let (hosted, _settings, work, _root, _open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+
+        let comment = |key: &str, text: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to,
+            })
+        };
+        let (status, said) =
+            post_json(&hosted, "/card_comment", comment("c-1", "First words.")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        let (status, again) =
+            post_json(&hosted, "/card_comment", comment("c-1", "New words.")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], said["node_id"], "{again}");
+        assert_eq!(
+            again["error"].as_str(),
+            Some("This was already saved. Check the board before sending it again.")
+        );
+
+        let (status, again) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "A new title", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], made["card_id"], "{again}");
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(read.title, "From the app");
+        assert_eq!(read.comments.len(), 1);
+        assert_eq!(read.comments[0].body, "First words.");
+    }
+
+    /// New words under a new key are written, and a file saved under the
+    /// earlier key links under the new one: the composer keeps that file in
+    /// its box when its key changes, so the file must survive the change.
+    #[tokio::test]
+    async fn a_new_key_is_written_and_links_a_file_saved_under_the_earlier_one() {
+        let (hosted, settings, work, _root, open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+        let comment = |key: &str, text: &str, files: &[String]| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to, "attachments": files,
+            })
+        };
+        let (status, said) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-1", "First words.", &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        // Added after the first send, while its key was still the box's.
+        let later = open.join("later.png");
+        std::fs::write(&later, b"\x89PNG\r\n\x1a\nlater").expect("png");
+        let later = later.display().to_string();
+        settings
+            .unsent_upload_record("c-1", &later)
+            .await
+            .expect("saved for the first send");
+
+        let (status, second) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-2", "New words.", std::slice::from_ref(&later)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["attached"], 1, "{second}");
+        assert_ne!(second["node_id"], said["node_id"]);
+        assert!(
+            std::path::Path::new(&later).exists(),
+            "the linked file stays"
+        );
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        let bodies: Vec<&str> = read.comments.iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, ["First words.", "New words."]);
+        assert_eq!(read.comments[1].attachments.len(), 1);
+        assert_eq!(read.comments[1].attachments[0].file_name, "later.png");
+    }
+
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout
     /// with a 400 that leaves the saved one standing, and reset forgets it.
     #[tokio::test]
@@ -6175,6 +6429,48 @@ mod tests {
             .expect("body");
         let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
         assert_eq!(body["error"], "declare data_dir to answer cards", "{body}");
+    }
+
+    /// A change only the card's maker may make, and a send that names no one,
+    /// are the caller's to put right: 400, in the board's own words.
+    #[test]
+    fn a_card_change_not_allowed_is_the_callers_to_put_right() {
+        use hylla_work::BoardControlError as B;
+
+        for (refusal, words) in [
+            (
+                B::NotTheAuthor {
+                    maker: "orchestrator".into(),
+                    editors: vec!["librarian".into()],
+                },
+                "Only orchestrator, who made this card, or librarian, whom it names to edit it",
+            ),
+            (
+                B::EditorsRefused {
+                    reason: "Only orchestrator, who made this card, names who may edit it".into(),
+                },
+                "names who may edit it",
+            ),
+            (
+                B::NoRecipients {
+                    title: "Idea".into(),
+                    column: "Drafts".into(),
+                },
+                "goes to no one yet, so it stays in Drafts",
+            ),
+        ] {
+            let change = CardChangeError::of("c", refusal);
+            assert!(
+                matches!(change, CardChangeError::NotAllowed(_)),
+                "{change:?}"
+            );
+            let http = SettingsHttpError::from(change);
+            assert!(
+                matches!(&http, SettingsHttpError::Bad(said) if said.contains(words)),
+                "{http:?}"
+            );
+            assert_eq!(http.into_response().status(), StatusCode::BAD_REQUEST);
+        }
     }
 
     /// Every refusal an answer can meet reaches the wire at its own status: the caller's blank

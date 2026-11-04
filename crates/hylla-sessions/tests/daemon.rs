@@ -108,6 +108,9 @@ fn read_until(client: &mut Client, needle: &str) -> String {
             Ok(Event::Exit(exit)) => {
                 panic!("shell exited ({exit:?}) before {needle:?}; saw {text:?}")
             }
+            Ok(dropped @ Event::InputDropped { .. }) => {
+                panic!("waiting for {needle:?}: {dropped:?}")
+            }
             Err(ClientError::NoReply { .. }) => {}
             Err(e) => panic!("waiting for {needle:?}: {e}"),
         }
@@ -171,6 +174,7 @@ fn a_shell_outlives_its_client_and_the_next_client_gets_the_replay() {
         match second.next_event() {
             Ok(Event::Exit(exit)) => break exit,
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for exit: {dropped:?}"),
             Err(e) => panic!("waiting for exit: {e}"),
         }
     };

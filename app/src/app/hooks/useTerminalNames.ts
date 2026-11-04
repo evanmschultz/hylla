@@ -23,6 +23,7 @@ import {
   ptyIdForLeaf,
   stoppedUnder,
   subscribeAnyPtyId,
+  subscribeShellClosed,
 } from "@/modules/terminal/lib/useTerminalSession";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -214,6 +215,12 @@ export function useCloseUnlistedTerminals(
         void settleGone(asked, (leafId) => closeRef.current(leafId));
     });
   }, [enabled, tabsRef]);
+  // A restored pane whose shell a person closed, found when taking it back
+  // failed rather than by the list: it goes the same way.
+  useEffect(() => {
+    if (!enabled) return;
+    return subscribeShellClosed((leafId) => closeRef.current(leafId));
+  }, [enabled]);
 }
 
 /**

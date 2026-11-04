@@ -40,6 +40,9 @@ import type {
   CardWriteOutcome,
   ConceptAnalogyPolicy,
   ConfidenceTier,
+  DraftClearOutcome,
+  DraftSaveOutcome,
+  DraftTarget,
   Edge,
   EdgeFamily,
   EnrichmentCoverage,
@@ -67,6 +70,7 @@ import type {
   KanbanCardRead,
   KanbanCardVersion,
   KanbanColumn,
+  KanbanDraft,
   KanbanLinkRead,
   KanbanLinkStatus,
   LinkCandidates,
@@ -186,10 +190,15 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
 function parseBoardSyncDecl(raw: unknown): BoardSyncDecl {
   const decl = raw as Partial<BoardSyncDecl> | null;
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
-  if (!count(decl?.mark_poll_ms) || !count(decl?.archived_page_bytes)) {
+  if (
+    !count(decl?.mark_poll_ms) ||
+    !count(decl?.archived_page_bytes) ||
+    !count(decl?.comment_timeout_ms) ||
+    (decl?.comment_timeout_ms as number) > 2_147_483_647
+  ) {
     throw new HyllaClientError(
       "decode",
-      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not {mark_poll_ms, archived_page_bytes} above 0`,
+      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not positive {mark_poll_ms, archived_page_bytes, comment_timeout_ms} with comment_timeout_ms in the timer range`,
     );
   }
   return raw as BoardSyncDecl;
@@ -264,6 +273,19 @@ export function asciiJson(value: unknown): string {
  */
 export function changedElsewhere(e: unknown): boolean {
   return e instanceof HyllaClientError && e.body?.changed_elsewhere === true;
+}
+
+/**
+ * The node a write's key already holds, when `e` refuses the write for that
+ * reason; otherwise `null`. A refusal that names no node is not this one: a
+ * caller cannot treat what it cannot point at as saved. Branches on the
+ * backend's fields, never its words.
+ */
+export function alreadySavedAs(e: unknown): string | null {
+  if (!(e instanceof HyllaClientError)) return null;
+  if (e.body?.already_saved !== true) return null;
+  const nodeId = e.body.node_id;
+  return typeof nodeId === "string" ? nodeId : null;
 }
 
 /**
@@ -1188,13 +1210,41 @@ export interface HyllaClient {
    * Changes a card's title, its text, or both; the earlier text stays in its
    * history (HTTP 400 a title or text the board refuses). `to`, given on
    * its own, changes who the card goes to (DL-681 item 6): a line in the
-   * thread says who changed what (HTTP 400 a name no one has).
+   * thread says who changed what (HTTP 400 a name no one has). `editors`,
+   * on its own, changes who besides its author may edit it: only its author
+   * names them, and the person's own cards name none (HTTP 400 otherwise).
    */
   kanbanCardEdit(
     cardId: string,
     cardVersion: string,
-    edit: { title?: string; body?: string } | { to: string[] },
+    edit:
+      | { title?: string; body?: string }
+      | { to: string[] }
+      | { editors: string[] },
   ): Promise<CardChangeOutcome>;
+  /**
+   * The person's draft of a comment on a card or an answer to a question, as
+   * every device reads it (DL-738); `null` when there is none.
+   */
+  kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null>;
+  /**
+   * Saves the person's draft over `base`, the version this device read
+   * (`null` for none). A save another device overtook is answered `stale`
+   * with the draft as it is now, and nothing is written.
+   */
+  kanbanDraftSave(
+    target: DraftTarget,
+    draft: { text: string; to: string[]; links: LinkRequest[] },
+    base: string | null,
+  ): Promise<DraftSaveOutcome>;
+  /**
+   * Removes the person's draft, as sent or thrown away, when it is still
+   * `base`; newer text another device saved is kept and answered `stale`.
+   */
+  kanbanDraftClear(
+    target: DraftTarget,
+    base: string,
+  ): Promise<DraftClearOutcome>;
   /**
    * Sets a card's kind or colour, each one the board declares; an empty
    * string clears it (HTTP 400 one the board does not declare, naming those
@@ -2323,6 +2373,20 @@ class HyllaTransportClient implements HyllaClient {
     markups: MarkupCopySend[] = [],
     links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
+    let timeoutMs: number;
+    try {
+      timeoutMs = (await this.boardSyncSettings()).comment_timeout_ms;
+    } catch (error) {
+      if (error instanceof HyllaClientError) {
+        throw new HyllaClientError(error.kind, error.message, {
+          status: error.status,
+          cause: error,
+          body: error.body,
+          beforeSend: true,
+        });
+      }
+      throw error;
+    }
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
     const request = {
@@ -2336,9 +2400,14 @@ class HyllaTransportClient implements HyllaClient {
     };
     return refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        ? tauriInvoke<CardWriteOutcome>(
+            "hylla_card_comment",
+            { request },
+            timeoutMs,
+          )
         : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
             body: request,
+            timeoutMs,
           }),
     );
   }
@@ -2416,18 +2485,59 @@ class HyllaTransportClient implements HyllaClient {
 
   /**
    * Changes a card's title, its text, or both; the earlier text is kept. Or,
-   * on its own, who the card goes to.
+   * on its own, who the card goes to, or who besides its author may edit it.
    */
   async kanbanCardEdit(
     cardId: string,
     cardVersion: string,
-    edit: { title?: string; body?: string } | { to: string[] },
+    edit:
+      | { title?: string; body?: string }
+      | { to: string[] }
+      | { editors: string[] },
   ): Promise<CardChangeOutcome> {
     const t = this.transport;
     const request = { card_id: cardId, card_version: cardVersion, ...edit };
     return t.kind === "tauri"
       ? tauriInvoke("hylla_card_edit", { request })
       : httpRequest(t.baseUrl, "/card_edit", { body: request });
+  }
+
+  /** The person's draft of a comment or an answer, or `null` for none. */
+  async kanbanDraftGet(target: DraftTarget): Promise<KanbanDraft | null> {
+    const t = this.transport;
+    const request = target;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_get", { request })
+      : httpRequest(t.baseUrl, "/draft_get", { body: request });
+  }
+
+  /** Saves the person's draft over the version `base` this device read. */
+  async kanbanDraftSave(
+    target: DraftTarget,
+    draft: { text: string; to: string[]; links: LinkRequest[] },
+    base: string | null,
+  ): Promise<DraftSaveOutcome> {
+    const t = this.transport;
+    const request = {
+      ...target,
+      ...draft,
+      ...(base === null ? {} : { base }),
+    };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_save", { request })
+      : httpRequest(t.baseUrl, "/draft_save", { body: request });
+  }
+
+  /** Removes the person's draft, as this device last read it. */
+  async kanbanDraftClear(
+    target: DraftTarget,
+    base: string,
+  ): Promise<DraftClearOutcome> {
+    const t = this.transport;
+    const request = { ...target, base };
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_draft_clear", { request })
+      : httpRequest(t.baseUrl, "/draft_clear", { body: request });
   }
 
   /** Sets a card's kind or colour; an empty string clears one. */

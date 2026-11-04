@@ -643,6 +643,7 @@ async fn seed_shipped(settings: &SettingsDb) -> Result<(), BoxError> {
     settings.seed_default_attachment_folder().await?;
     // Insert-if-absent: board embeddings ship off; a person's choice survives.
     settings.seed_default_board_search().await?;
+    settings.seed_default_board_catchup().await?;
     // Insert-if-absent: older board names that still reach their session.
     settings.seed_default_board_aliases().await?;
     // Insert-if-absent: what the person writes starts addressed to these.

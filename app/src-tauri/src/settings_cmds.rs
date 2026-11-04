@@ -575,6 +575,12 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::card_read_fails(&card_id) {
+        return Err("wdio: owned card read failed once".to_owned());
+    }
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_read(&card_id).await;
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
@@ -667,6 +673,42 @@ pub async fn hylla_card_pin(
     request: CardPinRequest,
 ) -> Result<CardChangeOutcome, String> {
     board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
+/// a comment or an answer, which every device opens (DL-738).
+#[tauri::command]
+pub async fn hylla_draft_get(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftTargetRequest,
+) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, String> {
+    hylla_fe_api::drafts::kanban_draft_get(state.work(), &request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
+/// declared work limits.
+#[tauri::command]
+pub async fn hylla_draft_save(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftSaveRequest,
+) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+    hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_clear`.
+#[tauri::command]
+pub async fn hylla_draft_clear(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftClearRequest,
+) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
 }
@@ -2748,6 +2790,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             });
             if let Some(m) = model {
                 s["embedding_model"] = serde_json::json!(m);
@@ -2871,6 +2914,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             } }),
         );
         read_only(false);

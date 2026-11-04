@@ -146,6 +146,7 @@ impl IntoResponse for FeError {
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_)
             | FeError::LanguageServerMissing(_)
+            | FeError::MissingServerExecutable(_)
             | FeError::Unparseable(_)
             | FeError::UnsupportedLanguage(_)
             | FeError::Refused(_)
@@ -196,6 +197,10 @@ impl FeError {
     pub fn wire_body(&self) -> serde_json::Value {
         let mut body = serde_json::json!({ "error": self.to_string() });
         match self {
+            FeError::MissingServerExecutable(missing) => {
+                body["missing_server_executable"] =
+                    serde_json::to_value(missing).expect("missing tool serializes");
+            }
             FeError::LanguageServerMissing(missing) => {
                 body["language_server_missing"] =
                     serde_json::to_value(missing).expect("LanguageServerMissing serializes");
@@ -371,6 +376,9 @@ async fn select_release_candidate(
 }
 
 fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
+    if let Some(missing) = error.missing_server_executable() {
+        return FeError::MissingServerExecutable(Box::new(missing.clone()));
+    }
     match error {
         IngestError::NonCommittedSnapshot { attempted, scale } => {
             FeError::NonCommittedSnapshot { attempted, scale }
@@ -848,122 +856,11 @@ impl LanguageServerSource for hylla_settings::SettingsDb {
     }
 }
 
-/// One declared candidate as the one ingest launches. Every field is named on
-/// both sides, so a member either side adds fails to compile here.
 #[cfg(feature = "work-board")]
-fn server_candidate(declared: &hylla_settings::LspCandidate) -> hylla_ingest::ServerCandidate {
-    let hylla_settings::LspCandidate {
-        command,
-        args,
-        install_hint,
-        initialization_options,
-        send_process_id,
-        experimental_capabilities,
-        ready_signals,
-        ready_failures,
-        private_home,
-        workspace,
-        query_bounds,
-    } = declared;
-    hylla_ingest::ServerCandidate {
-        command: command.clone(),
-        args: args.clone(),
-        install_hint: install_hint.clone(),
-        initialization_options: initialization_options.clone(),
-        send_process_id: *send_process_id,
-        experimental_capabilities: experimental_capabilities.clone(),
-        ready_signals: ready_signals
-            .iter()
-            .map(|s| hylla_ingest::ReadySignal {
-                method: s.method.clone(),
-                when: s.when.clone(),
-                mode: match s.mode {
-                    hylla_settings::LspReadyMode::Latest => hylla_ingest::ReadyMode::Latest,
-                    hylla_settings::LspReadyMode::Once => hylla_ingest::ReadyMode::Once,
-                },
-            })
-            .collect(),
-        ready_failures: ready_failures
-            .iter()
-            .map(|f| hylla_ingest::ReadyFailure {
-                method: f.method.clone(),
-                when: f.when.clone(),
-                message_pointer: f.message_pointer.clone(),
-                // A failure rule declares no mode, so each is read as a state.
-                mode: hylla_ingest::ReadyMode::Latest,
-            })
-            .collect(),
-        private_home: *private_home,
-        linked_dirs: workspace
-            .as_ref()
-            .map(|w| w.linked_dirs.clone())
-            .unwrap_or_default(),
-        projects: workspace
-            .as_ref()
-            .and_then(|w| w.projects.as_ref())
-            .map(|p| hylla_ingest::ProjectDiscovery {
-                locate: p.locate.clone(),
-                option: p.option.clone(),
-            }),
-        build_dir: workspace.as_ref().and_then(|w| w.build_dir.clone()),
-        restart_on: workspace
-            .as_ref()
-            .map(|w| w.restart_on.clone())
-            .unwrap_or_default(),
-        query_bounds: query_bounds.as_ref().map(|b| hylla_ingest::QueryBounds {
-            call_timeout: std::time::Duration::from_millis(b.call_timeout_ms),
-            query_deadline: std::time::Duration::from_millis(b.query_deadline_ms),
-        }),
-    }
-}
+use hylla_ingest::settings_translation::server_candidate;
 
-/// The declared milliseconds as the bounds a session observes. Every field is
-/// named, so a bound either side adds fails to compile here.
 #[cfg(feature = "work-board")]
-fn session_bounds(declared: &hylla_settings::LspSessionBounds) -> hylla_ingest::SessionBounds {
-    let hylla_settings::LspSessionBounds {
-        initialize_timeout_ms,
-        call_timeout_ms,
-        rename_deadline_ms,
-        rename_retry_ms,
-        query_deadline_ms,
-        query_retry_ms,
-        ready_deadline_ms,
-        ready_retry_ms,
-        shutdown_timeout_ms,
-        exit_deadline_ms,
-        exit_poll_ms,
-    } = *declared;
-    let ms = std::time::Duration::from_millis;
-    hylla_ingest::SessionBounds {
-        initialize_timeout: ms(initialize_timeout_ms),
-        call_timeout: ms(call_timeout_ms),
-        rename_deadline: ms(rename_deadline_ms),
-        rename_retry: ms(rename_retry_ms),
-        query_deadline: ms(query_deadline_ms),
-        query_retry: ms(query_retry_ms),
-        ready_deadline: ms(ready_deadline_ms),
-        ready_retry: ms(ready_retry_ms),
-        shutdown_timeout: ms(shutdown_timeout_ms),
-        exit_deadline: ms(exit_deadline_ms),
-        exit_poll: ms(exit_poll_ms),
-        // Placeholders. The handshake members and status notifications belong
-        // to the SERVER and are declared per candidate, so
-        // `ServerCandidate::handshake` overwrites all five before any session
-        // is configured; nothing reads what is set here.
-        process_id: None,
-        initialization_options: None,
-        experimental_capabilities: None,
-        ready_failures: Vec::new(),
-        ready_signals: Vec::new(),
-        // Nothing declares these yet and no candidate overwrites them, so what
-        // is set here IS what a session sends: no diagnostic stops one, and
-        // bage's own default hover formats and stderr tail.
-        diagnostic_failures: Vec::new(),
-        hover_content_format: hylla_ingest::SessionBounds::default().hover_content_format,
-        stderr_tail_bytes: hylla_ingest::SessionBounds::default().stderr_tail_bytes,
-    }
-}
+use hylla_ingest::settings_translation::session_bounds;
 
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
 /// adapter.
@@ -1697,6 +1594,29 @@ mod tests {
 
     use super::*;
 
+    /// HTTP and native IPC use the same structured missing-tool payload.
+    #[test]
+    fn missing_tool_ingest_error_keeps_wire_details() {
+        let missing = hylla_ingest::MissingServerExecutable {
+            language: "go".into(),
+            command: "gopls".into(),
+            executable: "go".into(),
+            install_hint: Some("install-gopls".into()),
+            remedy: "server hint".into(),
+            message: "missing go".into(),
+        };
+        let error = map_code_ingest_error(IngestError::CallEdges(
+            hylla_ingest::lsp::calls::CallEdgeError::MissingExecutable(Box::new(missing)),
+        ));
+        let body = error.wire_body();
+        assert_eq!(body["missing_server_executable"]["command"], "gopls");
+        assert_eq!(body["missing_server_executable"]["executable"], "go");
+        assert_eq!(
+            body["missing_server_executable"]["install_hint"],
+            "install-gopls"
+        );
+    }
+
     /// Each declared ready signal reaches the server ingest launches with the
     /// mode it was declared with: gopls's shipped `once` signal read as
     /// `latest` holds every Go answer once gopls sends any other message.
@@ -1737,9 +1657,30 @@ mod tests {
         );
     }
 
-    /// A server's declared query limits reach the server ingest launches,
-    /// each in its own field; a server declaring none keeps the session-wide
-    /// ones. Shipped rust-analyzer declares its own.
+    #[test]
+    fn declared_missing_tool_patterns_reach_the_launched_server() {
+        let declared = hylla_settings::LspCandidate {
+            missing_executable_patterns: vec![hylla_settings::LspMissingExecutablePattern {
+                prefix: "needed [".into(),
+                suffix: "] absent".into(),
+            }],
+            ..hylla_settings::LspCandidate::new("srv", vec![])
+        };
+        assert_eq!(
+            server_candidate(&declared).missing_executable_patterns,
+            [hylla_ingest::MissingExecutablePattern {
+                prefix: "needed [".into(),
+                suffix: "] absent".into(),
+            }]
+        );
+        assert!(
+            server_candidate(&hylla_settings::LspCandidate::new("plain", vec![]))
+                .missing_executable_patterns
+                .is_empty()
+        );
+    }
+
+    /// Per-server limits must survive translation independently of shared bounds.
     #[test]
     fn declared_query_bounds_reach_the_launched_server() {
         let declared = hylla_settings::LspCandidate {
@@ -1908,6 +1849,64 @@ mod tests {
         }
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
             self.inner.get_node(scope, id).await
+        }
+        async fn get_node_at(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            at: Snapshot,
+        ) -> Result<Node, StorageError> {
+            self.inner.get_node_at(scope, id, at).await
+        }
+        async fn get_node_pairs(
+            &self,
+            scope: &Scope,
+            pairs: &[(NodeId, Snapshot)],
+        ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+            self.inner.get_node_pairs(scope, pairs).await
+        }
+        async fn work_recipient_removals(
+            &self,
+            scope: &Scope,
+            card: &NodeId,
+            at: Snapshot,
+        ) -> Result<Vec<Vec<String>>, StorageError> {
+            self.inner.work_recipient_removals(scope, card, at).await
+        }
+        async fn work_card_facts_of(
+            &self,
+            scope: &Scope,
+            cards: &hylla_storage::WorkCardSelection,
+            at: Snapshot,
+        ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
+            self.inner.work_card_facts_of(scope, cards, at).await
+        }
+        fn work_pending_request_ids(
+            &self,
+            scope: Scope,
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+            self.inner.work_pending_request_ids(scope, at)
+        }
+        fn nodes_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.nodes_by_ids_at(scope, ids, at)
+        }
+        fn edges_by_ids_at(
+            &self,
+            scope: &Scope,
+            ids: &[NodeId],
+            incoming: bool,
+            kinds: &[String],
+            at: Snapshot,
+        ) -> BoxStream<'_, Result<Edge, StorageError>> {
+            self.edge_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
         }
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
             self.node_streams.fetch_add(1, Ordering::SeqCst);

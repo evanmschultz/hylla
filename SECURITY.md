@@ -47,8 +47,9 @@ Pre-1.0: only the latest release receives security fixes.
 > Hylla's **shipped default profile and its DESIGN**, not proven runtime behaviour. `hylla-harness`
 > and `hylla-workflow` — the crates that would enforce them — currently have **ZERO production
 > callers**, so none of these properties is reachable or canary-proven today. They are written here
-> as intent; treat any of them as a guarantee only once the isolation canary (ARTICLES F2/F5) is
-> green. We would rather understate a security property than publish one we cannot demonstrate.
+> as intent; treat any of them as a guarantee only once the isolation canary is green: a
+> real-binary test that plants sentinel strings in every context source (user and project memory,
+> skills, hooks, output styles) and proves none reaches the spawned agent. We would rather understate a security property than publish one we cannot demonstrate.
 
 - Our shipped default profile runs spawned agents headless in isolated directories with generated
   settings and gate-kept MCP servers. **Caveat: `--settings` MERGES rather than replaces, so keys

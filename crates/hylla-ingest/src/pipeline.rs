@@ -230,6 +230,14 @@ where
     /// is nothing to cut at. Raised before the first write.
     #[error(transparent)]
     PlainTextNeedsSplitSize(#[from] crate::unparseable::PlainTextNeedsSplitSize),
+    #[error(transparent)]
+    RequestTrace(#[from] crate::lsp::trace::TraceError),
+    #[error("{primary}; additionally, {trace}")]
+    IngestAndRequestTrace {
+        #[source]
+        primary: Box<Self>,
+        trace: crate::lsp::trace::TraceError,
+    },
     /// Reading the artifact's prior recorded version failed for a reason
     /// other than "no such artifact yet" — that expected first-ingest case
     /// is handled without erroring, see [`IngestPipeline::ingest`].
@@ -620,6 +628,22 @@ struct IngestRunOptions<'a> {
     /// Caller-owned idempotency dimension folded into the request digest —
     /// distinct from, and never a substitute for, `publication_mapping`.
     operation_identity: Option<&'a [u8]>,
+    request_trace: Option<&'a crate::lsp::trace::TraceDeclaration>,
+}
+
+fn finish_trace_outcome<T, E: std::error::Error + Send + Sync + 'static>(
+    outcome: Result<T, IngestError<E>>,
+    trace: Result<(), crate::lsp::trace::TraceError>,
+) -> Result<T, IngestError<E>> {
+    match (outcome, trace) {
+        (Err(primary), Err(trace)) => Err(IngestError::IngestAndRequestTrace {
+            primary: Box::new(primary),
+            trace,
+        }),
+        (Err(primary), Ok(())) => Err(primary),
+        (Ok(_), Err(trace)) => Err(IngestError::RequestTrace(trace)),
+        (Ok(value), Ok(())) => Ok(value),
+    }
 }
 
 /// The kind a lockfile counts as for an artifact type's `covers` list.
@@ -1140,6 +1164,7 @@ where
                 allow_dirty,
                 publication_mapping: None,
                 operation_identity: None,
+                request_trace: None,
             },
         )
         .await
@@ -1172,6 +1197,7 @@ where
                 allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: None,
+                request_trace: None,
             },
         )
         .await
@@ -1203,6 +1229,7 @@ where
                 allow_dirty: false,
                 publication_mapping: None,
                 operation_identity: Some(operation_identity),
+                request_trace: None,
             },
         )
         .await
@@ -1239,6 +1266,38 @@ where
                 allow_dirty: false,
                 publication_mapping,
                 operation_identity: None,
+                request_trace: None,
+            },
+        )
+        .await
+    }
+
+    /// Ingests with a caller-owned request trace destination and channel bound.
+    ///
+    /// # Errors
+    /// Trace open, saturation and persistence errors refuse publication.
+    pub async fn ingest_with_publication_and_trace(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        publication_mapping: Option<SnapshotVersion>,
+        request_trace: Option<&crate::lsp::trace::TraceDeclaration>,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            IngestRunOptions {
+                cancel: &CancelToken::new(),
+                concurrency: default_concurrency(),
+                allow_dirty: false,
+                publication_mapping,
+                operation_identity: None,
+                request_trace,
             },
         )
         .await
@@ -1262,6 +1321,8 @@ where
     where
         S: 'static,
     {
+        let request_trace_path = options.request_trace.map(|declared| declared.path.clone());
+        let mut trace = crate::lsp::trace::RunTrace::open(None)?;
         let mut lease = None;
         let mut left_out = LeftOut::default();
         let timings = Timings::default();
@@ -1274,13 +1335,26 @@ where
                 &mut lease,
                 &mut left_out,
                 &timings,
+                &mut trace,
             )
             .await;
         if let Some(lease) = lease {
-            warn_close_failures(lease.release().await);
+            let failures = if outcome
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.missing_server_executable().is_some())
+            {
+                lease.discard().await
+            } else {
+                lease.release().await
+            };
+            warn_close_failures(failures);
         }
-        timings.log(&artifact, outcome.is_ok());
+        let trace_outcome = trace.finish().await;
+        timings.log(&artifact, outcome.is_ok() && trace_outcome.is_ok());
+        let outcome = finish_trace_outcome(outcome, trace_outcome);
         outcome.map(|mut report| {
+            report.request_trace_path = request_trace_path;
             report.ignore_patterns = self.call_ignore.patterns().to_vec();
             report.files_ignored_by_call = left_out.ignored_by_call;
             report.not_read = left_out.not_read;
@@ -1302,6 +1376,7 @@ where
         lease: &mut Option<SessionLease>,
         left_out: &mut LeftOut,
         timings: &Timings,
+        trace: &mut crate::lsp::trace::RunTrace,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -1312,6 +1387,7 @@ where
             allow_dirty,
             publication_mapping,
             operation_identity,
+            request_trace,
         } = options;
         if self.structural_only && self.content_embedding.is_some() {
             return Err(IngestError::StructuralOnlyWithEmbedding);
@@ -1955,6 +2031,10 @@ where
         }
         phase.finish(walked.len());
 
+        if request_trace.is_some() {
+            *trace = crate::lsp::trace::RunTrace::open(request_trace)?;
+        }
+
         // Spawned only now that the plan has passed, so a refused ingest buys
         // no process; the servers load their projects while the graph is
         // assembled below.
@@ -1962,7 +2042,7 @@ where
             let phase = PhaseClock::start(timings, &artifact, "lsp.start");
             *lease = Some(
                 self.session_pool
-                    .acquire(
+                    .acquire_traced(
                         key,
                         &source,
                         &workspace_root,
@@ -1970,9 +2050,18 @@ where
                         bounds,
                         policy,
                         &project_dirs,
+                        trace.sink("lsp.start"),
                     )
                     .await?,
             );
+            if let Some(session) = lease.as_ref() {
+                tracing::info!(
+                    artifact = %artifact,
+                    server_pids = ?session.server_pids(),
+                    reused = session.reused(),
+                    "ingest language-server lease"
+                );
+            }
             phase.finish(detected.len());
         }
 
@@ -2311,8 +2400,10 @@ where
             // asked as soon as it has loaded its project, so a slow one never
             // holds back the rest (DL-603 item 2). The wall time until the
             // last one was ready is the warm-up; the rest is the pass's own.
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.calls"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.calls");
-            let calls = lsp_calls::build(
+            let (warm_up, calls) = lsp_calls::build(
                 lease.sessions(),
                 &root,
                 parallelism,
@@ -2326,8 +2417,17 @@ where
                 &cs.nodes,
                 &depth,
             )
-            .await?;
-            phase.finish_after("lsp.warmup", calls.warm_up, calls.edges.len());
+            .await;
+            let calls = match calls {
+                Ok(calls) => {
+                    phase.finish_after("lsp.warmup", warm_up, calls.edges.len());
+                    calls
+                }
+                Err(error) => {
+                    phase.end_after("lsp.warmup", warm_up);
+                    return Err(error.into());
+                }
+            };
             if !calls.unnamed_units.is_empty() {
                 tracing::info!(
                     artifact = %artifact,
@@ -2364,6 +2464,8 @@ where
             );
             cs.edges.extend(calls.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.imports"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.imports");
             let imports = lsp_imports::build(
                 lease.sessions(),
@@ -2411,6 +2513,8 @@ where
             unresolved_imports = imports.unresolved;
             cs.edges.extend(imports.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.implements"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.implements");
             let implements = lsp_implements::build(
                 lease.sessions(),
@@ -2455,6 +2559,8 @@ where
             implements_gaps = implements.gaps();
             cs.edges.extend(implements.edges);
 
+            trace.check()?;
+            lease.sessions().set_trace(trace.sink("lsp.re_exports"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.re_exports");
             let re_exports = lsp_re_exports::build(
                 lease.sessions(),
@@ -2491,6 +2597,10 @@ where
             re_export_gaps = re_exports.gaps;
             cs.edges.extend(re_exports.edges);
 
+            trace.check()?;
+            lease
+                .sessions()
+                .set_trace(trace.sink("lsp.declared_bodies"));
             let phase = PhaseClock::start(timings, &artifact, "lsp.declared_bodies");
             let bodies = lsp_bodies::build(
                 lease.sessions(),
@@ -2529,6 +2639,12 @@ where
             }
             cs.edges.extend(bodies.edges);
         }
+
+        if let Some(mut finished) = lease.take() {
+            finished.sessions().set_trace(trace.sink("lsp.close"));
+            warn_close_failures(finished.release().await);
+        }
+        trace.finish().await?;
 
         // After the last edge lands, so the dependency graph the carry-over
         // reads is the complete one, and before the request digest, so a
@@ -3005,6 +3121,7 @@ struct PhaseClock<'t> {
     artifact: String,
     phase: &'static str,
     started: std::time::Instant,
+    recorded: bool,
 }
 
 impl<'t> PhaseClock<'t> {
@@ -3016,14 +3133,16 @@ impl<'t> PhaseClock<'t> {
             artifact,
             phase,
             started: std::time::Instant::now(),
+            recorded: false,
         }
     }
 
     /// `items` is the phase's own output count, so a finished phase can be
     /// told from one that finished having done nothing.
-    fn finish(self, items: usize) {
+    fn finish(mut self, items: usize) {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.timings.record(self.phase, elapsed_ms);
+        self.recorded = true;
         tracing::info!(
             artifact = %self.artifact,
             phase = self.phase,
@@ -3036,7 +3155,16 @@ impl<'t> PhaseClock<'t> {
     /// Finishes a phase whose first `head` of wall time belongs to the phase
     /// `before`: recorded as `before` for that span and as this phase for the
     /// rest, so the two sum to the wall time and neither is counted twice.
-    fn finish_after(self, before: &'static str, head: std::time::Duration, items: usize) {
+    fn finish_after(mut self, before: &'static str, head: std::time::Duration, items: usize) {
+        self.end_head(before, head);
+        self.finish(items);
+    }
+
+    fn end_after(mut self, before: &'static str, head: std::time::Duration) {
+        self.end_head(before, head);
+    }
+
+    fn end_head(&mut self, before: &'static str, head: std::time::Duration) {
         let elapsed = self.started.elapsed();
         let head = head.min(elapsed);
         let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
@@ -3047,15 +3175,26 @@ impl<'t> PhaseClock<'t> {
             elapsed_ms = ms(head),
             "ingest phase finished"
         );
-        PhaseClock {
-            started: self.started + head,
-            ..self
-        }
-        .finish(items);
+        self.started += head;
     }
 }
 
-/// Every phase one ingest finished, and how long each took.
+impl Drop for PhaseClock<'_> {
+    fn drop(&mut self) {
+        if !self.recorded {
+            let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.timings.record(self.phase, elapsed_ms);
+            tracing::info!(
+                artifact = %self.artifact,
+                phase = self.phase,
+                elapsed_ms,
+                "ingest phase ended before completion"
+            );
+        }
+    }
+}
+
+/// Every phase one ingest entered, and how long each took.
 ///
 /// Language-server time is reported apart from the structural work: a cold
 /// server's start and warm-up is the server loading its own project, not
@@ -3123,7 +3262,7 @@ struct TimingSummary {
     lsp_queries_ms: u64,
     /// Embedding provider calls.
     embedding_ms: u64,
-    /// Every phase, in the order it finished.
+    /// Every phase, in the order it ended.
     phases: Vec<(&'static str, u64)>,
 }
 
@@ -3314,6 +3453,18 @@ impl<LE> IngestError<LE>
 where
     LE: std::error::Error + Send + Sync + 'static,
 {
+    /// The missing tool remains structured across host transports.
+    pub fn missing_server_executable(&self) -> Option<&crate::MissingServerExecutable> {
+        match self {
+            Self::CallEdges(CallEdgeError::MissingExecutable(missing))
+            | Self::ImportEdges(ImportEdgeError::MissingExecutable(missing))
+            | Self::ImplementsEdges(ImplementsEdgeError::MissingExecutable(missing))
+            | Self::DeclaredBodyEdges(DeclaredBodyError::MissingExecutable(missing))
+            | Self::ReExportEdges(ReExportError::MissingExecutable(missing)) => Some(missing),
+            _ => None,
+        }
+    }
+
     /// Lifts a worker's [`BageBuildError`] into the pipeline's error type via
     /// the runner's `BageBuildError -> RunFileError` bridge.
     fn from_bage(err: BageBuildError<StorageError>) -> Self {
@@ -3734,10 +3885,165 @@ mod tests {
         );
     }
 
-    /// E2 ACCEPTANCE: a parallel run (concurrency 8) produces a byte-identical
-    /// [`IngestReport`] to a forced-serial baseline (concurrency 1) on the same
-    /// multi-file fixture — proving the walk-order reassembly makes fan-out
-    /// observationally equivalent to the serial for-loop.
+    #[test]
+    fn request_trace_failure_keeps_primary_ingest_error_in_its_source_chain() {
+        let primary = IngestError::<std::io::Error>::Cancelled;
+        let trace = crate::lsp::trace::TraceError {
+            path: "declared-trace.jsonl".into(),
+            kind: crate::lsp::trace::TraceFailureKind::Write,
+            cause: "disk refused write".to_owned(),
+        };
+        let error = finish_trace_outcome::<(), _>(Err(primary), Err(trace))
+            .expect_err("both failures remain visible");
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        let mut found = false;
+        while let Some(current) = cause {
+            found |= current
+                .downcast_ref::<IngestError<std::io::Error>>()
+                .is_some_and(|error| matches!(error, IngestError::Cancelled));
+            found |= current
+                .downcast_ref::<Box<IngestError<std::io::Error>>>()
+                .is_some_and(|error| matches!(error.as_ref(), IngestError::Cancelled));
+            cause = current.source();
+        }
+        assert!(found, "primary ingest error was hidden: {error}");
+        assert!(error.to_string().contains("disk refused write"));
+    }
+
+    #[tokio::test]
+    async fn existing_request_trace_refuses_before_ingest_publication() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-existing", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage.clone(), blobs);
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("trace.jsonl")).unwrap();
+        std::fs::write(&path, b"retained evidence").expect("existing evidence");
+        let declaration = crate::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::MIN,
+        };
+        let error = pipeline
+            .ingest_with_publication_and_trace(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                None,
+                Some(&declaration),
+            )
+            .await
+            .expect_err("existing destination refuses");
+        assert!(matches!(error, IngestError::RequestTrace(ref error) if error.path == path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"retained evidence");
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn saturated_request_trace_refuses_at_the_pipeline_publication_fence() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-saturated", "main").unwrap();
+        let storage = embedding_store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = embedding_pipeline(storage.clone(), blobs);
+        let path = Utf8PathBuf::from("declared-saturated.jsonl");
+        let mut trace = crate::lsp::trace::RunTrace::saturated(path.clone());
+        let mut lease = None;
+        let cancel = CancelToken::new();
+        let outcome = pipeline
+            .ingest_in_sessions(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 1,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                    request_trace: None,
+                },
+                &mut lease,
+                &mut LeftOut::default(),
+                &Timings::default(),
+                &mut trace,
+            )
+            .await;
+        if let Some(lease) = lease {
+            warn_close_failures(lease.release().await);
+        }
+        let drained = trace.finish().await;
+        let error = outcome.expect_err("lost trace events must prevent publication");
+        assert!(
+            matches!(&error, IngestError::RequestTrace(error) if error.path == path),
+            "{error}"
+        );
+        // Early phase checks may refuse before the final drain; either path must preserve failure.
+        if let Err(error) = drained {
+            assert_eq!(error.path, path);
+        }
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+        assert!(
+            storage
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_trace_drains_without_publication() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("trace-cancelled", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage.clone(), blobs);
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("trace.jsonl")).unwrap();
+        let declaration = crate::lsp::trace::TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::MIN,
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let error = pipeline
+            .ingest_inner(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 1,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                    request_trace: Some(&declaration),
+                },
+            )
+            .await
+            .expect_err("cancelled ingest refuses");
+        assert!(matches!(error, IngestError::Cancelled));
+        assert!(
+            !path.exists(),
+            "pre-cancelled ingest must not create trace evidence"
+        );
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+    }
+
+    /// Parallel assembly must preserve the serial result and walk order.
     #[tokio::test]
     async fn parallel_run_report_is_identical_to_serial_baseline() {
         let repo = fixture_repo();
@@ -3758,6 +4064,7 @@ mod tests {
                     allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await
@@ -3776,6 +4083,7 @@ mod tests {
                     allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await
@@ -5458,6 +5766,14 @@ mod tests {
                     mode: crate::lsp::detect::ReadyMode::Latest,
                 })
                 .collect(),
+            missing_executable_patterns: c
+                .missing_executable_patterns
+                .iter()
+                .map(|p| crate::MissingExecutablePattern {
+                    prefix: p.prefix.clone(),
+                    suffix: p.suffix.clone(),
+                })
+                .collect(),
             private_home: c.private_home,
             linked_dirs: c
                 .workspace
@@ -5513,6 +5829,7 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: crate::SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
@@ -6023,6 +6340,80 @@ mod tests {
             .ingest(root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await;
         (storage, outcome)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_server_timing_covers_success_and_a_failed_calls_phase() {
+        for wired in [false, true] {
+            let (_dir, root) = helpers_crate(wired);
+            let artifact = ArtifactRef::new("github.com/me/failed-calls-timing", "main").unwrap();
+            let (_ws, workspace) = workspace_base();
+            let storage = vector_store(crate::testing::dimension()).await;
+            let (blobs, _bd) = blob_store();
+            let mut bounds = session_bounds(std::time::Duration::from_secs(60));
+            bounds.ready_deadline = if wired {
+                std::time::Duration::from_secs(120)
+            } else {
+                std::time::Duration::from_millis(1500)
+            };
+            let pipeline =
+                IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                    .with_content_embedding(crate::testing::content_embedding_runtime())
+                    .with_embedding_units(crate::testing::shipped_embedding_units())
+                    .with_language_servers(
+                        rust_analyzer()
+                            .in_workspace_root(workspace)
+                            .with_session_bounds(bounds)
+                            .with_session_pool_policy(warm(std::time::Duration::ZERO)),
+                    );
+            let timings = Timings::default();
+            let cancel = CancelToken::new();
+            let mut lease = None;
+            let mut trace = crate::lsp::trace::RunTrace::open(None).expect("trace disabled");
+            let outcome = pipeline
+                .ingest_in_sessions(
+                    &root,
+                    artifact.clone(),
+                    Snapshot::committed(1).unwrap(),
+                    IngestRunOptions {
+                        cancel: &cancel,
+                        concurrency: 1,
+                        allow_dirty: false,
+                        publication_mapping: None,
+                        operation_identity: None,
+                        request_trace: None,
+                    },
+                    &mut lease,
+                    &mut LeftOut::default(),
+                    &timings,
+                    &mut trace,
+                )
+                .await;
+            if let Some(lease) = lease {
+                warn_close_failures(lease.release().await);
+            }
+            let summary = timings.summary();
+            if wired {
+                outcome.expect("the declared module opens the real server gate");
+                assert!(summary.lsp_warmup_ms > 0, "{summary:?}");
+                assert!(summary.lsp_queries_ms > 0, "{summary:?}");
+                assert!(Storage::get_artifact(&storage, &artifact).await.is_ok());
+            } else {
+                assert!(
+                    matches!(outcome, Err(IngestError::CallEdges(_))),
+                    "{outcome:?}"
+                );
+                assert!(summary.lsp_warmup_ms >= 1500, "{summary:?}");
+                assert_untouched(&storage, &artifact).await;
+            }
+            assert!(
+                summary
+                    .phases
+                    .iter()
+                    .any(|(phase, _)| *phase == "lsp.calls"),
+                "{summary:?}"
+            );
+        }
     }
 
     /// The real server whose gate can never open refuses by the declared
@@ -6625,6 +7016,57 @@ while True:
         (storage, outcome)
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_refuses_ingest_with_server_remedy_and_no_publication() {
+        let scripts = TempDir::new().expect("tempdir");
+        let script = scripts.path().join("missing_tool.py");
+        let body = LOADING_SERVER.replace(
+            "    if \"id\" in msg and method != mute:",
+            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:",
+        );
+        assert_ne!(body, LOADING_SERVER, "fixture injection must be reached");
+        std::fs::write(&script, body).expect("write server");
+        let mut candidate = crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+            ],
+        );
+        candidate.install_hint = Some("install-custom-toolchain".into());
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let servers = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let artifact = ArtifactRef::new("fixture/missing-tool", "main").expect("artifact");
+        let (storage, outcome) = ingest_with_loading_server(
+            servers,
+            session_bounds(std::time::Duration::from_secs(5)),
+            &artifact,
+        )
+        .await;
+        let error = outcome.expect_err("missing tool refuses ingest");
+        assert!(
+            matches!(&error, IngestError::CallEdges(CallEdgeError::MissingExecutable(missing))
+            if missing.command == "python3" && missing.executable == "compiler-tool")
+        );
+        assert!(
+            error.to_string().contains("install-custom-toolchain"),
+            "{error}"
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "refused ingest published an artifact"
+        );
+    }
+
     /// A server still loading when its session opens is WAITED FOR: the call
     /// pass does not start until the server reports its load done, so the edge
     /// is in the graph however long the load took. Asked earlier, this server
@@ -6954,6 +7396,205 @@ while True:
             ),
             "a refused ingest published the artifact"
         );
+    }
+
+    /// Failed toolchain state must not survive into an install-and-retry ingest.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_failure_is_not_kept_in_the_warm_pool() {
+        failed_pool_retention(true).await;
+    }
+
+    /// Other failures retain the session when the declared policy keeps it warm.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn non_missing_failure_is_kept_in_the_warm_pool() {
+        failed_pool_retention(false).await;
+    }
+
+    async fn failed_pool_retention(missing: bool) {
+        let scripts = TempDir::new().expect("scripts");
+        let script = scripts.path().join("missing_warm.py");
+        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
+            "    if method == 'textDocument/definition':\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
+        assert_ne!(body, LOADING_SERVER);
+        let body = if missing {
+            body
+        } else {
+            body.replace("needed [compiler-tool] missing", "ordinary query failure")
+        };
+        std::fs::write(&script, body).expect("script");
+        let dir = TempDir::new().expect("repo");
+        let root = utf8_root(&dir);
+        commit_main(
+            &root,
+            &[("Cargo.toml", ROOT_LIB_MANIFEST), ("lib.rs", LOADING_LIB)],
+        );
+        let (_ws, workspace) = workspace_base();
+        let mut candidate = crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+            ],
+        );
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let mut bounds = session_bounds(std::time::Duration::from_secs(5));
+        bounds.ready_deadline = std::time::Duration::from_millis(200);
+        let declared = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements())
+            .in_workspace_root(workspace)
+            .with_session_bounds(bounds)
+            .with_session_pool_policy(warm(std::time::Duration::from_secs(60)));
+        let pool = crate::LspSessionPool::new();
+        let storage = vector_store(crate::testing::dimension()).await;
+        let (blobs, _bd) = blob_store();
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_content_embedding(crate::testing::content_embedding_runtime())
+            .with_embedding_units(crate::testing::shipped_embedding_units())
+            .with_language_servers(declared)
+            .with_session_pool(pool.clone());
+        let artifact = ArtifactRef::new("fixture/warm-missing", "main").expect("artifact");
+        let result = pipeline
+            .ingest_allow_dirty(&root, artifact, Snapshot::committed(1).unwrap(), true)
+            .await;
+        let error = result.expect_err("server refuses");
+        assert_eq!(error.missing_server_executable().is_some(), missing);
+        let spawned = pool.spawned();
+        let held = pool.warm();
+        let alive_after_release: Vec<_> = spawned.iter().map(|(pid, _)| alive(*pid)).collect();
+        pool.close_root(&root).await;
+        assert_eq!(
+            spawned.len(),
+            1,
+            "the ingest must acquire its session from this pool"
+        );
+        if missing {
+            assert!(!alive_after_release[0], "discard left the server running");
+            assert!(held.is_empty(), "failed server was retained: {held:?}");
+        } else {
+            assert_eq!(held.len(), 1, "ordinary failure lost its warm lease");
+            assert_eq!(held[0].pids, vec![spawned[0].0]);
+        }
+    }
+
+    async fn missing_tool_at(
+        files: &[(&str, &str)],
+        method: &str,
+        at: &str,
+    ) -> IngestError<<PdfiumDocLoader as DocLoader>::Error> {
+        let scripts = TempDir::new().expect("tempdir");
+        let script = scripts.path().join("missing_at.py");
+        let body = LOADING_SERVER.replace("    if \"id\" in msg and method != mute:",
+            "    if 'id' in msg and starts_reload(method, params):\n        write({'jsonrpc': '2.0', 'id': msg['id'], 'error': {'code': -32603, 'message': 'needed [compiler-tool] missing'}})\n        continue\n    if \"id\" in msg and method != mute:");
+        assert_ne!(body, LOADING_SERVER);
+        std::fs::write(&script, body).expect("fixture");
+        let mut candidate = quiescent_signal(crate::ServerCandidate::new(
+            "python3",
+            vec![
+                "-B".into(),
+                script.to_string_lossy().into_owned(),
+                "0".into(),
+                String::new(),
+                "0".into(),
+                method.into(),
+                at.into(),
+            ],
+        ));
+        candidate.install_hint = Some("install-server".into());
+        candidate.missing_executable_patterns = vec![crate::MissingExecutablePattern {
+            prefix: "needed [".into(),
+            suffix: "] missing".into(),
+        }];
+        let servers = LanguageServers::new([("rust".into(), vec![candidate])])
+            .with_language_requirements(shipped_requirements());
+        let artifact = ArtifactRef::new("fixture/missing-at", "main").expect("artifact");
+        let (storage, result) = ingest_files_with_server(
+            files,
+            servers,
+            session_bounds(std::time::Duration::from_secs(5)),
+            &artifact,
+        )
+        .await;
+        let error = result.expect_err("missing dependency refuses");
+        let missing = error
+            .missing_server_executable()
+            .expect("structured missing dependency");
+        assert_eq!(missing.install_hint.as_deref(), Some("install-server"));
+        assert_eq!(missing.executable, "compiler-tool");
+        assert!(matches!(
+            Storage::get_artifact(&storage, &artifact).await,
+            Err(StorageError::ArtifactNotFound(_))
+        ));
+        error
+    }
+
+    /// A dependency failure in imports cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_imports_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[("lib.rs", PACKAGE_ONLY_LIB)],
+            "textDocument/definition",
+            "take(v)",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::ImportEdges(ImportEdgeError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in implements cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_implements_keeps_typed_details() {
+        let lib = "pub trait Shape {\n    fn area(&self) -> i32;\n}\n\npub struct Square;\n\nimpl Shape for Square {\n    fn area(&self) -> i32 {\n        1\n    }\n}\n";
+        let error = missing_tool_at(&[("lib.rs", lib)], "textDocument/implementation", "").await;
+        assert!(matches!(
+            error,
+            IngestError::ImplementsEdges(ImplementsEdgeError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in re-exports cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_re_exports_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[
+                (
+                    "lib.rs",
+                    "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\npub use z::target;\n",
+                ),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "pub use",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::ReExportEdges(ReExportError::MissingExecutable(_))
+        ));
+    }
+
+    /// A dependency failure in declared bodies cannot become a generic query error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_tool_in_declared_bodies_keeps_typed_details() {
+        let error = missing_tool_at(
+            &[
+                ("lib.rs", "pub fn caller() -> i32 {\n    1\n}\n\nmod z;\n"),
+                ("z.rs", "pub fn target() -> i32 {\n    1\n}\n"),
+            ],
+            "textDocument/definition",
+            "mod z;",
+        )
+        .await;
+        assert!(matches!(
+            error,
+            IngestError::DeclaredBodyEdges(DeclaredBodyError::MissingExecutable(_))
+        ));
     }
 
     /// Ingests `files` under [`LOADING_SERVER`], which withdraws its ready
@@ -9024,6 +9665,115 @@ while True:
         }
     }
 
+    #[test]
+    fn a_failed_split_phase_logs_an_incomplete_end() {
+        #[derive(Default)]
+        struct Events(std::sync::Mutex<Vec<String>>);
+        impl tracing::Subscriber for Events {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut fields = String::new();
+                event.record(
+                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                        use std::fmt::Write;
+                        write!(&mut fields, "{}={value:?};", field.name()).unwrap();
+                    },
+                );
+                self.0.lock().unwrap().push(fields);
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let events = std::sync::Arc::new(Events::default());
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/incomplete-phase", "main").unwrap();
+        tracing::subscriber::with_default(events.clone(), || {
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.calls");
+            phase.started -= std::time::Duration::from_millis(300);
+            phase.end_after("lsp.warmup", std::time::Duration::from_millis(200));
+            PhaseClock::start(&timings, &artifact, "parse").finish(1);
+        });
+        let events = events.0.lock().unwrap();
+        let calls: Vec<_> = events
+            .iter()
+            .filter(|line| line.contains("phase=\"lsp.calls\""))
+            .collect();
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.contains("ingest phase ended before completion")),
+            "{events:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|line| line.contains("ingest phase finished")),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|line| line.contains("phase=\"parse\"")
+                    && line.contains("ingest phase finished")),
+            "{events:?}"
+        );
+        assert!(
+            !events.iter().any(|line| line.contains("phase=\"parse\"")
+                && line.contains("ingest phase ended before completion")),
+            "{events:?}"
+        );
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 3);
+        assert_eq!(summary.lsp_warmup_ms, 200);
+        assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
+    }
+
+    #[test]
+    fn finished_and_split_phases_are_recorded_once() {
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/finished-phase-timing", "main").unwrap();
+        PhaseClock::start(&timings, &artifact, "parse").finish(1);
+        let mut calls = PhaseClock::start(&timings, &artifact, "lsp.calls");
+        calls.started -= std::time::Duration::from_millis(300);
+        let started = calls.started;
+        calls.end_head("lsp.warmup", std::time::Duration::from_millis(200));
+        assert_eq!(
+            calls.started,
+            started + std::time::Duration::from_millis(200)
+        );
+        calls.finish(1);
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 3, "{summary:?}");
+        assert_eq!(summary.lsp_warmup_ms, 200);
+        assert!(summary.lsp_queries_ms >= 100, "{summary:?}");
+        assert_eq!(summary.phases[2].0, "lsp.calls");
+    }
+
+    #[test]
+    fn a_failed_phase_keeps_its_elapsed_time_in_the_totals() {
+        let timings = Timings::default();
+        let artifact = ArtifactRef::new("github.com/me/failed-phase-timing", "main").unwrap();
+        let failed = || -> Result<(), ()> {
+            let mut phase = PhaseClock::start(&timings, &artifact, "lsp.imports");
+            phase.started -= std::time::Duration::from_millis(250);
+            Err(())?;
+            phase.finish(0);
+            Ok(())
+        };
+        assert!(failed().is_err());
+        let summary = timings.summary();
+        assert_eq!(summary.phases.len(), 1);
+        assert_eq!(summary.phases[0].0, "lsp.imports");
+        assert!(summary.lsp_queries_ms >= 250, "{summary:?}");
+    }
+
     /// A server's start and warm-up are reported apart from Hylla's own
     /// structural work and from the queries that follow them, so no total
     /// hides where the time went.
@@ -9659,6 +10409,7 @@ while True:
                     allow_dirty: false,
                     publication_mapping: None,
                     operation_identity: None,
+                    request_trace: None,
                 },
             )
             .await

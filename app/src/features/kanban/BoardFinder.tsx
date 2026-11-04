@@ -19,7 +19,7 @@
  */
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -576,7 +576,7 @@ const NO_NEWS: SearchNews = {
 };
 
 /**
- * The line's words. Short, so each is whole on one line beside its Details
+ * The line's words. Short, so in the app's own font each is whole on one line
  * in the narrowest finder; Details says the rest.
  */
 export const LINE_WORDS = {
@@ -585,6 +585,28 @@ export const LINE_WORDS = {
   searchFailed: "Search failed.",
   meaningOff: "Meaning off.",
 } as const;
+
+/**
+ * Everything the line can say. Each is laid out, unseen, where the line says
+ * it, so the line is as tall as its tallest news in the person's own font and
+ * width, and holds that height whatever it says now.
+ */
+const LINE_FORMS = [
+  { words: LINE_WORDS.gettingReady, failure: false, details: false },
+  { words: LINE_WORDS.meaningOff, failure: false, details: true },
+  { words: LINE_WORDS.meaningFailed, failure: true, details: true },
+  { words: LINE_WORDS.searchFailed, failure: true, details: true },
+] as const;
+
+/**
+ * One form of the line. Words too wide for the line, in a wide font, break
+ * between words; Details drops under them when the two do not fit side by
+ * side.
+ */
+const LINE_ROW =
+  "col-start-1 row-start-1 flex min-w-0 flex-wrap content-start items-center gap-x-1 *:min-h-(--touch-target)";
+
+const DETAILS_LOOK = `${buttonVariants({ variant: "outline", size: "touch" })} ${NARROW_PAD}`;
 
 /**
  * One line, always the same height, saying what the search has to say: that
@@ -665,39 +687,54 @@ function SearchLine({
     <div
       data-testid="kanban-search-line"
       data-news={explained !== null || ready !== null ? "" : undefined}
-      // One line, one touch target tall, whatever it says or not. A finder
-      // too narrow for the words and Details side by side keeps two, always,
-      // so Details drops under the words rather than either being cut.
-      className="flex h-(--touch-target) min-w-0 flex-wrap content-start items-center gap-x-1 whitespace-nowrap text-body *:min-h-(--touch-target) @max-[10rem]:h-[calc(2*var(--touch-target))]"
+      // Every form in one cell: the line is as tall as the tallest, whatever
+      // it says or not, at any font and width.
+      className="relative grid min-w-0 grid-cols-1 text-body"
     >
-      {/* Always there while the line is: a live region inserted with its text
-          is not announced. */}
-      <p
-        role="status"
-        data-testid="kanban-search-status"
-        // Empty, it takes back the gap after it, so what follows starts at
-        // the line's edge.
-        className={`flex items-center empty:-me-1 ${ready !== null ? "text-muted-foreground" : ""}`}
-      >
-        {ready !== null
-          ? LINE_WORDS.gettingReady
-          : off !== null
-            ? LINE_WORDS.meaningOff
-            : (embedding?.said ?? "")}
-      </p>
-      {failure !== null && (
-        // Inserted with its words, so a new failure is announced, once.
-        <p
-          key={failure.testId}
-          role="alert"
-          data-tone="error"
-          data-testid={failure.testId}
-          className="flex items-center font-bold"
+      {LINE_FORMS.map((form) => (
+        <div
+          key={form.words}
+          aria-hidden="true"
+          data-line-form=""
+          className={`invisible ${LINE_ROW}`}
         >
-          {failure.line}
+          <span
+            className={`flex items-center ${form.failure ? "font-bold" : ""}`}
+          >
+            {form.words}
+          </span>
+          {form.details && <span className={DETAILS_LOOK}>Details</span>}
+        </div>
+      ))}
+      <div className={LINE_ROW}>
+        {/* Always there while the line is: a live region inserted with its
+            text is not announced. Empty, it is out of the flow, so it takes
+            no row of its own and what follows starts at the line's edge. */}
+        <p
+          role="status"
+          data-testid="kanban-search-status"
+          className={`flex items-center empty:absolute ${ready !== null ? "text-muted-foreground" : ""}`}
+        >
+          {ready !== null
+            ? LINE_WORDS.gettingReady
+            : off !== null
+              ? LINE_WORDS.meaningOff
+              : (embedding?.said ?? "")}
         </p>
-      )}
-      {explained !== null && detailsButton}
+        {failure !== null && (
+          // Inserted with its words, so a new failure is announced, once.
+          <p
+            key={failure.testId}
+            role="alert"
+            data-tone="error"
+            data-testid={failure.testId}
+            className="flex items-center font-bold"
+          >
+            {failure.line}
+          </p>
+        )}
+        {explained !== null && detailsButton}
+      </div>
       <Dialog open={open && explained !== null} onOpenChange={setOpen}>
         <DialogContent
           data-testid="kanban-search-details"

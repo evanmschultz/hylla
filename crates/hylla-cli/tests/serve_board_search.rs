@@ -80,8 +80,7 @@ fn serve(data_dir: &Path, calls: &[(&str, Value)]) -> Vec<Value> {
         .collect()
 }
 
-/// The `mode` choices the listed `hylla_board_search` schema allows, in either
-/// shape a schema generator writes a string enum in.
+/// Read the offered choices from the served property, not an unused definition.
 fn advertised_modes(list: &Value) -> Vec<String> {
     let tool = list["result"]["tools"]
         .as_array()
@@ -89,16 +88,86 @@ fn advertised_modes(list: &Value) -> Vec<String> {
         .iter()
         .find(|t| t["name"] == json!("hylla_board_search"))
         .expect("hylla_board_search is listed");
-    let def = &tool["inputSchema"]["$defs"]["BoardSearchMode"];
-    let strings = |v: &Value| v.as_str().map(str::to_owned);
-    match def.get("enum").and_then(Value::as_array) {
-        Some(names) => names.iter().filter_map(strings).collect(),
-        None => def["oneOf"]
-            .as_array()
-            .expect("enum or oneOf")
-            .iter()
-            .filter_map(|arm| arm.get("const").and_then(strings))
-            .collect(),
+    fn choices(schema: &Value) -> Vec<String> {
+        if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
+            let non_null: Vec<_> = arms.iter().filter(|arm| arm["type"] != "null").collect();
+            assert_eq!(non_null.len(), 1, "expected nullable mode: {schema}");
+            return choices(non_null[0]);
+        }
+        let names: Vec<_> = match schema.get("enum").and_then(Value::as_array) {
+            Some(names) => names
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .expect("mode enum member is a string")
+                        .to_owned()
+                })
+                .collect(),
+            None => schema["oneOf"]
+                .as_array()
+                .expect("inline mode enum or oneOf")
+                .iter()
+                .map(|arm| {
+                    arm["const"]
+                        .as_str()
+                        .expect("mode const is a string")
+                        .to_owned()
+                })
+                .collect(),
+        };
+        assert!(
+            !names.is_empty(),
+            "mode choices must not be empty: {schema}"
+        );
+        names
+    }
+    choices(&tool["inputSchema"]["properties"]["mode"])
+}
+
+#[test]
+fn advertised_modes_reads_inline_choices_not_stale_definitions() {
+    for mode in [
+        json!({"type": "string", "enum": ["keyword"]}),
+        json!({"oneOf": [{"const": "keyword"}]}),
+        json!({"anyOf": [{"type": "string", "enum": ["keyword"]}, {"type": "null"}]}),
+        json!({"anyOf": [{"type": "null"}, {"oneOf": [{"const": "keyword"}]}]}),
+    ] {
+        let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+            "$defs": {"BoardSearchMode": {"enum": ["keyword", "vector", "mixed"]}},
+            "properties": {"mode": mode}
+        }}]}});
+        assert_eq!(advertised_modes(&list), ["keyword"], "{list}");
+    }
+}
+
+#[test]
+fn advertised_modes_retains_every_inline_choice() {
+    let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+        "properties": {"mode": {"anyOf": [
+            {"enum": ["keyword", "vector", "mixed"]}, {"type": "null"}
+        ]}}
+    }}]}});
+    assert_eq!(advertised_modes(&list), ["keyword", "vector", "mixed"]);
+}
+
+#[test]
+fn advertised_modes_refuses_missing_or_malformed_inline_choices() {
+    for mode in [
+        Value::Null,
+        json!({"$ref": "#/$defs/BoardSearchMode"}),
+        json!({"enum": []}),
+        json!({"enum": ["keyword", 7]}),
+        json!({"oneOf": [{"const": "keyword"}, {"type": "string"}]}),
+        json!({"anyOf": [{"enum": ["keyword"]}, {"enum": ["vector"]}]}),
+    ] {
+        let list = json!({"result": {"tools": [{"name": "hylla_board_search", "inputSchema": {
+            "$defs": {"BoardSearchMode": {"enum": ["keyword"]}},
+            "properties": {"mode": mode}
+        }}]}});
+        assert!(
+            std::panic::catch_unwind(|| advertised_modes(&list)).is_err(),
+            "malformed inline choices must fail: {list}"
+        );
     }
 }
 
@@ -124,7 +193,8 @@ fn turn_on_embeddings(data_dir: &Path) -> Value {
         (
             "hylla_settings_board_search_set",
             json!({"embeddings": true, "embedding_model": "embed_board",
-                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+                "search_deadline_ms": 30_000}),
         ),
     )
 }
