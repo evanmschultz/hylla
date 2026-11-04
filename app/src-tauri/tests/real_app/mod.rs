@@ -654,6 +654,12 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
+    // Browser/setup failures cannot satisfy the negative observer control.
+    if let Some(case) = case {
+        ran.check_case(specs[0], case);
+    } else {
+        ran.check();
+    }
     if case.is_some_and(|name| name.contains("isolated=true")) {
         let mut declaration = hylla_config::Cascade::new();
         declaration.push(
@@ -674,111 +680,56 @@ async fn run_specs_in(
                 .expect("isolated observation evidence"),
         )
         .expect("typed evidence JSON");
-        let first = evidence["failure"].as_i64().expect("failure band");
-        let band = evidence["recovery"].as_i64().expect("recovery band");
-        assert!(band >= first, "recovery mark regressed");
-        assert!(
-            band - first <= 32,
-            "recovery evidence exceeds 32 committed bands; not inspected"
-        );
-        let comments: std::collections::HashSet<String> = evidence["comments"]
-            .as_array()
-            .expect("fixture comments")
-            .iter()
-            .map(|id| id.as_str().expect("comment id").to_owned())
-            .collect();
-        let mut previous = std::collections::BTreeMap::new();
-        let mut previous_fixture_notices = std::collections::HashSet::new();
-        for ordinal in first..=band {
-            let head = graph
-                .head_at(
-                    hylla_model::Snapshot::committed(ordinal).expect("diagnostic committed band"),
-                )
-                .await
-                .expect("diagnostic snapshot");
-            let mut current = std::collections::BTreeMap::new();
-            let mut current_fixture_notices = std::collections::HashSet::new();
-            for kind in [
-                hylla_work::WorkNodeKind::Run,
-                hylla_work::WorkNodeKind::Question,
-                hylla_work::WorkNodeKind::Answer,
-                hylla_work::WorkNodeKind::Outcome,
-                hylla_work::WorkNodeKind::Branch,
-                hylla_work::WorkNodeKind::Attachment,
-                hylla_work::WorkNodeKind::Card,
-                hylla_work::WorkNodeKind::Comment,
-                hylla_work::WorkNodeKind::Receipt,
-                hylla_work::WorkNodeKind::Draft,
-                hylla_work::WorkNodeKind::Notice,
-                hylla_work::WorkNodeKind::Column,
-                hylla_work::WorkNodeKind::Order,
-                hylla_work::WorkNodeKind::Nesting,
-            ] {
-                for id in head.ids_of(kind) {
-                    let node = head.node(&id).expect("typed evidence node");
-                    let fingerprint = format!("{node:?}");
-                    if node.kind == hylla_work::WorkNodeKind::Notice
-                        && node
-                            .notice
-                            .as_ref()
-                            .and_then(|notice| notice.question_id.as_ref())
-                            .is_some_and(|comment| comments.contains(comment.as_str()))
-                    {
-                        current_fixture_notices.insert(id.clone());
-                    }
-                    if ordinal > first && previous.get(&id) != Some(&fingerprint) {
-                        assert!(
-                            !previous.contains_key(&id),
-                            "existing row changed during recovery: {node:?}"
-                        );
-                        assert_eq!(
-                            node.kind,
-                            hylla_work::WorkNodeKind::Notice,
-                            "non-Notice added during recovery: {node:?}"
-                        );
-                        let notice = node.notice.as_ref().expect("Notice record");
-                        assert!(
-                            notice
-                                .question_id
-                                .as_ref()
-                                .is_some_and(|id| comments.contains(id.as_str())),
-                            "Notice is not for fixture comment: {node:?}"
-                        );
-                        println!("isolated allowed notice at={ordinal}: {node:?}");
-                    }
-                    current.insert(id, fingerprint);
-                }
-            }
-            if ordinal > first {
-                for id in previous.keys() {
-                    if !current.contains_key(id) {
-                        assert!(
-                            previous_fixture_notices.contains(id),
-                            "non-fixture-Notice row removed during recovery: {id}"
-                        );
-                        println!(
-                            "isolated allowed notice retirement at={ordinal} id={id} previous={}",
-                            previous[id]
-                        );
-                    }
-                }
-            }
-            previous = current;
-            previous_fixture_notices = current_fixture_notices;
+        if case.is_some_and(|name| name.contains("across fixture notice")) {
+            assert_eq!(
+                evidence.get("hold_error"),
+                Some(&serde_json::Value::Null),
+                "native hold evidence overflow or collection failure"
+            );
+            let hold: Vec<comment_hold::Evidence> =
+                serde_json::from_value(evidence["hold"].clone()).expect("native hold evidence");
+            println!("native recovery hold evidence: {}", evidence["hold"]);
+            comment_hold::require_explicit_release(
+                &hold,
+                evidence["card"].as_str().expect("fixture card"),
+                evidence["hold_id"].as_str().expect("fixture hold"),
+            )
+            .expect("native explicit release cause");
         }
-        println!(
-            "isolated recovery path={}",
-            if band == first {
-                "mark-equal"
-            } else {
-                "mark-moved-by-notices"
+        let forbidden =
+            case.is_some_and(|name| name.contains("with a forbidden committed comment"));
+        if forbidden {
+            recovery_oracle::require_committed_offender(&graph, &evidence).await;
+        }
+        let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
+        // Keep the actual observer call shared: omitting it must make the negative fail.
+        let observed = tokio::spawn(async move {
+            recovery_oracle::check_recovery(&graph, &evidence).await;
+        })
+        .await;
+        if forbidden {
+            let rejected = observed.expect_err("observer accepted forbidden committed change");
+            assert!(
+                rejected.is_panic(),
+                "observer task did not panic: {rejected}"
+            );
+            let payload = rejected.into_panic();
+            let text = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .expect("observer assertion text");
+            assert!(
+                text.contains("non-Notice added during recovery")
+                    && text.contains(offender.as_deref().expect("offender identity")),
+                "unexpected observer rejection: {text}"
+            );
+        } else if let Err(error) = observed {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
             }
-        );
-    }
-    if let Some(case) = case {
-        ran.check_case(specs[0], case);
-    } else {
-        ran.check();
+            panic!("observer task failed: {error}");
+        }
     }
 }
 
@@ -918,8 +869,11 @@ async fn spawn_vitest(
     }
 }
 
+#[path = "../../src/wdio_comment_hold.rs"]
+mod comment_hold;
 #[path = "diagnostic.rs"]
 mod diagnostic;
+mod recovery_oracle;
 
 /// Where, when set, each test keeps the vitest report it is judged on, as
 /// `<test>.json`, replaced by each later check. The gate's load-flake step

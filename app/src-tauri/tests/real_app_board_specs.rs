@@ -200,6 +200,30 @@ async fn real_app_failed_held_thread_recovers() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_across_fixture_notices",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_rejects_forbidden_committed_comment",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement with a forbidden committed comment; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_failed_held_thread_recovers_with_channel() {
     real_app::run_case_as(
         "real_app_failed_held_thread_recovers_with_channel",
