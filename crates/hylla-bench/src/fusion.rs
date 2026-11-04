@@ -478,6 +478,7 @@ impl Fusion {
                 artifact_type: ingest.artifact_type.clone(),
                 prompt_profile: ingest.prompt_set.clone(),
                 ignore: ingest.ignore.clone(),
+                plain_text: false,
             },
         )
         .await

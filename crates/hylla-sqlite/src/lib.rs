@@ -25,6 +25,7 @@
 //! own error, and the seam's own faults reach that error through
 //! [`From<Fault>`].
 
+pub mod admission;
 pub mod contention;
 pub mod utc;
 

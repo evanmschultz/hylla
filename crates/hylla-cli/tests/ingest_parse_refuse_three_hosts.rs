@@ -103,8 +103,16 @@ async fn settings(data_dir: &Utf8Path) -> SettingsDb {
 
 /// The CLI binary: exit status, stdout, stderr.
 fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
+    cli_with_options(w, call, true, &[])
+}
+
+fn cli_with_options(
+    w: &World,
+    call: &Call<'_>,
+    json: bool,
+    options: &[&str],
+) -> (bool, String, String) {
     let mut args = vec![
-        "--json",
         "ingest",
         "repo",
         w.repo.as_str(),
@@ -117,6 +125,10 @@ fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
         "--prompt-profile",
         call.prompt_set,
     ];
+    if json {
+        args.insert(0, "--json");
+    }
+    args.extend_from_slice(options);
     for pattern in call.ignore {
         args.extend(["--ignore", pattern]);
     }
@@ -589,6 +601,247 @@ fn node_files(w: &World, artifact: &str) -> Vec<String> {
         .expect("row");
     out.sort();
     out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_requires_opt_in_before_any_corpus_write() {
+    let w = world(&[("notes.txt", "These notes need an explicit text route.\n")]).await;
+    let artifact = "github.com/hylla-io/plain-control";
+    let (ok, stdout, stderr) = cli(&w, &Call::code(artifact));
+    assert!(!ok, "the default ingested plain text: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed refusal");
+    assert_eq!(refusal["error"]["type"], "unparseable", "{refusal}");
+    assert!(stderr.contains("notes.txt"), "{stderr}");
+    assert_nothing_written(&w, artifact, "cli default").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
+    let mut paths: Vec<String> = (0..70).map(|i| format!("notes/note-{i:03}.txt")).collect();
+    paths.extend([
+        "notes/new\n  forged-entry.txt".into(),
+        "notes/escape-\u{1b}[2J-control-\r\t\u{7}\u{7f}.txt".into(),
+        "notes/literal-\\n-\"quoted\".txt".into(),
+    ]);
+    paths.sort();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .map(|path| (path.as_str(), "A complete plain text note.\n"))
+        .chain(std::iter::once((
+            "README.md",
+            "# Notes\n\nStructured control.\n",
+        )))
+        .collect();
+    let w = world(&files).await;
+    for (json, artifact) in [
+        (true, "github.com/hylla-io/plain-json"),
+        (false, "github.com/hylla-io/plain-human"),
+    ] {
+        let (ok, stdout, stderr) =
+            cli_with_options(&w, &Call::code(artifact), json, &["--plain-text"]);
+        assert!(
+            ok,
+            "explicit opt-in refused: stdout={stdout} stderr={stderr}"
+        );
+        if json {
+            let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+            let plain = &report["plain_text"];
+            assert_eq!(plain["files"], json!(paths), "{report}");
+            assert_eq!(plain["label"], "plain-text", "{report}");
+            assert_eq!(plain["size_chars"], 4000, "{report}");
+            assert!(plain["splitter_version"].as_u64().is_some(), "{report}");
+            assert!(
+                plain["warning"]
+                    .as_str()
+                    .expect("warning")
+                    .starts_with("WEAKER RESULT")
+            );
+        } else {
+            assert!(stdout.contains("WEAKER RESULT"), "{stdout}");
+            let named: Vec<&str> = stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("  "))
+                .collect();
+            let escaped: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
+            assert_eq!(named, escaped, "one quoted, escaped entry per file");
+            assert!(
+                stdout.chars().all(|ch| ch == '\n' || !ch.is_control()),
+                "filename controls must not reach the terminal: {stdout:?}"
+            );
+        }
+        let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
+        let chunks: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT file_path, content FROM nodes WHERE artifact_id = ?1 \
+                 AND version_end IS NULL AND kind = 'plain-text.Chunk' ORDER BY file_path",
+            )
+            .expect("prepare chunks")
+            .query_map([artifact], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("read chunks")
+            .collect::<Result<_, _>>()
+            .expect("chunk rows");
+        assert_eq!(chunks.len(), paths.len(), "every file has one real chunk");
+        for ((path, content), expected) in chunks.iter().zip(&paths) {
+            assert_eq!(path, expected);
+            assert_eq!(content, "A complete plain text note.\n");
+        }
+        let mut expected_files = paths.clone();
+        expected_files.push("README.md".into());
+        expected_files.sort();
+        assert_eq!(node_files(&w, artifact), expected_files);
+        assert_eq!(
+            settings(&w.data_dir)
+                .await
+                .artifact_prompt_profile_get(artifact, "main")
+                .await
+                .expect("prompt pin")
+                .expect("the prompt declaration was enforced")
+                .as_str(),
+            "default"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_refuses_code_without_its_declared_server() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    settings(&w.data_dir)
+        .await
+        .lsp_set(&LspServer {
+            language: "rust".to_owned(),
+            command: ABSENT_SERVER.to_owned(),
+            args: vec![],
+            root_markers: None,
+            install_hint: Some(INSTALL_HINT.to_owned()),
+        })
+        .await
+        .expect("declare an absent rust server");
+    let artifact = "github.com/hylla-io/plain-code-missing-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed the code server: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed server refusal");
+    assert_eq!(
+        refusal["error"]["type"], "language_server_missing",
+        "{refusal}"
+    );
+    for part in [ABSENT_SERVER, INSTALL_HINT, "again"] {
+        assert!(stderr.contains(part), "{part:?} missing: {stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain code server").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_real_server_code_as_code() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    let artifact = "github.com/hylla-io/plain-code-real-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(ok, "real-server code refused: {stdout} {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+    assert_eq!(
+        report["plain_text"]["files"],
+        json!(["notes.txt"]),
+        "{report}"
+    );
+    let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
+    let kinds: Vec<String> = conn
+        .prepare(
+            "SELECT kind FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND file_path = 'lib.rs'",
+        )
+        .expect("prepare code rows")
+        .query_map([artifact], |row| row.get(0))
+        .expect("read code rows")
+        .collect::<Result<_, _>>()
+        .expect("code kinds");
+    assert!(
+        kinds.iter().any(|kind| kind == "code.function_item"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().all(|kind| matches!(
+            kind.as_str(),
+            "file.Source" | "code.function_item" | "code.interstitial"
+        )),
+        "lib.rs must keep its declared Rust kinds, never plain-text routing: {kinds:?}"
+    );
+    assert_eq!(
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            artifact,
+        ),
+        1,
+        "the non-code control still takes the declared plain-text route"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_the_declared_split_guard() {
+    let w = world(&[("notes.txt", "A plain text note.\n")]).await;
+    declare_code_split(&w, hylla_model::Splitter::Paragraphs, 1200).await;
+    let artifact = "github.com/hylla-io/plain-split";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(!ok, "a mismatched split published: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed split refusal");
+    assert_eq!(refusal["error"]["type"], "type_split_mismatch", "{refusal}");
+    for part in ["1200", "4000", "split_max_chars"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain split").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_coverage_for_structured_files() {
+    let w = world(&[
+        ("notes.txt", "A note.\n"),
+        ("README.md", "# Notes\n\nIntro.\n"),
+    ])
+    .await;
+    let artifact = "github.com/hylla-io/plain-cover";
+    let call = Call {
+        artifact_type: "paper",
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli_with_options(&w, &call, true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed structured coverage: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed coverage refusal");
+    assert_eq!(refusal["error"]["type"], "type_does_not_cover", "{refusal}");
+    for part in ["paper", "markdown", "README.md"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain coverage").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_prompt_profile_enforcement() {
+    let w = world(&[("notes.txt", "A plain text note.\n")]).await;
+    let db = settings(&w.data_dir).await;
+    let books = ProfileName::parse("books").expect("name");
+    db.group_create(&books).await.expect("books");
+    db.prompt_group_types_set(&books, &[ProfileName::parse("ebook").expect("type")])
+        .await
+        .expect("books serves ebook");
+    let artifact = "github.com/hylla-io/plain-prompt";
+    let call = Call {
+        prompt_set: "books",
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli_with_options(&w, &call, true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed prompt enforcement: {stdout}");
+    for part in ["books", "code", "It serves: ebook"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain prompt").await;
 }
 
 const JULIA_REPO: &[(&str, &str)] = &[

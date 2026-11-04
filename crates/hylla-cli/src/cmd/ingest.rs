@@ -301,6 +301,10 @@ pub struct IngestArgs {
     /// Maximum queued trace events. Required with the trace path.
     #[arg(long, requires = "request_trace_path")]
     pub request_trace_capacity: Option<NonZeroUsize>,
+    /// Split otherwise unparseable text files as plain text. The result is weaker:
+    /// chunks do not preserve the file's structure. Reports name every such file.
+    #[arg(long)]
+    pub plain_text: bool,
 }
 
 /// A per-ingest `--split-max-chars` this run has nowhere to apply.
@@ -473,7 +477,8 @@ pub async fn run(env: &common::HostEnv, args: IngestArgs) -> anyhow::Result<Inge
             .with_language_containers(language_containers)
             .with_embedding_units(embedding_units)
             .with_call_ignore(call_ignore)
-            .with_skip_list(skip_list),
+            .with_skip_list(skip_list)
+            .with_plain_text(args.plain_text),
     );
     // A PRESENT declaration resolves through the SHARED
     // `resolve_content_embedding_runtime`, against the SAME cascade the corpus
@@ -1000,6 +1005,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1060,6 +1066,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
+            plain_text: false,
         }
     }
 
@@ -1235,6 +1242,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1315,6 +1323,7 @@ mod tests {
                 artifact_type: "paper".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await;
@@ -1360,6 +1369,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1378,16 +1388,38 @@ mod tests {
     ///
     /// The root is the sandbox's own: the `storage` row moves the corpus only,
     /// so without it `settings.db` and `blobs/` would resolve under the
-    /// developer's real platform root.
+    /// developer's real platform root. The caller holds the root for as long
+    /// as the test runs: nothing removes it at process exit.
     async fn write_file_db_config(
         db_path: &std::path::Path,
         rows: Vec<(&str, serde_json::Value)>,
-    ) -> common::HostEnv {
+    ) -> (tempfile::TempDir, common::HostEnv) {
         let config_dir = tempfile::tempdir().unwrap();
-        // Leak the tempdir so the root outlives this helper; the OS reclaims it
-        // at process exit (nextest runs each test in its own).
-        let config_dir = Box::leak(Box::new(config_dir));
-        data_root(config_dir.path(), db_path.to_str().unwrap(), rows).await
+        let env = data_root(config_dir.path(), db_path.to_str().unwrap(), rows).await;
+        (config_dir, env)
+    }
+
+    #[test]
+    fn a_file_db_config_leaves_nothing_behind() {
+        for test in [
+            "allow_dirty_records_no_mapping_row_even_with_release_version",
+            "default_snapshot_is_monotonic_ingest_count_across_repeat_ingests",
+            "doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero",
+            "malformed_release_version_rejected_before_any_write_leaves_no_artifact",
+            "non_numeric_release_version_rejected_before_any_write_leaves_no_artifact",
+            "release_label_only_records_a_version_null_labelled_row",
+            "release_version_bitpacks_into_a_write_once_mapping_row",
+        ] {
+            let left = hylla_test_support::tmp_leak::left_in_tmp(
+                &format!("cmd::ingest::tests::{test}"),
+                false,
+            );
+            assert_eq!(
+                left,
+                Vec::<String>::new(),
+                "{test}: a data root outlived it"
+            );
+        }
     }
 
     fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
@@ -1405,7 +1437,7 @@ mod tests {
     async fn default_snapshot_is_monotonic_ingest_count_across_repeat_ingests() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         let mk = || IngestArgs {
@@ -1423,6 +1455,7 @@ mod tests {
             artifact_type: "code".into(),
             prompt_profile: "default".into(),
             ignore: Vec::new(),
+            plain_text: false,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -1457,7 +1490,7 @@ mod tests {
     async fn release_version_bitpacks_into_a_write_once_mapping_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1477,6 +1510,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1505,7 +1539,7 @@ mod tests {
     async fn release_label_only_records_a_version_null_labelled_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1525,6 +1559,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1548,7 +1583,7 @@ mod tests {
     async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         run(
@@ -1568,6 +1603,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1590,7 +1626,7 @@ mod tests {
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/overflow", "main").unwrap();
 
@@ -1611,6 +1647,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -1653,7 +1690,7 @@ mod tests {
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), Vec::new()).await;
         let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
 
@@ -1674,6 +1711,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -2146,7 +2184,7 @@ mod tests {
     async fn doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path =
+        let (_config_dir, config_path) =
             write_file_db_config(&data_dir.path().join("db.sqlite3"), embed_declaration()).await;
 
         // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
@@ -2169,6 +2207,7 @@ mod tests {
                 artifact_type: "code".into(),
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
+                plain_text: false,
             },
         )
         .await
@@ -2736,6 +2775,40 @@ mod tests {
                 args.request_trace_capacity.is_some()
             );
         }
+    }
+
+    #[test]
+    fn plain_text_is_an_explicit_boolean_opt_in() {
+        let base = [
+            "hylla",
+            "ingest",
+            "repo",
+            "/tmp/repo",
+            "--artifact-id",
+            "example/plain-text",
+            "--type",
+            "code",
+            "--prompt-profile",
+            "default",
+        ];
+        for (extra, expected) in [(&[][..], false), (&["--plain-text"][..], true)] {
+            let cli = crate::cmd::Cli::try_parse_from(base.iter().chain(extra))
+                .expect("parse the plain-text choice");
+            let crate::cmd::Commands::Ingest {
+                action: IngestAction::Repo(args),
+            } = cli.command
+            else {
+                panic!("expected ingest repo");
+            };
+            assert_eq!(args.plain_text, expected);
+            assert_eq!(args.artifact_type, "code");
+            assert_eq!(args.prompt_profile, "default");
+        }
+        assert!(
+            crate::cmd::Cli::try_parse_from(base.iter().chain(["--plain-text", "false"].iter()))
+                .is_err(),
+            "plain-text is a flag, not a string-valued option"
+        );
     }
 
     /// Neither the type nor the prompt set is ever filled in: leaving either

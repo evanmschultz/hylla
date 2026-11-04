@@ -20,6 +20,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -42,7 +43,7 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardOrder, WorkHead, added_order};
+pub use head::{BoardOrder, CardAt, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
@@ -503,6 +504,38 @@ impl WorkError {
                 source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
                 Some(hylla_storage_sqlite::SqliteError::WriteContention { .. })
             ),
+            _ => false,
+        }
+    }
+
+    /// A failure about one row of board data, whichever layer found it: a row
+    /// in `work.db` or `settings.db` that cannot be read, a record on its way
+    /// into one, or an id with no row where it was looked up. Such an error
+    /// holds the row's id or text, which can belong to a card its reader has no
+    /// access to. A missing row is usually damage and can be a delete that
+    /// landed first; this does not tell them apart. A lock, a driver failure or
+    /// a refused write is not one: a caller can act on those.
+    #[must_use]
+    pub fn is_row_failure(&self) -> bool {
+        match self {
+            Self::Corrupt { .. }
+            | Self::Storage(
+                StorageError::WorkNodeCorrupt { .. } | StorageError::NodeNotFound { .. },
+            ) => true,
+            Self::Storage(StorageError::Backend(source)) => matches!(
+                source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(
+                    hylla_storage_sqlite::SqliteError::CorruptRow(_)
+                        | hylla_storage_sqlite::SqliteError::Json(_)
+                )
+            ),
+            Self::SettingsDecision(source) => {
+                matches!(**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::AuthorId { source, .. } => {
+                matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
             _ => false,
         }
     }
@@ -2874,6 +2907,8 @@ impl WorkGraph {
             ..NodeQuery::default()
         });
         let mut routes = Vec::new();
+        let mut validated_windows: std::collections::HashMap<NodeId, Vec<SnapshotWindow>> =
+            std::collections::HashMap::new();
         while let Some(row) = rows.try_next().await? {
             let carries_receipt = row
                 .core
@@ -2927,11 +2962,53 @@ impl WorkGraph {
                 }
                 Err(error) => return Err(error),
             };
+            if is_receipt_source {
+                validated_windows
+                    .entry(row.core.id.clone())
+                    .or_default()
+                    .push(row.version);
+            }
             routes.push(hylla_storage::WorkReceiptRoute {
                 node_id: row.core.id,
                 version_start: row.version.version_start,
                 recipient: record.to,
             });
+        }
+        for (id, edges) in source_windows {
+            let mut windows = validated_windows.remove(&id).unwrap_or_default();
+            windows.sort_unstable_by_key(|window| window.version_start);
+            for edge in edges {
+                let mut covered_until = edge.version_start;
+                let mut covered = false;
+                for window in &windows {
+                    if window.version_start > covered_until {
+                        break;
+                    }
+                    match window.version_end {
+                        None => {
+                            covered = true;
+                            break;
+                        }
+                        Some(end) => {
+                            covered_until = covered_until.max(end);
+                            if edge.version_end.is_some_and(|end| covered_until >= end) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !covered {
+                    let reason =
+                        "receipt source does not cover the full receipt_of edge window".to_owned();
+                    *failure = Some(ReceiptProjectionFailure {
+                        generation: state.generation,
+                        id: id.clone(),
+                        reason: reason.clone(),
+                    });
+                    return Err(WorkError::Corrupt { id, reason });
+                }
+            }
         }
         self.storage
             .publish_work_receipt_routes(&self.scope, state.generation, &routes)
@@ -4020,7 +4097,13 @@ impl WorkGraph {
         }
         let notify = Some(!to.is_empty());
         let key = row.core.name.to_string();
-        let id = self.id_for(WorkNodeKind::Answer, &key)?;
+        // No caller chose this name, so its refusal is damage on the row.
+        let id = self
+            .id_for(WorkNodeKind::Answer, &key)
+            .map_err(|error| WorkError::Corrupt {
+                id: question.id.clone(),
+                reason: format!("the stored name makes no answer id: {error}"),
+            })?;
         let resolved = self
             .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), &to, links)
             .await?;

@@ -76,9 +76,11 @@ every keep with its reason:
                                            when its info.plist's WorkspacePath lies in a lane
                                            that no longer exists (sweep and land.py's reap);
                                            anything else there is never judged
-    hylla-* / cas-* / bage-gate-* dirs under the scratch root, and
-    <session root>/claude-<uid>/<project>/<session-uuid>/ other than the current session
+    hylla-* / cas-* / bage-gate-* dirs under the scratch root
                                            when idle
+SESSION SCRATCH IS REPORTED, NEVER DELETED: `<session root>/claude-<uid>/<project>/<session-uuid>/`
+is listed with its size. A running session holds nothing open there between tool calls and may write
+nothing for days, so neither mtime nor `lsof` can say it ended; a person deletes a large one.
 LEASED = a `.hylla-lease` inside naming a live pid (`reap.py lease`): kept by every deleting path,
 however idle, because an agent's scratch is held by no process between its tool calls. A lease
 that cannot be read keeps; a dead owner's lease is no lease.
@@ -87,7 +89,7 @@ process holds a cwd or open file inside, per ONE `lsof` snapshot. Lane dirs are 
 lane nothing owns can never be owned again, and the window a fresh mtime used to cover — a raw
 `git worktree add` landing after the listing — is closed instead by re-asking git immediately before
 each lane delete. Every undecidable case KEEPS: no lsof snapshot keeps everything, a failed `git worktree list` keeps every
-lane dir, an undeterminable current session keeps every session dir, and a path holding a byte lsof
+lane dir, and a path holding a byte lsof
 does not print verbatim (anything but printable ASCII, or `\\` / `^`, which its escapes produce) is
 never deleted, since lsof's listing of it cannot be matched back. Lane ownership is a PREFIX match
 (`qr-phone` owns `qr-phone-mobile`), because a suffix and a longer lane name are indistinguishable
@@ -124,7 +126,7 @@ only, so a wrong guess costs a rebuild, never work. It keeps a dir a process hol
 lock, a dir without cargo's own CACHEDIR.TAG (or `lanes.py`'s seed stamp, which it tags first), a
 symlink, NEVER_CLEAN, and the standing gate dirs unless --standing.
 
-    python3 -B reap.py sweep [--dry-run] [--trim-standing] [--keep-session <id>]
+    python3 -B reap.py sweep [--dry-run] [--trim-standing]
     python3 -B reap.py schedule install|remove|show
                                           the launchd agent that runs `sweep` (never
                                           --trim-standing) hourly from this checkout, with the declared
@@ -198,9 +200,8 @@ STANDING = frozenset({"hylla-gate", "hylla-gate-tauri", "hylla-gate-mobile"})
 LANE_PREFIX = "hylla-gate-lane-"
 MUT_PREFIX = "hylla-gate-mut-"
 TAURI = "-tauri"
-# THE one list of build dirs a lane owns, one per package set: `app/src-tauri` and `mobile/src-tauri`
-# resolve different packages, and a reap that knew only two of them stranded the other four.
-LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn")
+# Separate package sets and mutation runs need independent caches with the same ownership checks.
+LANE_BUILD_SUFFIXES = ("", TAURI, "-mobile", "-rel", "-doclint", "-docwarn", "-mutants")
 # Runs the developer's Hylla Dev app. lsof sees that only while the app runs; cleaning it between
 # runs deletes the app he launches. Read ONLY through `protected_refusal`.
 NEVER_CLEAN = frozenset({"hylla-gate-lane-dev-phone-tauri"})
@@ -259,7 +260,6 @@ WORKTREE_PREFIX = "wt-"
 LANE_WORKTREE_PREFIXES = (WORKTREE_PREFIX, "cas-" + WORKTREE_PREFIX)
 MIN_FREE_VAR = "CASCADE_MIN_FREE_GIB"
 IDLE_VAR = "CASCADE_REAP_IDLE_HOURS"
-SESSION_VARS = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 SWEEP_PREFIXES = ("hylla-", "cas-", "bage-gate-")
 # A lane of ANOTHER repository (an owned package such as bage) builds into
 # `<name>-gate-lane-<job>`, never LANE_PREFIX: the lane arm judges LANE_PREFIX dirs by THIS
@@ -1504,7 +1504,7 @@ def _session_base(sroot):
 
 
 def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registry=None,
-          keep_session=None, dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
+          dry_run=False, trim_standing=False, du=None, hold_worktrees_lock=True,
           session_scratch=None, lsregister=_lsregister):
     """Delete finished scratch; returns {"deleted": [(path, bytes, why)], "kept": [(path, why)],
     "failed": [(path, error)], "leftover_failed": [(label, error)], "notes": [...],
@@ -1512,7 +1512,8 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
     claim included: the sweep goes on with everything else, and its exit says so
     (`_print_sweep`). Refuses before touching anything if
     the idle window or the scratch root is undeclared. `hold_worktrees_lock=False` only for a caller
-    already holding it. Session dirs are swept only under a declared CASCADE_SESSION_SCRATCH_ROOT."""
+    already holding it. Session dirs are reported, and legacy copies swept, only under a declared
+    CASCADE_SESSION_SCRATCH_ROOT."""
     env = os.environ if env is None else env
     idle_s = idle_seconds(env)
     declared = _allowed_root()
@@ -1531,15 +1532,11 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
         held_by_base[sess_real] = _held_paths(snap, sess_real)
     else:
         report["notes"].append(f"{SESSION_ROOT_VAR} undeclared and no {SESSION_MARKER} in the "
-                               "scratch root: session scratch not swept; declare it once with "
+                               "scratch root: session scratch not reported; declare it once with "
                                "`reap.py set-session-root <path>`")
     if held is None:
         report["notes"].append("lsof snapshot unavailable or failed: in-use is undecidable, "
                                "keeping everything")
-    session = keep_session or next((env.get(v) for v in SESSION_VARS if env.get(v)), None)
-    if not session and sess_real is not None:
-        report["notes"].append(f"current session undetermined (no {' / '.join(SESSION_VARS)}, no "
-                               "--keep-session): keeping every session dir")
 
     def keep(path, why):
         report["kept"].append((path, why))
@@ -1715,12 +1712,9 @@ def sweep(root=None, repo=REPO, uid=None, env=None, now=None, lsof=None, registr
             elif os.path.isdir(path) and not os.path.islink(path):
                 for sid in sorted(s for s in os.listdir(path) if _SESSION.fullmatch(s)):
                     spath = os.path.join(path, sid)
-                    if not session:
-                        keep(spath, "current session undetermined")
-                    elif sid.lower() == session.lower():
-                        keep(spath, "current session")
-                    else:
-                        consider(spath, path, "old session scratch, idle", True, sess_real)
+                    size = du_unknown(spath)
+                    shown = f"{size / 1024**3:.2f} GiB" if size >= 0 else "size unknown"
+                    keep(spath, f"session scratch, {shown}: reported only")
     return report
 
 
@@ -2429,8 +2423,6 @@ def main(argv):
                 kw["dry_run"] = True
             elif flag == "--trim-standing":
                 kw["trim_standing"] = True
-            elif flag == "--keep-session" and opts:
-                kw["keep_session"] = opts.pop(0)
             else:
                 print(__doc__, file=sys.stderr)
                 return 2

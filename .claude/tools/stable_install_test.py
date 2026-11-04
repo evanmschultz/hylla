@@ -690,8 +690,248 @@ def the_recorders_hear_a_signal(failures: list[str]) -> None:
             world.close()
 
 
+def copy_checks() -> int:
+    """Fixture-only copy checks never launch an app or reach installed state."""
+    from unittest.mock import patch
+
+    tool = tool_module()
+    failures = []
+    count = 0
+
+    def check(name, body):
+        nonlocal count
+        count += 1
+        with tempfile.TemporaryDirectory(prefix="copy-check-") as tmp:
+            root = Path(tmp).resolve()
+            source = root / "data"
+            source.mkdir()
+            (source / "unknown.bin").write_bytes(b"unknown\x00content")
+            try:
+                body(root, source)
+            except (AssertionError, tool.InstallError) as e:
+                failures.append(f"{name}: {e}")
+
+    def refused(root, source, action=None):
+        before = tree(source)
+        try:
+            (action or (lambda: tool.backup(source)))()
+        except tool.InstallError:
+            pass
+        else:
+            raise AssertionError("unsafe copy was published")
+        assert not list(root.glob("data-backup-*")), list(root.iterdir())
+        assert tree(source) == before, "source changed"
+
+    def accepted(root, source):
+        (source / "empty").mkdir()
+        (source / "link").symlink_to("unknown.bin")
+        result = tool.backup(source)
+        assert tree(result) == tree(source)
+
+    check("accepted unknown bytes and internal link", accepted)
+    for kind in ("absolute", "escaping", "dangling", "loop"):
+        def bad_link(root, source, kind=kind):
+            external = root / "outside"
+            external.write_text("not source data")
+            targets = {"absolute": str(source / "unknown.bin"), "escaping": "../outside",
+                       "dangling": "missing", "loop": "link"}
+            (source / "link").symlink_to(targets[kind])
+            refused(root, source)
+        check(f"refuse {kind} link", bad_link)
+
+    def unreadable(root, source):
+        folder = source / "unreadable"
+        folder.mkdir()
+        (folder / "kept").write_text("must not vanish")
+        folder.chmod(0)
+        try:
+            refused(root, source)
+        finally:
+            folder.chmod(0o700)
+    check("refuse unreadable directory", unreadable)
+
+    for kind in ("missing", "corrupt", "extra", "raced-link"):
+        def changed_stage(root, source, kind=kind):
+            real_clone = tool.clone
+            def faulty(src, dst, clonefile):
+                if kind != "missing":
+                    real_clone(src, dst, clonefile)
+                if kind == "corrupt":
+                    dst.write_bytes(b"wrong")
+                elif kind == "extra":
+                    (dst.parent / "unexpected").write_text("extra")
+                elif kind == "raced-link":
+                    dst.unlink()
+                    dst.symlink_to("../outside")
+            with patch.object(tool, "clone", faulty):
+                refused(root, source)
+        check(f"refuse staged {kind}", changed_stage)
+
+    def walk_error(root, source):
+        real_scandir = os.scandir
+        denied_once = False
+        def denied(path):
+            nonlocal denied_once
+            if not denied_once:
+                denied_once = True
+                raise PermissionError(errno.EACCES, "injected directory denial", str(source))
+            return real_scandir(path)
+        import errno
+        with patch.object(os, "scandir", denied):
+            try:
+                tool.backup(source)
+            except tool.InstallError:
+                pass
+            else:
+                raise AssertionError("walk error was silently published")
+        assert not list(root.glob("data-backup-*"))
+    check("walk errors stop publication", walk_error)
+
+    for kind in ("same", "inside", "ancestor", "alias"):
+        def overlap(root, source, kind=kind):
+            targets = {"same": source, "inside": source / "copy", "ancestor": root}
+            if kind == "alias":
+                alias = root / "alias"
+                alias.symlink_to(source, target_is_directory=True)
+                action = lambda: tool.checked_copy(alias, root / "copy")
+            else:
+                action = lambda: tool.checked_copy(source, targets[kind])
+            refused(root, source, action)
+            assert not (root / "copy").exists()
+            assert not (source / "copy").exists()
+        check(f"refuse {kind} roots", overlap)
+
+    def stale_stage(root, source):
+        target = root / "copy"
+        stage = root / f"copy.partial-{os.getpid()}"
+        stage.mkdir()
+        (stage / "recovery").write_text("keep for diagnosis")
+        try:
+            tool.checked_copy(source, target)
+        except tool.InstallError as error:
+            assert str(stage) in str(error), error
+        else:
+            raise AssertionError("existing partial stage reused")
+        assert (stage / "recovery").read_text() == "keep for diagnosis"
+        assert not target.exists()
+    check("existing stage preserved with diagnosis", stale_stage)
+
+    def runtime_exclusions(root, source):
+        (source / tool.CONTROL_TOKEN).write_text("fixture credential")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+            endpoint.bind(str(source / "runtime.sock"))
+            target = root / "copy"
+            manifest = tool.checked_copy(source, target)
+            assert set(manifest.excluded) == {tool.CONTROL_TOKEN, "runtime.sock"}
+            assert tree(target) == {"unknown.bin": b"unknown\x00content"}
+    check("manifest names only runtime exclusions", runtime_exclusions)
+
+    def nested_token_is_data(root, source):
+        nested = source / "unknown" / "nested"
+        nested.mkdir(parents=True)
+        (nested / tool.CONTROL_TOKEN).write_bytes(b"ordinary nested data\x00")
+        (nested / "unrecognized.bin").write_bytes(b"keep every unknown byte")
+        (nested / "token-link").symlink_to(tool.CONTROL_TOKEN)
+        (source / tool.CONTROL_TOKEN).write_text("fixture credential")
+        target = root / "copy"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+            endpoint.bind(str(source / tool.CONTROL_SOCKET))
+            before = tree(source)
+            manifest = tool.checked_copy(source, target)
+            assert set(manifest.excluded) == {tool.CONTROL_TOKEN, tool.CONTROL_SOCKET}, \
+                manifest.excluded
+            expected = {key: value for key, value in before.items()
+                        if key not in (tool.CONTROL_TOKEN, tool.CONTROL_SOCKET)}
+            assert tree(target) == expected, (tree(target), expected)
+            assert tree(source) == before, "source changed"
+    check("nested ordinary app-control.token is preserved", nested_token_is_data)
+
+    for mode in (0o775, 0o555):
+        def directory_modes(root, source, mode=mode):
+            import stat
+
+            parent = source / "parent"
+            child = parent / "child"
+            child.mkdir(parents=True)
+            (child / "unknown.bin").write_bytes(b"readable data in a nonwritable tree")
+            directories = [source, parent, child]
+            for directory in reversed(directories):
+                directory.chmod(mode)
+            target = root / "copy"
+            before = tree(source)
+            saved_umask = os.umask(0o022)
+            try:
+                manifest = tool.checked_copy(source, target)
+                assert tree(target) == before
+                assert tree(source) == before, "source changed"
+                for key in (".", "parent", "parent/child"):
+                    assert manifest.entries[key] == ("directory", mode)
+                    assert stat.S_IMODE((source / key).stat().st_mode) == mode
+                    actual = stat.S_IMODE((target / key).stat().st_mode)
+                    assert actual == mode, (key, oct(actual), oct(mode))
+            finally:
+                os.umask(saved_umask)
+                for base in (source, target, root / f"copy.partial-{os.getpid()}"):
+                    for key in (".", "parent", "parent/child"):
+                        directory = base / key
+                        if directory.is_dir():
+                            directory.chmod(0o700)
+        check(f"preserve directory mode {mode:04o} under umask 0022", directory_modes)
+
+    def link_to_excluded(root, source):
+        (source / tool.CONTROL_TOKEN).write_text("fixture credential")
+        (source / "link").symlink_to(tool.CONTROL_TOKEN)
+        refused(root, source)
+    check("link to excluded runtime data refused", link_to_excluded)
+
+    def raced_source(root, source):
+        (source / "link").symlink_to("unknown.bin")
+        real_clone = tool.clone
+        def race(src, dst, clonefile):
+            real_clone(src, dst, clonefile)
+            if src.name == "link":
+                src.unlink()
+                src.symlink_to("../outside")
+        (root / "outside").write_text("outside")
+        with patch.object(tool, "clone", race):
+            try:
+                tool.backup(source)
+            except tool.InstallError:
+                pass
+            else:
+                raise AssertionError("raced source link published")
+        assert not list(root.glob("data-backup-*"))
+    check("raced source link refused", raced_source)
+
+    def target_race(root, source):
+        target = root / "copy"
+        real_clone = tool.clone
+        def race(src, dst, clonefile):
+            real_clone(src, dst, clonefile)
+            target.mkdir(exist_ok=True)
+        with patch.object(tool, "clone", race):
+            try:
+                tool.checked_copy(source, target)
+            except tool.InstallError as error:
+                assert "already exists" in str(error), error
+            else:
+                raise AssertionError("competing target overwritten")
+        assert target.is_dir() and not list(target.iterdir())
+        assert not list(root.glob("*.partial-*"))
+    check("exclusive publication preserves competing target", target_race)
+
+    for line in failures:
+        print(line)
+    print(f"copy checks: {count} cases, {len(failures)} failure(s)")
+    return int(bool(failures))
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--copy-checks"]:
+        return copy_checks()
     failures: list[str] = []
+    if copy_checks():
+        failures.append("fixture copy safety checks failed")
     cases = [every_shell_moves, a_daemon_run_as_the_app_moves_to_its_own_program,
              a_lost_shell_fails_loudly_and_keeps_the_old_bundle, a_failed_handover_fails_loudly,
              an_older_build_running_is_refused_and_nothing_changes,

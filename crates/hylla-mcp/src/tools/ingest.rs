@@ -699,12 +699,13 @@ impl Storage for StorageAdapter {
         self.0.work_recipient_removals(scope, card, at).await
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: hylla_model::Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        self.0.work_card_facts(scope, at).await
+        self.0.work_card_facts_of(scope, cards, at).await
     }
 
     fn work_addressed_ids(

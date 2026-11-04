@@ -91,6 +91,13 @@ Subagents of one session share its `claude` process, so an agent that ends witho
 leave its app up until the whole session ends; `.claude/hooks/lane_owner.py` releases the jobs an
 agent launched when that agent stops.
 
+MEMORY: A TEST APP OVER ITS DECLARED LIMIT IS STOPPED (`MemoryGuard`). Each poll of the owner watch,
+and of the parking loop of `keep-parked --pid`, reads the app's footprint and then
+`app_memory_limit_bytes` from the guards file. Over it, a record goes to disk first, since the app
+may take the machine down with it; then that one pid is stopped, never its job, whose front end,
+daemon and slot stay for the agent. The owner's end still releases the job. A guards file gone bad
+stops nothing and is said; a launch refuses on it, a running watch never does.
+
 WHY NO ENV VALUE THAT LOOKS SECRET: `open --env` puts the value in argv, which every process can
 read. A secret goes through `launch(inherit=...)` instead: the environment of `open`, which the
 opened app inherits, and never argv.
@@ -113,6 +120,7 @@ and never this shell's, which may carry a session's tokens.
 """
 
 import argparse
+import ctypes
 import os
 import plistlib
 import pwd
@@ -155,14 +163,14 @@ class WaitExpired(FocusError):
     FocusError is a real failure."""
 
 
-def _run(argv, runner=None, env=None):
+def _run(argv, runner=None, env=None, timeout=None):
     """(code, stdout, stderr). `runner` replaces subprocess in tests; `env`, when given, is the
     whole environment of the command, and a runner is handed it too. A program that is not
-    installed is exit 127, as a shell reports it."""
+    installed is exit 127, as a shell reports it. `timeout` raises subprocess.TimeoutExpired."""
     if runner is not None:
         return runner(argv) if env is None else runner(argv, env)
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, env=env)
+        p = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout)
     except FileNotFoundError as e:
         return 127, "", str(e)
     return p.returncode, p.stdout, p.stderr
@@ -804,20 +812,29 @@ TEST_APP_ID = lanetest.TEST_ID
 PARK_POLL_S = 0.25
 # How often the watcher asks whether what it serves still runs: three `ps` calls per process.
 ALIVE_POLL_S = 1.0
-# How many polls in a row the owner watch lets `ps` time out before it stops, loud. Each poll then
-# costs up to two `identity` bounds (60 s), so this is about ten minutes of a `ps` that never
-# answers; waiting on past it would hide the hang and still quit nothing.
+# How many polls in a row the owner watch lets `ps` time out, or its listing at the owner's end
+# fail, before it stops, loud. Each poll then costs up to two `identity` bounds (60 s), so this is
+# about ten minutes of a `ps` that never answers; waiting on past it would hide the hang and still
+# quit nothing.
 OWNER_PS_TRIES = 10
 # How many times the owner watch runs a release that a slow `ps` cut short (`job_stop`).
 RELEASE_TRIES = 3
+# How long the owner watch lets `lsappinfo list` run. Unbounded, one hang ends every later poll, the
+# owner's end included.
+LSAPPINFO_TIMEOUT_S = HOOK_TIMEOUT_S
 # `lsappinfo list` numbers each app's record: ` 12) "Name" ASN:...`.
 _APP_RECORD = re.compile(r"^\s*\d+\) ", re.M)
 
 
-def running_test_apps(runner=None):
+def running_test_apps(runner=None, timeout=None):
     """{pid: bundle id} of every running lane test app, as LaunchServices lists them. An app of
-    any other bundle id is never returned; a test app whose pid cannot be read raises."""
-    code, out, err = _run(["lsappinfo", "list"], runner)
+    any other bundle id is never returned; a test app whose pid cannot be read raises. Past
+    `timeout`, a PsTimeout: like a slow `ps`, it says nothing of the app, and the watch that bounds
+    this already asks again on that error."""
+    try:
+        code, out, err = _run(["lsappinfo", "list"], runner, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise lanetest.PsTimeout(f"lsappinfo list ran past {timeout:g}s") from None
     if code:
         raise FocusError(f"lsappinfo list: {(err or out).strip()}")
     apps = {}
@@ -838,7 +855,7 @@ def sweep(hook, runner=None, timeout=HOOK_TIMEOUT_S):
     Returns (did, failed): (pid, bundle, line) for each line a call printed, and (pid, bundle, why)
     for each call that failed."""
     did, failed = [], []
-    for pid, bundle in sorted(running_test_apps(runner).items()):
+    for pid, bundle in sorted(running_test_apps(runner, LSAPPINFO_TIMEOUT_S).items()):
         _, lines, why = call_hook(hook, pid, bundle, timeout)
         did += [(pid, bundle, line) for line in lines]
         if why:
@@ -868,8 +885,10 @@ def keep_parked(alive, hook, runner=None, say=print, sleep=time.sleep, clock=tim
         try:
             did, failed = sweep(hook, runner, timeout)
             now = {f"pid {pid} ({bundle}): {why}" for pid, bundle, why in failed}
-        except FocusError as e:
-            did, now = [], {str(e)}
+        except (FocusError, lanetest.PsTimeout, OSError) as e:
+            # OSError: `lsappinfo` could not spawn, most likely when memory is short. Ending here
+            # would lose the owner tie too. An error with no words must still read as a failure.
+            did, now = [], {str(e) or repr(e)}
         if space != "":
             space, unread = _note_workspace(lambda: query_hook(hook, timeout), space, unread, say)
         for failure in sorted(now - last):
@@ -928,19 +947,33 @@ def same_process(pid):
 def lane_apps_alive(job, root=None):
     """A check that any app recorded for `job` (`lanetest.record`, role "app") still runs as the
     process recorded. Read afresh each time, so an app the lane launches later is served too, and
-    a released lane, whose records are gone, reads as nothing running."""
+    a released lane, whose records are gone, reads as nothing running. A slow `ps` reads as still
+    running, said each poll; OWNER_PS_TRIES of them in a row raise, so the watcher cannot park for
+    ever on an answer that never comes."""
+    slow = 0
+
     def alive():
+        nonlocal slow
         try:
             recs = lanetest.records(lanetest.testdir(job, reap._root(root)))
         except (lanetest.LaneTestError, reap.ReapError):
             return False
         try:
-            return any(r.get("role") == "app" and isinstance(r.get("pid"), int)
-                       and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
-                       for r in recs)
-        except lanetest.PsTimeout:
+            running = any(r.get("role") == "app" and isinstance(r.get("pid"), int)
+                          and lanetest.identity(r["pid"]) == (r.get("start"), r.get("comm"))
+                          for r in recs)
+        except lanetest.PsTimeout as e:
             # A slow `ps` says nothing of the app: still served, asked again next poll.
+            slow += 1
+            print(f"{_stamp()} lane {job}: {e}; poll {slow} of {OWNER_PS_TRIES} in a row",
+                  flush=True)
+            if slow >= OWNER_PS_TRIES:
+                raise FocusError(f"ps timed out on {slow} polls in a row, so the watcher cannot "
+                                 f"tell whether an app of lane {job} still runs; it stops, and "
+                                 f"test windows are NOT parked: {e}") from e
             return True
+        slow = 0
+        return running
     return alive
 
 
@@ -994,53 +1027,287 @@ def spawn_parker(job, root=None, spawn=None, stop=None, environ=None):
     return (spawn or lanetest.spawn)(job, parker_argv(job, root), "parker", root)
 
 
-def end_app(pid, ident):
+def end_app(pid, ident, role="app"):
     """TERM `pid`, then KILL after lanetest's grace, each only while it is still the process
     `ident` names (`lanetest._stop`). Returns lanetest's release-shaped report."""
     report = {"killed": [], "gone": [], "kept": [], "failed": []}
-    lanetest._stop({"pid": pid, "start": ident[0], "comm": ident[1], "role": "app"}, report,
+    lanetest._stop({"pid": pid, "start": ident[0], "comm": ident[1], "role": role}, report,
                    False)
     return report
 
 
+# proc_pid_rusage's home on macOS; the SDK's usr/lib/libproc.tbd stubs this same install name.
+LIBSYSTEM = "/usr/lib/libSystem.B.dylib"
+RUSAGE_INFO_V0 = 0
+
+
+class _RusageInfoV0(ctypes.Structure):
+    """`struct rusage_info_v0` as MacOSX.sdk/usr/include/sys/resource.h declares it. Copied whole,
+    so ri_phys_footprint's offset is the header's and never a counted guess."""
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16), ("ri_user_time", ctypes.c_uint64),
+                ("ri_system_time", ctypes.c_uint64), ("ri_pkg_idle_wkups", ctypes.c_uint64),
+                ("ri_interrupt_wkups", ctypes.c_uint64), ("ri_pageins", ctypes.c_uint64),
+                ("ri_wired_size", ctypes.c_uint64), ("ri_resident_size", ctypes.c_uint64),
+                ("ri_phys_footprint", ctypes.c_uint64), ("ri_proc_start_abstime", ctypes.c_uint64),
+                ("ri_proc_exit_abstime", ctypes.c_uint64)]
+
+
+def read_app_footprint(pid):
+    """The bytes of physical footprint the kernel charges to `pid`, or an OSError. In-process, not
+    `ps`, since a poll under load must not spawn: this is the moment spawning is slowest.
+
+    It covers that ONE pid: the WebKit children and the sessions daemon of an app are outside it, so
+    an app's whole cost can be well over this figure. Called only for a pid the TEST_APP_ID check
+    has verified."""
+    call = ctypes.CDLL(LIBSYSTEM, use_errno=True).proc_pid_rusage
+    call.argtypes, call.restype = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p], ctypes.c_int
+    info = _RusageInfoV0()
+    if call(pid, RUSAGE_INFO_V0, ctypes.byref(info)) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"proc_pid_rusage({pid}): {os.strerror(code)}")
+    return info.ri_phys_footprint
+
+
+class MemoryGuard:
+    """One test app's memory limit, polled by whichever loop serves it, so there is one stop path.
+
+    `bundle` and `ident` are what the arming checks found. Left out (`keep-parked --pid`, which
+    starts before its app may be listed), the first poll that finds a listed test app takes them.
+    `footprint`, `limit` and `stop` replace the reader, the limit read and the stop of one pid."""
+
+    def __init__(self, pid, bundle=None, ident=None, runner=None, identity=None, footprint=None,
+                 limit=None, stop=end_app, job=None, root=None):
+        self.pid, self.bundle, self.ident, self.runner = pid, bundle, ident, runner
+        self.identity, self.footprint, self.limit, self.stop = identity, footprint, limit, stop
+        self.job, self.root = job, root
+        self.said, self.record_name = None, None
+
+    def _say_once(self, why):
+        """A poll a second through a long outage must not bury the log: said again only on change."""
+        if why != self.said:
+            print(f"{_stamp()} pid {self.pid} ({self.bundle}): {why}", flush=True)
+        self.said = why
+
+    def _armed(self):
+        if self.bundle is not None:
+            return True
+        try:
+            bundle = running_test_apps(self.runner, LSAPPINFO_TIMEOUT_S).get(self.pid)
+            ident = (self.identity or lanetest.identity)(self.pid) if bundle else None
+        except (FocusError, lanetest.LaneTestError, OSError) as e:
+            # OSError: the spawn itself failed (EAGAIN, ENOMEM, EMFILE), most likely when memory is
+            # exhausted, which is when an app most needs its tie to its owner.
+            self._say_once(f"memory limit not checked, the app could not be read: {e}")
+            return False
+        if ident is None:
+            self._say_once("memory limit not checked: not listed as a running test app")
+            return False
+        self.bundle, self.ident = bundle, ident
+        return True
+
+    def _write(self, record, outcome):
+        record["outcome"] = outcome
+        try:
+            root = reap._root(self.root)
+            # Read at the write: a release may have repeated this record since the last poll, and
+            # clearing its mark would make a later release report the same stop as news.
+            record["told"] = lanetest.stop_told(root, self.record_name)
+            lanetest.write_stop(root, self.record_name, record)
+        except (OSError, reap.ReapError) as e:
+            print(f"{_stamp()} MEMORY: pid {self.pid}: the stop record was NOT written: {e}",
+                  flush=True)
+
+    def _record(self, used, cap):
+        tie = None
+        try:
+            if self.job is not None:
+                tie = lanetest.dir_tie(lanetest.testdir(self.job, reap._root(self.root)))
+        except (OSError, lanetest.LaneTestError, reap.ReapError):
+            pass  # A dir gone with its job: nothing later can inherit the stop, so no tie is owed.
+        return {"job": self.job, "pid": self.pid, "bundle": self.bundle, "footprint_bytes": used,
+                "limit_bytes": cap, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "testdir": tie, "told": False}
+
+    def _changed(self):
+        """Why the pid is no longer the process this guard armed on, or None."""
+        listed = running_test_apps(self.runner, LSAPPINFO_TIMEOUT_S).get(self.pid)
+        now = (self.identity or lanetest.identity)(self.pid)
+        if listed != self.bundle:
+            return f"LaunchServices now lists it as {listed}"
+        if now != self.ident:
+            return f"it is now another process: {now}"
+        return None
+
+    def _over(self, used, cap):
+        """The record first, then a fresh look, then the stop of that exact pid. A stop that did not
+        end the app is the case the record exists for: said, recorded, tried again next poll."""
+        self.record_name = self.record_name or (
+            f"{self.job or 'app'}-{self.pid}-{time.time_ns()}.json")
+        record = self._record(used, cap)
+        self._write(record, "over its limit; the stop has not finished")
+        print(f"{_stamp()} MEMORY: pid {self.pid} ({self.bundle}) footprint {used} bytes is over "
+              f"its limit {cap} bytes; stopping that pid", flush=True)
+        try:
+            why = self._changed()
+            if not why:
+                report = self.stop(self.pid, self.ident)
+                why = report["failed"] or report["kept"]
+        except (FocusError, lanetest.LaneTestError, OSError) as e:
+            # An error with no words must still read as a failed stop, never as a finished one.
+            why = str(e) or repr(e)
+        if why:
+            self._write(record, f"NOT stopped: {why}")
+            print(f"{_stamp()} MEMORY: pid {self.pid} ({self.bundle}) footprint {used} bytes over "
+                  f"limit {cap} bytes was NOT stopped: {why}; still watching", flush=True)
+            return "over"
+        self._write(record, f"stopped: {report['killed'] or report['gone']}")
+        print(f"{_stamp()} MEMORY: stopped pid {self.pid} ({self.bundle}), footprint {used} bytes "
+              f"over limit {cap} bytes", flush=True)
+        return "stopped"
+
+    def poll(self):
+        """One look, the footprint first since it needs no `ps`. "stopped", "over" while an app over
+        its limit still runs, or None. Nothing read here ever ends the watch: an app must keep its
+        tie to its owner over a reading that could not stop it anyway."""
+        if not self._armed():
+            return None
+        try:
+            used = (self.footprint or read_app_footprint)(self.pid)
+        except (FocusError, OSError, ValueError) as e:
+            self._say_once(f"memory footprint unreadable, nothing stopped, still watching: {e}")
+            return None
+        try:
+            cap = (self.limit() if self.limit else
+                   lanetest.run_guards(self.root)["app_memory_limit_bytes"])
+        except (lanetest.LaneTestError, reap.ReapError, OSError, ValueError) as e:
+            self._say_once(f"memory limit unreadable, nothing stopped, still watching: {e}")
+            return None
+        self.said = None
+        return self._over(used, cap) if used > cap else None
+
+
+class RecordedGuard(MemoryGuard):
+    """A process recorded under a job, which LaunchServices never lists. The record and its start
+    identity are what make it ours, so no test-app check applies, and stable Hylla never matches."""
+
+    def _changed(self):
+        now = (self.identity or lanetest.identity)(self.pid)
+        return None if now == self.ident else f"it is now another process: {now}"
+
+
+# A number of its own, so a runner can tell this stop from a command that failed: 1 is what commands
+# commonly exit with, and 3 is a refusal.
+MEMORY_STOPPED_EXIT = 90
+
+
+def exit_as_a_shell_says(returncode):
+    """`returncode` as a runner reads it: a signal N is 128 + N, never a negative number."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def watch_recorded(pid, ident, role, job, root=None, child=None, sleep=None, poll_s=ALIVE_POLL_S):
+    """Polls one recorded process until it ends or is stopped over its memory limit. Returns
+    MEMORY_STOPPED_EXIT when stopped. When it ended by itself, the exit of `child`, its Popen; with
+    none, 0, saying so, since only the process that started it can read how it ended. A failed stop
+    stays loud and is tried again.
+
+    WHY `child` TRUSTS ITS PID: a Popen not yet reaped keeps its pid from being reused, which is the
+    only thing the identity check guards against. A program that re-execs keeps its pid and start
+    and changes its path, as Homebrew's python launcher does, so for a child a changed identity is
+    the same process: the guard and the record follow it, or the limit would lapse and `release`,
+    which ends only what its record matches, would leave it running."""
+    guard = RecordedGuard(pid, f"recorded {role}", ident, job=job, root=root,
+                          stop=lambda p, i: end_app(p, i, role))
+    on_record = ident
+    while True:
+        try:
+            if child is not None:
+                ended = child.poll()
+                if ended is not None:
+                    code = exit_as_a_shell_says(ended)
+                    print(f"{_stamp()} pid {pid} (recorded {role}) ended by itself, exit {code}",
+                          flush=True)
+                    return code
+                now = lanetest.identity(pid)
+                if now is not None and now != on_record:
+                    print(f"{_stamp()} pid {pid} (recorded {role}) re-executed: now {now}",
+                          flush=True)
+                    guard.ident = now
+                    # A record that fails is tried again on the next look.
+                    lanetest.record(job, pid, role, root)
+                    on_record = now
+            elif lanetest.identity(pid) != ident:
+                print(f"{_stamp()} pid {pid} (recorded {role}) is no longer that process, exit "
+                      "unknown: this watch did not start it", flush=True)
+                return 0
+        except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+            # A slow `ps` says nothing of the process, and the footprint read needs no spawn, so the
+            # limit still holds while `ps` cannot answer.
+            print(f"{_stamp()} pid {pid} (recorded {role}): cannot tell if it runs: {e}", flush=True)
+        if guard.poll() == "stopped":
+            return MEMORY_STOPPED_EXIT
+        (sleep or time.sleep)(poll_s)
+
+
 def quit_with_owner(app_pid, owner_alive, runner=None, sleep=time.sleep, poll_s=ALIVE_POLL_S,
-                    identity=None, stop=end_app, ready=None):
+                    identity=None, stop=end_app, ready=None, footprint=None, limit=None,
+                    memory_stop=end_app, job=None, root=None):
     """Quits test app `app_pid` once `owner_alive()` is false; returns, saying which, when the
-    app ends first or once it is quit (module docstring, OWNER).
+    app ends first, once it is quit, or once it is stopped over its memory limit (module docstring,
+    OWNER, MEMORY).
 
     Only a running TEST app is ever quit: one LaunchServices lists under TEST_APP_ID, asked when
     the watch starts and again at the quit, and still the process `ps` named at the start. Any
-    other pid raises before anything is signalled: the developer's own Hylla never matches.
+    other running pid raises before anything is signalled: the developer's own Hylla never matches.
     `ready()` is called once both checks pass, so the launcher knows the watch is armed."""
     identity = identity or lanetest.identity
-    bundle = running_test_apps(runner).get(app_pid)
+    # `ps` first: LaunchServices drops an ended app at its own pace, so its listing cannot tell an
+    # app that ended from a process that was never a test app. Nothing is signalled on this return.
+    ident = identity(app_pid)
+    if ident is None:
+        return f"{_stamp()} pid {app_pid} had already ended"
+    bundle = running_test_apps(runner, LSAPPINFO_TIMEOUT_S).get(app_pid)
     if bundle is None:
         raise FocusError(f"pid {app_pid} is no running test app ({TEST_APP_ID.pattern}); only a "
                          "test app is ever quit, so nothing watches it")
-    ident = identity(app_pid)
-    if ident is None:
-        return f"{_stamp()} pid {app_pid} ({bundle}) had already ended"
     if ready is not None:
         ready()
+    guard = MemoryGuard(app_pid, bundle, ident, runner, identity, footprint, limit, memory_stop,
+                        job, root)
     slow = 0
     while True:
+        memory = guard.poll()
+        if memory == "stopped":
+            # The app's end like any other, so the caller's path for it applies: with a job, the
+            # daemon goes now through `stop_strays` and the rest at the owner's end. Until then the
+            # daemon and the WebKit children, outside this footprint, are bounded only by that
+            # path; with no job no one else ends them.
+            return (f"{_stamp()} pid {app_pid} ({bundle}) was stopped over its memory limit while "
+                    "its owner lived")
         try:
             if identity(app_pid) != ident:
                 return f"{_stamp()} pid {app_pid} ({bundle}) ended while its owner lived"
             owner_ended = not owner_alive()
-            if owner_ended and (running_test_apps(runner).get(app_pid) != bundle
-                                or identity(app_pid) != ident):
+            if owner_ended and (
+                    running_test_apps(runner, LSAPPINFO_TIMEOUT_S).get(app_pid) != bundle
+                    or identity(app_pid) != ident):
                 return f"{_stamp()} pid {app_pid} ({bundle}) ended as its owner did"
-        except lanetest.PsTimeout as e:
-            # A slow `ps` says nothing of the app or its owner; ending the watch on it would
-            # leave the app to outlive its owner. The next poll asks again, up to the bound.
+        except (lanetest.PsTimeout, FocusError, OSError) as e:
+            # A slow `ps` says nothing of the app or its owner, and a listing that failed at the
+            # owner's end (`lsappinfo` not spawned, or a non-zero exit) says nothing of the app;
+            # ending the watch on either would leave the app to outlive its owner, and quitting
+            # without the listing could signal a process this watch cannot name. The next poll
+            # asks again, up to the bound. Over its memory limit there is no bound: that is the
+            # machine at its worst, when an app left unwatched costs most, and the footprint needs
+            # neither tool. Named exactly: a defect, a plain RuntimeError, stays loud.
             slow += 1
-            print(f"{_stamp()} pid {app_pid} ({bundle}): {e}; poll {slow} of {OWNER_PS_TRIES} "
+            why = str(e) or repr(e)
+            print(f"{_stamp()} pid {app_pid} ({bundle}): {why}; poll {slow} of {OWNER_PS_TRIES} "
                   "in a row", flush=True)
-            if slow >= OWNER_PS_TRIES:
-                raise FocusError(f"ps timed out on {slow} polls in a row, so the watch cannot "
-                                 f"tell whether pid {app_pid} ({bundle}) or its owner still "
-                                 f"runs; it stops, and the app is NOT quit: {e}") from e
+            if slow >= OWNER_PS_TRIES and memory != "over":
+                raise FocusError(f"ps or lsappinfo failed on {slow} polls in a row, so the watch "
+                                 f"cannot tell whether pid {app_pid} ({bundle}) or its owner "
+                                 f"still runs; it stops, and the app is NOT quit: {why}") from e
             sleep(poll_s)
             continue
         slow = 0
@@ -1272,7 +1539,7 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None, leftovers=False):
     owner_alive = same_process(owner) or (lambda: False)
     ready = lambda: print(armed_line(app_pid, owner), flush=True)  # noqa: E731
     if job is None:
-        print(quit_with_owner(app_pid, owner_alive, ready=ready), flush=True)
+        print(quit_with_owner(app_pid, owner_alive, ready=ready, root=root), flush=True)
         return 0
     lanetest.check_job(job)
     reports, release = [], job_stop(job, root, leftovers=leftovers)
@@ -1280,7 +1547,8 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None, leftovers=False):
     def stop(pid, ident):
         reports.append(release(pid, ident))
         return reports[-1]
-    print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready), flush=True)
+    print(quit_with_owner(app_pid, owner_alive, stop=stop, ready=ready, job=job, root=root),
+          flush=True)
     stray_failed = False
     if not reports and not superseded(job, root):
         # The app ended while its owner lives: its sessions daemon serves nobody now. A stop that
@@ -1297,7 +1565,24 @@ def quit_with_owner_cli(app_pid, owner, job=None, root=None, leftovers=False):
               file=sys.stderr if stray_failed else sys.stdout, flush=True)
     if not reports:
         # A newer launch of the job recorded its own watch: the job is that watch's to release.
-        while owner_alive() and not superseded(job, root):
+        slow = 0
+        while True:
+            try:
+                if not owner_alive() or superseded(job, root):
+                    break
+            except lanetest.PsTimeout as e:
+                # A slow `ps` says nothing of the owner, and ending here would leave the job to
+                # outlive it. The next poll asks again, up to the bound; the app has already ended,
+                # so no memory limit overrides that bound here.
+                slow += 1
+                print(f"{_stamp()} owner pid {owner} of job {job}: {e}; poll {slow} of "
+                      f"{OWNER_PS_TRIES} in a row", flush=True)
+                if slow >= OWNER_PS_TRIES:
+                    raise FocusError(f"ps timed out on {slow} polls in a row, so the watch cannot "
+                                     f"tell whether owner pid {owner} still runs; it stops, and "
+                                     f"job {job} is NOT released: {e}") from e
+            else:
+                slow = 0
             time.sleep(ALIVE_POLL_S)
         if superseded(job, root):
             print(f"{_stamp()} a newer owner watch is recorded for job {job}; this one exits "
@@ -1371,8 +1656,32 @@ def main(argv):
             return 0
         owner_alive = same_process(owner) or (lambda: False)
         signal.signal(signal.SIGTERM, stop)
-        print(watch_parked(lambda: app() and owner_alive(), f"pid {args.pid}"), flush=True)
-        print(quit_with_owner(args.pid, owner_alive), flush=True)
+        guard = MemoryGuard(args.pid, root=args.root)
+        slow = 0
+
+        def alive():
+            # Parking lasts as long as the app, so the limit is polled here too, not after it:
+            # `keep_parked` asks this every ALIVE_POLL_S. A stop then holds up parking for up to
+            # lanetest's grace, the one cost of no second thread. A slow `ps` says nothing of the
+            # app or its owner, so the next poll asks again, bounded as in `quit_with_owner` and
+            # for its reason: over the limit there is no bound.
+            nonlocal slow
+            memory = guard.poll()
+            try:
+                running = app() and owner_alive()
+            except lanetest.PsTimeout as e:
+                slow += 1
+                print(f"{_stamp()} pid {args.pid}: {e}; poll {slow} of {OWNER_PS_TRIES} in a row",
+                      flush=True)
+                if slow >= OWNER_PS_TRIES and memory != "over":
+                    raise FocusError(f"ps timed out on {slow} polls in a row, so the watch cannot "
+                                     f"tell whether pid {args.pid} or its owner still runs; it "
+                                     f"stops, and the app is NOT quit: {e}") from e
+                return True
+            slow = 0
+            return running
+        print(watch_parked(alive, f"pid {args.pid}"), flush=True)
+        print(quit_with_owner(args.pid, owner_alive, root=args.root), flush=True)
         return 0
     if args.cmd == "check":
         bundles = args.bundle + (list(SIM_VIEWERS) if args.sim else [])
@@ -1381,6 +1690,8 @@ def main(argv):
         v = watch_for(args.seconds, bundles, args.pid)
         print(describe(v))
         return 1 if failed(v) else 0
+    # It starts a test app as `lanes.py app` does, and the same memory limit guards the machine.
+    lanetest.run_guards()
     env, launch_args = lane_env(args.job, _kv(args.env))
     owner = args.owner_pid if args.owner_pid is not None else default_owner()
     if owner <= 1 or not _alive(owner):
