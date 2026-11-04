@@ -294,6 +294,7 @@ export function revealField(
   whole = true,
   send = whole,
 ): void {
+  if (field.closest("[data-phone-send-warning]") !== null) return;
   // An open picker's choice takes the room its owner fitted for it. Revealing
   // the text box instead can push that choice past the pane's foot.
   const activeId = field.getAttribute("aria-activedescendant");

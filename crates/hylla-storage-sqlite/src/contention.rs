@@ -3,7 +3,7 @@
 //!
 //! Storage compiles NO number here. The caller resolves the policy from its
 //! own declaration (`hylla_config`'s `storage.write.*` keys) and hands it in;
-//! this crate never depends on `hylla-config`. An unconfigured store neither
+//! an unconfigured store neither
 //! waits nor retries, and reports a rival's lock as
 //! [`SqliteError::WriteContentionUndeclared`], naming the absent declaration
 //! rather than inventing a bound.
@@ -155,6 +155,69 @@ where
             source: lock_backend(last),
         }),
     }
+}
+
+/// Synchronous acquisition for a paired turn that already owns both connections.
+pub(crate) fn begin_immediate(
+    conn: &rusqlite::Connection,
+    policy: Option<LockPolicy>,
+    database: &str,
+    counters: Option<&RetryCounters>,
+) -> Result<(), SqliteError> {
+    conn.busy_timeout(policy.map_or(Duration::ZERO, |p| p.busy_timeout()))?;
+    let attempts = policy.map_or(1, |p| p.max_attempts().get());
+    for attempt in 1..=attempts {
+        let error = match conn.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => return Ok(()),
+            Err(error) => SqliteError::from(error),
+        };
+        let refusal = classify(&error);
+        if refusal == Refusal::Final {
+            return Err(error);
+        }
+        if attempt == attempts || policy.is_none() {
+            let stopped = match policy {
+                Some(_) => Stopped::Exhausted {
+                    attempts: attempt,
+                    last: error,
+                },
+                None => Stopped::Undeclared(error),
+            };
+            if let Some(counters) = counters {
+                counters.record_stop(&stopped);
+            }
+            return Err(match stopped {
+                Stopped::Exhausted {
+                    attempts,
+                    last: SqliteError::Backend(source),
+                } if refusal == Refusal::Lock => SqliteError::WriteContention {
+                    database: database.into(),
+                    attempts,
+                    source,
+                },
+                Stopped::Undeclared(SqliteError::Backend(source)) if refusal == Refusal::Lock => {
+                    SqliteError::WriteContentionUndeclared {
+                        database: database.into(),
+                        source,
+                    }
+                }
+                Stopped::Exhausted { last, .. }
+                | Stopped::Undeclared(last)
+                | Stopped::Final(last) => last,
+            });
+        }
+        if let Some(policy) = policy {
+            std::thread::sleep(hylla_sqlite::contention::backoff_after(
+                policy.base_backoff(),
+                policy.max_backoff(),
+                attempt,
+            ));
+        }
+        if let Some(counters) = counters {
+            counters.record_retry(refusal);
+        }
+    }
+    unreachable!("a nonzero acquisition budget returns on its final attempt")
 }
 
 #[cfg(test)]

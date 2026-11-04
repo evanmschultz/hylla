@@ -1905,6 +1905,8 @@ export interface BoardSyncDecl {
   /** How often an open board asks whether anything moved, in ms. */
   mark_poll_ms: number;
   archived_page_bytes: number;
+  /** Confirmation wait for a comment send, in milliseconds. */
+  comment_timeout_ms: number;
 }
 
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */

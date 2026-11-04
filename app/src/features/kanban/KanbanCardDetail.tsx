@@ -174,7 +174,6 @@ import {
   Composer,
   focusComposerBox,
   namesInWords,
-  newKey,
   type SendFailure,
   SendRefused,
   sendFailure,
@@ -240,6 +239,7 @@ import {
   SettingsRequestView,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
+import { type SendContent, sameSendContent, useSendKeys } from "./sendKeys";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
 import { WritesOffNote } from "./WritesOff";
 
@@ -1802,6 +1802,8 @@ const CARD_DELETED_HELD =
 function CommentForm({
   cardId,
   cardTitle,
+  reads,
+  misses,
   threadReady,
   client,
   onSaved,
@@ -1816,9 +1818,15 @@ function CommentForm({
   /** The card's title, as a link to one of its own comments names it. */
   cardTitle: string;
   client: HyllaClient;
+  reads: number;
+  misses: number;
   threadReady: boolean;
   /** The comment landed, as this node, to `sentTo`, so the board is stale. */
-  onSaved: (nodeId: string, sentTo: readonly string[]) => void;
+  onSaved: (
+    nodeId: string,
+    sentTo: readonly string[],
+    keepEditor?: boolean,
+  ) => void;
   /**
    * A send started: what was said about the last one no longer holds, and
    * "Comment saved." above a refusal would say the opposite of what happened.
@@ -1851,12 +1859,120 @@ function CommentForm({
     links,
     setLinks,
   });
-  // Kept until the comment is saved, so sending again never saves it twice.
-  const [key, setKey] = useState(newKey);
+  const keys = useSendKeys();
+  const [uncertain, setUncertain] = useState<
+    {
+      key: string;
+      content: SendContent;
+      reads: number;
+      misses: number;
+    }[]
+  >([]);
+  const failureAttempt = useRef<string | null>(null);
+  const [recheckFailure, setRecheckFailure] = useState<{
+    keys: string[];
+    detail: string;
+  } | null>(null);
+  useEffect(() => {
+    setRecheckFailure((previous) => {
+      if (previous === null) return null;
+      const keys = previous.keys.filter((key) =>
+        uncertain.some((attempt) => attempt.key === key),
+      );
+      if (keys.length === previous.keys.length) return previous;
+      return keys.length === 0 ? null : { ...previous, keys };
+    });
+  }, [uncertain]);
+  const latest = useRef({
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  });
+  latest.current = {
+    text,
+    to,
+    files: files.map((file) => file.path),
+    links: linksInText(text, links),
+  };
+  const counts = useRef({ reads, misses });
+  counts.current = { reads, misses };
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<SendFailure | null>(null);
   const inFlight = useRef(false);
   const sendable = threadReady && text.trim() !== "" && !sending;
+  useEffect(() => {
+    if (sending) return;
+    const eligible = uncertain.filter(
+      (attempt) => reads !== attempt.reads || misses !== attempt.misses,
+    );
+    if (eligible.length === 0) return;
+    let current = true;
+    void client.kanbanCard(cardId).then(
+      (read) => {
+        if (!current || inFlight.current) return;
+        const card = read.free_card ?? read.card;
+        const confirmed = eligible.flatMap((attempt) => {
+          const nodeId = `hylla.work@main/comment/${attempt.key}`;
+          const found = card?.comments.find(
+            (comment) =>
+              comment.id === nodeId && comment.body === attempt.content.text,
+          );
+          return found !== undefined &&
+            keys.confirm(attempt.content, attempt.key)
+            ? [{ attempt, nodeId: found.id }]
+            : [];
+        });
+        const cleared = confirmed.find(({ attempt }) =>
+          sameSendContent(latest.current, attempt.content),
+        );
+        if (cleared !== undefined) {
+          draftSent();
+          void board.sent();
+          setText("");
+          setFiles([]);
+          setLinks([]);
+        }
+        const done = new Set(confirmed.map(({ attempt }) => attempt.key));
+        const checked = new Set(eligible.map((attempt) => attempt.key));
+        setRecheckFailure((previous) => {
+          if (previous === null) return null;
+          const keys = previous.keys.filter((key) => !checked.has(key));
+          return keys.length === 0 ? null : { ...previous, keys };
+        });
+        setUncertain((held) =>
+          held
+            .filter((attempt) => !done.has(attempt.key))
+            .map((attempt) =>
+              checked.has(attempt.key)
+                ? { ...attempt, reads, misses }
+                : attempt,
+            ),
+        );
+        if (
+          failureAttempt.current !== null &&
+          done.has(failureAttempt.current)
+        ) {
+          failureAttempt.current = null;
+          setFailure(null);
+        }
+        for (const match of confirmed) {
+          onSaved(match.nodeId, match.attempt.content.to, match !== cleared);
+        }
+      },
+      (error: unknown) => {
+        if (!current || inFlight.current) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        setRecheckFailure({
+          keys: eligible.map((attempt) => attempt.key),
+          detail,
+        });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [uncertain, reads, misses, sending, client, cardId]);
   const send = async (): Promise<void> => {
     if (inFlight.current || !sendable || board.gone) return;
     if (to.length === 0) return;
@@ -1865,25 +1981,62 @@ function CommentForm({
     setFailure(null);
     onSending();
     const sentTo = [...to];
+    const paths = files.map((f) => f.path);
+    const sentLinks = linksInText(text, links);
+    const content = { text, to: sentTo, files: paths, links: sentLinks };
+    const startedCounts = { ...counts.current };
+    const previousAttempt = uncertain.find((attempt) =>
+      sameSendContent(attempt.content, content),
+    );
+    let attemptedKey: string | null = null;
     try {
-      const made = await client.kanbanCardComment(
-        cardId,
-        key,
-        text,
-        sentTo,
-        files.map((f) => f.path),
-        [],
-        linksInText(text, links),
+      const nodeId = await keys.send(content, async (key) => {
+        attemptedKey = key;
+        return (
+          await client.kanbanCardComment(
+            cardId,
+            key,
+            text,
+            sentTo,
+            paths,
+            [],
+            sentLinks,
+          )
+        ).node_id;
+      });
+      setUncertain((held) =>
+        held.filter((attempt) => attempt.key !== attemptedKey),
       );
+      failureAttempt.current = null;
       draftSent();
       void board.sent();
       setText("");
       setFiles([]);
       setLinks([]);
-      setKey(newKey());
-      onSaved(made.node_id, sentTo);
+      onSaved(nodeId, sentTo);
     } catch (err) {
-      setFailure(sendFailure(err));
+      const failed = sendFailure(err);
+      const stillUncertain =
+        previousAttempt !== undefined &&
+        !(err instanceof HyllaClientError && err.body?.already_saved === true);
+      setFailure(
+        stillUncertain
+          ? {
+              ...failed,
+              unsure: true,
+              ...(!failed.unsure ? { retryRefused: failed.message } : {}),
+            }
+          : failed,
+      );
+      failureAttempt.current = attemptedKey;
+      const key = attemptedKey;
+      if (key !== null) {
+        const attempt = previousAttempt ?? { key, content, ...startedCounts };
+        setUncertain((held) => [
+          ...held.filter((previous) => previous.key !== key),
+          ...(failed.unsure || stillUncertain ? [attempt] : []),
+        ]);
+      }
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -1893,7 +2046,7 @@ function CommentForm({
     <Composer
       client={client}
       testId="kanban-comment-form"
-      sendKey={key}
+      sendKey={keys.filesKey}
       label="Comment"
       fold={dock.fold}
       dropRegion={dock.dropRegion}
@@ -1916,14 +2069,40 @@ function CommentForm({
       maxLines={COMPOSER_MAX_LINES}
       linking={{ links, setLinks, cardId, cardTitle }}
       refused={
-        (failure !== null || board.clash !== null || notKept(board)) && (
+        (failure !== null ||
+          recheckFailure !== null ||
+          board.clash !== null ||
+          notKept(board)) && (
           <>
             <DraftClashNotice draft={board} />
             <DraftNotKeptNotice draft={board} />
+            {recheckFailure !== null &&
+              (failure === null ||
+                !recheckFailure.keys.includes(
+                  failureAttempt.current ?? "",
+                )) && (
+                <Alert variant="destructive" data-tone="error">
+                  <AlertTitle>Comment confirmation failed</AlertTitle>
+                  <AlertDescription>
+                    Hylla still cannot tell if an earlier comment was saved.{" "}
+                    {recheckFailure.detail}
+                  </AlertDescription>
+                </Alert>
+              )}
             {failure !== null && (
               <SendRefused
                 what="Comment"
-                failure={failure}
+                failure={
+                  recheckFailure !== null &&
+                  recheckFailure.keys.includes(failureAttempt.current ?? "")
+                    ? {
+                        ...failure,
+                        detail: [failure.detail, recheckFailure.detail]
+                          .filter(Boolean)
+                          .join("\n"),
+                      }
+                    : failure
+                }
                 onDismiss={() => setFailure(null)}
               />
             )}
@@ -4554,6 +4733,8 @@ export function KanbanCardDetail({
                   cardId={card.id}
                   cardTitle={title}
                   threadReady={threadHeld && card.thread_stale !== true}
+                  reads={reads}
+                  misses={misses}
                   client={client}
                   boxRef={dockBox}
                   dock={dock()}
@@ -4561,10 +4742,10 @@ export function KanbanCardDetail({
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
                   onSending={() => setSaved(null)}
-                  onSaved={(nodeId, sentTo) => {
-                    // The next comment starts where a reply starts again, in
-                    // the order the person put them in.
-                    setCommentTo(card, nextAfterSend(startTo, sentTo));
+                  onSaved={(nodeId, sentTo, keepEditor) => {
+                    // A late confirmation must not change the newer editor's recipients.
+                    if (!keepEditor)
+                      setCommentTo(card, nextAfterSend(startTo, sentTo));
                     setSaved({ cardId: card.id, text: "Comment saved." });
                     // Said in the header, which a short window folded for the
                     // writing.

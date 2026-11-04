@@ -523,6 +523,23 @@ pub fn resolve_declared_embedder(
     cascade: &Cascade,
     algo: &str,
 ) -> Result<DeclaredEmbedder, ContentRuntimeError> {
+    resolve_declared_embedder_observing(cascade, algo, None)
+}
+
+/// Resolves the same declared route with caller-owned HTTP accounting and admission.
+pub fn resolve_declared_embedder_with_observer(
+    cascade: &Cascade,
+    algo: &str,
+    observer: std::sync::Arc<dyn hylla_llm::EmbeddingRequestObserver>,
+) -> Result<DeclaredEmbedder, ContentRuntimeError> {
+    resolve_declared_embedder_observing(cascade, algo, Some(observer))
+}
+
+fn resolve_declared_embedder_observing(
+    cascade: &Cascade,
+    algo: &str,
+    observer: Option<std::sync::Arc<dyn hylla_llm::EmbeddingRequestObserver>>,
+) -> Result<DeclaredEmbedder, ContentRuntimeError> {
     let resolved = declared_route(cascade, algo)?;
     let entry = resolved.model;
     let dim = entry
@@ -551,7 +568,11 @@ pub fn resolve_declared_embedder(
     .map_err(|source| ContentRuntimeError::EmbedderBuildFailed {
         algo: algo.to_owned(),
         source,
-    })?
+    })?;
+    let embedder = match observer {
+        Some(observer) => embedder.with_embedding_observer(observer),
+        None => embedder,
+    }
     .into_bounded(DeclaredWidth {
         width: dim.value,
         request: entry.request_dimensions.as_ref().is_some_and(|r| r.value),

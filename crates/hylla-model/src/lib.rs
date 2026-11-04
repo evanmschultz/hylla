@@ -10,8 +10,10 @@
 
 pub mod artifact;
 pub mod blob;
+pub mod board_embedding;
 pub mod changeset;
 pub mod cursor;
+pub use board_embedding::BoardEmbeddingIdentity;
 pub mod drift;
 pub mod edge;
 pub mod enrichment;

@@ -1645,6 +1645,8 @@ mod tests {
                 | LlmError::UnparseableRequestExtra { .. }
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
+                | LlmError::EmbeddingAdmission(_)
+                | LlmError::EmbeddingObserver { .. }
                 | LlmError::NoContent { .. }
                 | LlmError::InvalidConversation { .. }
                 | LlmError::DuplicateToolCallId { .. }
