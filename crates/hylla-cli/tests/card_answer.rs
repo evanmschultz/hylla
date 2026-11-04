@@ -572,6 +572,7 @@ async fn board_answer_keeps_the_saved_answer_and_reports_a_missing_embedding_rou
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
         })
         .await
         .expect("enable declared slot");

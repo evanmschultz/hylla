@@ -1111,6 +1111,8 @@ impl WorkGraph {
             let Some(text) = piece.embed.as_deref() else {
                 continue;
             };
+            // Existing vectors can lack a status after an interrupted write;
+            // card embedwrite-existing-vector-status-repair-2026-11-04 owns repair.
             if have.contains(id) || head.row_of(id)?.core.embedding_rejected {
                 continue;
             }

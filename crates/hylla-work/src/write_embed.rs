@@ -159,6 +159,8 @@ impl WriteEmbeddings {
                     },
                 })
                 .collect();
+            // A blocking publication can outlive this timeout; release follow-up
+            // card embedwrite-publication-after-timeout-2026-11-04 owns admission.
             hylla_search::vector::apply_embedding_outcomes(
                 vectors.storage().as_ref(),
                 &graph.scope,

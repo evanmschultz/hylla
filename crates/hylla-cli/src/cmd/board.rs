@@ -668,7 +668,19 @@ async fn card_change(
             let after = board
                 .edit(&read, &author(&by)?, title, body, &s.limits)
                 .await?;
-            done("card edit", &key, format!("{key} is edited"), &after)
+            let embedding = s.work.board_write_embedding(&after).await?;
+            let mut result = card_json(&key, &after);
+            result["embedding"] = serde_json::to_value(&embedding)?;
+            let mut line = format!("{key} is edited");
+            if let Some(report) = &embedding
+                && let Some(failure) = &report.failure
+            {
+                line.push_str(&format!(
+                    "\nSaved. Its meaning search is not ready: {}",
+                    serde_json::to_string(failure)?
+                ));
+            }
+            BoardReport::new("card edit", line, result)
         }
         CardAction::Style {
             card: key,
