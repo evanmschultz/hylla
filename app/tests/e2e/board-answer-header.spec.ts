@@ -2650,24 +2650,12 @@ test.describe("answering a board question (live devserver)", () => {
         await page.goto(KANBAN_URL);
         const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
         await expect(opener).toBeVisible();
-        await page.evaluate(
-          async ({ backend, id, title, body }) => {
-            const clientModule = "/src/lib/hylla/client.ts";
-            const { createHyllaClient } = await import(clientModule);
-            const client = createHyllaClient({
-              transport: { kind: "http", baseUrl: backend },
-            });
-            const board = await client.kanbanBoard();
-            const shown = board.free_cards.find(
-              (item: { id: string }) => item.id === id,
-            );
-            if (!shown) throw new Error(`Missing fixture card ${id}`);
-            if (shown.questions.length !== 1)
-              throw new Error("Expected one automatic question");
-            await client.kanbanCardEdit(id, shown.version, { title, body });
-          },
-          { backend: BACKEND_URL, id: card.node_id, title, body },
-        );
+        workWrite("hylla_card_edit", {
+          card_key: `e2e-edited-question-${stamp}`,
+          author: "e2e-orchestrator",
+          title,
+          body,
+        });
         await expect(opener).toBeVisible();
         await page.reload();
         await expect(opener).toBeAttached();

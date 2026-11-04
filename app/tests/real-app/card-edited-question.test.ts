@@ -188,7 +188,10 @@ for (const blank of [false, true]) {
             body,
             title,
           );
-          return (blank || result.bodyCount === 1) && result.titleCount === 1
+          return (blank || result.bodyCount === 1) &&
+            result.titleCount === 1 &&
+            !result.text.includes("The previous native question.") &&
+            !result.text.includes("Full question")
             ? result
             : null;
         });
