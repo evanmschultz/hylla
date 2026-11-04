@@ -66,6 +66,10 @@ impl Rig {
         let settings = hylla_settings::SettingsDb::open(&settings_path)
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         hylla_work::board_columns(&settings).await.expect("columns");
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await

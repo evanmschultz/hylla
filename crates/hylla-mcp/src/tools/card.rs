@@ -6139,14 +6139,25 @@ impl HyllaServer {
                 }
                 None => DecisionsAhead::default(),
             };
-            let events = crate::board_channel::due_events(
+            let policy = match &self.settings {
+                Some(settings) => {
+                    Some(settings.require_board_delivery().await.map_err(|source| {
+                        CardToolError::settings(TOOL, "reading board delivery exclusions", source)
+                    })?)
+                }
+                None => None,
+            };
+            let events = crate::board_channel::declared_due_events(
+                work,
                 &head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
                 &decided,
+                policy.as_ref(),
             )
+            .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
             items.extend(
                 events
@@ -8268,6 +8279,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
                     .into_iter()
@@ -8387,6 +8402,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -8517,6 +8536,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -9456,6 +9479,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("seed limits");
@@ -9801,6 +9828,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let bound = server(Some(work), None)
             .await
             .with_settings(settings)
@@ -10155,6 +10186,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("limits");
@@ -10295,6 +10330,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
 
         // No declared limit: nothing can size a file before reading it.
         let undeclared = server(Some(work_graph_reopen(&dir).await), None)
@@ -10641,6 +10680,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         server(Some(work_graph(dir).await), None)
             .await
             .with_settings(settings)
@@ -10688,6 +10731,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let mut notices = hylla_settings::shipped_notices().expect("shipped");
         notices.phone.question = true;
         settings.notices_set(&notices).await.expect("notices");

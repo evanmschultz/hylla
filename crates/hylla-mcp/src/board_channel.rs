@@ -426,6 +426,71 @@ pub(crate) fn due_events(
     Ok(events)
 }
 
+/// Shared eligibility for live delivery and pending reads. Suppression writes no receipt.
+pub(crate) async fn declared_due_events(
+    work: &WorkGraph,
+    head: &WorkHead,
+    channel: &BoardChannel,
+    names: &[String],
+    sent: &HashSet<NodeId>,
+    private: &BTreeSet<String>,
+    decided: &DecisionsAhead,
+    policy: Option<&hylla_settings::BoardDeliverySettings>,
+) -> Result<Vec<ChannelEvent>, WorkError> {
+    let events = due_events(head, channel, names, sent, private, decided)?;
+    let Some(policy) = policy else {
+        return Ok(events);
+    };
+    let needs_waiting = policy
+        .skip_states
+        .contains(&hylla_settings::BoardDeliveryState::Waiting);
+    let mut excluded = BTreeSet::new();
+    let mut checked = BTreeSet::new();
+    for event in &events {
+        let item = head.node_ref(&event.item)?;
+        let Some(card_id) = card_of(head, item)? else {
+            continue;
+        };
+        if !checked.insert(card_id.clone()) {
+            continue;
+        }
+        let card = head.node_ref(&card_id)?;
+        let column = decided.column_of(&card_id, card.column.as_deref());
+        if policy.skips(card.archived, false, column) {
+            excluded.insert(card_id);
+            continue;
+        }
+        if needs_waiting {
+            // Addressed projections omit questions sent to other readers. Use the
+            // owning thread at the same pin, never an unrelated board discussion.
+            let thread = work.card_thread_head_at(&card_id, head.at()).await?;
+            let mut waiting = false;
+            for question in thread.sources_into(&card_id, hylla_work::WorkEdgeKind::On) {
+                if thread.node_ref(&question)?.kind == WorkNodeKind::Question
+                    && thread
+                        .sources_into(&question, hylla_work::WorkEdgeKind::Answers)
+                        .is_empty()
+                    && decided.on_question(&question).is_none()
+                {
+                    waiting = true;
+                    break;
+                }
+            }
+            if policy.skips(card.archived, waiting, column) {
+                excluded.insert(card_id);
+            }
+        }
+    }
+    let mut kept = Vec::new();
+    for event in events {
+        let item = head.node_ref(&event.item)?;
+        if card_of(head, item)?.is_none_or(|card| !excluded.contains(&card)) {
+            kept.push(event);
+        }
+    }
+    Ok(kept)
+}
+
 /// The items in `head` addressed to this reader and not sent yet, inside its pin if it has
 /// one, each with its card's id and key. Where a card is does not enter into this: what
 /// decides that is read for these items.
@@ -866,7 +931,21 @@ impl Watcher {
             }
             None => DecisionsAhead::default(),
         };
-        let events = due_events(&head, &self.channel, &names, &self.sent, &private, &decided)?;
+        let policy = match &self.settings {
+            Some(db) => Some(db.require_board_delivery().await?),
+            None => None,
+        };
+        let events = declared_due_events(
+            &self.work,
+            &head,
+            &self.channel,
+            &names,
+            &self.sent,
+            &private,
+            &decided,
+            policy.as_ref(),
+        )
+        .await?;
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1103,6 +1182,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open(&path)
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         hylla_work::board_columns(&settings)
             .await
             .expect("seed columns");
@@ -2049,6 +2132,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_board_aliases()
             .await
             .expect("aliases");
@@ -2312,6 +2399,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .board_recipients_set(&hylla_settings::BoardRecipients {
                 default: names(&["orchestrator"]),
             })
@@ -2385,6 +2476,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let declared = hylla_work::board_columns(&settings)
             .await
             .expect("columns")
@@ -2425,6 +2520,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let declared = hylla_work::board_columns(&settings)
             .await
             .expect("columns")
@@ -2502,6 +2601,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_recipients_set(&hylla_settings::BoardRecipients {
                 default: names(&["planner"]),
@@ -2592,6 +2695,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .board_recipients_set(&hylla_settings::BoardRecipients {
                 default: names(&["orchestrator"]),
             })
@@ -2671,6 +2778,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_recipients_set(&hylla_settings::BoardRecipients {
                 default: names(&["orchestrator"]),
@@ -3147,6 +3258,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .setting_set(
                 "board.identity.orch",

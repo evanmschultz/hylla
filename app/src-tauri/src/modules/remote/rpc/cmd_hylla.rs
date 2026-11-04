@@ -211,6 +211,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
+        settings_cmds::hylla_board_delivery_settings_get(),
+        settings_cmds::hylla_board_delivery_settings_set("settings"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -1601,6 +1603,15 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
         assert!(r.is_ok(), "{r:?}");
         pairs.push(("hylla_board_search_retry", r, d));
+        let delivery = json!({"skip_states":["archived"],"skip_columns":[]});
+        let r = p.call("hylla_board_delivery_settings_set", json!({"settings":delivery})).await;
+        let d = seen(settings_cmds::hylla_board_delivery_settings_set(st(), from(&delivery)).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_delivery_settings_set", r, d));
+        let r = p.call("hylla_board_delivery_settings_get", json!({})).await;
+        let d = seen(settings_cmds::hylla_board_delivery_settings_get(st()).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_delivery_settings_get", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",

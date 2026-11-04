@@ -47,6 +47,206 @@ const INTERVAL_MS: u64 = 50;
 const COLUMN: &str = "backlog";
 
 #[tokio::test]
+async fn delivery_policy_archived_pending_restores_without_receipts() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    let hidden = raw_comment(&work, CARD, "archived-unreceived", PERSON, &[ASKER]).await;
+    let archived = work
+        .archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let control = raw_comment(&work, OTHER_CARD, "visible-control", PERSON, &[ASKER]).await;
+
+    for _ in 0..2 {
+        let mut serve = Serve::spawn(&fixture.data_dir, true);
+        serve.initialize();
+        let pending = serve.call("hylla_board_pending", json!({}));
+        let items = pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("pending items");
+        assert!(
+            items
+                .iter()
+                .any(|item| item["item_id"] == control.id.to_string()),
+            "{pending}"
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| item["item_id"] == hidden.id.to_string()),
+            "archived item is not due: {pending}"
+        );
+        serve.finish();
+    }
+    let head = work.head().await.expect("head");
+    assert!(head.receipts_of(&hidden.id).expect("receipts").is_empty());
+    work.unarchive_card(&archived, author(PERSON))
+        .await
+        .expect("restore");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let pending = serve.call("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("restored pending")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_live_skip_and_settings_only_restore() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let original = card(&work, CARD).await;
+    work.archive_card(&original, author(PERSON))
+        .await
+        .expect("archive");
+    card(&work, OTHER_CARD).await;
+    let hidden = raw_comment(&work, CARD, "live-hidden", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "live-control", PERSON, &[ASKER]).await;
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .receipts_of(&hidden.id)
+            .expect("receipts")
+            .is_empty()
+    );
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":[]}),
+        )
+        .await
+        .expect("allow all without a work write");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restores() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    let hidden_card = card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let columns = DeclaredColumns::new([COLUMN, "done"]).expect("columns");
+    work.move_card(&hidden_card, author(PERSON), "done", &columns)
+        .await
+        .expect("move");
+    for index in 0..4 {
+        raw_comment(&work, CARD, &format!("a-hidden-{index}"), PERSON, &[ASKER]).await;
+    }
+    let visible = raw_comment(&work, OTHER_CARD, "z-visible", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":[],"skip_columns":["done"]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    let pending = serve.call("hylla_board_pending", json!({"limit":1}));
+    let output = &pending["result"]["structuredContent"];
+    assert_eq!(
+        output["items"].as_array().expect("items").len(),
+        1,
+        "{pending}"
+    );
+    assert_eq!(
+        output["items"][0]["item_id"],
+        visible.id.to_string(),
+        "{pending}"
+    );
+    assert_eq!(output["truncated"], false, "{pending}");
+    let hidden = raw_comment(&work, CARD, "restore-column-item", PERSON, &[ASKER]).await;
+    let current = work
+        .head()
+        .await
+        .expect("head")
+        .node(&hidden_card.id)
+        .expect("current card");
+    work.move_card(&current, author(PERSON), COLUMN, &columns)
+        .await
+        .expect("restore column");
+    let (pending, _restored_events) = serve.call_with_events("hylla_board_pending", json!({}));
+    assert!(
+        pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    serve.finish();
+}
+
+#[tokio::test]
+async fn delivery_policy_waiting_uses_unaddressed_question_and_answer() {
+    let fixture = Fixture::new();
+    let work = fixture.work().await;
+    card(&work, CARD).await;
+    card(&work, OTHER_CARD).await;
+    let question = ask(&work, "unaddressed-question", PERSON).await;
+    let hidden = raw_comment(&work, CARD, "waiting-comment", PERSON, &[ASKER]).await;
+    let control = raw_comment(&work, OTHER_CARD, "not-waiting-control", PERSON, &[ASKER]).await;
+    fixture
+        .settings()
+        .await
+        .setting_set(
+            "board.delivery",
+            &json!({"skip_states":["waiting"],"skip_columns":[]}),
+        )
+        .await
+        .expect("policy");
+    let mut serve = Serve::spawn(&fixture.data_dir, true);
+    serve.initialize();
+    assert_eq!(
+        serve.next_event()["meta"]["item_id"],
+        control.id.to_string()
+    );
+    let pending = serve.call("hylla_board_pending", json!({}));
+    assert!(
+        !pending["result"]["structuredContent"]["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|item| item["item_id"] == hidden.id.to_string()),
+        "{pending}"
+    );
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "unaddressed-answer".into(),
+            author: author(PERSON),
+            body: "Answered".into(),
+            to: vec![],
+        },
+        &[(WorkEdgeKind::Answers, question.id)],
+    )
+    .await
+    .expect("answer");
+    assert_eq!(serve.next_event()["meta"]["item_id"], hidden.id.to_string());
+    serve.finish();
+}
+
+#[tokio::test]
 async fn live_delivery_during_delivered_only_replay() {
     let fixture = Fixture::new();
     let work = fixture.work().await;
@@ -518,6 +718,25 @@ impl Serve {
         let msg = self.recv();
         assert_eq!(msg["id"], json!(id), "{msg}");
         msg
+    }
+
+    /// A pending read may race the live events whose eligibility it inspects.
+    fn call_with_events(&mut self, tool: &str, arguments: Value) -> (Value, Vec<Value>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }));
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv();
+            if msg["id"] == json!(id) {
+                return (msg, events);
+            }
+            assert_eq!(msg["method"], json!(CHANNEL_METHOD), "{msg}");
+            events.push(msg["params"].clone());
+        }
     }
 
     /// `hylla_card_ack` for `item` on `card`.
