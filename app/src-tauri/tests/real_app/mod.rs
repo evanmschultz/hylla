@@ -697,10 +697,82 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
+    // Browser/setup failures cannot satisfy the negative observer control.
     if let Some(case) = case {
         ran.check_case(specs[0], case);
     } else {
         ran.check();
+    }
+    if case.is_some_and(|name| name.contains("isolated=true")) {
+        let mut declaration = hylla_config::Cascade::new();
+        declaration.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("storage defaults"),
+        );
+        declaration.push(
+            hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML)
+                .expect("work defaults"),
+        );
+        let path =
+            camino::Utf8PathBuf::from_path_buf(data.join("work.db")).expect("owned work path");
+        let graph = hylla_work::WorkGraph::open_at(&path, &declaration)
+            .await
+            .expect("owned diagnostic graph");
+        let evidence: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(data.join("isolated-recovery-evidence.json"))
+                .expect("isolated observation evidence"),
+        )
+        .expect("typed evidence JSON");
+        if case.is_some_and(|name| name.contains("across fixture notice")) {
+            assert_eq!(
+                evidence.get("hold_error"),
+                Some(&serde_json::Value::Null),
+                "native hold evidence overflow or collection failure"
+            );
+            let hold: Vec<comment_hold::Evidence> =
+                serde_json::from_value(evidence["hold"].clone()).expect("native hold evidence");
+            println!("native recovery hold evidence: {}", evidence["hold"]);
+            comment_hold::require_explicit_release(
+                &hold,
+                evidence["card"].as_str().expect("fixture card"),
+                evidence["hold_id"].as_str().expect("fixture hold"),
+            )
+            .expect("native explicit release cause");
+        }
+        let forbidden =
+            case.is_some_and(|name| name.contains("with a forbidden committed comment"));
+        if forbidden {
+            recovery_oracle::require_committed_offender(&graph, &evidence).await;
+        }
+        let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
+        // Keep the actual observer call shared: omitting it must make the negative fail.
+        let observed = tokio::spawn(async move {
+            recovery_oracle::check_recovery(&graph, &evidence).await;
+        })
+        .await;
+        if forbidden {
+            let rejected = observed.expect_err("observer accepted forbidden committed change");
+            assert!(
+                rejected.is_panic(),
+                "observer task did not panic: {rejected}"
+            );
+            let payload = rejected.into_panic();
+            let text = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .expect("observer assertion text");
+            assert!(
+                text.contains("non-Notice added during recovery")
+                    && text.contains(offender.as_deref().expect("offender identity")),
+                "unexpected observer rejection: {text}"
+            );
+        } else if let Err(error) = observed {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("observer task failed: {error}");
+        }
     }
 }
 
@@ -840,8 +912,11 @@ async fn spawn_vitest(
     }
 }
 
+#[path = "../../src/wdio_comment_hold.rs"]
+mod comment_hold;
 #[path = "diagnostic.rs"]
 mod diagnostic;
+mod recovery_oracle;
 
 /// Where, when set, each test keeps the vitest report it is judged on, as
 /// `<test>.json`, replaced by each later check. The gate's load-flake step

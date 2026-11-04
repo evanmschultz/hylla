@@ -2991,6 +2991,8 @@ dependencies = [
  "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
+ "hylla-storage",
+ "hylla-storage-sqlite",
  "lagom-core",
  "rusqlite",
  "serde",
@@ -3050,6 +3052,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
+ "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
  "hylla-storage",

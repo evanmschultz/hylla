@@ -3646,6 +3646,102 @@ mod tests {
         assert_eq!(to_of(&Value::String(d.node_id)).await, defaults);
     }
 
+    /// A key used again is refused with the node it saved. That refusal reaches
+    /// the phone as the JSON text of the desktop's own, field for field: the
+    /// phone is where a send loses its reply, and without the field its
+    /// composer cannot tell the same words already saved from a real refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_already_saved_refusal_reaches_the_phone_with_its_node() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("column");
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+
+        let server = testing::serve(
+            &declaration("hylla_card_comment,hylla_card_create"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let create = |title: &str| {
+            json!({
+                "key": "k-again", "title": title, "column": "todo", "to": ["planner"],
+            })
+        };
+        let made = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("From the phone")}),
+            )
+            .await
+            .expect("the card is made");
+        let comment = |text: &str| {
+            json!({
+                "card_id": made["card_id"], "key": "c-again", "text": text, "to": ["planner"],
+            })
+        };
+        let said = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("First words.")}),
+            )
+            .await
+            .expect("the comment is written");
+
+        let r = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("New words.")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_comment(st(), open(), from(&comment("New words."))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], said["node_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+
+        let r = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("A new title")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_create(st(), open(), from(&create("A new title"))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], made["card_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
+
     /// A draft started with no one picked is saved, continued and sent from
     /// the phone as from the desktop, each through the desktop's own command:
     /// Save draft needs no recipient; a save over a change the other device

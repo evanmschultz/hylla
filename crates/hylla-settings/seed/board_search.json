@@ -1,5 +1,6 @@
 {
   "embeddings": false,
   "keyword_weight": 1.0,
-  "vector_weight": 1.0
+  "vector_weight": 1.0,
+  "search_deadline_ms": 10000
 }
