@@ -312,6 +312,18 @@ describe.skipIf(!declared)(
       await wd.until("the card open", () =>
         wd.find('[data-testid="kanban-card-detail"]'),
       );
+      const staleActions = await wd.run<boolean>(`
+        const p = document.querySelector('[data-testid="kanban-card-detail"]');
+        return !!p?.querySelector('[data-testid="kanban-thread-stale"]') &&
+          !!p.querySelector('[data-respond][aria-disabled="true"]');
+      `);
+      if (staleActions) await shot("respond-stale-disabled");
+      await wd.until("the whole thread ready", () =>
+        wd.run<boolean | null>(`
+        const p = document.querySelector('[data-testid="kanban-card-detail"]');
+        return p && !p.querySelector('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]') ? true : null;
+      `),
+      );
       // Its box opens folded (DL-605 item 3): opened, as the person opens it
       // to write.
       const fold = `[data-testid="kanban-card-detail"] [data-testid="${form}"] [data-testid="composer-fold"]`;
@@ -347,8 +359,10 @@ describe.skipIf(!declared)(
           ? true
           : null,
       );
-      const button = await wd.until("Send", () =>
-        wd.find(`[data-testid="${form}"] button[type="submit"]`),
+      const button = await wd.until("Send ready", () =>
+        wd.find(
+          `[data-testid="${form}"] button[type="submit"]:not([aria-disabled="true"])`,
+        ),
       );
       const pressed = Date.now();
       await wd.click(button);

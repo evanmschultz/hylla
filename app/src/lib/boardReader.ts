@@ -96,6 +96,11 @@ type Watcher = {
 
 type WholeCard = KanbanFreeCard | KanbanCard;
 
+/** Which state of a card a read holds: a board card's version, a run card's last write. */
+function stamp(c: WholeCard): string {
+  return "version" in c ? `version ${c.version}` : `write ${c.updated_seq}`;
+}
+
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -174,6 +179,9 @@ export class BoardReader {
   private readonly held = new Map<string, number>();
   /** Whole cards, threads and all, for the cards held open. */
   private readonly whole = new Map<string, WholeCard>();
+  /** How many whole reads of each held card were asked for. */
+  private readonly wholeAsked = new Map<string, number>();
+  private readonly wholeFailed = new Set<string>();
   private unlink: (() => void) | null = null;
 
   constructor(client: HyllaClient, store: BoardCopyStore | null = null) {
@@ -249,6 +257,7 @@ export class BoardReader {
       else {
         this.held.delete(id);
         this.whole.delete(id);
+        this.wholeFailed.delete(id);
       }
     };
   }
@@ -290,13 +299,35 @@ export class BoardReader {
     for (const w of this.watchers.values()) w.onState(next);
   }
 
-  /** The board from the copy, with the threads of cards held open laid in. */
+  /**
+   * The board from the copy, with the threads of cards held open laid in. A
+   * whole read must match its card revision to replace its fields: a new
+   * comment or answer can leave the content version unchanged. Until the
+   * matching read lands, only the earlier thread stays shown so an answer
+   * just given does not fold away under the person who gave it.
+   */
   private shown(copy: BoardCopy): KanbanBoard {
     const board = boardOf(copy);
     if (this.whole.size === 0) return board;
     const lay = <T extends WholeCard>(c: T): T => {
       const w = this.whole.get(c.id) as T | undefined;
-      return w === undefined ? c : { ...w, position: c.position };
+      if (w === undefined) return c;
+      if (
+        stamp(w) === stamp(c) &&
+        !(
+          w.touched_seq !== undefined &&
+          c.touched_seq !== undefined &&
+          w.touched_seq !== c.touched_seq
+        )
+      )
+        return { ...w, position: c.position };
+      return {
+        ...c,
+        questions: w.questions,
+        comments: w.comments,
+        thread_held: w.thread_held,
+        thread_stale: true,
+      };
     };
     return {
       ...board,
@@ -305,20 +336,27 @@ export class BoardReader {
     };
   }
 
-  /** Reads card `id` whole and lays it into the board shown. */
+  /**
+   * Reads card `id` whole and lays it into the board shown. Reads run side by
+   * side, so only the answer to the last one asked for is kept: an earlier
+   * one landing after it is older.
+   */
   private async readWhole(id: string): Promise<void> {
+    const asked = (this.wholeAsked.get(id) ?? 0) + 1;
+    this.wholeAsked.set(id, asked);
+    this.wholeFailed.delete(id);
     try {
       const read = await this.client.kanbanCard(id);
       const card = read.free_card ?? read.card;
-      if (!this.held.has(id)) return;
+      if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
       if (card === null) this.whole.delete(id);
       else this.whole.set(id, card);
       if (this.copy !== null) {
         this.publish({ ...this.state, board: this.shown(this.copy) });
       }
     } catch (err) {
-      // The light card stays shown, saying its thread is loading; the next
-      // change to the card, or the next open, reads it again.
+      if (!this.held.has(id) || this.wholeAsked.get(id) !== asked) return;
+      this.wholeFailed.add(id);
       console.warn(
         `board: the thread of ${id} could not be read: ${message(err)}`,
       );
@@ -407,6 +445,7 @@ export class BoardReader {
       const { mark } = await this.client.kanbanBoardMark();
       const matched = this.copy !== null && !this.state.stale;
       if (!force && matched && mark === this.mark) {
+        for (const id of this.wholeFailed) void this.readWhole(id);
         if (this.state.error !== this.declError)
           this.publish({ ...this.state, error: this.declError });
         return { ok: true };
@@ -424,7 +463,8 @@ export class BoardReader {
         else if (
           was === undefined ||
           readsDifferently(was, now) ||
-          !this.whole.has(id)
+          !this.whole.has(id) ||
+          this.wholeFailed.has(id)
         )
           void this.readWhole(id);
       }

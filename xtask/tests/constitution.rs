@@ -9,6 +9,9 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
+#[path = "support/constitution_board.rs"]
+mod board_install;
+
 /// The launch-line variable naming the session's role.
 const ROLE_VAR: &str = "XTASK_ROLE";
 const ORCH_RULE: &str = "orch-git";
@@ -125,6 +128,10 @@ fn installed(root: &Path) {
 
 /// Runs the installed hook binary as Claude Code would: stdin JSON, project dir and role in env.
 fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
+    hook_event(root, role, "startup")
+}
+
+fn hook_event(root: &Path, role: Option<&str>, source: &str) -> (Value, String) {
     let bin = root.join(".claude/constitution/bin/constitution-hook");
     let mut cmd = Command::new(&bin);
     cmd.args(["constitution", "hook"]).current_dir(root);
@@ -134,7 +141,7 @@ fn hook(root: &Path, role: Option<&str>) -> (Value, String) {
     }
     let out = run(
         cmd,
-        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
+        &json!({"hook_event_name":"SessionStart","source":source}).to_string(),
         &env,
     );
     assert!(

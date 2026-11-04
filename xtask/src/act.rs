@@ -3106,6 +3106,36 @@ version = "0.0.0"
         );
     }
 
+    /// A test that runs the fake host on a thread of its own still removes the host's folder:
+    /// the process ends when the test does, and a removal left to that thread is cut short.
+    /// Each runs alone in a child of this binary whose temporary folder is this test's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_host_run_on_a_thread_leaves_nothing_behind() {
+        for test in [
+            "act::tests::a_held_lock_with_no_declared_wait_fails_the_run_and_nothing_touches_the_volume",
+            "act::tests::a_declared_lock_wait_bounds_the_run",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact", "--test-threads=1"])
+                .env("TMPDIR", tmp.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{test} did not run and pass alone: {stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let left: Vec<_> = std::fs::read_dir(tmp.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "{test} left {left:?}");
+        }
+    }
+
     /// No declared scratch root, no lock, and nothing touches the volume: every job fails, and
     /// no temp dir stands in for the root.
     #[cfg(unix)]
@@ -3135,7 +3165,7 @@ version = "0.0.0"
         let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
         // On a thread, so a wait that ignores "undeclared" fails this test instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let run = std::thread::spawn(move || {
             let start = Instant::now();
             let r = run_jobs_with(&h.root, &h.programs, &jobs).map_err(|e| format!("{e:#}"));
             tx.send((r, start.elapsed(), h.events())).unwrap();
@@ -3143,6 +3173,8 @@ version = "0.0.0"
         let got = rx.recv_timeout(Duration::from_secs(20));
         drop(other);
         let (r, took, events) = got.expect("an undeclared wait must fail at once, never wait");
+        // The host's folder goes when the thread drops it; the process must not end first.
+        run.join().unwrap();
         let e = r.unwrap_err();
         for n in names {
             assert!(e.contains(n), "{e}");
@@ -3266,7 +3298,7 @@ version = "0.0.0"
         h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "1".to_owned()));
         let other = lock_target_volume(h.lock.parent().unwrap(), None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let run = std::thread::spawn(move || {
             let start = Instant::now();
             let r = run_jobs_with(&h.root, &h.programs, &two_linux_jobs())
                 .map_err(|e| format!("{e:#}"));
@@ -3275,6 +3307,8 @@ version = "0.0.0"
         let got = rx.recv_timeout(Duration::from_secs(20));
         drop(other);
         let (r, took, events) = got.expect("the declared 1s wait did not bound the run");
+        // The host's folder goes when the thread drops it; the process must not end first.
+        run.join().unwrap();
         let e = r.unwrap_err();
         assert!(
             e.contains("still holds") && e.contains(&format!("{LOCK_WAIT_ENV}=1s")),

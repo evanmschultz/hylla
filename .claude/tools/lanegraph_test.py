@@ -46,7 +46,50 @@ def refused(argv, where, why, timeout=None):
     return None
 
 
+def wait_registration_cases():
+    for name, prepare in (("missing-wait", False), ("plain-wait", True)):
+        target = os.path.join(BOX, name)
+        if prepare:
+            os.mkdir(target)
+        before = sorted(os.listdir(BOX))
+        try:
+            lanegraph.wait(target, timeout=1, argv=[os.path.join(BOX, "absent-builder")])
+        except lanegraph.GraphError as error:
+            if "registered worktree" not in str(error):
+                failures.append(f"{name}: wrong refusal: {error}")
+        else:
+            failures.append(f"{name}: unregistered checkout accepted")
+        if sorted(os.listdir(BOX)) != before or (prepare and os.listdir(target)):
+            failures.append(f"{name}: wait wrote before refusing an unregistered worktree")
+
+    co = checkout("registered-wait")
+    head = commit(co, "a.txt")
+    write_graph(co, head)
+    lanegraph.write_stamp(co, head)
+    try:
+        lanegraph.wait(co, timeout=1)
+    except lanegraph.GraphError as error:
+        failures.append(f"registered control refused: {error}")
+    nested = os.path.join(co, "nested")
+    os.mkdir(nested)
+    try:
+        lanegraph.wait(nested, timeout=1, argv=[os.path.join(BOX, "absent-builder")])
+    except lanegraph.GraphError as error:
+        if "registered worktree" not in str(error):
+            failures.append(f"nested checkout: wrong refusal: {error}")
+    else:
+        failures.append("nested checkout accepted as a registered worktree")
+    if os.listdir(nested):
+        failures.append("nested checkout: wait wrote before refusing")
+
+
 def main():
+    wait_registration_cases()
+    if sys.argv[1:] == ["--wait-registration"]:
+        for failure in failures:
+            print(failure)
+        print(f"lanegraph registration: 4 cases, {len(failures)} failure(s)")
+        return 1 if failures else 0
     co = checkout("empty")
     refused(fake("zero", 'mkdir -p graphify-out; echo \'{"nodes": []}\' > graphify-out/graph.json\n'),
             co, "a run that exited 0 with a graph of zero nodes")
