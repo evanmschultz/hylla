@@ -453,13 +453,23 @@ jobs:
     # declare and pair suites (`xtask/src/ci_job.rs`). Without it no hosted
     # gate runs them, so a red unit test ships. Binaries from node_modules/.bin
     # for the same exit-status reason as frontend-static.
+    #
+    # THREE SHARDS (FRONTEND_UNIT_SHARDS): unsplit, app's vitest alone ran past
+    # the time limit. Each shard runs a third of app's spec files; shard 1 also
+    # runs mobile's vitest and the lanes suites. `ci-result` needs
+    # `frontend-unit`, which is every shard's result. The shard list and the
+    # total in the env line are held to FRONTEND_UNIT_SHARDS.
     frontend-unit:
-        name: frontend unit (app vitest · mobile vitest)
+        name: frontend unit (app vitest · mobile vitest · shard ${{ matrix.shard }}/3)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.frontend_unit != 'false' }}
         runs-on: ubuntu-24.04
-        # The two suites take 17-20 minutes on a hosted runner; 20 cancelled a
-        # fully green run.
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3]
+        # A tripwire, never raised to fit (DL-600): a shard that nears it takes
+        # another shard instead.
         timeout-minutes: 35
         steps:
             - name: Checkout
@@ -502,6 +512,8 @@ jobs:
                   cache-on-failure: true
 
             - name: Checks
+              env:
+                  XTASK_CI_FRONTEND_UNIT_SHARD: ${{ matrix.shard }}/3
               run: cargo xtask ci-job frontend-unit
 
     # The browser tier (DL-676 item 3), on a pull request ONE WebKit project:
