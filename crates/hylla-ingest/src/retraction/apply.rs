@@ -6,7 +6,7 @@
 //! (`doi_bindings`, seeded at `--doi` doc ingest by Wt2c2b) UNDER THE RUN TARGET
 //! artifact (DL-46 scoping, W2), one sync run:
 //! - mints an `external.RetractionNotice` node + a `depends_on` verb edge
-//!   (`retracts|corrects|concern|reinstates`, [`RetractionKind::verb`]) FROM the
+//!   (`retracts|corrects|concern|reinstates`, [`super::RetractionKind::verb`]) FROM the
 //!   notice TO the paper node — the graph-visible provenance link — via plain
 //!   [`Storage::apply`] (STRUCTURAL leg);
 //! - sets the paper node's `veracity` ([`veracity_for`]) via
@@ -71,16 +71,16 @@ const MAX_CAS_ATTEMPTS: u32 = 8;
 /// The `veracity` a retraction lifecycle state asserts on the paper node
 /// (INV-217's fixed three-value map over retraction kinds).
 ///
-/// - [`RetractionKind::Retracted`] → `Some(0.0)` — withdrawn from the record.
-/// - [`RetractionKind::Concern`] → `Some(0.5)` — flagged, not withdrawn.
-/// - [`RetractionKind::Corrected`] → `Some(0.5)` — SPEC unlists a distinct
+/// - [`super::RetractionKind::Retracted`] → `Some(0.0)` — withdrawn from the record.
+/// - [`super::RetractionKind::Concern`] → `Some(0.5)` — flagged, not withdrawn.
+/// - [`super::RetractionKind::Corrected`] → `Some(0.5)` — SPEC unlists a distinct
 ///   correction value; `mod.rs` documents "Correction≈concern-tier", so it maps
 ///   to the concern midpoint (never a fabricated third constant).
-/// - [`RetractionKind::Reinstated`] → `None` — a reversal RESTORES the node to
+/// - [`super::RetractionKind::Reinstated`] → `None` — a reversal RESTORES the node to
 ///   "no external fact asserted" (the only truthful legacy value, DL-33 OQ1),
 ///   NOT a fabricated `1.0` measurement.
 ///
-/// `f32` in `[0.0, 1.0]` — validated fail-loud by [`NodeCore::validate`] inside
+/// `f32` in `[0.0, 1.0]` — validated fail-loud by [`NodeCore::validate`](hylla_model::Validate::validate) inside
 /// `apply`, so a future out-of-band value cannot land silently.
 #[must_use]
 pub fn veracity_for(kind: super::RetractionKind) -> Option<f32> {
@@ -831,7 +831,7 @@ where
 /// Persists the run's band advance into `target`'s
 /// [`hylla_storage::ArtifactMeta::latest_version`] — the SAME meta
 /// `cmd::ingest::next_committed_snapshot` reads to pick the NEXT committed band,
-/// mirroring [`IngestPipeline`]'s post-apply advance (`pipeline.rs`). It raises
+/// mirroring [`crate::IngestPipeline`]'s post-apply advance (`pipeline.rs`). It raises
 /// the meta FLOOR so a later lifecycle event derives past this run without
 /// re-reading history.
 ///

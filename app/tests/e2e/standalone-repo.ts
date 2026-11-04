@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
@@ -60,10 +60,9 @@ function libSource(factor: number): string {
 }
 
 /**
- * The longest one ingest of a standalone tree may take before it fails as an
- * ingest, by name. Each ingest starts a language server cold, so its time
- * follows the machine's load: about 2.5 s on a quiet machine, 12-19 s
- * measured inside the full gate.
+ * Ingest owns a separate bound because a fresh fixture can need a cold
+ * language-server session. Setup latency must not spend the page's observation
+ * budget, including when no matching warm session exists.
  */
 export const INGEST_BUDGET_MS = 120_000;
 
@@ -91,22 +90,67 @@ export async function ingestStandalone(
 ): Promise<{ nodes_written: number }> {
   const info = test.info();
   const bounded = info.timeout !== 0;
+  const timeoutBefore = info.timeout;
+  const loadBefore = loadavg().slice(0, 2);
   if (bounded) info.setTimeout(info.timeout + INGEST_BUDGET_MS);
   const started = Date.now();
+  const monotonicStart = performance.now();
+  let phase = "post";
+  let status: number | undefined;
+  let postMs: number | undefined;
+  let outcome = "error";
+  console.info(
+    "[standalone-ingest-start]",
+    JSON.stringify({
+      project: info.project.name,
+      title: info.title,
+      artifact: declared.artifact,
+      version: declared.version,
+      loadBefore,
+      timeoutBefore,
+      timeoutDuring: info.timeout,
+    }),
+  );
   try {
     const res = await request.post(`${BACKEND_URL}/ingest`, {
       data: { ...CODE_DECLARATION, ...declared },
       timeout: INGEST_BUDGET_MS,
     });
+    postMs = performance.now() - monotonicStart;
+    status = res.status();
+    phase = "status and body";
     expect(
       res.ok(),
       `ingest of ${declared.artifact.artifact_id} failed: ${res.status()} ${await res.text()}`,
     ).toBe(true);
-    return (await res.json()) as { nodes_written: number };
+    const report = (await res.json()) as { nodes_written: number };
+    phase = "decoded";
+    outcome = "success";
+    return report;
   } finally {
     // Hand back the part of the budget the ingest did not use.
     if (bounded)
       info.setTimeout(info.timeout - INGEST_BUDGET_MS + (Date.now() - started));
+    console.info(
+      "[standalone-ingest-end]",
+      JSON.stringify({
+        project: info.project.name,
+        title: info.title,
+        retry: info.retry,
+        repeatEachIndex: info.repeatEachIndex,
+        artifact: declared.artifact,
+        version: declared.version,
+        elapsedMs: Math.round(performance.now() - monotonicStart),
+        postMs: postMs === undefined ? undefined : Math.round(postMs),
+        loadBefore,
+        loadAfter: loadavg().slice(0, 2),
+        timeoutBefore,
+        timeoutAfter: info.timeout,
+        phase,
+        status,
+        outcome,
+      }),
+    );
   }
 }
 
@@ -115,8 +159,20 @@ export async function ingestStandalone(
  *
  * `tag` only names the tmp dir and the package, so a leaked tree is traceable
  * to the spec that made it.
+ *
+ * Made only in a test or hook (`beforeAll`), never as a spec file loads:
+ * Playwright loads a spec in its runner and in every worker, and only the
+ * worker that runs the file's tests runs its `afterAll`, so a tree made at load
+ * is left behind by each of the others.
  */
 export function makeStandaloneRepo(tag: string): StandaloneRepo {
+  try {
+    test.info();
+  } catch {
+    throw new Error(
+      `makeStandaloneRepo("${tag}"): make the tree in a test or a beforeAll hook, never as the spec file loads; a tree made at load is never removed`,
+    );
+  }
   const dir = mkdtempSync(join(tmpdir(), `hylla-e2e-${tag}-`));
   writeFileSync(
     join(dir, "Cargo.toml"),

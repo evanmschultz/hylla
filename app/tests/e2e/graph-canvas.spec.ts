@@ -1,11 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
-
 import {
   collectBrowserErrors,
   collectConsoleErrors,
   collectPageErrors,
 } from "./console-collectors";
 import { awaitHoverPick, pickCandidateNode } from "./hover-sweep";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE1c — GraphCanvas render + nav vs the LIVE devserver's exact 65,275-
@@ -60,6 +59,14 @@ interface CosmosSeam {
     requirement: "connected" | "foldable",
   ): readonly { id: string; x: number; y: number }[];
   getCamera(): { x: number; y: number; k: number };
+  armCameraProbe(action: string): void;
+  readCameraProbe(): {
+    action: string;
+    userDriven: boolean;
+    startedAt: number | null;
+    firstMoveAt: number | null;
+    firstPaintAt: number | null;
+  } | null;
   getPointIndex(id: string): number | null;
   getPointPosition(id: string): { x: number; y: number } | null;
   readSelectionStyle(id: string): {
@@ -370,10 +377,38 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         return { k: c.k, x: c.x, y: c.y };
       });
 
+    const arm = (action: string) =>
+      page.evaluate((name) => {
+        const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+        if (!seam) throw new Error("Cosmos seam unavailable");
+        seam.armCameraProbe(name);
+      }, action);
+    const expectUserPaint = async (action: string) => {
+      await expect
+        .poll(
+          () =>
+            page.evaluate((name) => {
+              const probe = (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readCameraProbe();
+              return (
+                probe?.action === name &&
+                probe.userDriven &&
+                probe.startedAt !== null &&
+                probe.firstMoveAt !== null &&
+                probe.firstPaintAt !== null
+              );
+            }, action),
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+    };
     const before = await cam();
     // Zoom: wheel-in changes Cosmos's scale transform.
     await page.mouse.move(cx, cy);
+    await arm("wheel");
     await page.mouse.wheel(0, -500);
+    await expectUserPaint("wheel");
     await expect
       .poll(async () => (await cam()).k, { timeout: 10_000 })
       .not.toBe(before.k);
@@ -381,9 +416,11 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     // Pan: drag moves the camera center (x/y).
     const afterWheel = await cam();
     await page.mouse.move(cx, cy);
+    await arm("drag");
     await page.mouse.down();
     await page.mouse.move(cx - 200, cy - 120, { steps: 10 });
     await page.mouse.up();
+    await expectUserPaint("drag");
     await expect
       .poll(
         async () => {

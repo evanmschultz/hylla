@@ -10,28 +10,30 @@ use crate::proto::Listed;
 
 const PREFIX: &str = "desktop-";
 
-/// The name a terminal a phone opened is held under. Its number comes from the
-/// same count as the desktop's, so no two terminals share one.
+/// What older builds named a terminal a phone started, its number from the
+/// same count as the desktop's. Still running in a daemon after an update,
+/// such a terminal is listed and closed by its number like any other.
 const PHONE_PREFIX: &str = "phone-";
 
-/// The daemon session terminal `id` runs in.
+/// The daemon session terminal `id` runs in, wherever it was started.
 pub fn session_name(id: u32) -> String {
     format!("{PREFIX}{id}")
 }
 
-/// Who opened a terminal, as its session name says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opener {
-    Desktop,
-    Phone,
-}
-
-/// Who opened the terminal a daemon session is, and its number; `None` for a
-/// session the desktop app did not name.
-pub fn parse(session: &str) -> Option<(Opener, u32)> {
-    let (opener, digits) = match session.strip_prefix(PREFIX) {
-        Some(digits) => (Opener::Desktop, digits),
-        None => (Opener::Phone, session.strip_prefix(PHONE_PREFIX)?),
+/// The terminal a daemon session is; `None` for a session the desktop app
+/// did not name.
+pub fn id_of(session: &str) -> Option<u32> {
+    let digits = match session.strip_prefix(PREFIX) {
+        Some(digits) => digits,
+        None => {
+            let rest = session.strip_prefix(PHONE_PREFIX)?;
+            match rest.split_once('-') {
+                // The phone's public link key an older build wrote after it.
+                Some((digits, key)) if is_key(key) => digits,
+                Some(_) => return None,
+                None => rest,
+            }
+        }
     };
     // Only the form a name is written in, so one terminal has one name.
     if digits.is_empty() || (digits.len() > 1 && digits.starts_with('0')) {
@@ -40,12 +42,12 @@ pub fn parse(session: &str) -> Option<(Opener, u32)> {
     if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().map(|id| (opener, id))
+    digits.parse().ok()
 }
 
-/// The terminal a daemon session is, whoever opened it.
-pub fn id_of(session: &str) -> Option<u32> {
-    parse(session).map(|(_, id)| id)
+/// A phone key as an older build wrote it: 64 lowercase hex digits.
+fn is_key(hex: &str) -> bool {
+    hex.len() == 64 && hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// One terminal as the daemon lists it.
@@ -120,8 +122,14 @@ mod tests {
         for id in [0, 1, 42, u32::MAX] {
             assert_eq!(id_of(&session_name(id)), Some(id));
         }
-        // A terminal a phone opened is listed and closed by its number too.
+        // A terminal an older build let a phone start is listed and closed by
+        // its number too, with or without the phone's key in its name.
         assert_eq!(id_of("phone-9"), Some(9));
+        let key: String = (0..32u8).map(|i| format!("{:02x}", i * 7 + 3)).collect();
+        let named = format!("phone-9-{key}");
+        assert_eq!(id_of(&named), Some(9));
+        let upper = named.to_uppercase().replacen("PHONE", "phone", 1);
+        let short = &named[..named.len() - 2];
         for other in [
             "desktop-",
             "desktop-01",
@@ -130,6 +138,11 @@ mod tests {
             "desktop- 1",
             "desktop-4294967296",
             "phone-01",
+            "phone-9-",
+            short,
+            &upper,
+            &format!("{named}00"),
+            &format!("phone-09-{}", &named["phone-9-".len()..]),
             "laptop-1",
             "s",
         ] {

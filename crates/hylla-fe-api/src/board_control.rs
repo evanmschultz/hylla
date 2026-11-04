@@ -54,6 +54,49 @@ pub async fn kanban_card_edit(
     by: Author,
 ) -> Result<CardChangeOutcome, CardChangeError> {
     let card = shown_card(work, &request.card_id, &request.card_version).await?;
+    if let Some(editors) = request.editors {
+        if request.title.is_some()
+            || request.body.is_some()
+            || request.links.is_some()
+            || request.to.is_some()
+        {
+            return Err(CardChangeError::EditorsWithOther);
+        }
+        let named = Board::new(work, settings)
+            .set_editors(&card, &by, editors)
+            .await
+            .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        return Ok(changed(&named));
+    }
+    if let Some(to) = request.to {
+        if request.title.is_some() || request.body.is_some() || request.links.is_some() {
+            return Err(CardChangeError::RecipientsWithText);
+        }
+        // Checked as the card's own picks are: against who made it, since a
+        // card never reaches its maker, while the person changing it may be
+        // one it goes to.
+        let maker = work.maker(&card.id).await.map_err(CardChangeError::Work)?;
+        let to = crate::card_write::addressed::<CardChangeError>(
+            work,
+            settings,
+            &maker,
+            Some(&request.card_id),
+            &to,
+        )
+        .await
+        .or_else(|e| match e {
+            // A card may go to no one, as one in the person's own column does.
+            CardChangeError::Recipients(crate::card_write::RecipientError::NoneChosen) => {
+                Ok(Vec::new())
+            }
+            other => Err(other),
+        })?;
+        let changed = Board::new(work, settings)
+            .set_recipients(&card, &by, to)
+            .await
+            .map_err(|e| CardChangeError::of(&request.card_id, e))?;
+        return Ok(crate::work_board::changed(&changed));
+    }
     let Some(links) = request.links else {
         let edited = Board::new(work, settings)
             .edit(&card, &by, request.title, request.body, limits)

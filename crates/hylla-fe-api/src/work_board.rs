@@ -13,13 +13,14 @@ use hylla_model::{ModelError, NodeId, Snapshot};
 use hylla_settings::{FileTrust, SettingsDb, SettingsError, TrustDecision};
 use hylla_storage::StorageError;
 use hylla_work::{
-    Author, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind, WorkNodeVersion,
+    Author, Sight, Subject, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode, WorkNodeKind,
+    WorkNodeVersion,
 };
 
 use crate::dto::{
-    CardChangeOutcome, CardDeleteOutcome, KanbanAttachment, KanbanAttachmentPin, KanbanBoard,
-    KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf, KanbanEntry,
-    KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
+    CardChangeOutcome, CardDeleteOutcome, CardMoveOutcome, KanbanAttachment, KanbanAttachmentPin,
+    KanbanBoard, KanbanBoardMark, KanbanCard, KanbanCardRead, KanbanColumn, KanbanCopyOf,
+    KanbanEntry, KanbanFreeCard, KanbanQuestion, KanbanReceipt, KanbanRun, KanbanTag,
 };
 use hylla_work::BoardOrder;
 use hylla_work::settings_request::{DecidedAhead, DecisionsAhead};
@@ -229,36 +230,68 @@ fn linked_entry(id: &NodeId) -> Option<crate::dto::KanbanLinkedEntry> {
     }
 }
 
-/// An item's links as the board shows them.
-pub(crate) fn kanban_links(links: Vec<hylla_work::Link>) -> Vec<crate::dto::KanbanLink> {
+/// An item's links as the board shows them to the reader `seen` answers for:
+/// each target passes it before anything of the target is said, and one the
+/// reader may not see shows only that a link is there (DL-691 items 2-3).
+///
+/// # Errors
+/// What `seen` fails with.
+pub(crate) fn kanban_links(
+    links: Vec<hylla_work::Link>,
+    seen: impl Fn(Subject<'_>) -> Result<bool, WorkError>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
     use crate::dto::{KanbanLink, KanbanLinkTarget, LinkLines};
     use hylla_work::LinkTarget as T;
     links
         .into_iter()
-        .map(|link| KanbanLink {
-            key: link.key,
-            target: match link.target {
-                T::Card { id } => KanbanLinkTarget::Card {
-                    id: id.as_str().to_owned(),
+        .map(|link| {
+            let subject = match &link.target {
+                T::Card { id } => Subject::Card(id),
+                T::Comment { id, .. } => Subject::Entry(id),
+                T::File { attachment, .. } => Subject::Attachment(attachment),
+                T::Person { .. } => Subject::Person,
+            };
+            if !seen(subject)? {
+                return Ok(KanbanLink {
+                    key: link.key,
+                    target: KanbanLinkTarget::Unseen,
+                });
+            }
+            Ok(KanbanLink {
+                key: link.key,
+                target: match link.target {
+                    T::Card { id } => KanbanLinkTarget::Card {
+                        id: id.as_str().to_owned(),
+                    },
+                    T::Comment { id, card } => KanbanLinkTarget::Comment {
+                        entry: linked_entry(&id),
+                        id: id.as_str().to_owned(),
+                        card_id: card.map(|c| c.as_str().to_owned()),
+                    },
+                    T::File { attachment, lines } => KanbanLinkTarget::File {
+                        attachment_id: attachment.as_str().to_owned(),
+                        lines: lines.map(|l| LinkLines {
+                            start: l.start,
+                            end: l.end,
+                        }),
+                    },
+                    T::Person { id } => KanbanLinkTarget::Person {
+                        id: id.to_string(),
+                        name: None,
+                    },
                 },
-                T::Comment { id } => KanbanLinkTarget::Comment {
-                    entry: linked_entry(&id),
-                    id: id.as_str().to_owned(),
-                },
-                T::File { attachment, lines } => KanbanLinkTarget::File {
-                    attachment_id: attachment.as_str().to_owned(),
-                    lines: lines.map(|l| LinkLines {
-                        start: l.start,
-                        end: l.end,
-                    }),
-                },
-                T::Person { id } => KanbanLinkTarget::Person {
-                    id: id.to_string(),
-                    name: None,
-                },
-            },
+            })
         })
         .collect()
+}
+
+/// [`kanban_links`] for the person's own read of `head`.
+fn person_links(
+    head: &WorkHead,
+    links: Vec<hylla_work::Link>,
+) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
+    let sight = Sight::person();
+    kanban_links(links, |subject| sight.sees(head, None, subject))
 }
 
 /// Names each person a link tags by the name the board knows them by now:
@@ -347,7 +380,7 @@ fn entry(head: &WorkHead, node: WorkNode) -> Result<KanbanEntry, KanbanBoardErro
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: settings_decision(node.settings_approval.as_ref()),
-        links: kanban_links(node.links),
+        links: person_links(head, node.links)?,
     })
 }
 
@@ -964,6 +997,15 @@ pub async fn link_read(
     attachment_id: &str,
 ) -> Result<LinkRead, KanbanBoardError> {
     let id = attachment_node_id(attachment_id)?;
+    // A link opens only what its reader may see, asked of the one access
+    // check before the file is read (DL-691 item 3); one it may not is
+    // said as no attachment at all.
+    let head = work.head().await?;
+    if !Sight::person().sees(&head, None, Subject::Attachment(&id))? {
+        return Err(KanbanBoardError::Work(WorkError::UnknownAttachment {
+            id: attachment_id.to_owned(),
+        }));
+    }
     let limits = settings
         .attachment_limits()
         .await?
@@ -1212,7 +1254,7 @@ fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoard
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: kanban_links(node.links),
+                    links: person_links(head, node.links)?,
                 });
             }
             // The work graph admits `on` only from the three kinds above.
@@ -1341,8 +1383,9 @@ fn board_entry(
                 .ok_or_else(|| corrupt(&id, "card tied to no run carries no title"))?;
             let thread = card_thread(head, &id)?;
             let archived = card.archived;
-            // The card's first version carries who it was sent to and when:
-            // a move or an edit rewrites the row but never re-sends it.
+            // The card's first version carries when it was sent: a move or an
+            // edit rewrites the row but never re-sends it. Who it goes to is
+            // the card's own now, which a recipients change sets.
             let free = KanbanFreeCard {
                 attachments: attachments(head, &id)?,
                 receipts: receipts(head, &id)?,
@@ -1352,7 +1395,7 @@ fn board_entry(
                     &thread.questions,
                     &thread.outcomes,
                 ),
-                to: origin.node.to.clone(),
+                to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 position: if archived {
@@ -1378,7 +1421,7 @@ fn board_entry(
                 archived,
                 touched_seq,
                 thread_held: true,
-                links: kanban_links(card.links),
+                links: person_links(head, card.links)?,
                 parent,
             };
             // Archived means off the board, into the Archived lane; the card
@@ -1997,8 +2040,11 @@ pub enum CardDeleteError {
         /// The same nodes as a person reads them, in `by`'s order.
         names: Vec<String>,
     },
-    /// The card or its thread changed since it was read.
-    #[error("{what}, so card {card_id:?} was not deleted; reload and try again")]
+    /// The card or its thread changed since it was read. Said to the person
+    /// in plain words: what changed, when the board can say it exactly; that
+    /// nothing was lost; and that deleting again takes the card as it stands
+    /// now. `what` keeps the change as the work graph said it.
+    #[error("{}", delete_drift_words(what))]
     Drift {
         /// The id as given.
         card_id: String,
@@ -2008,6 +2054,18 @@ pub enum CardDeleteError {
     /// Work-graph failure.
     #[error(transparent)]
     Work(WorkError),
+}
+
+/// A refused delete as the person reads it: no id, no "writer", and the
+/// change named when the work graph names it exactly.
+fn delete_drift_words(what: &str) -> String {
+    let changed = hylla_work::drift_change(what)
+        .map(|change| format!(" (someone {change})"))
+        .unwrap_or_default();
+    format!(
+        "This card changed while it was being deleted{changed}, so it is still here. Nothing \
+         was lost. Delete it again."
+    )
 }
 
 /// Deletes the board card `card_id` with its whole thread:
@@ -2153,6 +2211,22 @@ pub enum CardChangeError {
     /// A link the new text makes was refused; nothing was changed.
     #[error(transparent)]
     Link(Box<crate::card_write::CardWriteError>),
+    /// A name the card's recipients were changed to was refused; nothing
+    /// was changed.
+    #[error(transparent)]
+    Recipients(crate::card_write::RecipientError),
+    /// The card's recipients were changed in the same edit as its title,
+    /// text or links; each needs its own line in the thread.
+    #[error(
+        "Change who the card goes to on its own, not with its title, text or links. Nothing was changed."
+    )]
+    RecipientsWithText,
+    /// Who may edit the card was changed in the same edit as anything else;
+    /// each needs its own line in the thread.
+    #[error(
+        "Change who may edit the card on its own, not with its title, text, links or recipients. Nothing was changed."
+    )]
+    EditorsWithOther,
     /// Reading the declared columns failed.
     #[error(transparent)]
     Board(KanbanBoardError),
@@ -2163,6 +2237,12 @@ pub enum CardChangeError {
     /// surfaces never ask for one; only an agent's change does.
     #[error(transparent)]
     NotApproved(Box<hylla_work::BoardControlError>),
+    /// A draft that names no one asked to leave Drafts, someone the card does
+    /// not allow asked to change its title or text, or its editors were
+    /// named by someone other than its author. Said in the person's words;
+    /// nothing was changed.
+    #[error(transparent)]
+    NotAllowed(Box<hylla_work::BoardControlError>),
     /// The session asked to be taken off the board is connected now. Taken
     /// off, its next sign of life would put it back under a new id, so one
     /// session would write under two. Said short, as the person reads it
@@ -2190,6 +2270,18 @@ pub enum CardChangeError {
         #[source]
         source: hylla_settings::BoardNameClaimError,
     },
+}
+
+impl From<KanbanBoardError> for CardChangeError {
+    fn from(e: KanbanBoardError) -> Self {
+        Self::Board(e)
+    }
+}
+
+impl From<crate::card_write::RecipientError> for CardChangeError {
+    fn from(e: crate::card_write::RecipientError) -> Self {
+        Self::Recipients(e)
+    }
 }
 
 impl CardChangeError {
@@ -2231,6 +2323,10 @@ impl CardChangeError {
             B::ColumnNotEmpty { column, cards, .. } => Self::ColumnNotEmpty { column, cards },
             other @ (B::NotApproved { .. } | B::ApprovalUsed { .. }) => {
                 Self::NotApproved(Box::new(other))
+            }
+            other
+            @ (B::NoRecipients { .. } | B::NotTheAuthor { .. } | B::EditorsRefused { .. }) => {
+                Self::NotAllowed(Box::new(other))
             }
         }
     }
@@ -2307,7 +2403,7 @@ pub async fn kanban_card_move(
     column: &str,
     position: Option<usize>,
     by: hylla_work::Author,
-) -> Result<CardChangeOutcome, CardChangeError> {
+) -> Result<CardMoveOutcome, CardChangeError> {
     let declared = declared_columns(settings)
         .await
         .map_err(CardChangeError::Board)?;
@@ -2318,10 +2414,14 @@ pub async fn kanban_card_move(
     }
     let card = shown_card(work, card_id, card_version).await?;
     let moved = hylla_work::Board::new(work, settings)
-        .place(&card, &by, column, position)
+        .place_outcome(&card, &by, column, position)
         .await
         .map_err(|e| CardChangeError::of(card_id, e))?;
-    Ok(changed(&moved))
+    Ok(CardMoveOutcome {
+        card: changed(&moved.card),
+        actor: moved.actor.as_str().to_owned(),
+        changed: moved.changed,
+    })
 }
 
 /// Takes the board card `card_id` off the board into the Archived lane, as
@@ -3847,6 +3947,38 @@ mod tests {
         );
     }
 
+    /// The person's screens call the work graph directly, so a malformed row
+    /// still names itself in the error they get.
+    #[tokio::test]
+    async fn a_malformed_card_row_keeps_its_id_for_the_person() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let cols = hylla_work::DeclaredColumns::new(["todo"]).unwrap();
+        let card = work.create_card(free_card("held"), &cols).await.unwrap();
+        let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH).unwrap());
+        let mut row = work.storage().get_node(&scope, &card.id).await.unwrap();
+        row.core.content = Some("{".into());
+        let mark = work.storage().high_water(&scope).await.unwrap();
+        row.version = hylla_model::SnapshotWindow::open(
+            hylla_model::Snapshot::committed(mark.value() / hylla_model::Snapshot::SCALE + 1)
+                .unwrap(),
+        );
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![row],
+                edges: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let err = kanban_board(&work, &settings, None)
+            .await
+            .expect_err("a malformed card row must fail the read");
+        assert!(err.to_string().contains(card.id.as_str()), "{err}");
+    }
+
     /// Each refusal is typed, names what it refused, and closes nothing.
     #[tokio::test]
     async fn a_delete_is_refused_by_name_and_closes_nothing() {
@@ -3935,18 +4067,27 @@ mod tests {
             .await
             .unwrap();
 
-        for shown in [
-            vec![seen.id.to_string()],
-            vec![
-                seen.id.to_string(),
-                unseen.id.to_string(),
-                "not an id".into(),
-            ],
-            vec![
-                seen.id.to_string(),
-                seen.id.to_string(),
-                unseen.id.to_string(),
-            ],
+        for (shown, changed) in [
+            (
+                vec![seen.id.to_string()],
+                " (someone added to or removed from its thread)",
+            ),
+            (
+                vec![
+                    seen.id.to_string(),
+                    unseen.id.to_string(),
+                    "not an id".into(),
+                ],
+                " (someone added to or removed from its thread)",
+            ),
+            (
+                vec![
+                    seen.id.to_string(),
+                    seen.id.to_string(),
+                    unseen.id.to_string(),
+                ],
+                "",
+            ),
         ] {
             let err = kanban_card_delete(&work, card.id.as_str(), &card.uuid.to_string(), &shown)
                 .await
@@ -3954,6 +4095,16 @@ mod tests {
             assert!(
                 matches!(&err, CardDeleteError::Drift { .. }),
                 "{shown:?}: {err:?}"
+            );
+            // Said to the person in plain words: no id, no "writer", and the
+            // change when another writer's is the one known.
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "This card changed while it was being deleted{changed}, so it is still \
+                     here. Nothing was lost. Delete it again."
+                ),
+                "{shown:?}"
             );
             assert!(
                 work.node(&unseen.id).await.is_ok(),
@@ -3991,13 +4142,25 @@ mod tests {
             .await
             .unwrap();
 
-        for version in [shown.version.as_str(), "not a version"] {
+        for (version, changed) in [
+            (shown.version.as_str(), " (someone moved it to done)"),
+            ("not a version", ""),
+        ] {
             let err = kanban_card_delete(&work, &shown.id, version, &[])
                 .await
                 .expect_err("the card differs from what was shown");
             assert!(
                 matches!(&err, CardDeleteError::Drift { .. }),
                 "{version}: {err:?}"
+            );
+            // The person reads what changed, never an id or a "writer".
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "This card changed while it was being deleted{changed}, so it is still \
+                     here. Nothing was lost. Delete it again."
+                ),
+                "{version}"
             );
             assert!(work.node(&id).await.is_ok(), "{version}: nothing closed");
         }
@@ -4042,6 +4205,9 @@ mod tests {
         )
         .await
         .expect("move");
+        assert_eq!(moved.actor, "evan");
+        assert!(moved.changed);
+        let moved = moved.card;
         assert_eq!(
             (
                 moved.card_id.as_str(),
@@ -4100,7 +4266,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "stale archive",
@@ -4118,7 +4285,8 @@ mod tests {
                     None,
                     person(),
                 )
-                .await,
+                .await
+                .map(|outcome| outcome.card),
             ),
             (
                 "unknown card",

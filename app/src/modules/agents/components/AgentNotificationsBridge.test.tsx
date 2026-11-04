@@ -13,6 +13,7 @@ import type { NoticeOutcome } from "@/modules/notices/api";
 import type { Tab } from "@/modules/tabs";
 import {
   DesktopIpc,
+  DesktopMirror,
   type IpcAnswer,
   installTerminalHost,
   layOutCells,
@@ -272,9 +273,14 @@ async function listening(
   return (payload) => act(() => ipc.emit(SIGNAL, payload));
 }
 
+/**
+ * The agent's pane on the phone: a mirror of the desktop's terminal, since no
+ * phone owns a terminal (DL-656).
+ */
 async function bindPane(): Promise<void> {
-  held.ptys.push(PTY);
-  await renderPane({ leafId: LEAF });
+  const mirror = new DesktopMirror(ipc, desktop);
+  const connection = await mirror.connection();
+  await renderPane({ leafId: LEAF, remote: { connection, sessionId: PTY } });
   await waitFor(() => expect(session.ptyIdForLeaf(LEAF)).toBe(PTY));
 }
 

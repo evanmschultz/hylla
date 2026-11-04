@@ -711,7 +711,9 @@ fn reap_root(mut cmd: Command) -> Result<PathBuf> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let output =
+        std::str::from_utf8(&out.stdout).context("`reap.py root` returned non-UTF-8 output")?;
+    let dir = PathBuf::from(output.trim());
     if !dir.is_absolute() || !dir.is_dir() {
         bail!(
             "`reap.py root` answered {:?}, which is not an existing absolute directory",
@@ -1516,7 +1518,11 @@ fn run_jobs_with(root: &Path, p: &Programs, jobs: &[&Job]) -> Result<()> {
     let arch = arch_from((p.env)(ARCH_ENV).as_deref());
     println!("\nact: {}", arch_note(&arch));
     let here = checkout_key(root)?;
-    let bridge = GitBridge::create(root, &crate::prepush::scratch_parent(root))?;
+    let bridge = if linked_gitdir(root)?.is_some() {
+        GitBridge::create(root, &target_lock_dir(&p.python, root)?)?
+    } else {
+        None
+    };
     if bridge.is_some() {
         println!(
             "act: {} is a linked worktree; bridging its repository into the container so our \
@@ -1666,7 +1672,7 @@ mod tests {
     /// A moved or renamed sweep tool would turn teardown into a printed warning nobody reads.
     #[test]
     fn the_act_teardown_tool_exists_at_the_path_run_jobs_calls() {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let p = Path::new(crate::test_package_dir())
             .parent()
             .expect("workspace root")
             .join(SWEEP_TOOL);
@@ -2580,7 +2586,7 @@ version = "0.0.0"
         std::fs::create_dir_all(&scratch).unwrap();
         let real = scratch.canonicalize().unwrap();
         std::fs::write(real.join(".hylla-scratch-root"), real.display().to_string()).unwrap();
-        let tool = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let tool = Path::new(crate::test_package_dir())
             .parent()
             .unwrap()
             .join(REAP_TOOL);
@@ -2851,6 +2857,26 @@ version = "0.0.0"
         jobs
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_worktree_uses_the_injected_resolver_and_preserves_its_refusal() {
+        let mut h = FakeHost::new(0);
+        let tree = h.base.join("linked");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", h.root.display())).unwrap();
+        let interpreter = h.programs.python.clone();
+        std::fs::write(&interpreter, format!("#!/bin/sh\nprintf 'injected-resolver' > '{}'\nprintf 'linked scratch marker refused' >&2\nexit 7\n", h.events.display())).unwrap();
+        h.root = tree;
+        let error = run_jobs_with(&h.root, &h.programs, &two_linux_jobs()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("linked scratch marker refused"),
+            "{error:#}"
+        );
+        assert_eq!(h.events(), ["injected-resolver"]);
+        assert!(!h.lock.exists());
+        assert!(h.act_argvs().is_empty());
+    }
+
     /// The wiring, end to end through [`run_jobs`]'s own body: with the lock under the declared
     /// scratch root held throughout, the run looks for orphan writers and hands the volumes over
     /// once. A job from a working tree removes our entries (and only ours) and clears the record,
@@ -3080,6 +3106,36 @@ version = "0.0.0"
         );
     }
 
+    /// A test that runs the fake host on a thread of its own still removes the host's folder:
+    /// the process ends when the test does, and a removal left to that thread is cut short.
+    /// Each runs alone in a child of this binary whose temporary folder is this test's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_host_run_on_a_thread_leaves_nothing_behind() {
+        for test in [
+            "act::tests::a_held_lock_with_no_declared_wait_fails_the_run_and_nothing_touches_the_volume",
+            "act::tests::a_declared_lock_wait_bounds_the_run",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact", "--test-threads=1"])
+                .env("TMPDIR", tmp.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{test} did not run and pass alone: {stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let left: Vec<_> = std::fs::read_dir(tmp.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "{test} left {left:?}");
+        }
+    }
+
     /// No declared scratch root, no lock, and nothing touches the volume: every job fails, and
     /// no temp dir stands in for the root.
     #[cfg(unix)]
@@ -3109,7 +3165,7 @@ version = "0.0.0"
         let names: Vec<&str> = jobs.iter().map(|j| j.name).collect();
         // On a thread, so a wait that ignores "undeclared" fails this test instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let run = std::thread::spawn(move || {
             let start = Instant::now();
             let r = run_jobs_with(&h.root, &h.programs, &jobs).map_err(|e| format!("{e:#}"));
             tx.send((r, start.elapsed(), h.events())).unwrap();
@@ -3117,6 +3173,8 @@ version = "0.0.0"
         let got = rx.recv_timeout(Duration::from_secs(20));
         drop(other);
         let (r, took, events) = got.expect("an undeclared wait must fail at once, never wait");
+        // The host's folder goes when the thread drops it; the process must not end first.
+        run.join().unwrap();
         let e = r.unwrap_err();
         for n in names {
             assert!(e.contains(n), "{e}");
@@ -3240,7 +3298,7 @@ version = "0.0.0"
         h.programs.env = Box::new(|k| (k == LOCK_WAIT_ENV).then(|| "1".to_owned()));
         let other = lock_target_volume(h.lock.parent().unwrap(), None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let run = std::thread::spawn(move || {
             let start = Instant::now();
             let r = run_jobs_with(&h.root, &h.programs, &two_linux_jobs())
                 .map_err(|e| format!("{e:#}"));
@@ -3249,6 +3307,8 @@ version = "0.0.0"
         let got = rx.recv_timeout(Duration::from_secs(20));
         drop(other);
         let (r, took, events) = got.expect("the declared 1s wait did not bound the run");
+        // The host's folder goes when the thread drops it; the process must not end first.
+        run.join().unwrap();
         let e = r.unwrap_err();
         assert!(
             e.contains("still holds") && e.contains(&format!("{LOCK_WAIT_ENV}=1s")),

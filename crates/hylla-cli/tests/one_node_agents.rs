@@ -984,6 +984,7 @@ async fn the_concept_and_gdd_roles_spawn_under_their_own_ceiling_and_floor() {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes,
             edges: Vec::new(),

@@ -21,6 +21,30 @@ use anyhow::{Context, Result, bail};
 
 pub(crate) const PACKAGE: &str = "hylla-foundation";
 
+/// The arguments of the suite's run that decide what it builds: the package and its features.
+/// `-p` with `--all-features` resolves features for this package alone, so the workspace test
+/// build's units do not cover it; the cache-warm job builds with exactly these and `--no-run`.
+pub(crate) const BUILD_ARGS: [&str; 5] = ["nextest", "run", "-p", PACKAGE, "--all-features"];
+
+/// The run's other arguments: which tests run and how outcomes are reported, never what is built.
+const RUN_ARGS: [&str; 4] = [
+    "--no-fail-fast",
+    // The workspace default-filter drops this package from plain runs.
+    "--ignore-default-filter",
+    "--message-format",
+    "libtest-json",
+];
+
+/// The suite's `cargo` arguments, `extra_args` last.
+pub(crate) fn run_args(extra_args: &[String]) -> Vec<String> {
+    BUILD_ARGS
+        .iter()
+        .chain(&RUN_ARGS)
+        .map(|a| (*a).to_owned())
+        .chain(extra_args.iter().cloned())
+        .collect()
+}
+
 /// Runnable processes per core the suite can absorb before its verdict stops
 /// meaning anything.
 ///
@@ -56,19 +80,7 @@ pub fn check(workspace_root: &Path, extra_args: &[String]) -> Result<()> {
     // status carries no verdict here; the event stream does. Stderr stays on
     // the terminal so a build failure is visible rather than summarised.
     let output = Command::new("cargo")
-        .args([
-            "nextest",
-            "run",
-            "-p",
-            PACKAGE,
-            "--all-features",
-            "--no-fail-fast",
-            // The workspace default-filter drops this package from plain runs.
-            "--ignore-default-filter",
-            "--message-format",
-            "libtest-json",
-        ])
-        .args(extra_args)
+        .args(run_args(extra_args))
         .env("NEXTEST_EXPERIMENTAL_LIBTEST_JSON", "1")
         .current_dir(workspace_root)
         .stderr(Stdio::inherit())
@@ -545,11 +557,30 @@ mod tests {
         assert!(verdict(ceiling, 12, ceiling).is_ok());
     }
 
+    /// The suite's invocation, argument for argument: the cache-warm job builds its first
+    /// [`BUILD_ARGS`], so a change here is a change to what the warm cache must hold.
+    #[test]
+    fn the_suite_runs_one_fixed_invocation() {
+        assert_eq!(
+            run_args(&["--locked".to_owned()]),
+            [
+                "nextest",
+                "run",
+                "-p",
+                "hylla-foundation",
+                "--all-features",
+                "--no-fail-fast",
+                "--ignore-default-filter",
+                "--message-format",
+                "libtest-json",
+                "--locked",
+            ]
+        );
+    }
+
     #[test]
     fn real_list_parses() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("root");
+        let root = Path::new(crate::test_package_dir()).parent().expect("root");
         let text = std::fs::read_to_string(root.join("crates/hylla-foundation/KNOWN_RED.txt"))
             .expect("read KNOWN_RED.txt");
         assert!(!parse_known_red(&text).expect("parse").is_empty());

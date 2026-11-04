@@ -186,6 +186,33 @@ describe("a file dropped on a terminal", () => {
     expect(ipc.commands().filter((c) => c === "pty_write")).toEqual([]);
   });
 
+  // Under a cover the grid takes no typing, so the words point at the
+  // cover's own button, and say what the cover says.
+  it.each([
+    [
+      { kind: "unread", error: "size unreadable", running: true },
+      "Hylla could not connect to its shell, which is still running; use Try again on it",
+    ],
+    [
+      { kind: "unread", error: "refused" },
+      "Hylla could not read whether its shell runs; use Try again on it",
+    ],
+    [
+      { kind: "ended", why: "stopped" },
+      "its shell is not running; use Start a new shell on it",
+    ],
+  ] as const)("says the cover's way on when the terminal is covered (%o)", async (notice, words) => {
+    const leafId = nextLeaf++;
+    session.claimEndedShell(leafId, notice);
+    await terminalOnScreen({ shell: false }, leafId);
+    await listening();
+    await drop(["/tmp/a.png"]);
+    expect(refusal()).toBe(
+      `The terminal is not taking input right now: ${words}.`,
+    );
+    expect(ipc.commands().filter((c) => c === "pty_write")).toEqual([]);
+  });
+
   // A blocks-mode terminal at its prompt takes typing in its own input bar.
   it("shows why when a blocks terminal is at its prompt", async () => {
     const tab = await terminalOnScreen({ blocks: true });

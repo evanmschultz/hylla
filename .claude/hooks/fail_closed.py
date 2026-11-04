@@ -2,28 +2,23 @@
 
     python3 -B fail_closed.py <guard.py> [<guard.py> ...]
 
-Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; any other exit, and a hook
-it times out, lets the call RUN. A guard that crashes (an import the interpreter lacks, a syntax
-newer than it, an uncaught exception) would allow the very command it exists to stop, so every
-outcome here except the guards' own verdicts is a deny.
+Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; without `onFailure: block`,
+any other exit, and a hook it times out, lets the call RUN. A guard that crashes (an import the
+interpreter lacks, a syntax newer than it, an uncaught exception) would allow the very command it
+exists to stop, so every outcome here except the guards' own verdicts is a deny. The settings lines
+set `onFailure: block` for what this file cannot see: a stall before its timer is armed.
 
 Each guard is imported and its `main()` run with the hook input on stdin, in order. The first
 deny wins and is passed on as the guard gave it: exit 2 with its stderr reason, or exit 0 with its
 deny decision on stdout. Every guard allowing (`main()` returns 0, prints nothing) allows. Anything
 else denies with a reason naming the guard: an exception, another return value, no `main`, output
-that is neither a deny decision nor a rewrite.
-
-A REWRITE is the one output besides a deny: `hookSpecificOutput.updatedInput` with no
-`permissionDecision`, which Claude Code applies and then puts through its normal permission
-evaluation (`build_nice.py` puts build commands under `nice`). The other guards judged the line as
-written, but the shell runs the rewritten one, so every guard judges that too before it is passed
-on: a rewrite they refuse denies, as do two rewrites of one call and a rewrite that changes again.
+that is not a deny decision.
 
 One process, because a process per guard costs a Python start each on every Bash call.
 
-TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because a hook Claude
-Code times out lets the call run. A guard still deciding at that point is denied, named, even one
-that catches the timeout and returns an allow. A guard
+TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because that timeout
+blocks the call only after its long limit, and names no guard. A guard still deciding at that point
+is denied, named, even one that catches the timeout and returns an allow. A guard
 stuck inside one C call never returns to Python, so no handler can run; two seconds later
 `faulthandler` prints where every thread stands, which names the guard's file, and exits 1, and the
 settings line's `|| exit 2` makes that a deny.
@@ -34,14 +29,41 @@ newest `python3.N` on PATH that is new enough; with none, the call is denied, na
 This file must itself parse on any Python 3 a PATH lookup can find, since a crash here is the
 failure it exists to prevent: no annotations, no match, no walrus, no f-strings. The settings line
 adds `|| exit 2` for the case no Python code can catch, an interpreter that does not start.
+
+A timeout deny says where the timer landed: the innermost line, and the guard's own line it was
+reached from, since the guard named is only the one running, never proof of what was slow. Every
+run appends one JSON line to TIMES_LOG in the declared scratch root (CASCADE_SCRATCH_ROOT, with its
+marker): the wall time of the whole run and of each guard, the verdict, load1, and where a timeout
+landed. Never the command, which may hold a secret. A lockout under load is then read from the
+log, not guessed. The log rolls to one `.1` past TIMES_LOG_MAX_BYTES, so a timeout or crash line
+also goes to FAILURES_LOG, which never rolls. A log that cannot be written changes no verdict and
+says so on stderr. Two denies leave no line in either: the wrong-Python deny and a guard stuck in
+one C call, which ends through `faulthandler`.
 """
 
 import os
 import sys
+import time
 
+STARTED = time.time()
 ALLOW, DENY = 0, 2
 GUARD_PYTHON = (3, 11)
-TIMEOUT_S = 10
+# Long enough that a machine stalled by load still gets a verdict rather than a lockout from the
+# shell, including the commands that would show the load. Far under Claude Code's own limit (600 s
+# by default), so the guards decide before that limit does. Spending it only delays a call; every
+# guard still decides, and running out still denies.
+TIMEOUT_S = 30
+SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
+SCRATCH_MARKER = ".hylla-scratch-root"
+TIMES_LOG = "hylla-hook-times.jsonl"
+# About 5,000 runs: an hour or more of a busy session, enough to see what came before a lockout.
+TIMES_LOG_MAX_BYTES = 1 << 20
+# Never rolled, since an overnight lockout must still be readable the next day. Only a failed run
+# writes it, about 450 to 600 bytes a line as measured through the whole Bash chain, so a million
+# failed calls take about 450 to 600 MiB: a crashing guard denies every call, which stops the work
+# that would add more. The leading dot keeps it out of the scratch sweep's prefixes.
+FAILURES_LOG = ".hylla-hook-failures.jsonl"
+FAILURE_VERDICTS = ("timeout", "crash")
 # Set on the re-executed process, so an interpreter that still reports too old denies instead of
 # re-executing forever.
 REEXEC_VAR = "FAIL_CLOSED_REEXEC"
@@ -105,25 +127,81 @@ def _is_deny(text):
     return isinstance(specific, dict) and specific.get("permissionDecision") == "deny"
 
 
-def _rewritten_input(text):
-    """The `updatedInput` of a rewrite, or None when `text` is not one.
+def landed_at(frame, guard_path):
+    """Where a timer landed: the innermost line, and the guard file's own line it came from."""
+    def place(f):
+        return "{0}:{1} in {2}".format(f.f_code.co_filename, f.f_lineno, f.f_code.co_name)
+    if frame is None:
+        return "no Python frame"
+    here = place(frame)
+    outer = frame
+    while outer is not None and os.path.abspath(outer.f_code.co_filename) != guard_path:
+        outer = outer.f_back
+    if outer is None or outer is frame:
+        return here
+    return "{0}, reached from {1}".format(here, place(outer))
 
-    A rewrite changes the call's input and decides nothing: Claude Code applies it and then runs
-    its normal permission evaluation on it. One that also carries a `permissionDecision` would
-    approve or defer the call, which no guard here may do, so it is not a rewrite."""
+
+def times_log():
+    """The timing log's path in the declared scratch root, or None when no root is declared."""
+    root = os.environ.get(SCRATCH_VAR, "")
+    if not root or not os.path.isfile(os.path.join(root, SCRATCH_MARKER)):
+        return None
+    return os.path.join(root, TIMES_LOG)
+
+
+def _append_line(path, record):
     import json
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
-        decision = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(decision, dict) or set(decision) != {"hookSpecificOutput"}:
-        return None
-    specific = decision["hookSpecificOutput"]
-    if (not isinstance(specific, dict) or "permissionDecision" in specific
-            or specific.get("hookEventName") != "PreToolUse"):
-        return None
-    updated = specific.get("updatedInput")
-    return updated if isinstance(updated, dict) else None
+        os.write(fd, (json.dumps(record) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def log_failure(root, record, load1):
+    """Keep a timeout or crash line where no roll reaches it. Separate from the timing log's write,
+    so a loss of either file, or of the load reading, keeps the other. The runner's verdict is
+    already fixed when this runs, and nothing here may escape into its `finally`."""
+    path = os.path.join(root, FAILURES_LOG)
+    try:
+        _append_line(path, dict(record, load1=load1))
+    except (OSError, ValueError, TypeError) as exc:
+        sys.__stderr__.write("fail_closed: the failure log {0} was not written: {1}\n".format(
+            path, exc))
+
+
+def log_times(raw, verdict, timings, landed):
+    """Append this run's line to the timing log, rolling it past TIMES_LOG_MAX_BYTES, and a failed
+    run's line to the failure log too."""
+    import json
+    path = times_log()
+    if path is None:
+        return
+    try:
+        tool = json.loads(raw.decode("utf-8")).get("tool_name")
+    except (ValueError, AttributeError):
+        tool = None
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
+              "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
+              "pid": os.getpid(), "guards": [[g, round(s, 3)] for g, s in timings],
+              "timeout": landed}
+    load1 = None
+    try:
+        # Inside the try: `getloadavg` raises OSError when the kernel will not say, and this runs
+        # in the runner's `finally`, where an escape would deny the call.
+        load1 = round(os.getloadavg()[0], 2)
+        try:
+            if os.path.getsize(path) >= TIMES_LOG_MAX_BYTES:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass  # no log yet: nothing to roll
+        _append_line(path, dict(record, load1=load1))
+    except OSError as exc:
+        sys.__stderr__.write("fail_closed: the timing log {0} was not written: {1}\n".format(
+            path, exc))
+    if verdict in FAILURE_VERDICTS:
+        log_failure(os.path.dirname(path), record, load1)
 
 
 def run_guard(path, raw):
@@ -179,78 +257,69 @@ def run(argv):
     current = [guards[0]]
     # Set before the raise, so a guard that catches the Timeout and returns an allow still denies.
     fired = [False]
+    # Where the timer landed; each guard's (name, seconds); what the run decided.
+    landed = [None]
+    timings = []
+    said = ["allow"]
 
     def on_alarm(signum, frame):
         fired[0] = True
+        landed[0] = landed_at(frame, os.path.abspath(os.path.join(HERE, current[0])))
         raise Timeout()
 
-    def judge(payload):
-        """(exit status to return now, or None for every guard allowing; the one rewrite)."""
-        rewrite = None
-        for guard in guards:
-            current[0] = guard
-            path = os.path.join(HERE, guard)
-            try:
-                code, out, err = run_guard(path, payload)
-            except Timeout:
-                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S)), None
-            except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
-                detail = traceback.format_exception_only(type(exc), exc)
-                return _deny(guard, "It raised {0}".format(_last_line("".join(detail)))), None
-            if fired[0]:
-                return _deny(guard, "It did not decide within {0}s.".format(TIMEOUT_S)), None
-            if err:
-                sys.__stderr__.write(err)
-            if code == DENY:
-                return DENY, None
-            if code != ALLOW:
-                return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err))), None
-            if out.strip():
-                if _is_deny(out):
-                    sys.__stdout__.write(out)
-                    return ALLOW, None
-                updated = _rewritten_input(out)
-                if updated is None:
-                    return _deny(guard, "It printed output that is neither a deny decision nor "
-                                 "a rewrite: {0!r}".format(out.strip()[:200])), None
-                # Two rewrites of one call would each be judged without the other.
-                if rewrite is not None:
-                    return _deny(guard, "A second guard rewrote the call ({0} did first); one "
-                                 "rewrite per call.".format(rewrite[0])), None
-                rewrite = (guard, updated, out)
-        return None, rewrite
+    def refuse(guard, why):
+        said[0] = "deny"
+        return _deny(guard, why)
+
+    def too_slow(guard):
+        said[0] = "timeout"
+        return _deny(guard, "It did not decide within {0}s; the timer landed at {1}.".format(
+            TIMEOUT_S, landed[0]))
 
     signal.signal(signal.SIGALRM, on_alarm)
     signal.setitimer(signal.ITIMER_REAL, TIMEOUT_S)
     faulthandler.dump_traceback_later(TIMEOUT_S + 2, exit=True, file=sys.__stderr__)
     try:
-        import json
-        verdict, rewrite = judge(raw)
-        if verdict is not None:
-            return verdict
-        if rewrite is None:
-            return ALLOW
-        # The rewritten line is what the shell will run, so every guard judges it too; a rewrite
-        # the guards would refuse denies, and a rewrite that rewrites again is not settled.
-        try:
-            event = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            return _deny(rewrite[0], "It rewrote a call whose input is not JSON.")
-        if not isinstance(event, dict):
-            return _deny(rewrite[0], "It rewrote a call whose input is not an object.")
-        event["tool_input"] = rewrite[1]
-        verdict, again = judge(json.dumps(event).encode("utf-8"))
-        if verdict is not None:
-            return verdict
-        if again is not None:
-            return _deny(again[0], "It rewrote its own rewrite again; a rewrite must be final.")
-        sys.__stdout__.write(rewrite[2])
+        for guard in guards:
+            current[0] = guard
+            path = os.path.join(HERE, guard)
+            began = time.time()
+            try:
+                code, out, err = run_guard(path, raw)
+            except Timeout:
+                timings.append((guard, time.time() - began))
+                return too_slow(guard)
+            except BaseException as exc:  # noqa: BLE001 - every failure of a guard denies
+                timings.append((guard, time.time() - began))
+                said[0] = "crash"
+                detail = traceback.format_exception_only(type(exc), exc)
+                return _deny(guard, "It raised {0}".format(_last_line("".join(detail))))
+            timings.append((guard, time.time() - began))
+            if fired[0]:
+                return too_slow(guard)
+            if err:
+                sys.__stderr__.write(err)
+            if code == DENY:
+                said[0] = "deny"
+                return DENY
+            if code != ALLOW:
+                said[0] = "crash"
+                return _deny(guard, "It exited {0}: {1}".format(code, _last_line(err)))
+            if out.strip():
+                if _is_deny(out):
+                    said[0] = "deny"
+                    sys.__stdout__.write(out)
+                    return ALLOW
+                return refuse(guard, "It printed output that is not a deny decision: {0!r}".format(
+                    out.strip()[:200]))
         return ALLOW
     except Timeout:
-        return _deny(current[0], "It did not decide within {0}s.".format(TIMEOUT_S))
+        return too_slow(current[0])
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         faulthandler.cancel_dump_traceback_later()
+        # After the timer, so a slow disk can never turn into a timeout deny.
+        log_times(raw, said[0], timings, landed[0])
 
 
 def main():

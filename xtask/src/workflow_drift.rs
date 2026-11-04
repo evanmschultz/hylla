@@ -24,6 +24,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::action_pins;
+// The checkout the key's manifests are read from, and the toolchain whose rustc the key hashes.
+use crate::action_pins::{CHECKOUT_ACTION, TOOLCHAIN_ACTION};
 use crate::ci_job::{
     self, Hosted, JOBS, ROLLUP_JOB, ROLLUP_RESULTS, ROLLUP_SCRIPT, SELECTOR_JOB, TEST_PACKAGES_ENV,
 };
@@ -45,6 +47,12 @@ pub struct Step {
     pub name: Option<String>,
     pub run: Option<String>,
     pub uses: Option<String>,
+    pub id: Option<String>,
+    pub if_expr: Option<String>,
+    /// The step's `with:` inputs, as written, values unquoted.
+    pub with: Vec<(String, String)>,
+    /// The step's own `env:` entries, as written, values unquoted.
+    pub env: Vec<(String, String)>,
 }
 
 impl Step {
@@ -65,6 +73,10 @@ pub struct Job {
     pub steps: Vec<Step>,
     /// The job's `strategy:` block, when it has one.
     pub strategy: Option<Strategy>,
+    /// The reusable workflow a job-level `uses:` calls, when the job is such a call.
+    pub uses: Option<String>,
+    /// The job's own `env:` entries, as written, values unquoted.
+    pub env: Vec<(String, String)>,
 }
 
 /// A job's `strategy:`: its own keys, and the keys directly under `matrix:` with their values as
@@ -80,6 +92,8 @@ pub struct Strategy {
 
 #[derive(Debug, Default)]
 pub struct Workflow {
+    /// The top-level `name:`, which `workflow_run` matches a workflow by.
+    pub name: Option<String>,
     pub on_block: Vec<String>,
     /// The `on:` block's lines with their indent, which [`events`] reads the triggers from.
     pub on_lines: Vec<(usize, String)>,
@@ -326,6 +340,7 @@ pub fn parse(src: &str) -> Result<Workflow> {
                 wf.on_value = value;
             }
             "jobs" => wf.jobs = parse_jobs(body)?,
+            "name" => wf.name = Some(unquote(&value)),
             _ => {}
         }
         i += 1 + body.len();
@@ -396,8 +411,15 @@ fn parse_job(id: &str, ls: &[Line<'_>]) -> Result<Job> {
             }
             "if" => job.if_expr = Some(unquote(value)),
             "runs-on" => job.runs_on = Some(unquote(value)),
+            "uses" => job.uses = Some(unquote(value)),
             "steps" => job.steps = parse_steps(body)?,
             "strategy" => job.strategy = Some(parse_strategy(body)?),
+            "env" => {
+                job.env = mapping(body)?
+                    .into_iter()
+                    .map(|(k, v, _)| (k, unquote(&v)))
+                    .collect();
+            }
             _ => {}
         }
         i += 1 + body.len();
@@ -505,6 +527,25 @@ fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
             }
             "run" => step.run = Some(unquote(value)),
             "uses" => step.uses = Some(unquote(value)),
+            "id" => step.id = Some(unquote(value)),
+            "if" => step.if_expr = Some(unquote(value)),
+            "with" | "env" => {
+                if !value.is_empty() {
+                    bail!(
+                        "line {}: write `{key}:` as a block, one `key: value` a line",
+                        l.no
+                    );
+                }
+                let pairs = mapping(body)?
+                    .into_iter()
+                    .map(|(k, v, _)| (k, unquote(v.trim())))
+                    .collect();
+                if key == "with" {
+                    step.with = pairs;
+                } else {
+                    step.env = pairs;
+                }
+            }
             _ => {}
         }
         i += 1 + body.len();
@@ -532,27 +573,32 @@ fn test_packages_env() -> String {
 }
 
 /// The env line each e2e shard's entry step reads its `<index>/<total>` through.
-fn e2e_shard_env() -> String {
-    format!(
-        "{}: ${{{{ matrix.shard }}}}/{}",
-        ci_job::E2E_SHARD_ENV,
-        ci_job::E2E_SHARDS
-    )
+fn e2e_shard_env(n: u32) -> String {
+    format!("{}: ${{{{ matrix.shard }}}}/{n}", ci_job::E2E_SHARD_ENV)
 }
 
-/// Problems with the hosted e2e job's sharding. Its matrix is one key, `shard`, listing exactly
-/// `1..=E2E_SHARDS`: a shard missing from the list is a part of the matrix no runner runs, and an
+/// The sharded e2e jobs, each with its shard count and the constant that holds it.
+fn e2e_shards(id: &str) -> Option<(u32, &'static str)> {
+    match id {
+        ci_job::E2E => Some((ci_job::E2E_SHARDS, "E2E_SHARDS")),
+        ci_job::E2E_FULL => Some((ci_job::E2E_FULL_SHARDS, "E2E_FULL_SHARDS")),
+        _ => None,
+    }
+}
+
+/// Problems with a hosted e2e job's sharding into `n`. Its matrix is one key, `shard`, listing
+/// exactly `1..=n`: a shard missing from the list is a part of the matrix no runner runs, and an
 /// extra key, `include` or `exclude` reshapes the shards out of this rule's sight. The total each
 /// shard is handed is the same number, or some tests run twice and others never. `fail-fast` is
 /// off so one red shard cannot cancel the others' verdicts, and the name carries the total so a
-/// stale one is visible. The roll-up needing `e2e` covers every shard: a matrix job's result is
+/// stale one is visible. A roll-up needing the job covers every shard: a matrix job's result is
 /// all of its shards'.
-fn e2e_shard_problems(file: &str, job: &Job) -> Vec<String> {
-    let n = ci_job::E2E_SHARDS;
+fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
+    let constant = e2e_shards(&job.id).map_or("its shard constant", |(_, c)| c);
     let mut out = Vec::new();
     let mut say = |what: String| {
         out.push(format!(
-            "{file}: job `{}` {what} (E2E_SHARDS = {n} in xtask/src/ci_job.rs)",
+            "{file}: job `{}` {what} ({constant} = {n} in xtask/src/ci_job.rs)",
             job.id
         ))
     };
@@ -582,7 +628,7 @@ fn e2e_shard_problems(file: &str, job: &Job) -> Vec<String> {
             }
         }
     }
-    let env = e2e_shard_env();
+    let env = e2e_shard_env(n);
     let env_lines: Vec<&str> = job
         .body
         .lines()
@@ -594,7 +640,30 @@ fn e2e_shard_problems(file: &str, job: &Job) -> Vec<String> {
             "must pass `{env}` to its entry point once, found {env_lines:?}"
         ));
     }
-    let name = format!("name: e2e (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+    // The nightly full set exists to explain failures, so it keeps their protocol capture; a pull
+    // request's run pays for no capture.
+    let (capture_var, on) = crate::gate_flakes::E2E_PROTOCOL_CAPTURE;
+    let capture = format!("{capture_var}: \"{on}\"");
+    let capture_lines: Vec<&str> = job
+        .body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&format!("{capture_var}:")))
+        .collect();
+    let want_capture: &[&str] = if job.id == ci_job::E2E_FULL {
+        &[capture.as_str()]
+    } else {
+        &[]
+    };
+    if capture_lines != want_capture {
+        say(format!(
+            "must declare {want_capture:?} for the e2e protocol capture, found {capture_lines:?}"
+        ));
+    }
+    let name = format!(
+        "name: {} (Playwright · shard ${{{{ matrix.shard }}}}/{n})",
+        job.id
+    );
     if !job.body.lines().any(|l| l.trim() == name) {
         say(format!("must be named `{name}`"));
     }
@@ -653,23 +722,40 @@ fn rollup_problems(file: &str, wf: &Workflow, job: &Job) -> Vec<String> {
     out
 }
 
+/// The events whose runs can carry a required check: a workflow-level path filter there skips the
+/// whole run, and a skipped workflow leaves its checks pending, blocking the merge. A push-only or
+/// scheduled workflow gates nothing, so a filter there only saves a run nobody waits on.
+const MERGE_GATE_EVENTS: [&str; 3] = ["pull_request", "pull_request_target", "merge_group"];
+
+/// Every workflow-level `paths:` or `paths-ignore:` filter in `wf`'s `on:`, block or flow form, as
+/// written.
+fn path_filters(wf: &Workflow) -> Vec<String> {
+    let block = wf
+        .on_block
+        .iter()
+        .map(|line| line.trim_start_matches("- "))
+        .filter(|t| t.starts_with("paths:") || t.starts_with("paths-ignore:"))
+        .map(str::to_owned);
+    let flow = ["paths:", "paths-ignore:"]
+        .into_iter()
+        .filter(|key| wf.on_value.contains(key))
+        .map(str::to_owned);
+    block.chain(flow).collect()
+}
+
 /// Problems with `wf` (the text of workflow file `file`) against the registered jobs.
 pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     let mut out = Vec::new();
-    for line in &wf.on_block {
-        let t = line.trim_start_matches("- ");
-        if t.starts_with("paths:") || t.starts_with("paths-ignore:") {
+    // A workflow whose triggers cannot be read is held to the rule: it may be a merge gate.
+    let gates_merges = events(wf).map_or(true, |ev| {
+        ev.iter().any(|e| MERGE_GATE_EVENTS.contains(&e.as_str()))
+    });
+    if gates_merges {
+        for t in path_filters(wf) {
             out.push(format!(
-                "{file}: workflow-level `{t}` filters CI in a way the gate map cannot see; \
-                 the one change map is xtask/src/gate_map.rs"
-            ));
-        }
-    }
-    for key in ["paths:", "paths-ignore:"] {
-        if wf.on_value.contains(key) {
-            out.push(format!(
-                "{file}: workflow-level `{key}` filters CI in a way the gate map cannot see; the \
-                 one change map is xtask/src/gate_map.rs"
+                "{file}: workflow-level `{t}` filters CI in a way the gate map cannot see, \
+                 and on a pull request or the merge queue a filtered-out run leaves its \
+                 required check pending; the one change map is xtask/src/gate_map.rs"
             ));
         }
     }
@@ -783,8 +869,10 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
             }
         }
         out.extend(host_problem(file, job));
-        if job.id == ci_job::E2E && ci_job::job(ci_job::E2E).is_some_and(|j| j.workflow == file) {
-            out.extend(e2e_shard_problems(file, job));
+        if let Some((n, _)) = e2e_shards(&job.id)
+            && ci_job::job(&job.id).is_some_and(|j| j.workflow == file)
+        {
+            out.extend(e2e_shard_problems(file, job, n));
         }
         let refs_selector = job
             .if_expr
@@ -1060,8 +1148,12 @@ pub fn local_action_problems(file: &str, uses: &str, src: Option<&str>) -> Vec<S
 /// The env-var prefixes rust-cache hashes into its key (its `env-vars` default).
 const CACHE_ENV_PREFIXES: [&str; 6] = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
 
-/// The workflow-level `env:` entries rust-cache hashes, as `KEY: value` lines.
-fn cache_env(src: &str) -> Vec<String> {
+fn hashed_by_rust_cache(key: &str) -> bool {
+    CACHE_ENV_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// The workflow-level `env:` entries rust-cache hashes, each key with its value unquoted.
+fn workflow_cache_env(src: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut inside = false;
     for line in src.lines() {
@@ -1069,16 +1161,86 @@ fn cache_env(src: &str) -> Vec<String> {
             inside = line.trim_end() == "env:";
             continue;
         }
-        let t = line.trim();
-        if inside
-            && !t.is_empty()
-            && !t.starts_with('#')
-            && CACHE_ENV_PREFIXES.iter().any(|p| t.starts_with(p))
-        {
-            out.push(t.to_owned());
+        let t = match action_pins::comment_at(line) {
+            Some(c) => line[..c].trim(),
+            None => line.trim(),
+        };
+        if !inside || t.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = split_key(t).filter(|(k, _)| hashed_by_rust_cache(k)) {
+            out.push((k.to_owned(), unquote(v)));
         }
     }
-    out.sort();
+    out
+}
+
+/// The env rust-cache hashes in `job` of the workflow `src`: the workflow's `env:`, with the job's
+/// own `env:` over it. A step's own `env:` is not in it; [`rustup_home_problems`] refuses one that
+/// moves the rustup home.
+fn job_cache_env(src: &str, job: &Job) -> Vec<(String, String)> {
+    let mut env: std::collections::BTreeMap<String, String> =
+        workflow_cache_env(src).into_iter().collect();
+    for (k, v) in job.env.iter().filter(|(k, _)| hashed_by_rust_cache(k)) {
+        env.insert(k.clone(), v.clone());
+    }
+    env.into_iter().collect()
+}
+
+/// The rustup home every job under the warm's shared key installs its toolchain into, declared
+/// at job or workflow level so the toolchain step, the rust-cache step and the build all see it.
+///
+/// WHY a home of its own: rust-cache hashes the rustc of EVERY toolchain `rustup toolchain list`
+/// names, not only the active one (`getRustVersions` in src/config.ts at the pin), and the
+/// hosted image ships its own `stable` in the default home. In the default home, an image update
+/// that moves that `stable` moves the key while the pin stays put, and a pull request then misses
+/// the warm cache and builds cold. In this home the only toolchain is the one the toolchain step
+/// installs, the pin, and the home's path is itself in the hashed env (`RUST` prefix).
+/// `add-rust-environment-hash-key: false` is not the way out: at the pin it drops the lockfile
+/// and manifest hash too, and with it the restore key a lockfile change falls back to. An
+/// absolute path, because rustup does not expand `~`; ubuntu-24.04's `HOME` is `/home/runner`,
+/// act's too.
+pub const PINNED_RUSTUP_HOME: &str = "/home/runner/.rustup-pinned";
+
+/// Problems with the rustup home of `job` (in `file`, text `src`): the pinned home must be in the
+/// env it hashes, no step may move it, and the toolchain must be installed before rust-cache
+/// hashes the toolchains it finds.
+fn rustup_home_problems(file: &str, src: &str, job: &Job) -> Vec<String> {
+    let short = file.rsplit('/').next().unwrap_or(file);
+    let id = &job.id;
+    let mut out = Vec::new();
+    let home = job_cache_env(src, job)
+        .into_iter()
+        .find(|(k, _)| k == "RUSTUP_HOME")
+        .map(|(_, v)| v);
+    if home.as_deref() != Some(PINNED_RUSTUP_HOME) {
+        out.push(format!(
+            "{short}: the {id} job's `RUSTUP_HOME` is {home:?}, not `{PINNED_RUSTUP_HOME}` at job \
+             or workflow level; rust-cache hashes every toolchain in the rustup home, so the \
+             runner image's own toolchain would move the key"
+        ));
+    }
+    for st in &job.steps {
+        if let Some((k, _)) = st.env.iter().find(|(k, _)| k.starts_with("RUSTUP")) {
+            out.push(format!(
+                "{short}: step `{}` of the {id} job sets its own `{k}`; the toolchain it \
+                 installs or the rustc the key hashes would not be the pinned home's",
+                st.name.as_deref().unwrap_or("<unnamed>")
+            ));
+        }
+    }
+    let at = |want: &str| {
+        job.steps
+            .iter()
+            .position(|s| s.uses.as_deref().is_some_and(|u| u.starts_with(want)))
+    };
+    match (at(TOOLCHAIN_ACTION), at(RUST_CACHE)) {
+        (Some(t), Some(c)) if t < c => {}
+        (t, c) => out.push(format!(
+            "{short}: the {id} job installs the toolchain at step {t:?} and runs rust-cache at \
+             step {c:?}; the key hashes the toolchains the rustup home holds when rust-cache runs"
+        )),
+    }
     out
 }
 
@@ -1090,36 +1252,229 @@ fn body_value(job: &Job, key: &str) -> Option<String> {
         .map(|v| unquote(v.trim()))
 }
 
-/// The ci.yml jobs that restore the cache the merge into main warms. ci.yml never runs on main, so
-/// a job with a cache of its own restores nothing a pull request did not itself save, and saves
-/// only to its own merge ref. The test job's build, xtask's for the selector, and the e2e job's
-/// three binaries are each built by the warm job (`ci-job cache-warm`).
-const WARM_CACHE_JOBS: [&str; 3] = ["test", SELECTOR_JOB, ci_job::E2E];
+/// The jobs that restore the cache the merge into main warms, each in its workflow file. Neither
+/// workflow runs on a push to main, so a job with a cache of its own restores nothing a run did
+/// not itself save, and saves only to its own ref. The test job's build, xtask's for the
+/// selector, and the e2e jobs' three binaries are each built by the warm job (`ci-job
+/// cache-warm`).
+const WARM_CACHE_JOBS: [(&str, &str); 4] = [
+    (ci_job::CI_WORKFLOW, "test"),
+    (ci_job::CI_WORKFLOW, SELECTOR_JOB),
+    (ci_job::CI_WORKFLOW, ci_job::E2E),
+    (ci_job::E2E_FULL_WORKFLOW, ci_job::E2E_FULL),
+];
 
-/// Problems with the cache the merge into main warms against the one ci.yml's jobs restore:
-/// a key input that differs is a cache the pull request never hits, silently.
-pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
-    let (Ok(ci), Ok(warm)) = (parse(ci_src), parse(warm_src)) else {
-        return vec!["the test or cache-warm workflow does not parse".to_owned()];
+/// The action whose key the warm job looks up and saves.
+const RUST_CACHE: &str = "Swatinem/rust-cache@";
+/// The `id:` of the warm job's lookup step, which every later step reads.
+const CACHE_LOOKUP_ID: &str = "cache-lookup";
+/// The `if:` every step after the lookup carries: a step runs only on a miss. `!= 'true'` and not
+/// `== 'false'`, so a lookup that errors or reports nothing still builds.
+const CACHE_MISS_IF: &str = "steps.cache-lookup.outputs.cache-hit != 'true'";
+/// rust-cache inputs that never enter its key, so the lookup and the saving step may differ in
+/// them: the lookup must not save, and only the saving step's failure policy matters.
+const NOT_KEY_INPUTS: [&str; 3] = ["lookup-only", "save-if", "cache-on-failure"];
+
+fn with_value(s: &Step, key: &str) -> Option<String> {
+    s.with
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+}
+
+fn is_lookup(s: &Step) -> bool {
+    with_value(s, "lookup-only").as_deref() == Some("true")
+}
+
+fn warm_cache_steps(job: &Job) -> Vec<&Step> {
+    job.steps
+        .iter()
+        .filter(|s| s.uses.as_deref().is_some_and(|u| u.starts_with(RUST_CACHE)))
+        .collect()
+}
+
+/// Problems with when the warm job builds. It runs on every merge into main, so the decision to
+/// build is taken inside the job: a rust-cache lookup with the saving step's exact key, and every
+/// later step only on a miss. An exact hit has nothing to save, so building then is a cold build
+/// for nothing; a workflow-level path filter would decide the same thing out of the gate map's
+/// sight, from a path list that is not the key.
+fn warm_trigger_problems(warm: &Workflow, w: &Job) -> Vec<String> {
+    let f = ci_job::CACHE_WARM_WORKFLOW;
+    let mut out: Vec<String> = path_filters(warm)
+        .into_iter()
+        .map(|t| {
+            format!(
+                "{f}: workflow-level `{t}` decides whether the warm builds out of the gate map's \
+                 sight; the job decides it itself, from the cache key (step `{CACHE_LOOKUP_ID}`)"
+            )
+        })
+        .collect();
+    let caches = warm_cache_steps(w);
+    let lookups: Vec<&Step> = caches.iter().copied().filter(|s| is_lookup(s)).collect();
+    let savers: Vec<&Step> = caches.iter().copied().filter(|s| !is_lookup(s)).collect();
+    let (lookup, saver) = match (lookups.as_slice(), savers.as_slice()) {
+        ([l], [s]) => (*l, *s),
+        _ => {
+            out.push(format!(
+                "{f}: the `{}` job must hold one rust-cache step with `lookup-only: true` and one \
+                 that saves, found {} and {}",
+                w.id,
+                lookups.len(),
+                savers.len()
+            ));
+            return out;
+        }
+    };
+    if lookup.id.as_deref() != Some(CACHE_LOOKUP_ID) {
+        out.push(format!(
+            "{f}: the lookup step's `id:` is {:?}; every later step reads `{CACHE_LOOKUP_ID}`",
+            lookup.id
+        ));
+    }
+    if with_value(lookup, "save-if").as_deref() != Some("false") {
+        out.push(format!(
+            "{f}: the lookup step must say `save-if: false`; its post step would otherwise save \
+             under the same key"
+        ));
+    }
+    let key_inputs = |s: &Step| {
+        let mut v: Vec<(String, String)> = s
+            .with
+            .iter()
+            .filter(|(k, _)| !NOT_KEY_INPUTS.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    };
+    let (lk, sk) = (key_inputs(lookup), key_inputs(saver));
+    if lk != sk {
+        out.push(format!(
+            "{f}: the lookup step's key inputs are {lk:?}, the saving step's {sk:?}; a lookup of \
+             another key says nothing about the one saved"
+        ));
+    }
+    if lookup.uses != saver.uses {
+        out.push(format!(
+            "{f}: the lookup runs {:?}, the saving step {:?}; one version computes one key",
+            lookup.uses, saver.uses
+        ));
+    }
+    for s in [lookup, saver] {
+        if !s.env.is_empty() {
+            out.push(format!(
+                "{f}: a rust-cache step carries its own `env:` {:?}; rust-cache hashes env into \
+                 the key, so the lookup and the save would hash different env",
+                s.env
+            ));
+        }
+    }
+    let at = |p: &Step| w.steps.iter().position(|s| std::ptr::eq(s, p));
+    let (Some(l), Some(s)) = (at(lookup), at(saver)) else {
+        return out;
+    };
+    let toolchain = w.steps.iter().position(|s| {
+        s.uses
+            .as_deref()
+            .is_some_and(|u| u.starts_with(TOOLCHAIN_ACTION))
+    });
+    if !toolchain.is_some_and(|t| t < l) {
+        out.push(format!(
+            "{f}: the toolchain is installed at step {toolchain:?}, not before the lookup (step \
+             {l}); the key hashes the rustc it finds"
+        ));
+    }
+    // A step ahead of the lookup cannot be gated by it, so it runs on a hit.
+    for st in &w.steps[..l] {
+        let first = st
+            .uses
+            .as_deref()
+            .is_some_and(|u| u.starts_with(CHECKOUT_ACTION) || u.starts_with(TOOLCHAIN_ACTION));
+        if !first {
+            out.push(format!(
+                "{f}: step `{}` comes before the lookup, so an exact key hit still runs it; only \
+                 the checkout and the toolchain the key hashes go first",
+                st.name.as_deref().unwrap_or("<unnamed>")
+            ));
+        }
+    }
+    for st in &w.steps[l + 1..] {
+        let name = st.name.as_deref().unwrap_or("<unnamed>");
+        if st.if_expr.as_deref() != Some(CACHE_MISS_IF) {
+            out.push(format!(
+                "{f}: step `{name}` runs after the lookup without `if: {CACHE_MISS_IF}`, so an \
+                 exact key hit still runs it"
+            ));
+        }
+    }
+    if s < l {
+        out.push(format!(
+            "{f}: the saving step comes before the lookup; the lookup must decide first"
+        ));
+        return out;
+    }
+    for st in &w.steps[l + 1..s] {
+        if let Some(u) = st.uses.as_deref() {
+            out.push(format!(
+                "{f}: `uses: {u}` sits between the lookup and the saving step; an action there can \
+                 change the toolchain or env the key hashes"
+            ));
+        }
+    }
+    out
+}
+
+/// Problems with the cache the merge into main warms against the one each restoring job
+/// restores: a key input that differs is a cache that job never hits, silently. `sources` holds
+/// the text of each workflow [`WARM_CACHE_JOBS`] names, by file.
+pub fn cache_warm_problems(sources: &[(&str, &str)], warm_src: &str) -> Vec<String> {
+    let Ok(warm) = parse(warm_src) else {
+        return vec!["the cache-warm workflow does not parse".to_owned()];
     };
     let find = |wf: &Workflow, id: &str| wf.jobs.iter().find(|j| j.id == id).map(|j| (*j).clone());
     let Some(w) = find(&warm, ci_job::CACHE_WARM) else {
         return vec!["cache-warm.yml has no `cache-warm` job".to_owned()];
     };
-    let mut out = Vec::new();
-    for id in WARM_CACHE_JOBS {
-        let Some(job) = find(&ci, id) else {
+    let warm_env = job_cache_env(warm_src, &w);
+    let mut out = warm_trigger_problems(&warm, &w);
+    out.extend(rustup_home_problems(
+        ci_job::CACHE_WARM_WORKFLOW,
+        warm_src,
+        &w,
+    ));
+    // The saving step's key is the one a restorer must hit; the lookup is held equal to it above.
+    let saving_key = warm_cache_steps(&w)
+        .into_iter()
+        .find(|s| !is_lookup(s))
+        .and_then(|s| with_value(s, "shared-key"));
+    for (file, id) in WARM_CACHE_JOBS {
+        let short = file.rsplit('/').next().unwrap_or(file);
+        let Some(src) = sources.iter().find(|(f, _)| *f == file).map(|(_, s)| *s) else {
             out.push(format!(
-                "ci.yml has no `{id}` job to restore the warm cache"
+                "{file}: not read, so its `{id}` job's cache is unchecked"
+            ));
+            continue;
+        };
+        let Ok(wf) = parse(src) else {
+            out.push(format!("{file} does not parse"));
+            continue;
+        };
+        let Some(job) = find(&wf, id) else {
+            out.push(format!(
+                "{short} has no `{id}` job to restore the warm cache"
             ));
             continue;
         };
         let job = &job;
         for key in ["shared-key", "toolchain"] {
-            let (a, b) = (body_value(job, key), body_value(&w, key));
+            let a = body_value(job, key);
+            let b = match key {
+                "shared-key" => saving_key.clone(),
+                _ => body_value(&w, key),
+            };
             if a.is_none() || a != b {
                 out.push(format!(
-                    "{}: `{key}` is {b:?}, ci.yml's {id} job restores {a:?}; the warm cache is \
+                    "{}: `{key}` is {b:?}, {short}'s {id} job restores {a:?}; the warm cache is \
                      never hit",
                     ci_job::CACHE_WARM_WORKFLOW
                 ));
@@ -1129,8 +1484,8 @@ pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
         // on another image is still hit, and restores artifacts built against other system libs.
         if job.runs_on != w.runs_on {
             out.push(format!(
-                "{}: `runs-on` is {:?}, ci.yml's {id} job runs on {:?}; the cache key does not \
-                 hold the image, so the pull request restores artifacts built on another one",
+                "{}: `runs-on` is {:?}, {short}'s {id} job runs on {:?}; the cache key does not \
+                 hold the image, so the run restores artifacts built on another one",
                 ci_job::CACHE_WARM_WORKFLOW,
                 w.runs_on,
                 job.runs_on
@@ -1138,17 +1493,89 @@ pub fn cache_warm_problems(ci_src: &str, warm_src: &str) -> Vec<String> {
         }
         if body_value(job, "save-if").as_deref() != Some("false") {
             out.push(format!(
-                "ci.yml: the {id} job must restore the warm cache with `save-if: false`, so a \
-                 pull request never crowds it out"
+                "{short}: the {id} job must restore the warm cache with `save-if: false`, so it \
+                 never crowds the warm cache out"
             ));
         }
+        let a = job_cache_env(src, job);
+        if a != warm_env {
+            out.push(format!(
+                "{}: the env rust-cache hashes is {warm_env:?}, {short}'s {id} job's is {a:?}; \
+                 the warm cache is never hit",
+                ci_job::CACHE_WARM_WORKFLOW
+            ));
+        }
+        out.extend(rustup_home_problems(file, src, job));
     }
-    let (a, b) = (cache_env(ci_src), cache_env(warm_src));
-    if a != b {
-        out.push(format!(
-            "{}: the env rust-cache hashes is {b:?}, ci.yml's is {a:?}; the warm cache is never hit",
+    out
+}
+
+/// The `prefix-key` of every rust-cache step under the warm's shared key. The warm workflow is
+/// an input of what the warm builds that rust-cache never hashes, so its hash goes in the key;
+/// in `prefix-key`, because rust-cache drops `key` when `shared-key` is set. `v0-rust` is the
+/// default prefix it replaces.
+fn warm_prefix_key() -> String {
+    format!(
+        "v0-rust-${{{{ hashFiles('{}') }}}}",
+        ci_job::CACHE_WARM_WORKFLOW
+    )
+}
+
+/// Every rust-cache step, in any workflow in `sources` (file, text), that saves or restores the
+/// warm's shared key must carry [`warm_prefix_key`] exactly: a step without it, or hashing another
+/// file, computes a key the other side never does, so the warm cache is silently never hit.
+pub fn warm_prefix_problems(sources: &[(&str, &str)]) -> Vec<String> {
+    let want = warm_prefix_key();
+    let Some(warm) = sources
+        .iter()
+        .find(|(f, _)| *f == ci_job::CACHE_WARM_WORKFLOW)
+        .and_then(|(_, s)| parse(s).ok())
+    else {
+        return vec![format!(
+            "{}: not read, so no rust-cache `prefix-key` is checked against it",
             ci_job::CACHE_WARM_WORKFLOW
-        ));
+        )];
+    };
+    let Some(w) = warm.jobs.iter().find(|j| j.id == ci_job::CACHE_WARM) else {
+        return Vec::new();
+    };
+    let Some(shared) = warm_cache_steps(w)
+        .into_iter()
+        .find(|s| !is_lookup(s))
+        .and_then(|s| with_value(s, "shared-key"))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (file, src) in sources {
+        let Ok(wf) = parse(src) else {
+            continue;
+        };
+        let short = file.rsplit('/').next().unwrap_or(file);
+        for job in &wf.jobs {
+            for s in warm_cache_steps(job) {
+                if with_value(s, "shared-key").as_deref() != Some(shared.as_str()) {
+                    continue;
+                }
+                let got = with_value(s, "prefix-key");
+                if got.as_deref() == Some(want.as_str()) {
+                    continue;
+                }
+                let who = if *file == ci_job::CACHE_WARM_WORKFLOW && job.id == ci_job::CACHE_WARM {
+                    if is_lookup(s) {
+                        "the lookup step".to_owned()
+                    } else {
+                        "the saving step".to_owned()
+                    }
+                } else {
+                    format!("the {} job", job.id)
+                };
+                out.push(format!(
+                    "{short}: {who} uses shared key `{shared}` with `prefix-key` {got:?}, not \
+                     `{want}`; its key and the warm's differ, so the warm cache is never hit"
+                ));
+            }
+        }
     }
     out
 }
@@ -1177,6 +1604,223 @@ pub fn security_cache_problems(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// The events the whole browser matrix runs on (DL-716 item 3): every other night (DL-741), on
+/// dispatch, and when the release calls it before publishing. Never a pull request or a push: a pull request runs one
+/// WebKit project in ci.yml.
+const E2E_FULL_EVENTS: [&str; 3] = ["schedule", "workflow_call", "workflow_dispatch"];
+
+/// Problems with e2e-full.yml's triggers and concurrency. `src` is `None` when the file is
+/// missing: then the whole matrix runs nowhere.
+pub fn e2e_full_problems(src: Option<&str>) -> Vec<String> {
+    let f = ci_job::E2E_FULL_WORKFLOW;
+    let Some(src) = src else {
+        return vec![format!(
+            "{f}: missing, so the whole browser matrix runs nowhere (DL-716 item 3)"
+        )];
+    };
+    let wf = match parse(src) {
+        Ok(wf) => wf,
+        Err(e) => return vec![format!("{f} does not parse: {e:#}")],
+    };
+    let mut out = Vec::new();
+    match events(&wf) {
+        Err(e) => out.push(format!("{f}: its triggers cannot be read: {e:#}")),
+        Ok(mut ev) => {
+            ev.sort();
+            if ev != E2E_FULL_EVENTS {
+                out.push(format!(
+                    "{f}: runs on {ev:?}; the whole matrix runs on exactly {E2E_FULL_EVENTS:?}: \
+                     every other night (DL-741), on dispatch, and when the release calls it \
+                     (DL-716 item 3)"
+                ));
+            }
+        }
+    }
+    let crons: Vec<String> = wf
+        .on_lines
+        .iter()
+        .filter_map(|(_, t)| t.strip_prefix("- cron:"))
+        .map(|v| unquote(v.trim()))
+        .collect();
+    if crons.len() != 1 {
+        out.push(format!(
+            "{f}: carries {} cron lines; the whole matrix runs on one schedule, every other \
+             night (DL-741)",
+            crons.len()
+        ));
+    }
+    for c in &crons {
+        let fields: Vec<&str> = c.split_whitespace().collect();
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let every_other_night = matches!(fields.as_slice(), [m, h, "*/2", "*", "*"]
+            if number(m) && number(h));
+        if !every_other_night {
+            out.push(format!(
+                "{f}: cron `{c}` does not run every other night; write `M H */2 * *` (DL-741)"
+            ));
+        }
+    }
+    let lines: Vec<&str> = src.lines().collect();
+    let group = lines
+        .iter()
+        .position(|l| l.trim_end() == "concurrency:")
+        .and_then(|at| {
+            lines[at + 1..]
+                .iter()
+                .take_while(|l| l.is_empty() || l.starts_with(' ') || l.starts_with('#'))
+                .find_map(|l| l.trim().strip_prefix("group:"))
+        });
+    match group {
+        None => out.push(format!("{f}: no top-level `concurrency:` group")),
+        Some(g) if g.contains("github.workflow") => out.push(format!(
+            "{f}: concurrency group `{}` is built from `github.workflow`, which a called \
+             workflow reads as its caller's name, so the release's call would share the \
+             release's group",
+            g.trim()
+        )),
+        Some(_) => {}
+    }
+    out
+}
+
+/// The workflow names a `workflow_run` trigger lists under `workflows:`, one `- name` a line. Any
+/// other form is refused rather than read as an empty list.
+fn watched_workflows(wf: &Workflow) -> std::result::Result<Vec<String>, String> {
+    let at = wf
+        .on_lines
+        .iter()
+        .position(|(_, t)| t.starts_with("workflows:"))
+        .ok_or("no `workflows:` under `on:`")?;
+    let (indent, text) = &wf.on_lines[at];
+    if text != "workflows:" {
+        return Err(format!(
+            "`{text}`: write the list one `- name` a line below `workflows:`"
+        ));
+    }
+    let mut out = Vec::new();
+    for (i, t) in &wf.on_lines[at + 1..] {
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if i <= indent {
+            break;
+        }
+        let item = t
+            .strip_prefix("- ")
+            .ok_or_else(|| format!("`{t}` under `workflows:` is not `- name`"))?;
+        out.push(unquote(item.trim()));
+    }
+    Ok(out)
+}
+
+/// Every workflow with a `schedule:` trigger that `watcher` (scheduled-failure.yml) does not list
+/// by its `name:`. A scheduled run that fails notifies nobody by itself, and `workflow_run`
+/// matches a workflow by that name, so a workflow without one cannot be watched at all.
+pub fn scheduled_watch_problems(
+    workflows: &[(String, Workflow)],
+    watcher: &Workflow,
+) -> Vec<String> {
+    let w = ci_job::SCHEDULED_FAILURE_WORKFLOW;
+    let watched = match watched_workflows(watcher) {
+        Ok(list) => list,
+        Err(why) => return vec![format!("{w}: its watch list cannot be read: {why}")],
+    };
+    let mut out = Vec::new();
+    for (file, wf) in workflows {
+        let scheduled = match events(wf) {
+            Ok(ev) => ev.iter().any(|e| e == "schedule"),
+            Err(e) => {
+                out.push(format!(
+                    "{file}: its triggers cannot be read, so whether a scheduled failure is \
+                     watched is unknown: {e:#}"
+                ));
+                continue;
+            }
+        };
+        if !scheduled {
+            continue;
+        }
+        match &wf.name {
+            None => out.push(format!(
+                "{file}: it runs on a schedule but has no top-level `name:`, the name {w}'s \
+                 `workflow_run` matches"
+            )),
+            Some(n) if !watched.contains(n) => out.push(format!(
+                "{file}: scheduled workflow `{n}` is not on {w}'s `workflows:` list, so a \
+                 scheduled failure notifies nobody"
+            )),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// What an `if:` must not hold in the release: each runs a job whatever its needs ended as.
+const RUNS_PAST_A_FAILURE: [&str; 3] = ["always()", "failure()", "cancelled()"];
+
+/// Problems with the release's gate on the whole browser matrix (DL-716 item 3): a job calls
+/// e2e-full.yml, and every other job needs it, directly or through a job that does, with no
+/// `if:` that runs it past a red matrix. The release publishes, so `problems` skips it; this is
+/// the rule it is held to.
+pub fn release_problems(src: &str) -> Vec<String> {
+    let f = ci_job::RELEASE_WORKFLOW;
+    let wf = match parse(src) {
+        Ok(wf) => wf,
+        Err(e) => return vec![format!("{f} does not parse: {e:#}")],
+    };
+    let target = format!("./{}", ci_job::E2E_FULL_WORKFLOW);
+    let gates: Vec<&str> = wf
+        .jobs
+        .iter()
+        .filter(|j| j.uses.as_deref() == Some(target.as_str()))
+        .map(|j| j.id.as_str())
+        .collect();
+    if gates.is_empty() {
+        return vec![format!(
+            "{f}: no job calls `uses: {target}`, so a release publishes without the full \
+             browser matrix (DL-716 item 3)"
+        )];
+    }
+    let by_id = |id: &str| wf.jobs.iter().find(|j| j.id == id);
+    let reaches_gate = |start: &Job| {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stack: Vec<&str> = start.needs.iter().map(String::as_str).collect();
+        while let Some(id) = stack.pop() {
+            if gates.contains(&id) {
+                return true;
+            }
+            if seen.insert(id)
+                && let Some(j) = by_id(id)
+            {
+                stack.extend(j.needs.iter().map(String::as_str));
+            }
+        }
+        false
+    };
+    let mut out = Vec::new();
+    for job in wf.jobs.iter().filter(|j| !gates.contains(&j.id.as_str())) {
+        if !reaches_gate(job) {
+            out.push(format!(
+                "{f}: job `{}` does not need `{}`, directly or through a job that does, so it \
+                 can publish before the full browser matrix passes",
+                job.id, gates[0]
+            ));
+        }
+        if let Some(cond) = job
+            .if_expr
+            .as_deref()
+            .filter(|e| RUNS_PAST_A_FAILURE.iter().any(|r| e.contains(r)))
+        {
+            out.push(format!(
+                "{f}: job `{}` carries `if: {cond}`, which runs it whatever the full browser \
+                 matrix ended as",
+                job.id
+            ));
+        }
+    }
+    out
+}
+
 /// Every problem in `root`'s workflows.
 ///
 /// The subject is the workflow DIRECTORY, never a constant listing three names: a file a constant
@@ -1184,6 +1828,8 @@ pub fn security_cache_problems(src: &str) -> Vec<String> {
 /// publishing workflow runs no checks, so it has no entry point to drift from.
 fn scan(root: &Path) -> Result<Vec<String>> {
     let mut all = Vec::new();
+    let mut parsed: Vec<(String, Workflow)> = Vec::new();
+    let mut texts: Vec<(String, String)> = Vec::new();
     for path in action_pins::workflow_files(root)? {
         let file = path
             .strip_prefix(root)
@@ -1200,26 +1846,47 @@ fn scan(root: &Path) -> Result<Vec<String>> {
             &wf,
             !action_pins::publishes(file),
         ));
-        if action_pins::publishes(file) {
-            continue;
-        }
-        all.extend(problems(file, &wf));
-        let mut seen = std::collections::BTreeSet::new();
-        for uses in wf
-            .jobs
-            .iter()
-            .flat_map(|j| &j.steps)
-            .filter_map(Step::local_action)
-        {
-            if seen.insert(uses) {
-                let dir = root.join(uses.trim_start_matches("./"));
-                let action = ["action.yml", "action.yaml"]
-                    .iter()
-                    .find_map(|n| std::fs::read_to_string(dir.join(n)).ok());
-                all.extend(local_action_problems(file, uses, action.as_deref()));
+        if !action_pins::publishes(file) {
+            all.extend(problems(file, &wf));
+            let mut seen = std::collections::BTreeSet::new();
+            for uses in wf
+                .jobs
+                .iter()
+                .flat_map(|j| &j.steps)
+                .filter_map(Step::local_action)
+            {
+                if seen.insert(uses) {
+                    let dir = root.join(uses.trim_start_matches("./"));
+                    let action = ["action.yml", "action.yaml"]
+                        .iter()
+                        .find_map(|n| std::fs::read_to_string(dir.join(n)).ok());
+                    all.extend(local_action_problems(file, uses, action.as_deref()));
+                }
             }
         }
+        parsed.push((file.to_owned(), wf));
+        texts.push((file.to_owned(), src));
     }
+    let sources: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(f, s)| (f.as_str(), s.as_str()))
+        .collect();
+    all.extend(warm_prefix_problems(&sources));
+    match parsed
+        .iter()
+        .find(|(f, _)| f == ci_job::SCHEDULED_FAILURE_WORKFLOW)
+    {
+        Some((_, watcher)) => all.extend(scheduled_watch_problems(&parsed, watcher)),
+        None => all.push(format!(
+            "{}: missing, so no scheduled failure notifies anyone",
+            ci_job::SCHEDULED_FAILURE_WORKFLOW
+        )),
+    }
+    all.extend(e2e_full_problems(
+        std::fs::read_to_string(root.join(ci_job::E2E_FULL_WORKFLOW))
+            .ok()
+            .as_deref(),
+    ));
     for j in JOBS {
         if !root.join(j.workflow).is_file() {
             all.push(format!(
@@ -1229,12 +1896,17 @@ fn scan(root: &Path) -> Result<Vec<String>> {
         }
     }
     let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+    let restorers: Vec<(&str, String)> =
+        WARM_CACHE_JOBS.iter().map(|(f, _)| (*f, read(f))).collect();
+    let restorers: Vec<(&str, &str)> = restorers.iter().map(|(f, s)| (*f, s.as_str())).collect();
     all.extend(cache_warm_problems(
-        &read(ci_job::CI_WORKFLOW),
+        &restorers,
         &read(ci_job::CACHE_WARM_WORKFLOW),
     ));
     all.extend(ci_job::e2e_parity_problems(root));
+    all.extend(crate::gate_flakes::vitest_pin_problems(root));
     all.extend(security_cache_problems(&read(ci_job::SECURITY_WORKFLOW)));
+    all.extend(release_problems(&read(ci_job::RELEASE_WORKFLOW)));
     Ok(all)
 }
 
@@ -1283,8 +1955,13 @@ mod tests {
             &crate::workspace_root().unwrap().join(".github"),
             &root.join(".github"),
         );
-        // The two app files the e2e parity check reads beside the workflows.
-        for f in ["app/package.json", "app/tests/e2e-bins.ts"] {
+        // The app files the e2e parity and vitest pin checks read beside the workflows.
+        for f in [
+            "app/package.json",
+            "mobile/package.json",
+            "app/tests/e2e-bins.ts",
+            "app/playwright.config.ts",
+        ] {
             std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
             std::fs::copy(crate::workspace_root().unwrap().join(f), root.join(f)).unwrap();
         }
@@ -1644,111 +2321,364 @@ mod tests {
         );
     }
 
-    /// The e2e matrix is split across shard jobs, and every way a shard can drop out of the
-    /// verdict is red: the roll-up not needing `e2e`, a shard missing from the matrix, a total
-    /// that disagrees with E2E_SHARDS, a matrix reshaped by another key or `include`, fail-fast
-    /// cancelling the other shards, the env line gone, and a stale name.
-    #[test]
-    fn every_e2e_shard_counts_toward_the_roll_up() {
-        let job = |src: &str| {
-            parse(src)
-                .unwrap()
-                .jobs
-                .into_iter()
-                .find(|j| j.id == ci_job::E2E)
-                .unwrap()
-        };
-        let real_e2e = job(&real(CI_WORKFLOW));
-        assert_eq!(
-            e2e_shard_problems(CI_WORKFLOW, &real_e2e),
-            Vec::<String>::new()
-        );
-        let s = real_e2e
-            .strategy
-            .as_ref()
-            .expect("the e2e job has a strategy");
+    /// `[from, …, to]` as a workflow writes a shard list.
+    fn shard_list(from: u32, to: u32) -> String {
+        let items: Vec<String> = (from..=to).map(|i| i.to_string()).collect();
+        format!("[{}]", items.join(", "))
+    }
+
+    /// Every way a shard of job `id` in `file` can drop out of the verdict is red: a shard missing
+    /// from the matrix or one too many, a matrix reshaped by another key or `include`, fail-fast
+    /// cancelling the other shards, the env line wrong or gone, a stale name, no strategy at all.
+    fn every_way_a_shard_drops_out_is_red(file: &str, id: &str, n: u32) {
+        let job = parse(&real(file))
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == id)
+            .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
+        assert_eq!(e2e_shard_problems(file, &job, n), Vec::<String>::new());
+        let all = shard_list(1, n);
+        let s = job.strategy.as_ref().expect("the job has a strategy");
         assert_eq!(
             s.matrix,
-            [("shard".to_owned(), "[1, 2, 3, 4, 5, 6]".to_owned())],
+            [("shard".to_owned(), all.clone())],
             "the parser reads the matrix"
         );
-        assert_eq!(
-            ci_job::E2E_SHARDS,
-            6,
-            "the mutations below are written for 6"
-        );
+        let line = format!("                shard: {all}\n");
+        let env = format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{n}");
+        let name = format!("name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+        let fewer = if n > 1 {
+            shard_list(1, n - 1)
+        } else {
+            "[2]".to_owned()
+        };
+        for (from, to, want) in [
+            (
+                line.clone(),
+                format!("                shard: {fewer}\n"),
+                "exactly `matrix",
+            ),
+            (
+                line.clone(),
+                format!("                shard: {}\n", shard_list(1, n + 1)),
+                "exactly `matrix",
+            ),
+            (
+                line.clone(),
+                format!(
+                    "{line}                include:\n                    - shard: {}\n",
+                    n + 1
+                ),
+                "exactly `matrix",
+            ),
+            (
+                line.clone(),
+                format!("{line}                os: [a, b]\n"),
+                "exactly `matrix",
+            ),
+            (
+                "            fail-fast: false\n".to_owned(),
+                "            fail-fast: true\n".to_owned(),
+                "`fail-fast: false`",
+            ),
+            (
+                "            fail-fast: false\n".to_owned(),
+                String::new(),
+                "`fail-fast: false`",
+            ),
+            (
+                "            fail-fast: false\n".to_owned(),
+                "            fail-fast: false\n            max-parallel: 1\n".to_owned(),
+                "must not set [\"max-parallel\"]",
+            ),
+            (
+                env.clone(),
+                format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{}", n + 1),
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                format!("              env:\n                  {env}\n"),
+                String::new(),
+                "must pass `XTASK_CI_E2E_SHARD",
+            ),
+            (
+                name.clone(),
+                format!(
+                    "name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{})",
+                    n + 1
+                ),
+                "must be named",
+            ),
+            (
+                format!(
+                    "        strategy:\n            fail-fast: false\n            matrix:\n{line}"
+                ),
+                String::new(),
+                "must shard by a `strategy:`",
+            ),
+        ] {
+            let p = mutated(file, &from, &to);
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&format!("job `{id}`")) && m.contains(want)),
+                "{file}: {from:?} -> {to:?}: {p:?}"
+            );
+        }
+    }
 
+    /// A pull request's e2e run is one shard (`E2E_SHARDS`), still held to the shard rule so a
+    /// second shard is a deliberate change of the constant; the roll-up needs it.
+    #[test]
+    fn every_e2e_shard_counts_toward_the_roll_up() {
+        assert_eq!(ci_job::E2E_SHARDS, 1);
+        every_way_a_shard_drops_out_is_red(CI_WORKFLOW, ci_job::E2E, ci_job::E2E_SHARDS);
         let p = mutated(CI_WORKFLOW, "            - e2e\n", "");
         assert!(
             p.iter()
                 .any(|m| m.contains("`ci-result` must `needs: e2e`")),
             "{p:?}"
         );
-        for (from, to, want) in [
+    }
+
+    /// The whole matrix runs in `E2E_FULL_SHARDS` shards, held to the same rule.
+    #[test]
+    fn every_full_matrix_shard_runs() {
+        assert_eq!(ci_job::E2E_FULL_SHARDS, 6);
+        every_way_a_shard_drops_out_is_red(
+            ci_job::E2E_FULL_WORKFLOW,
+            ci_job::E2E_FULL,
+            ci_job::E2E_FULL_SHARDS,
+        );
+    }
+
+    /// The nightly full set keeps a failed test's protocol capture, once and as `1`; a pull
+    /// request's e2e run declares none.
+    #[test]
+    fn only_the_full_matrix_declares_the_protocol_capture() {
+        let on = "                  E2E_PROTOCOL_CAPTURE: \"1\"\n";
+        let shard = "                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/";
+        let full = ci_job::E2E_FULL_WORKFLOW;
+        assert!(real(full).contains(on), "{full} declares the capture");
+        for (to, found) in [
+            (String::new(), "found []"),
             (
-                "shard: [1, 2, 3, 4, 5, 6]",
-                "shard: [1, 2, 3]",
-                "exactly `matrix",
+                on.replace("\"1\"", "\"0\""),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"0\\\"\"]",
             ),
             (
-                "shard: [1, 2, 3, 4, 5, 6]",
-                "shard: [1, 2, 3, 4, 5, 6, 7]",
-                "exactly `matrix",
-            ),
-            (
-                "                shard: [1, 2, 3, 4, 5, 6]\n",
-                "                shard: [1, 2, 3, 4, 5, 6]\n                include:\n                    \
-                 - shard: 7\n",
-                "exactly `matrix",
-            ),
-            (
-                "                shard: [1, 2, 3, 4, 5, 6]\n",
-                "                shard: [1, 2, 3, 4, 5, 6]\n                os: [a, b]\n",
-                "exactly `matrix",
-            ),
-            (
-                "            fail-fast: false\n",
-                "            fail-fast: true\n",
-                "`fail-fast: false`",
-            ),
-            ("            fail-fast: false\n", "", "`fail-fast: false`"),
-            (
-                "            fail-fast: false\n",
-                "            fail-fast: false\n            max-parallel: 1\n",
-                "must not set [\"max-parallel\"]",
-            ),
-            (
-                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6",
-                "XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/5",
-                "must pass `XTASK_CI_E2E_SHARD",
-            ),
-            (
-                "              env:\n                  XTASK_CI_E2E_SHARD: ${{ matrix.shard }}/6\n",
-                "",
-                "must pass `XTASK_CI_E2E_SHARD",
-            ),
-            (
-                "name: e2e (Playwright · shard ${{ matrix.shard }}/6)",
-                "name: e2e (Playwright · shard ${{ matrix.shard }}/5)",
-                "must be named",
+                format!("{on}{on}"),
+                "found [\"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\", \"E2E_PROTOCOL_CAPTURE: \\\"1\\\"\"]",
             ),
         ] {
-            let p = mutated(CI_WORKFLOW, from, to);
+            let p = mutated(full, on, &to);
             assert!(
-                p.iter()
-                    .any(|m| m.contains("job `e2e`") && m.contains(want)),
-                "{from:?} -> {to:?}: {p:?}"
+                p.iter().any(|m| m.contains("job `e2e-full`")
+                    && m.contains("for the e2e protocol capture")
+                    && m.contains(found)),
+                "{to:?}: {p:?}"
             );
         }
-        let p = mutated(
-            CI_WORKFLOW,
-            "        strategy:\n            fail-fast: false\n            matrix:\n                \
-             shard: [1, 2, 3, 4, 5, 6]\n",
-            "",
-        );
+        let src = real(CI_WORKFLOW);
+        let at = src.find(shard).expect("ci.yml's e2e job passes its shard");
+        let end = at + src[at..].find('\n').unwrap() + 1;
+        let armed = format!("{}{on}{}", &src[..end], &src[end..]);
+        let job = parse(&armed)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .find(|j| j.id == ci_job::E2E)
+            .unwrap();
+        let p = e2e_shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
         assert!(
-            p.iter().any(|m| m.contains("must shard by a `strategy:`")),
+            p.iter().any(|m| m.contains("job `e2e`")
+                && m.contains("must declare [] for the e2e protocol capture")),
             "{p:?}"
+        );
+    }
+
+    /// DL-716 item 3, DL-741: the whole matrix runs every other night, on dispatch, and when the
+    /// release calls it, never on a pull request or a push. A weekly or nightly cron is red. Its
+    /// concurrency group is its own: a called workflow sees the caller's name in
+    /// `github.workflow`, so a group built from it would join the release's group. Each mutation
+    /// is red, and red through the lint's scan.
+    #[test]
+    fn the_full_matrix_runs_every_other_night_on_dispatch_and_when_called() {
+        let src = real(ci_job::E2E_FULL_WORKFLOW);
+        assert_eq!(e2e_full_problems(Some(&src)), Vec::<String>::new());
+        assert!(!e2e_full_problems(None).is_empty(), "a missing file is red");
+        for (from, to, want) in [
+            (
+                "    workflow_dispatch:\n",
+                "    workflow_dispatch:\n    pull_request:\n",
+                "pull_request",
+            ),
+            (
+                "    workflow_dispatch:\n",
+                "    workflow_dispatch:\n    push:\n",
+                "push",
+            ),
+            ("    workflow_call:\n", "", "workflow_call"),
+            ("    workflow_dispatch:\n", "", "workflow_dispatch"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * 1\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 * * *\"", "every other night"),
+            ("\"0 6 */2 * *\"", "\"0 6 */3 * *\"", "every other night"),
+            (
+                "        - cron: \"0 6 */2 * *\"\n",
+                "        - cron: \"0 6 */2 * *\"\n        - cron: \"0 7 */2 * *\"\n",
+                "one",
+            ),
+            (
+                "group: e2e-full-${{ github.ref }}",
+                "group: ${{ github.workflow }}-${{ github.ref }}",
+                "github.workflow",
+            ),
+        ] {
+            assert!(src.contains(from), "anchor `{from}` absent");
+            let m = src.replacen(from, to, 1);
+            let p = e2e_full_problems(Some(&m));
+            assert!(p.iter().any(|x| x.contains(want)), "{from:?}: {p:?}");
+            let d = tree_with(&[(ci_job::E2E_FULL_WORKFLOW, m.as_str())]);
+            let p = scan(d.path()).unwrap();
+            assert!(
+                p.iter()
+                    .any(|x| x.starts_with(ci_job::E2E_FULL_WORKFLOW) && x.contains(want)),
+                "scan, {from:?}: {p:?}"
+            );
+        }
+    }
+
+    /// Every parsed workflow in the real tree, by repository-relative path.
+    fn parsed_workflows() -> Vec<(String, Workflow)> {
+        every_workflow()
+            .into_iter()
+            .map(|(f, src)| {
+                let wf = parse(&src).unwrap_or_else(|e| panic!("{f}: {e:#}"));
+                (f, wf)
+            })
+            .collect()
+    }
+
+    /// A scheduled run that fails notifies nobody by itself, so every workflow with a `schedule:`
+    /// is on scheduled-failure.yml's watch list, by the `name:` `workflow_run` matches. Dropping
+    /// any one is red, a scheduled workflow with no name is red, and the scan runs the rule.
+    #[test]
+    fn every_scheduled_workflow_is_watched_for_failure() {
+        let all = parsed_workflows();
+        let watcher_src = real(ci_job::SCHEDULED_FAILURE_WORKFLOW);
+        let watcher = parse(&watcher_src).unwrap();
+        assert_eq!(
+            scheduled_watch_problems(&all, &watcher),
+            Vec::<String>::new()
+        );
+        let scheduled: Vec<String> = all
+            .iter()
+            .filter(|(_, wf)| events(wf).unwrap().iter().any(|e| e == "schedule"))
+            .map(|(_, wf)| wf.name.clone().unwrap())
+            .collect();
+        for name in [
+            "security",
+            "coverage",
+            "upstream-advisories",
+            "cache-warm",
+            "e2e-full",
+        ] {
+            assert!(scheduled.iter().any(|n| n == name), "{name}: {scheduled:?}");
+        }
+        for name in &scheduled {
+            let line = format!("            - {name}\n");
+            let dropped = watcher_src.replacen(&line, "", 1);
+            assert_ne!(dropped, watcher_src, "{name} is on the list");
+            let p = scheduled_watch_problems(&all, &parse(&dropped).unwrap());
+            assert!(
+                p.iter().any(|m| m.contains(&format!("`{name}`"))),
+                "{name}: {p:?}"
+            );
+            let d = tree_with(&[(ci_job::SCHEDULED_FAILURE_WORKFLOW, dropped.as_str())]);
+            let p = scan(d.path()).unwrap();
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&format!("`{name}`")) && m.contains("scheduled")),
+                "scan, {name}: {p:?}"
+            );
+        }
+        // The list reader: blank lines and comments inside the list are skipped, the list ends at
+        // the next key, and a form it does not read is refused, never read as empty.
+        let read = |on: &str| {
+            parse(&format!("on:\n{on}jobs:\n"))
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|wf| watched_workflows(&wf))
+        };
+        assert_eq!(
+            read(
+                "    workflow_run:\n        workflows:\n            - a\n\n            \
+                 # a note\n            - \"b\"\n        types:\n            - completed\n"
+            ),
+            Ok(vec!["a".to_owned(), "b".to_owned()])
+        );
+        assert!(read("    workflow_run:\n        workflows: [a, b]\n").is_err());
+        assert!(read("    workflow_run:\n        workflows:\n            a\n").is_err());
+        assert!(read("    workflow_run:\n        types: [completed]\n").is_err());
+        let mut nameless = parsed_workflows();
+        for (f, wf) in &mut nameless {
+            if f == ci_job::COVERAGE_WORKFLOW {
+                wf.name = None;
+            }
+        }
+        let p = scheduled_watch_problems(&nameless, &watcher);
+        assert!(
+            p.iter()
+                .any(|m| m.starts_with(ci_job::COVERAGE_WORKFLOW) && m.contains("name")),
+            "{p:?}"
+        );
+    }
+
+    /// DL-716 item 3: the release publishes only after the whole matrix passes. The release
+    /// calls e2e-full.yml as a job, and every other job needs it, directly or through a job that
+    /// does; an `if:` that runs a job whatever its needs ended as would publish past a red run.
+    #[test]
+    fn the_release_publishes_only_after_the_full_matrix() {
+        let src = real(ci_job::RELEASE_WORKFLOW);
+        assert_eq!(release_problems(&src), Vec::<String>::new());
+        let tauri_needs = "        name: tauri (${{ matrix.os }})\n        needs: e2e-full\n";
+        let cli_needs = "        name: cli (${{ matrix.target }})\n        needs: e2e-full\n";
+        for (from, to, want) in [
+            (
+                tauri_needs,
+                "        name: tauri (${{ matrix.os }})\n",
+                "`tauri`",
+            ),
+            (
+                cli_needs,
+                "        name: cli (${{ matrix.target }})\n",
+                "`cli`",
+            ),
+            (
+                "        uses: ./.github/workflows/e2e-full.yml\n",
+                "        uses: ./.github/workflows/other.yml\n",
+                "e2e-full.yml",
+            ),
+            (
+                tauri_needs,
+                "        name: tauri (${{ matrix.os }})\n        needs: e2e-full\n        \
+                 if: ${{ always() }}\n",
+                "`tauri`",
+            ),
+        ] {
+            assert!(src.contains(from), "anchor `{from}` absent");
+            let p = release_problems(&src.replacen(from, to, 1));
+            assert!(p.iter().any(|m| m.contains(want)), "{from:?}: {p:?}");
+        }
+        let d = tree_with(&[(
+            ci_job::RELEASE_WORKFLOW,
+            src.replacen(tauri_needs, "        name: tauri (${{ matrix.os }})\n", 1)
+                .as_str(),
+        )]);
+        let p = scan(d.path()).unwrap();
+        assert!(
+            p.iter()
+                .any(|m| m.starts_with(ci_job::RELEASE_WORKFLOW) && m.contains("`tauri`")),
+            "scan: {p:?}"
         );
     }
 
@@ -1828,12 +2758,20 @@ mod tests {
     #[test]
     fn a_cache_warm_key_that_drifts_from_the_test_job_is_red() {
         let ci = real(CI_WORKFLOW);
+        let full = real(ci_job::E2E_FULL_WORKFLOW);
         let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let both = |ci: &str, full: &str, warm: &str| {
+            cache_warm_problems(
+                &[(CI_WORKFLOW, ci), (ci_job::E2E_FULL_WORKFLOW, full)],
+                warm,
+            )
+        };
+        let cache_warm_problems = |ci: &str, warm: &str| both(ci, &full, warm);
         assert_eq!(cache_warm_problems(&ci, &warm), Vec::<String>::new());
         for (from, to, want) in [
             (
-                "shared-key: workspace-test",
-                "shared-key: other",
+                "shared-key: workspace-test\n                  cache-on-failure",
+                "shared-key: other\n                  cache-on-failure",
                 "`shared-key`",
             ),
             ("toolchain: 1.99.0", "toolchain: 1.98.0", "`toolchain`"),
@@ -1850,30 +2788,522 @@ mod tests {
         assert!(p.iter().any(|m| m.contains("save-if: false")), "{p:?}");
         // Each restoring job is held on its own: a key, or a save, changed in that job alone is
         // red and names it.
-        for id in WARM_CACHE_JOBS {
-            let at = ci
+        for (file, id) in WARM_CACHE_JOBS {
+            let src = if file == CI_WORKFLOW { &ci } else { &full };
+            let at = src
                 .find(&format!("\n    {id}:\n"))
-                .unwrap_or_else(|| panic!("ci.yml has a `{id}` job"));
+                .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
             let in_job = |from: &str, to: &str| {
                 let off = at
-                    + ci[at..]
+                    + src[at..]
                         .find(from)
                         .unwrap_or_else(|| panic!("{id}: {from}"));
-                format!("{}{to}{}", &ci[..off], &ci[off + from.len()..])
+                let m = format!("{}{to}{}", &src[..off], &src[off + from.len()..]);
+                if file == CI_WORKFLOW {
+                    both(&m, &full, &warm)
+                } else {
+                    both(&ci, &m, &warm)
+                }
             };
-            let p = cache_warm_problems(&in_job("shared-key: workspace-test", "key: own"), &warm);
+            let p = in_job("shared-key: workspace-test", "key: own");
             assert!(
                 p.iter()
                     .any(|m| m.contains("`shared-key`") && m.contains(&format!(" {id} job"))),
                 "{id}: {p:?}"
             );
-            let p = cache_warm_problems(&in_job("save-if: false", "save-if: true"), &warm);
+            let p = in_job("save-if: false", "save-if: true");
             assert!(
                 p.iter()
                     .any(|m| m.contains(&format!("the {id} job must restore"))),
                 "{id}: {p:?}"
             );
         }
+        // The full matrix's env is held too, not only ci.yml's.
+        let p = both(
+            &ci,
+            &full.replacen(
+                "CARGO_PROFILE_TEST_DEBUG: \"0\"",
+                "CARGO_PROFILE_TEST_DEBUG: \"1\"",
+                1,
+            ),
+            &warm,
+        );
+        assert!(
+            p.iter()
+                .any(|m| m.contains("e2e-full.yml's e2e-full job's is")),
+            "{p:?}"
+        );
+    }
+
+    /// The key hashes the rustc of every toolchain in the rustup home, so each job under the
+    /// warm's shared key, the warm included, installs into the one pinned home: one without it,
+    /// with another, with a step that moves it, or hashing before the toolchain is installed,
+    /// computes a key that follows the runner image rather than the pin.
+    #[test]
+    fn a_warm_cache_job_off_the_pinned_rustup_home_is_red() {
+        let ci = real(CI_WORKFLOW);
+        let full = real(ci_job::E2E_FULL_WORKFLOW);
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let check = |ci: &str, full: &str, warm: &str| {
+            cache_warm_problems(
+                &[(CI_WORKFLOW, ci), (ci_job::E2E_FULL_WORKFLOW, full)],
+                warm,
+            )
+        };
+        assert_eq!(check(&ci, &full, &warm), Vec::<String>::new());
+        let line = format!("            RUSTUP_HOME: {PINNED_RUSTUP_HOME}\n");
+        // (file, job, source holding it, which occurrence of the line is that job's)
+        let jobs: [(&str, &str, &str, usize); 5] = [
+            (ci_job::CACHE_WARM_WORKFLOW, ci_job::CACHE_WARM, &warm, 0),
+            (CI_WORKFLOW, SELECTOR_JOB, &ci, 0),
+            (CI_WORKFLOW, "test", &ci, 1),
+            (CI_WORKFLOW, ci_job::E2E, &ci, 2),
+            (ci_job::E2E_FULL_WORKFLOW, ci_job::E2E_FULL, &full, 0),
+        ];
+        for (file, _, src, _) in &jobs {
+            let n = jobs.iter().filter(|(f, ..)| f == file).count();
+            assert_eq!(src.matches(&line).count(), n, "{file}");
+        }
+        let with = |file: &str, mutated: &str| match file {
+            f if f == CI_WORKFLOW => check(mutated, &full, &warm),
+            f if f == ci_job::E2E_FULL_WORKFLOW => check(&ci, mutated, &warm),
+            _ => check(&ci, &full, mutated),
+        };
+        let other = line.replace(PINNED_RUSTUP_HOME, "/home/runner/.rustup");
+        for (file, id, src, n) in jobs {
+            let short = file.rsplit('/').next().unwrap();
+            let named = |p: &[String], what: &str| {
+                p.iter()
+                    .any(|m| m.starts_with(&format!("{short}: the {id} job")) && m.contains(what))
+            };
+            let p = with(file, &replace_nth(src, &line, "", n));
+            assert!(named(&p, "`RUSTUP_HOME` is None"), "{id} absent: {p:?}");
+            let p = with(file, &replace_nth(src, &line, &other, n));
+            assert!(named(&p, "\"/home/runner/.rustup\""), "{id} other: {p:?}");
+            // The toolchain installed after rust-cache has hashed the home.
+            let at = src
+                .find(&format!("\n    {id}:\n"))
+                .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
+            let tc = "            - name: Install Rust toolchain\n";
+            let tc_at = at + src[at..].find(tc).expect("toolchain step");
+            let tc_end = tc_at
+                + tc.len()
+                + src[tc_at + tc.len()..]
+                    .find("            - ")
+                    .expect("a step after the toolchain");
+            let toolchain = &src[tc_at..tc_end];
+            let without = format!("{}{}", &src[..tc_at], &src[tc_end..]);
+            let cache = at + without[at..].find(RUST_CACHE).expect("a rust-cache step");
+            let after = cache
+                + without[cache..]
+                    .find("\n            - ")
+                    .expect("a later step")
+                + 1;
+            let moved = format!("{}{toolchain}{}", &without[..after], &without[after..]);
+            let p = with(file, &moved);
+            assert!(
+                named(&p, "installs the toolchain at step"),
+                "{id} order: {p:?}"
+            );
+        }
+        // A step that moves the home is red, naming the step.
+        let tc = "            - name: Install Rust toolchain\n";
+        let at = ci.find("\n    test:\n").unwrap();
+        let tc_at = at + ci[at..].find(tc).unwrap() + tc.len();
+        let moved = format!(
+            "{}              env:\n                  RUSTUP_HOME: /tmp/elsewhere\n{}",
+            &ci[..tc_at],
+            &ci[tc_at..]
+        );
+        let p = check(&moved, &full, &warm);
+        assert!(
+            p.iter().any(
+                |m| m.contains("step `Install Rust toolchain` of the test job")
+                    && m.contains("`RUSTUP_HOME`")
+            ),
+            "{p:?}"
+        );
+        // Declared once for the whole workflow is the same declaration.
+        let wf_level = full.replacen(&line, "", 1).replacen(
+            "\nenv:\n",
+            &format!("\nenv:\n    RUSTUP_HOME: {PINNED_RUSTUP_HOME}\n"),
+            1,
+        );
+        let p = check(&ci, &wf_level, &warm);
+        assert!(
+            !p.iter().any(|m| m.contains("e2e-full job")),
+            "workflow-level home refused: {p:?}"
+        );
+    }
+
+    /// `src` with the `n`th occurrence (from 0) of `from` replaced by `to`.
+    fn replace_nth(src: &str, from: &str, to: &str, n: usize) -> String {
+        let (at, _) = src
+            .match_indices(from)
+            .nth(n)
+            .unwrap_or_else(|| panic!("occurrence {n} of `{from}` absent"));
+        format!("{}{to}{}", &src[..at], &src[at + from.len()..])
+    }
+
+    /// The warm workflow is a key input rust-cache does not hash, so its own hash goes in
+    /// `prefix-key` on the warm's two steps and on every step restoring its shared key: one left
+    /// off, or hashing another file, is a key the other side never computes.
+    #[test]
+    fn a_prefix_key_off_the_warm_file_hash_is_red() {
+        let line = format!("                  prefix-key: {}\n", warm_prefix_key());
+        let files = [
+            (CI_WORKFLOW, 3),
+            (ci_job::E2E_FULL_WORKFLOW, 1),
+            (ci_job::CACHE_WARM_WORKFLOW, 2),
+        ];
+        let srcs: Vec<String> = files.iter().map(|(f, _)| real(f)).collect();
+        for ((f, n), s) in files.iter().zip(&srcs) {
+            assert_eq!(s.matches(&line).count(), *n, "{f}");
+        }
+        let with = |which: usize, mutated: &str| {
+            let sources: Vec<(&str, &str)> = files
+                .iter()
+                .zip(&srcs)
+                .enumerate()
+                .map(|(i, ((f, _), s))| (*f, if i == which { mutated } else { s.as_str() }))
+                .collect();
+            warm_prefix_problems(&sources)
+        };
+        assert_eq!(with(usize::MAX, ""), Vec::<String>::new());
+        let other = line.replace("cache-warm.yml')", "ci.yml')");
+        let cases: Vec<(usize, String, String)> = vec![
+            (
+                0,
+                replace_nth(&srcs[0], &line, "", 0),
+                "the changes job".into(),
+            ),
+            (
+                0,
+                replace_nth(&srcs[0], &line, "", 1),
+                "the test job".into(),
+            ),
+            (0, replace_nth(&srcs[0], &line, "", 2), "the e2e job".into()),
+            (
+                1,
+                replace_nth(&srcs[1], &line, "", 0),
+                "the e2e-full job".into(),
+            ),
+            (
+                0,
+                replace_nth(&srcs[0], &line, &other, 1),
+                "the test job".into(),
+            ),
+            (
+                2,
+                replace_nth(&srcs[2], &line, "", 0),
+                "the lookup step".into(),
+            ),
+            (
+                2,
+                replace_nth(&srcs[2], &line, "", 1),
+                "the saving step".into(),
+            ),
+            (2, srcs[2].replace(&line, &other), "the lookup step".into()),
+        ];
+        for (which, src, want) in cases {
+            let p = with(which, &src);
+            for m in &p {
+                eprintln!("RED: {m}");
+            }
+            assert!(
+                p.iter()
+                    .any(|m| m.contains(&want) && m.contains("prefix-key")),
+                "{want}: {p:?}"
+            );
+        }
+        // The saving step's shared key is the one restorers hit, so a lookup under another key
+        // does not hide a restorer that drifted.
+        let lookup_elsewhere = replace_nth(
+            &srcs[2],
+            "shared-key: workspace-test",
+            "shared-key: elsewhere",
+            0,
+        );
+        let test_bare = replace_nth(&srcs[0], &line, "", 1);
+        let p = warm_prefix_problems(&[
+            (files[0].0, test_bare.as_str()),
+            (files[1].0, srcs[1].as_str()),
+            (files[2].0, lookup_elsewhere.as_str()),
+        ]);
+        assert!(
+            p.iter()
+                .any(|m| m.contains("the test job") && m.contains("prefix-key")),
+            "{p:?}"
+        );
+        // The scan holds every workflow file to it, one no list names included. A job named
+        // like the warm's, outside the warm's file, is a restorer and named as one.
+        let step = "        runs-on: ubuntu-24.04\n        steps:\n            - uses: \
+                    Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6\n              \
+                    with:\n                  shared-key: workspace-test\n                  \
+                    save-if: false\n";
+        let other = format!(
+            "on: pull_request\npermissions: read-all\njobs:\n    other:\n{step}    {}:\n{step}",
+            ci_job::CACHE_WARM
+        );
+        let d = tree_with(&[(".github/workflows/other.yml", other.as_str())]);
+        let p = scan(d.path()).unwrap();
+        for m in p.iter().filter(|m| m.contains("prefix-key")) {
+            eprintln!("RED: {m}");
+        }
+        for job in ["other", ci_job::CACHE_WARM] {
+            let head = format!("other.yml: the {job} job");
+            assert!(
+                p.iter()
+                    .any(|m| m.starts_with(&head) && m.contains("prefix-key")),
+                "{head}: {p:?}"
+            );
+        }
+    }
+
+    /// cache-warm's problems with its restorers as they are on disk and `warm` as given.
+    fn warm_problems(warm: &str) -> Vec<String> {
+        let (ci, full) = (real(CI_WORKFLOW), real(ci_job::E2E_FULL_WORKFLOW));
+        cache_warm_problems(
+            &[(CI_WORKFLOW, &ci), (ci_job::E2E_FULL_WORKFLOW, &full)],
+            warm,
+        )
+    }
+
+    /// `warm` with `from` replaced once, the anchor asserted present.
+    fn warm_with(from: &str, to: &str) -> Vec<String> {
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        assert!(warm.contains(from), "mutation anchor `{from}` absent");
+        warm_problems(&warm.replacen(from, to, 1))
+    }
+
+    /// (a) The warm decides inside its job whether to build, never by a workflow-level path filter,
+    /// in either form, on any trigger.
+    #[test]
+    fn a_path_filter_on_cache_warm_is_red() {
+        assert_eq!(
+            warm_problems(&real(ci_job::CACHE_WARM_WORKFLOW)),
+            Vec::<String>::new()
+        );
+        let has = |p: &[String], t: &str| {
+            p.iter()
+                .any(|m| m.contains(&format!("workflow-level `{t}")) && m.contains("cache key"))
+        };
+        let p = warm_with(
+            "            - main\n",
+            "            - main\n        paths:\n            - Cargo.lock\n",
+        );
+        assert!(has(&p, "paths:"), "push paths: {p:?}");
+        let p = warm_with(
+            "    workflow_dispatch:\n",
+            "    workflow_dispatch:\n        paths-ignore: [docs/**]\n",
+        );
+        assert!(has(&p, "paths-ignore:"), "dispatch paths-ignore: {p:?}");
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let at = warm.find("\non:\n").expect("block-form `on:`");
+        let end = warm[at + 1..]
+            .find("\n\n")
+            .expect("a blank line ends `on:`")
+            + at
+            + 1;
+        let flow = format!(
+            "{}\non: {{push: {{branches: [main], paths: [Cargo.lock]}}}}{}",
+            &warm[..at],
+            &warm[end..]
+        );
+        let p = warm_problems(&flow);
+        assert!(has(&p, "paths:"), "flow form: {p:?}");
+    }
+
+    /// (b) The lookup computes the saving step's key: same action, same key inputs, no env of its
+    /// own, after the toolchain, and it never saves.
+    #[test]
+    fn a_cache_warm_lookup_off_the_saving_key_is_red() {
+        let lookup = "              with:\n                  shared-key: workspace-test\n                  lookup-only: true\n";
+        for (from, to, want) in [
+            (
+                "lookup-only: true",
+                "lookup-only: false",
+                "one rust-cache step with `lookup-only: true`",
+            ),
+            (
+                lookup,
+                "              with:\n                  shared-key: other\n                  lookup-only: true\n",
+                "lookup step's key inputs",
+            ),
+            (
+                lookup,
+                "              with:\n                  shared-key: workspace-test\n                  env-vars: EXTRA\n                  lookup-only: true\n",
+                "lookup step's key inputs",
+            ),
+            (
+                lookup,
+                "              env:\n                  CARGO_PROFILE_TEST_DEBUG: \"1\"\n              with:\n                  shared-key: workspace-test\n                  lookup-only: true\n",
+                "carries its own `env:`",
+            ),
+            ("                  save-if: false\n", "", "`save-if: false`"),
+            ("id: cache-lookup", "id: other", "lookup step's `id:`"),
+            (
+                "dtolnay/rust-toolchain@",
+                "dtolnay/other-toolchain@",
+                "not before the lookup",
+            ),
+        ] {
+            let p = warm_with(from, to);
+            assert!(p.iter().any(|m| m.contains(want)), "{to:?}: {p:?}");
+        }
+        // A lookup through another rust-cache version computes another key.
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let pin = "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6";
+        assert_eq!(
+            warm.matches(pin).count(),
+            2,
+            "lookup and save share one pin"
+        );
+        let p = warm_problems(&warm.replacen(
+            pin,
+            "Swatinem/rust-cache@0000000000000000000000000000000000000000",
+            1,
+        ));
+        assert!(
+            p.iter().any(|m| m.contains("one version computes one key")),
+            "{p:?}"
+        );
+        // Order: the lookup decides before the save, and no action between them can move the key.
+        let lookup_step = &warm[warm
+            .find("            - name: Look up the cache key\n")
+            .unwrap()
+            ..warm.find("            - name: Free runner disk\n").unwrap()];
+        let swapped = warm.replacen(lookup_step, "", 1).replacen(
+            "            - name: Install cargo-nextest\n",
+            &format!("{lookup_step}            - name: Install cargo-nextest\n"),
+            1,
+        );
+        let p = warm_problems(&swapped);
+        assert!(
+            p.iter()
+                .any(|m| m.contains("the saving step comes before the lookup")),
+            "{p:?}"
+        );
+        let p = warm_with(
+            "            - name: Cache cargo build artifacts\n",
+            &format!(
+                "            - name: Install other\n              if: {CACHE_MISS_IF}\n              uses: other/action@0000000000000000000000000000000000000000\n\n            - name: Cache cargo build artifacts\n"
+            ),
+        );
+        assert!(
+            p.iter().any(|m| m.contains("`uses: other/action@")
+                && m.contains("between the lookup and the saving step")),
+            "{p:?}"
+        );
+        // The env the key hashes is the workflow's, held equal to the restorers' by the env rule.
+        let p = warm_with(
+            "CARGO_PROFILE_TEST_DEBUG: \"0\"",
+            "CARGO_PROFILE_TEST_DEBUG: \"1\"",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("the env rust-cache hashes")),
+            "{p:?}"
+        );
+    }
+
+    /// (c) Every step after the lookup runs only on a miss: dropping the gate from any one of them,
+    /// or weakening it to a form a failed lookup skips, is red and names that step.
+    #[test]
+    fn a_cache_warm_step_not_gated_on_the_lookup_miss_is_red() {
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let line = format!("              if: {CACHE_MISS_IF}\n");
+        let gated: Vec<usize> = warm.match_indices(&line).map(|(at, _)| at).collect();
+        let wf = parse(&warm).unwrap();
+        let job = wf.jobs.iter().find(|j| j.id == ci_job::CACHE_WARM).unwrap();
+        let l = job
+            .steps
+            .iter()
+            .position(|s| s.id.as_deref() == Some(CACHE_LOOKUP_ID))
+            .expect("a lookup step");
+        let after = &job.steps[l + 1..];
+        assert_eq!(
+            gated.len(),
+            after.len(),
+            "one gate per step after the lookup"
+        );
+        assert!(
+            after.len() >= 4,
+            "disk, cache, nextest and checks follow the lookup"
+        );
+        for (at, step) in gated.iter().zip(after) {
+            let name = step.name.as_deref().unwrap();
+            for to in [
+                String::new(),
+                "              if: steps.cache-lookup.outputs.cache-hit == 'false'\n".to_owned(),
+            ] {
+                let m = format!("{}{to}{}", &warm[..*at], &warm[at + line.len()..]);
+                let p = warm_problems(&m);
+                assert!(
+                    p.iter()
+                        .any(|m| m.contains(&format!("step `{name}` runs after the lookup"))),
+                    "{name} {to:?}: {p:?}"
+                );
+            }
+        }
+    }
+
+    /// (c) A step placed before the lookup escapes its gate, so only the checkout and the
+    /// toolchain the key hashes may come first: the build moved ahead of the lookup, with no setup
+    /// after it for the entry-point rule to catch, is red and names it.
+    #[test]
+    fn a_cache_warm_step_moved_before_the_lookup_is_red() {
+        let warm = real(ci_job::CACHE_WARM_WORKFLOW);
+        let cut = |src: &str, from: &str, to: &str| {
+            let a = src.find(from).unwrap_or_else(|| panic!("anchor `{from}`"));
+            let b = src.find(to).unwrap_or_else(|| panic!("anchor `{to}`"));
+            (src[a..b].to_owned(), format!("{}{}", &src[..a], &src[b..]))
+        };
+        let (_, no_disk) = cut(
+            &warm,
+            "            - name: Free runner disk\n",
+            "            - name: Cache cargo build artifacts\n",
+        );
+        let checks = format!(
+            "            - name: Checks\n              run: cargo xtask ci-job {}\n\n",
+            ci_job::CACHE_WARM
+        );
+        let gated_checks = format!(
+            "            - name: Checks\n              if: {CACHE_MISS_IF}\n              run: \
+             cargo xtask ci-job {}\n",
+            ci_job::CACHE_WARM
+        );
+        assert!(no_disk.contains(&gated_checks), "the anchor moved");
+        let moved = no_disk.replacen(&gated_checks, "", 1).replacen(
+            "            # The key hashes the rustc",
+            &format!("{checks}            # The key hashes the rustc"),
+            1,
+        );
+        let p = warm_problems(&moved);
+        assert!(
+            p.iter()
+                .any(|m| m.contains("step `Checks` comes before the lookup")),
+            "{p:?}"
+        );
+        // Setup ahead of the lookup is red too: it runs on a hit.
+        let (disk, rest) = cut(
+            &warm,
+            "            - name: Free runner disk\n",
+            "            - name: Cache cargo build artifacts\n",
+        );
+        let early = rest.replacen(
+            "            - name: Install Rust toolchain\n",
+            &format!(
+                "{}            - name: Install Rust toolchain\n",
+                disk.replacen(&format!("              if: {CACHE_MISS_IF}\n"), "", 1)
+            ),
+            1,
+        );
+        let p = warm_problems(&early);
+        assert!(
+            p.iter()
+                .any(|m| m.contains("step `Free runner disk` comes before the lookup")),
+            "{p:?}"
+        );
     }
 
     /// Each security.yml cache saves only off pull requests; one that saves on them, or says
@@ -1912,6 +3342,55 @@ mod tests {
         assert!(
             p.iter().any(|m| m.contains("workflow-level `paths:`")),
             "{p:?}"
+        );
+    }
+
+    /// A path filter on a workflow a pull request or the merge queue runs can leave a required
+    /// check pending, so it is red there: ci.yml, and dependency-guard.yml, whose job is no gate
+    /// tier yet is a required check. A push-only workflow carries no required check, so this rule
+    /// passes a filter there, until a pull request trigger joins it; cache-warm.yml's own rule
+    /// refuses one there anyway (`warm_trigger_problems`).
+    #[test]
+    fn a_path_filter_is_red_only_where_a_pull_request_or_the_merge_queue_runs() {
+        let has_paths = |p: &[String]| p.iter().any(|m| m.contains("workflow-level `paths"));
+        let p = mutated(
+            DEPENDENCY_GUARD_WORKFLOW,
+            "    pull_request:\n",
+            "    pull_request:\n        paths:\n            - Cargo.lock\n",
+        );
+        assert!(has_paths(&p), "dependency-guard: {p:?}");
+        let warm = ci_job::CACHE_WARM_WORKFLOW;
+        let filtered = real(warm).replacen(
+            "            - main\n",
+            "            - main\n        paths:\n            - Cargo.lock\n",
+            1,
+        );
+        assert!(filtered.contains("        paths:\n"), "the anchor moved");
+        let p = problems_of(warm, &filtered);
+        assert!(!has_paths(&p), "push-only cache-warm: {p:?}");
+        for event in ["pull_request", "pull_request_target", "merge_group"] {
+            let src = filtered.replacen(
+                "    workflow_dispatch:\n",
+                &format!("    workflow_dispatch:\n    {event}:\n"),
+                1,
+            );
+            assert!(has_paths(&problems_of(warm, &src)), "cache-warm on {event}");
+        }
+        let p = mutated(
+            warm,
+            "    workflow_dispatch:\n",
+            "    workflow_dispatch:\n        paths-ignore: [docs/**]\n    pull_request:\n",
+        );
+        assert!(
+            p.iter().any(|m| m.contains("workflow-level `paths-ignore")),
+            "{p:?}"
+        );
+        // Triggers this cannot read may include a pull request, so the rule holds there too.
+        let wf = parse("on: {push: {paths: [x]}, Bad!: 1}\njobs:\n").unwrap();
+        assert!(events(&wf).is_err(), "the control must be unreadable");
+        assert!(
+            has_paths(&problems(warm, &wf)),
+            "unreadable triggers passed"
         );
     }
 
@@ -2277,13 +3756,19 @@ mod tests {
     #[test]
     fn a_cache_warm_on_another_image_than_its_restorers_is_red() {
         let (ci, warm) = (real(CI_WORKFLOW), real(ci_job::CACHE_WARM_WORKFLOW));
-        assert_eq!(cache_warm_problems(&ci, &warm), Vec::<String>::new());
+        let full = real(ci_job::E2E_FULL_WORKFLOW);
+        let sources = [
+            (CI_WORKFLOW, ci.as_str()),
+            (ci_job::E2E_FULL_WORKFLOW, full.as_str()),
+        ];
+        assert_eq!(cache_warm_problems(&sources, &warm), Vec::<String>::new());
         let warm = warm.replacen("runs-on: ubuntu-24.04", "runs-on: ubuntu-26.04", 1);
-        let p = cache_warm_problems(&ci, &warm);
-        for id in WARM_CACHE_JOBS {
+        let p = cache_warm_problems(&sources, &warm);
+        for (file, id) in WARM_CACHE_JOBS {
+            let short = file.rsplit('/').next().unwrap();
             assert!(
                 p.iter()
-                    .any(|m| m.contains(&format!("ci.yml's {id} job runs on"))
+                    .any(|m| m.contains(&format!("{short}'s {id} job runs on"))
                         && m.contains("the cache key does not hold the image")),
                 "{id}: {p:?}"
             );

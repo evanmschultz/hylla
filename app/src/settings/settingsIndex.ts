@@ -64,7 +64,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "general",
     title: "Interface font",
-    description: "Blank uses Inter.",
+    description: "Blank uses the system font.",
     keywords: ["typeface", "face", "ui font"],
   },
   {

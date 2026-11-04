@@ -42,7 +42,12 @@ pub const PROMPT_SET: &str = "default";
 pub const FIXTURE_IGNORE: &[&str] = &["go.mod"];
 
 /// Checked-in fixture root; copied into a fresh git repo per test.
-pub const FIXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/foundation");
+pub fn fixture_dir() -> String {
+    format!(
+        "{}/../../fixtures/foundation",
+        hylla_test_support::test_package_dir_str()
+    )
+}
 
 /// The languages the fixture needs a server for. Real servers from PATH: a
 /// language with no runnable candidate is a named precondition failure.
@@ -50,15 +55,16 @@ pub const LANGUAGES: &[&str] = &["rust", "python", "typescript", "javascript", "
 
 /// The declaration ingest resolves servers from, read rather than restated so the
 /// precondition cannot demand a server ingest would never run.
-const LSP_SEED: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../hylla-settings/seed/lsp_servers.json"
-));
+fn lsp_seed() -> String {
+    let path = std::path::Path::new(hylla_test_support::test_package_dir_str())
+        .join("../hylla-settings/seed/lsp_servers.json");
+    std::fs::read_to_string(path).expect("read shipped lsp seed")
+}
 
 /// `language`'s seeded candidate commands, in declared try order.
 pub fn seeded_candidates(language: &str) -> Vec<String> {
     let seed: serde_json::Value =
-        serde_json::from_str(LSP_SEED).expect("setup: parse the shipped lsp seed");
+        serde_json::from_str(&lsp_seed()).expect("setup: parse the shipped lsp seed");
     let entry = seed
         .as_array()
         .expect("setup: lsp seed is an array")
@@ -96,7 +102,7 @@ pub fn scope() -> Scope {
 
 /// Reads the checked-in fixture tree.
 pub fn fixture_files() -> Files {
-    files_under(FIXTURE_DIR)
+    files_under(&fixture_dir())
 }
 
 /// Every file under a checked-in tree, keyed by its path relative to `dir`.
@@ -409,6 +415,7 @@ impl Foundation {
                 artifact_type: ARTIFACT_TYPE.to_owned(),
                 prompt_profile: PROMPT_SET.to_owned(),
                 ignore: FIXTURE_IGNORE.iter().map(|p| (*p).to_owned()).collect(),
+                plain_text: false,
             },
         )
         .await

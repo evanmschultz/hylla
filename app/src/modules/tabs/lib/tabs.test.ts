@@ -151,6 +151,66 @@ describe("a fresh profile starts on the home tab", () => {
   });
 });
 
+// DL-645 item 1: the phone never owns a terminal, and opening the phone app
+// starts none on the computer: a fresh phone opens on the board, and a
+// terminal starts only when the person asks for one.
+describe("a fresh phone starts on the board", () => {
+  it("opens the board, active, with no terminal to start", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+    expect({
+      kinds: result.current.tabs.map((t) => t.kind),
+      active: result.current.tabs.find((t) => t.id === result.current.activeId)
+        ?.kind,
+    }).toEqual({ kinds: ["kanban"], active: "kanban" });
+  });
+});
+
+// F1, DL-653 item 1: a terminal a phone starts is a normal desktop tab at
+// once. It joins the tabs without taking the screen from what the person is
+// doing, its pane takes the running shell when first shown, and a terminal a
+// tab already holds gets no second tab.
+describe("a terminal opened elsewhere", () => {
+  it("gets a tab of its own, out of the way, bound to its shell", async () => {
+    tauriRuntime();
+    const { useTabs } = await load();
+    const { result } = renderHook(() => useTabs());
+    const before = result.current.activeId;
+    let added: number | null = null;
+    act(() => {
+      added = result.current.adoptShellTab(57);
+    });
+    const tab = result.current.tabs.find((t) => t.id === added);
+    expect({
+      kind: tab?.kind,
+      pane: tab?.kind === "terminal" ? tab.paneTree : null,
+      active: result.current.activeId,
+    }).toEqual({
+      kind: "terminal",
+      pane: {
+        kind: "leaf",
+        id: tab?.kind === "terminal" ? tab.activeLeafId : -1,
+        pty: 57,
+      },
+      active: before,
+    });
+
+    act(() => {
+      added = result.current.adoptShellTab(57);
+    });
+    expect({
+      again: added,
+      tabs: result.current.tabs.filter(
+        (t) =>
+          t.kind === "terminal" &&
+          t.paneTree.kind === "leaf" &&
+          t.paneTree.pty === 57,
+      ).length,
+    }).toEqual({ again: null, tabs: 1 });
+  });
+});
+
 describe("desktop sessions in the drawer", () => {
   it("drawer desktop-sessions row attaches the session in a terminal tab", async () => {
     viewport(true);
@@ -203,6 +263,7 @@ describe("desktop sessions in the drawer", () => {
       onData: (bytes) => seen.push(`data:${new TextDecoder().decode(bytes)}`),
       onSize: (c, r) => seen.push(`size:${c}x${r}`),
       onReplayBegin: (t) => seen.push(`replay:${t}`),
+      onReplaySizes: (sizes) => seen.push(`sizes:${sizes.length}`),
       onReplayEnd: () => seen.push("replay-end"),
       onClose: (info) => seen.push(`close:${info?.kind}`),
     });
@@ -270,6 +331,40 @@ describe("desktop sessions in the drawer", () => {
     expect(mirrors()).toHaveLength(3);
   });
 
+  // A kept tab whose terminal the desktop lists running again: its view never
+  // attached, so the same tab takes a fresh one in place. Sending it to its
+  // own tab by the "already open" rule would leave the dead view on screen.
+  it("a tab mirroring the terminal takes a fresh view of it in place", async () => {
+    viewport(true);
+    const { useTabs } = await load();
+    const { desktopSession } = await import(
+      "@/modules/sidebar/lib/desktopSession"
+    );
+    const { result } = renderHook(() => useTabs());
+    const remote = { ...desktopSession("iPhone"), sessionId: 7, shellPid: 42 };
+    let tabId = -1;
+    act(() => {
+      tabId = result.current.attachDesktopSessionTab(remote);
+    });
+    const leafOf = (id: number) => {
+      const t = result.current.tabs.find((x) => x.id === id);
+      return t?.kind === "terminal" ? t.activeLeafId : null;
+    };
+    const before = leafOf(tabId);
+    let mirrored = -1;
+    act(() => {
+      mirrored = result.current.mirrorLeafTab(before ?? -1, remote);
+    });
+    const after = leafOf(tabId);
+    expect({
+      same: mirrored === tabId,
+      fresh: after !== null && after !== before,
+      tabs: result.current.tabs.filter(
+        (t) => t.kind === "terminal" && t.remote?.sessionId === 7,
+      ).length,
+    }).toEqual({ same: true, fresh: true, tabs: 1 });
+  });
+
   it("typing into an attached session writes to that desktop pty", async () => {
     invoke.mockResolvedValue(null);
     const { desktopSession } = await import(
@@ -284,6 +379,7 @@ describe("desktop sessions in the drawer", () => {
         onData: () => {},
         onSize: () => {},
         onReplayBegin: () => {},
+        onReplaySizes: () => {},
         onReplayEnd: () => {},
         onClose: () => {},
       },

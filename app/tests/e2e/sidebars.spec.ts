@@ -1,9 +1,9 @@
 import { writeFileSync } from "node:fs";
-import { expect, type Page, test } from "@playwright/test";
-
+import type { Page } from "@playwright/test";
 import { LEGACY_SIDEBAR_LAYOUT_KEY } from "../../src/modules/sidebar/layout";
 import { collectConsoleWarnings } from "./console-collectors";
-import { installTauriShellBridge } from "./tauri-shell-bridge";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, savedLayout } from "./tauri-shell-bridge";
 
 /**
  * TWO SIDEBARS, AND BOTH ARE DECLARED.
@@ -50,6 +50,166 @@ async function sidebarOrder(page: Page): Promise<string[]> {
 }
 
 test.describe("two sidebars", () => {
+  test("an open sidebar keeps its contents at rounded minimum widths after drag and keys", async ({
+    page,
+  }) => {
+    await openShell(page);
+    const aside = page.getByRole("complementary", { name: "Workspace" });
+    await page
+      .getByRole("toolbar", { name: "Workspace panels" })
+      .getByRole("button", { name: "Terminals" })
+      .click();
+    const handle = page.locator('[data-slot="resizable-handle"]').first();
+    const readableShell = async (step: string) => {
+      const row = aside
+        .getByRole("listitem")
+        .filter({
+          has: page.getByRole("button", { name: "shell", exact: true }),
+        })
+        .first();
+      await expect(row, step).toBeVisible();
+      const name = row.getByRole("button", { name: "shell", exact: true });
+      await expect(name, step).toHaveText("shell");
+      await expect
+        .poll(
+          () =>
+            name.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              const sidebar = element.closest("aside")!.getBoundingClientRect();
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              const text = range.getBoundingClientRect();
+              const style = getComputedStyle(element);
+              return (
+                box.width > 0 &&
+                box.height > 0 &&
+                text.width > 0 &&
+                text.height > 0 &&
+                text.left >= Math.max(0, sidebar.left) &&
+                text.right <= Math.min(innerWidth, sidebar.right) &&
+                text.top >= Math.max(0, sidebar.top) &&
+                text.bottom <= Math.min(innerHeight, sidebar.bottom) &&
+                style.visibility === "visible" &&
+                style.opacity !== "0"
+              );
+            }),
+          { message: step },
+        )
+        .toBe(true);
+    };
+    await readableShell("the shell is readable before resizing");
+    for (const width of [998, 999, 1001, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await handle.hover();
+      const start = await handle.boundingBox();
+      const panel = await aside.boundingBox();
+      if (!start || !panel)
+        throw new Error("the open sidebar has no resize handle");
+      const y = start.y + start.height / 2;
+      await page.mouse.down();
+      await page.mouse.move(start.x + start.width / 2 + 300 - panel.width, y, {
+        steps: 4,
+      });
+      await page.mouse.up();
+      await handle.hover();
+      const wide = await handle.boundingBox();
+      const drawn = await aside.boundingBox();
+      if (!wide || !drawn) throw new Error("the widened sidebar is not drawn");
+      await page.mouse.down();
+      await page.mouse.move(wide.x + wide.width / 2 + 220 - drawn.width, y, {
+        steps: 4,
+      });
+      await page.mouse.up();
+      await readableShell(`shell contents after drag at ${width}px`);
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(220);
+      await handle.focus();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowLeft");
+      await readableShell(`shell contents after keys at ${width}px`);
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(220);
+      await page.reload();
+      await readableShell(`shell contents after reload at ${width}px`);
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(220);
+    }
+  });
+
+  test("reload keeps the final width while its quiet-period timer is held", async ({
+    page,
+  }) => {
+    // The row must have room for the saved 300 px baseline.
+    await page.setViewportSize({ width: 998, height: 800 });
+    await openShell(page);
+    const aside = page.getByRole("complementary", { name: "Workspace" });
+    const handle = page.locator('[data-slot="resizable-handle"]').first();
+    const dragTo = async (width: number) => {
+      await handle.hover();
+      const start = await handle.boundingBox();
+      const panel = await aside.boundingBox();
+      if (!start || !panel) throw new Error("the sidebar has no resize handle");
+      await page.mouse.down();
+      await page.mouse.move(
+        start.x + start.width / 2 + width - panel.width,
+        start.y + start.height / 2,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+      await expect
+        .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+        .toBe(width);
+    };
+    const savedWidth = async () =>
+      ((await savedLayout(page)) as { sizes?: { primary?: number } } | null)
+        ?.sizes?.primary;
+
+    await dragTo(300);
+    await expect.poll(savedWidth).toBe(300);
+    await page.evaluate(() => {
+      const realSetTimeout = window.setTimeout.bind(window);
+      const held: number[] = [];
+      Object.assign(window, { __heldLayoutTimers: held });
+      window.setTimeout = ((
+        handler: TimerHandler,
+        delay?: number,
+        ...args: unknown[]
+      ) => {
+        if (delay === 300) {
+          // Allocate a cancellable id without scheduling the save callback.
+          const id = realSetTimeout(() => {}, 0);
+          held.push(id);
+          return id;
+        }
+        return realSetTimeout(handler, delay, ...args);
+      }) as typeof window.setTimeout;
+    });
+    await dragTo(220);
+    await handle.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowLeft");
+    await expect
+      .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+      .toBe(220);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __heldLayoutTimers: number[] })
+            .__heldLayoutTimers.length,
+      ),
+    ).toBeGreaterThan(0);
+    expect(await savedWidth()).toBe(300);
+
+    await page.reload();
+    await expect
+      .poll(async () => Math.round((await aside.boundingBox())?.width ?? 0))
+      .toBe(220);
+    expect(await savedWidth()).toBe(220);
+  });
+
   /** Capture FIRST, so the picture survives whatever the assertions say. */
   test("look at the shell", async ({ page }, testInfo) => {
     await openShell(page);

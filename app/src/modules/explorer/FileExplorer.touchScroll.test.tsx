@@ -119,6 +119,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   clearMocks();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -186,14 +187,15 @@ function fromTo(where: HTMLElement): string[] {
 async function flickUp(cancelled: boolean): Promise<void> {
   hitTestByRowOrder();
   const start = onRow("lanes");
+  const source = rowOf("lanes");
   await act(async () => {
-    point("pointerdown", rowOf("lanes"), start, "touch");
+    point("pointerdown", source, start, "touch");
     for (let y = start - 4; y >= start - 40; y -= 4) {
-      point("pointermove", window, y, "touch");
+      point("pointermove", source, y, "touch");
     }
     point(
       cancelled ? "pointercancel" : "pointerup",
-      window,
+      source,
       start - 40,
       "touch",
     );
@@ -210,21 +212,29 @@ async function drag(name: string, onto: string, pointer: Pointer) {
   hitTestByRowOrder();
   const start = onRow(name);
   const end = onRow(onto);
-  await act(async () => {
-    point("pointerdown", rowOf(name), start, pointer);
-  });
-  if (pointer === "touch") {
-    await act(() => wait(LONG_PRESS_MS + 30));
-    // The row comes up under the finger before anything moves.
-    expect(screen.getByTestId("explorer-drag-ghost").textContent).toBe(name);
-  }
-  await act(async () => {
-    const step = end < start ? -4 : 4;
-    for (let y = start + step; step < 0 ? y >= end : y <= end; y += step) {
-      point("pointermove", window, y, pointer);
+  const source = rowOf(name);
+  if (pointer === "touch") vi.useFakeTimers();
+  try {
+    await act(async () => {
+      point("pointerdown", source, start, pointer);
+    });
+    if (pointer === "touch") {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(LONG_PRESS_MS);
+      });
+      expect(screen.getByTestId("explorer-drag-ghost").textContent).toBe(name);
     }
-    point("pointerup", window, end, pointer);
-  });
+    await act(async () => {
+      const step = end < start ? -4 : 4;
+      for (let y = start + step; step < 0 ? y >= end : y <= end; y += step) {
+        point("pointermove", source, y, pointer);
+      }
+      point("pointerup", source, end, pointer);
+      if (pointer === "touch") await vi.advanceTimersByTimeAsync(1);
+    });
+  } finally {
+    if (pointer === "touch") vi.useRealTimers();
+  }
   await wait(20);
 }
 
@@ -266,16 +276,71 @@ describe("a finger sliding over the phone's file list moves nothing", () => {
     const start = onRow("lanes");
     await act(async () => {
       point("pointerdown", rowOf("lanes"), start, "touch");
-      point("pointermove", window, start - 12, "touch");
+      point("pointermove", rowOf("lanes"), start - 12, "touch");
     });
     // Held past the long press after the slide: still a scroll.
     await act(() => wait(LONG_PRESS_MS + 30));
     expect(screen.queryByTestId("explorer-drag-ghost")).toBeNull();
     await act(async () => {
-      point("pointermove", window, onRow("info"), "touch");
-      point("pointerup", window, onRow("info"), "touch");
+      point("pointermove", rowOf("lanes"), onRow("info"), "touch");
+      point("pointerup", rowOf("lanes"), onRow("info"), "touch");
     });
     await wait(20);
+    expect(renames).toEqual([]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+describe("the touch hold and the context menu share the real event path", () => {
+  it("a bubbling move after the lift cancels the menu timer but keeps the drag", async () => {
+    await list("phone");
+    hitTestByRowOrder();
+    vi.useFakeTimers();
+    const source = rowOf("lanes");
+    await act(async () => {
+      point("pointerdown", source, onRow("lanes"), "touch");
+      await vi.advanceTimersByTimeAsync(LONG_PRESS_MS);
+    });
+    expect(screen.getByTestId("explorer-drag-ghost").textContent).toBe("lanes");
+    await act(async () => {
+      point("pointermove", source, onRow("info"), "touch");
+      await vi.advanceTimersByTimeAsync(701 - LONG_PRESS_MS);
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByTestId("explorer-drag-ghost").textContent).toBe("lanes");
+    await act(async () => {
+      point("pointerup", source, onRow("info"), "touch");
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(fromTo(screen.getByRole("alertdialog"))).toEqual([
+      "hylla/lanes",
+      "hylla/info/lanes",
+    ]);
+    expect(renames).toEqual([]);
+  });
+
+  it("a stationary 700 ms hold opens the menu and cancels the lifted row", async () => {
+    await list("phone");
+    hitTestByRowOrder();
+    vi.useFakeTimers();
+    const source = rowOf("lanes");
+    await act(async () => {
+      point("pointerdown", source, onRow("lanes"), "touch");
+      await vi.advanceTimersByTimeAsync(LONG_PRESS_MS);
+    });
+    expect(screen.getByTestId("explorer-drag-ghost").textContent).toBe("lanes");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(701 - LONG_PRESS_MS);
+    });
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.queryByTestId("explorer-drag-ghost")).toBeNull();
+    await act(async () => {
+      point("pointermove", rowOf("lanes"), onRow("info"), "touch");
+      point("pointerup", rowOf("lanes"), onRow("info"), "touch");
+      await vi.advanceTimersByTimeAsync(1);
+    });
     expect(renames).toEqual([]);
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
@@ -391,8 +456,8 @@ describe("a browser for choosing a folder changes nothing", () => {
     });
     await act(() => wait(LONG_PRESS_MS + 30));
     await act(async () => {
-      point("pointermove", window, onRow("info"), pointer);
-      point("pointerup", window, onRow("info"), pointer);
+      point("pointermove", rowOf("lanes"), onRow("info"), pointer);
+      point("pointerup", rowOf("lanes"), onRow("info"), pointer);
     });
     await wait(20);
     expect(screen.queryByTestId("explorer-drag-ghost")).toBeNull();

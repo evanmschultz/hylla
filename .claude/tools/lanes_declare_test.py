@@ -238,6 +238,9 @@ def scratch_root():
     """A fresh scratch root under BOX, declared for the case and restored after. Yields it."""
     root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
     reap.init_root(root, repo=reap.REPO)
+    # A real launch goes through the guards, and the host's memory is not what these cases test.
+    lanes.write_run_guards(root, {"load1_limit": 1000000.0, "pressure_max": 4,
+                                  "free_memory_min_pct": 1, "app_memory_limit_bytes": 2 ** 60})
     saved = os.environ.get(reap.SCRATCH_VAR)
     os.environ[reap.SCRATCH_VAR] = root
     try:
@@ -362,11 +365,13 @@ def real_desktops(extras=()):
     with _real_state():
         os.makedirs(tauri, exist_ok=True)
     target = lanes.desktops_target(tauri)
-    with lanes._dir_lock(target, exclusive=True):
+    with lanes._dir_lock(target, exclusive=True), contextlib.ExitStack() as taken:
         built = None
         _DESKTOPS = target
         try:
             with _real_state():
+                # Before the notes are read: from here to the release, no sweep takes the dir.
+                taken.enter_context(_holder_taken(REAL_ROOT))
                 for line in reclaim_killed_runs():
                     print(line)
                 ident, product, _ = lanes.desktop_identity(holder, REAL_ROOT)
@@ -383,6 +388,8 @@ def real_desktops(extras=()):
             yield built
         finally:
             _DESKTOPS = None
+            # Let go first: the run's own release keeps a held dir, as the sweep does.
+            taken.close()
             with _real_state():
                 report = lanetest.release(holder, REAL_ROOT, sims=False)
             if report["failed"] or report["kept"]:
@@ -425,19 +432,24 @@ def _wait_webdriver(port, pid):
     before the page has loaded, and a dev build loading its front end from a server was measured
     answering 500 to a command then."""
     deadline = time.monotonic() + REAL_WAIT_S
+    # Whether any try got an answer: only when none ever did is the deadline the machine's. An
+    # answer that was wrong, at any try, is the app's, and stays a plain failure.
+    answered = False
     while True:
         try:
             wd(port, "GET", "/status")
             ask(port, "plugin:app|identifier")
             return
-        except (urllib.error.URLError, OSError, ValueError, AssertionError, TypeError,
-                KeyError):
-            pass
+        except (urllib.error.URLError, OSError) as e:
+            answered = answered or isinstance(e, urllib.error.HTTPError)
+        except (ValueError, AssertionError, TypeError, KeyError):
+            answered = True
         if lanetest.identity(pid) is None:
             raise AssertionError(f"the real desktop pid {pid} ended before its WebDriver answered")
         if time.monotonic() >= deadline:
-            raise AssertionError(f"the real desktop's WebDriver on {port} never answered in "
-                                 f"{REAL_WAIT_S}s")
+            expired = AssertionError if answered else lanetest.BoundExpired
+            raise expired(f"the real desktop's WebDriver on {port} never answered in "
+                          f"{REAL_WAIT_S}s")
         time.sleep(0.5)
 
 
@@ -456,19 +468,25 @@ def _holding(path):
     """The pids `lsof` shows holding a file in `path`; none when it no longer exists."""
     if not os.path.isdir(path):
         return set()
-    out = subprocess.run(["lsof", "-nP", "-Fpn", "+D", path], capture_output=True, text=True,
-                         timeout=60).stdout
-    return lanetest._holders(out, path)
+    out, why = lanetest.lsof_run([lanetest.LSOF, "-nP", "-Fpfn", "+D", path], timeout=60)
+    why = why or lanetest.lsof_failure(out)
+    if why:
+        raise lanetest.LaneTestError(f"cannot list the holders of {path}: {why}")
+    if out.returncode == 1 and not out.stdout:
+        # lsof's own "nothing listed" for a search term; `_holders` reads only a listing.
+        return set()
+    return lanetest._holders(out.stdout, path)
 
 
-def _term_inside(pids, exe_dir):
+def _term_inside(pids, exe_dir, wait_s=30):
     """TERM each of `pids` that is a process of the bundle whose executables are in `exe_dir`,
-    and wait until none is. Every other pid is left alone. Returns the pids signalled."""
+    and wait until none is. Every other pid is left alone. Returns the pids signalled. One that
+    outlives TERM is the app's own failure, never the machine's speed."""
     mine = [p for p in sorted(pids) if _inside(p, exe_dir)]
     for p in mine:
         with contextlib.suppress(ProcessLookupError):
             os.kill(p, signal.SIGTERM)
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + wait_s
     while any(_inside(p, exe_dir) for p in mine):
         if time.monotonic() >= deadline:
             raise AssertionError(f"the real desktop's processes {mine} outlived TERM")
@@ -508,6 +526,21 @@ CASES_VAR = "LANES_DECLARE_TEST_CASES"
 
 def _launches_path():
     return os.path.join(lanetest.testdir(holder_job(), REAL_ROOT), LAUNCHES)
+
+
+# The sweep releases a lane test dir no registered lane worktree owns, and the holder's job is no
+# lane's, so a sweep during a run took the dir and the notes in it. The run keeps this file open
+# in the dir while it uses it: the sweep keeps a dir a process holds. A killed run's closes with it.
+HELD = "real-tier-run.held"
+
+
+@contextlib.contextmanager
+def _holder_taken(root):
+    """The holder's test dir under `root`, minted, and held open for as long as the run uses it.
+    Yields it."""
+    path, _ = lanetest.ensure(holder_job(), root)
+    with open(os.path.join(path, HELD), "a", encoding="utf-8"):
+        yield path
 
 
 def _read_launches():
@@ -649,12 +682,16 @@ def real_lane(job, bundle, ident, slot, recorded=True, env=None):
         _note_launch(key, owner=os.getpid(), owner_id=list(lanetest.identity(os.getpid())),
                      bundle=os.path.realpath(bundle), testdir=path, box=BOX, pid=None)
         try:
-            if recorded:
-                pid, verdict, _ = lanes.launch_app(job, bundle, {"identifier": ident}, data,
-                                                   root, env=env, owner=os.getpid())
-            else:
-                app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **env}, root)
-                pid = focus.launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
+            try:
+                if recorded:
+                    pid, verdict, _ = lanes.launch_app(job, bundle, {"identifier": ident}, data,
+                                                       root, env=env, owner=os.getpid())
+                else:
+                    app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **env}, root)
+                    pid = focus.launch(bundle, app_env, os.path.join(path, "app.log"), args=args)
+            except focus.WaitExpired as e:
+                # The launch's own wait for the app or its window: the clock's, not a wrong value.
+                raise lanetest.BoundExpired(str(e)) from None
             _note_launch(key, pid=pid)
             if recorded and focus.failed(verdict):
                 fail(f"the real desktop took the front: {focus.describe(verdict)}")
@@ -670,12 +707,13 @@ def real_lane(job, bundle, ident, slot, recorded=True, env=None):
                 fail(f"the real desktop's lane was not released: {report}")
 
 
-def declare(*argv, env=None, lane=LANE):
+def declare(*argv, env=None, lane=LANE, timeout=120):
     """(exit code, stdout, stderr) of the real CLI, run while this process keeps serving. `lane`
-    is the checkout passed as `--lane`; None passes none, so the job's own worktree is read."""
+    is the checkout passed as `--lane`; None passes none, so the job's own worktree is read. One
+    that does not end is its own hang, a plain failure."""
     extra = ["--lane", lane] if lane is not None else []
     p = subprocess.run([sys.executable, "-B", LANES, "declare", *argv, *extra],
-                       capture_output=True, text=True, timeout=120, env=env)
+                       capture_output=True, text=True, timeout=timeout, env=env)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -691,6 +729,40 @@ def expect(case, got, want_code, *needles):
 def case(fn):
     ran.append(fn)
     return fn
+
+
+@case
+def a_hung_cli_and_an_ignored_term_are_plain_failures():
+    """`lanes.py declare` not ending, and a process that outlives TERM, are this tooling's own
+    failures, never a deadline the gate may re-run: no real desktop is needed to see either."""
+    try:
+        declare("--help", timeout=0.001)
+    except lanetest.BoundExpired as e:
+        fail(f"a declare that did not end is a deadline: {e}")
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        fail("control: lanes.py declare ended within 1 ms")
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+         " print('ready', flush=True); time.sleep(60)"], stdout=subprocess.PIPE, text=True)
+    try:
+        child.stdout.readline()
+        now = lanetest.identity(child.pid)
+        exe_dir = os.path.dirname(os.path.realpath(now[1])) + os.sep if now else None
+        if exe_dir is None:
+            return fail(f"control: the TERM-ignoring child {child.pid} is not running")
+        try:
+            _term_inside({child.pid}, exe_dir, wait_s=0.5)
+        except lanetest.BoundExpired as e:
+            fail(f"a process that outlived TERM is a deadline: {e}")
+        except AssertionError:
+            pass
+        else:
+            fail("control: TERM ended a process that ignores it")
+    finally:
+        child.kill()
+        child.wait()
 
 
 @case
@@ -839,6 +911,48 @@ def the_next_run_under_any_build_dir_ends_a_killed_runs_launch():
         got = _failures_since(before)
         if said or got:
             fail(f"an ended launch was noted still: {said} {got}")
+
+
+@contextlib.contextmanager
+def _no_simulators():
+    """lanetest's simctl replaced by a recorder that lists no device, so a release this suite
+    reaches never drives the real simctl, and a runner with no simctl at all (Linux CI) does not
+    fail it. Yields the calls it saw."""
+    calls = []
+
+    def runner(argv):
+        calls.append(list(argv))
+        if argv[:4] == ["xcrun", "simctl", "list", "devices"]:
+            return (0, json.dumps({"devices": {}}), "")
+        return (1, "", f"this suite lists simulators only, not {argv}")
+    saved = lanetest.SIM_RUNNER
+    lanetest.SIM_RUNNER = runner
+    try:
+        yield calls
+    finally:
+        lanetest.SIM_RUNNER = saved
+
+
+@case
+def a_sweep_while_a_run_holds_the_holders_dir_keeps_it():
+    """The sweep releases a lane test dir no registered lane worktree owns (`reap`'s testdir
+    arm), and the holder's job is no lane's. While a run has the holder's dir (`_holder_taken`),
+    the sweep keeps it and its notes; once the run lets it go, the sweep takes it."""
+    def sweep(root):
+        report = {"kept": [], "failed": [], "deleted": [], "notes": []}
+        reap._sweep_testdir(os.path.basename(lanetest.testdir(holder_job(), root)), root,
+                            reap.REPO, [], None, lambda _: 0, False, report, idle_s=0)
+        return report
+    with _no_simulators(), scratch_root() as root:
+        with _holder_taken(root) as path:
+            with open(os.path.join(path, LAUNCHES), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            report = sweep(root)
+            if not os.path.isfile(os.path.join(path, LAUNCHES)):
+                fail(f"a sweep during a run deleted the holder's dir {path}: {report}")
+        report = sweep(root)
+        if os.path.lexists(path):
+            fail(f"control: a sweep once the run let the holder's dir go kept it: {report}")
 
 
 @case
@@ -1049,23 +1163,15 @@ def the_default_lane_checkout_is_the_worktree_the_app_is_built_from():
 def main():
     global REAL
     only = [n for n in os.environ.get(CASES_VAR, "").split(",") if n]
-    unknown = sorted(set(only) - {fn.__name__ for fn in ran})
-    if unknown:
-        print(f"no case {unknown} in this suite ({CASES_VAR})")
-        return 1
-    selected = [fn for fn in ran if not only or fn.__name__ in only]
     # The refused identities are built only for the case that runs them.
-    extras = REFUSED_BUILDS if refuses_the_real_desktop_built_as_any_other_app in selected else ()
+    needed = refuses_the_real_desktop_built_as_any_other_app
+    extras = REFUSED_BUILDS if not only or needed.__name__ in only else ()
+    ended = []
     with real_desktops(extras) as REAL:
-        for fn in selected:
-            try:
-                fn()
-            except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
-                fail(f"{fn.__name__} crashed: {type(e).__name__}: {e}")
-    for f in failures:
-        print(f)
-    print(f"lanes_declare: {len(selected)} case(s), {len(failures)} failure(s)")
-    return 1 if failures or not selected else 0
+        # Each case's failures are its own; what the real tier's build and release add is no
+        # case's (lanetest.finish_cases).
+        ended = lanetest.run_cases(ran, failures, CASES_VAR)
+    return lanetest.finish_cases("lanes_declare", CASES_VAR, ended, failures)
 
 
 if __name__ == "__main__":

@@ -61,10 +61,64 @@ export async function openPinnedBox(card: Locator): Promise<void> {
   await expect(press).toHaveAttribute("aria-expanded", "true");
 }
 
-/**
- * Opens an open card's header as the person does, by a press on its title:
- * a card opens with it folded (DL-605 item 3). Does nothing to one open.
- */
+export interface RecipientWordsSight {
+  text: string;
+  fragments: number;
+  lines: number;
+  whole: boolean;
+  ellipsis: boolean;
+}
+
+/** Text ranges see wrapped glyphs, unlike an element's uncut border box. */
+export async function recipientWordsSight(
+  button: Locator,
+): Promise<RecipientWordsSight> {
+  return button.evaluate((el) => {
+    const words = el.querySelector<HTMLElement>("[data-composer-to-words]");
+    const card = el.closest('[data-testid="kanban-card-detail"]');
+    if (words === null || card === null)
+      throw new Error("recipient words or card is missing");
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    const fragments = [...range.getClientRects()].filter((r) => r.width > 0);
+    const bounds = [el, card].map((node) => node.getBoundingClientRect());
+    const inside = (r: DOMRect) =>
+      r.left >= -0.5 &&
+      r.right <= window.innerWidth + 0.5 &&
+      r.top >= -0.5 &&
+      r.bottom <= window.innerHeight + 0.5 &&
+      bounds.every(
+        (b) =>
+          r.left >= b.left - 0.5 &&
+          r.right <= b.right + 0.5 &&
+          r.top >= b.top - 0.5 &&
+          r.bottom <= b.bottom + 0.5,
+      ) &&
+      el.contains(
+        document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+      );
+    const ancestors: Element[] = [];
+    for (
+      let node: Element | null = words;
+      node !== null;
+      node = node.parentElement
+    ) {
+      ancestors.push(node);
+      if (node === card) break;
+    }
+    return {
+      text: words.textContent ?? "",
+      fragments: fragments.length,
+      lines: new Set(fragments.map((r) => Math.round(r.top))).size,
+      whole: fragments.length > 0 && fragments.every(inside),
+      ellipsis: ancestors.some(
+        (node) => getComputedStyle(node).textOverflow === "ellipsis",
+      ),
+    };
+  });
+}
+
+/** Opens a folded card header by its title; leaves an open header alone. */
 export async function openCardHeader(card: Locator): Promise<void> {
   const title = card.getByTestId("kanban-card-head-toggle");
   if ((await title.getAttribute("aria-expanded")) === "false")

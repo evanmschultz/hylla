@@ -3,7 +3,17 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 use crate::modes::Modes;
+
+/// The terminal's size from byte `at` of some output on, until the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeAt {
+    pub at: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
 
 pub struct Ring {
     bytes: VecDeque<u8>,
@@ -14,6 +24,9 @@ pub struct Ring {
     /// The modes in force where the kept bytes begin: every dropped byte is
     /// read on its way out.
     front: Modes,
+    /// Each size the terminal took, `at` counted in `written`. The first is
+    /// the size where the kept bytes begin, even when it was taken earlier.
+    sizes: VecDeque<SizeAt>,
 }
 
 impl Ring {
@@ -35,6 +48,7 @@ impl Ring {
             truncated,
             written,
             front,
+            sizes: VecDeque::new(),
         }
     }
 
@@ -50,11 +64,69 @@ impl Ring {
             self.front.evict(&mut self.bytes, all);
             self.front.feed(gone);
             self.bytes.extend(kept);
+        } else {
+            let excess = (self.bytes.len() + chunk.len()).saturating_sub(self.cap);
+            self.front.evict(&mut self.bytes, excess);
+            self.bytes.extend(chunk);
+        }
+        let start = self.start();
+        while self.sizes.get(1).is_some_and(|next| next.at <= start) {
+            self.sizes.pop_front();
+        }
+    }
+
+    /// The terminal is `cols` x `rows` from the next byte pushed on.
+    pub fn resized(&mut self, cols: u16, rows: u16) {
+        let at = self.written;
+        if self
+            .sizes
+            .back()
+            .is_some_and(|s| (s.cols, s.rows) == (cols, rows))
+        {
             return;
         }
-        let excess = (self.bytes.len() + chunk.len()).saturating_sub(self.cap);
-        self.front.evict(&mut self.bytes, excess);
-        self.bytes.extend(chunk);
+        // A size no byte was drawn at says nothing about the replay.
+        if self.sizes.back().is_some_and(|s| s.at == at) {
+            self.sizes.pop_back();
+        }
+        if self
+            .sizes
+            .back()
+            .is_some_and(|s| (s.cols, s.rows) == (cols, rows))
+        {
+            return;
+        }
+        self.sizes.push_back(SizeAt { at, cols, rows });
+    }
+
+    /// The sizes another daemon kept, `at` counted in `written` as here.
+    pub fn restore_sizes(&mut self, sizes: Vec<SizeAt>) {
+        self.sizes = sizes.into();
+    }
+
+    /// Every size kept, `at` counted in `written`, for a handover.
+    pub fn sizes(&self) -> Vec<SizeAt> {
+        self.sizes.iter().copied().collect()
+    }
+
+    /// The size each part of the output from offset `from` on was drawn at,
+    /// `at` counted from `from`: the first is the size at `from` itself.
+    /// Empty when no size was ever recorded.
+    pub fn sizes_from(&self, from: u64) -> Vec<SizeAt> {
+        let mut out = Vec::new();
+        for s in &self.sizes {
+            let at = s.at.saturating_sub(from);
+            if at == 0 {
+                out.clear();
+            }
+            out.push(SizeAt { at, ..*s });
+        }
+        out
+    }
+
+    /// The offset of the first kept byte.
+    pub fn start(&self) -> u64 {
+        self.written - self.bytes.len() as u64
     }
 
     /// Marks output as lost before this ring's first byte: a ring started from
@@ -107,6 +179,15 @@ impl Ring {
     }
 }
 
+/// `sizes` for output that now follows `lead` bytes of its own, as a replay
+/// follows its header: the lead is read at the first size.
+pub fn behind(mut sizes: Vec<SizeAt>, lead: usize) -> Vec<SizeAt> {
+    for s in sizes.iter_mut().filter(|s| s.at > 0) {
+        s.at += lead as u64;
+    }
+    sizes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +221,34 @@ mod tests {
         assert_eq!(ring.since(1), None, "b was dropped");
         let mut moved = Ring::restore(8, true, 10, b"cdefghij".to_vec(), Modes::default());
         assert_eq!(moved.since(5), Some(&b"fghij"[..]));
+    }
+
+    fn size(at: u64, cols: u16) -> SizeAt {
+        SizeAt { at, cols, rows: 24 }
+    }
+
+    #[test]
+    fn each_size_is_kept_from_the_byte_it_began_at_until_its_bytes_are_dropped() {
+        let mut ring = Ring::new(8);
+        ring.resized(30, 24);
+        ring.push(b"abc");
+        ring.resized(50, 24);
+        // Never drawn at: replaced, so no empty part is replayed at it.
+        ring.resized(90, 24);
+        ring.push(b"def");
+        ring.resized(90, 24);
+        assert_eq!(ring.sizes_from(0), [size(0, 30), size(3, 90)]);
+        assert_eq!(ring.sizes_from(4), [size(0, 90)]);
+        ring.push(b"gh");
+        assert_eq!(ring.sizes_from(ring.start()), [size(0, 30), size(3, 90)]);
+        // "abc" leaves; the size its bytes were drawn at goes with them.
+        ring.push(b"ijk");
+        assert_eq!(ring.start(), 3);
+        assert_eq!(ring.sizes_from(ring.start()), [size(0, 90)]);
+        assert_eq!(ring.sizes(), [size(3, 90)]);
+        ring.resized(30, 24);
+        ring.resized(90, 24);
+        assert_eq!(ring.sizes(), [size(3, 90)], "back where it was: no change");
     }
 
     /// Both ways a byte leaves: pushed out by a later chunk, and never kept

@@ -41,6 +41,8 @@ pub enum FailureKind {
     /// A walked code language's declared server cannot run; carries every
     /// candidate tried with its install hint.
     LanguageServerMissing(LanguageServerMissing),
+    /// A running server cannot load its required toolchain.
+    MissingServerExecutable(hylla_ingest::MissingServerExecutable),
     /// The walk found files Hylla cannot parse; carries every file by format.
     Unparseable(Unparseable),
     /// The walk found code in a language the settings do not declare; carries
@@ -91,7 +93,9 @@ pub enum FailureKind {
 
 /// The typed refusal `cause` is, if it is one of those a caller branches on.
 fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
-    if let Some(missing) = cause.downcast_ref::<LanguageServerMissing>() {
+    if let Some(missing) = pass_missing_executable(cause) {
+        Some(FailureKind::MissingServerExecutable(missing.clone()))
+    } else if let Some(missing) = cause.downcast_ref::<LanguageServerMissing>() {
         Some(FailureKind::LanguageServerMissing(missing.clone()))
     } else if let Some(refusal) = cause.downcast_ref::<Unparseable>() {
         Some(FailureKind::Unparseable(refusal.clone()))
@@ -135,6 +139,26 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<FailureKind> {
         })
     } else {
         column_going(cause).map(|column| FailureKind::ColumnBeingRemoved { column })
+    }
+}
+
+fn pass_missing_executable<'a>(
+    cause: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a hylla_ingest::MissingServerExecutable> {
+    if let Some(missing) = cause.downcast_ref::<hylla_ingest::MissingServerExecutable>() {
+        Some(missing)
+    } else if let Some(CallEdgeError::MissingExecutable(missing)) = cause.downcast_ref() {
+        Some(missing)
+    } else if let Some(ImportEdgeError::MissingExecutable(missing)) = cause.downcast_ref() {
+        Some(missing)
+    } else if let Some(ImplementsEdgeError::MissingExecutable(missing)) = cause.downcast_ref() {
+        Some(missing)
+    } else if let Some(DeclaredBodyError::MissingExecutable(missing)) = cause.downcast_ref() {
+        Some(missing)
+    } else if let Some(ReExportError::MissingExecutable(missing)) = cause.downcast_ref() {
+        Some(missing)
+    } else {
+        None
     }
 }
 
@@ -196,6 +220,34 @@ mod tests {
     use hylla_ingest::UnrunnableServer;
 
     use super::*;
+
+    /// Transparent pass variants must retain structured details in CLI JSON.
+    #[test]
+    fn missing_tool_in_each_pass_serializes_with_server_and_hint() {
+        let missing = hylla_ingest::MissingServerExecutable {
+            language: "go".into(),
+            command: "gopls".into(),
+            executable: "go".into(),
+            install_hint: Some("install-gopls".into()),
+            remedy: "server hint".into(),
+            message: "missing go".into(),
+        };
+        let errors: Vec<anyhow::Error> = vec![
+            CallEdgeError::MissingExecutable(Box::new(missing.clone())).into(),
+            ImportEdgeError::MissingExecutable(Box::new(missing.clone())).into(),
+            ImplementsEdgeError::MissingExecutable(Box::new(missing.clone())).into(),
+            DeclaredBodyError::MissingExecutable(Box::new(missing.clone())).into(),
+            ReExportError::MissingExecutable(Box::new(missing)).into(),
+        ];
+        for error in errors {
+            let value =
+                serde_json::to_value(Failure::from_error(&error.context("ingest"))).expect("json");
+            assert_eq!(value["error"]["type"], "missing_server_executable");
+            assert_eq!(value["error"]["command"], "gopls");
+            assert_eq!(value["error"]["executable"], "go");
+            assert_eq!(value["error"]["install_hint"], "install-gopls");
+        }
+    }
 
     fn missing() -> LanguageServerMissing {
         LanguageServerMissing {

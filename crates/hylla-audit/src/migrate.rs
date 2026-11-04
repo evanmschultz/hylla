@@ -460,7 +460,7 @@ const V8_COLUMN_PRESENT: &str =
 /// change a column's type nor add a CHECK in place. Every row keeps its uuid
 /// and `gc_id`, and every column keeps its position. A stored millisecond
 /// value no four-digit year can hold has no stored form; [`migrate`] refuses
-/// it by name before this step runs ([`V9_UNSTORABLE`]), so no time is lost
+/// it by name before this step runs ([`v9_refuse_unstorable`]), so no time is lost
 /// to a NULL.
 ///
 /// FROZEN once released, like [`DDL_V1`].
@@ -626,7 +626,7 @@ fn v9_unstorable(conn: &Connection, table: &str, column: &str) -> Result<Option<
 fn v9_refuse_unstorable(conn: &Connection) -> Result<(), AuditError> {
     for (table, column) in V9_TIME_COLUMNS {
         if let Some(value) = v9_unstorable(conn, table, column)? {
-            return Err(AuditError::CorruptRow(format!(
+            return Err(AuditError::corrupt(format!(
                 "{table}.{column} holds {value}, which no year from 0000 to 9999 can hold; \
                  the time-form step converts nothing until it is fixed"
             )));
@@ -685,7 +685,7 @@ fn v6_uuid_tables(conn: &Connection) -> Result<bool, AuditError> {
     match usize::try_from(present) {
         Ok(0) => Ok(false),
         Ok(n) if n == V6_TABLES.len() => Ok(true),
-        _ => Err(AuditError::CorruptRow(format!(
+        _ => Err(AuditError::corrupt(format!(
             "{present} of {} audit tables {V6_TABLES:?} carry a uuid column; \
              the v6 step writes all or none",
             V6_TABLES.len()
@@ -747,7 +747,7 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<(), AuditError> {
             }
             // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
-                return Err(AuditError::CorruptRow(format!(
+                return Err(AuditError::corrupt(format!(
                     "no migration step from schema version {other}"
                 )));
             }
@@ -768,9 +768,7 @@ fn in_open_tx(ddl: &'static str) -> Result<&'static str, AuditError> {
     ddl.trim()
         .strip_prefix("BEGIN;")
         .and_then(|body| body.strip_suffix("COMMIT;"))
-        .ok_or_else(|| {
-            AuditError::CorruptRow("a rebuild step is not one BEGIN/COMMIT block".to_owned())
-        })
+        .ok_or_else(|| AuditError::corrupt("a rebuild step is not one BEGIN/COMMIT block"))
 }
 
 /// FILE-BACKED only. An in-memory database cannot observe a real pre-existing
@@ -1700,7 +1698,7 @@ mod tests {
 
         let err = migrate(&mut conn).expect_err("refused");
         assert!(
-            matches!(&err, AuditError::CorruptRow(detail) if detail.contains("runs.ended_ms")),
+            matches!(&err, AuditError::CorruptRow { run_id: None, detail } if detail.contains("runs.ended_ms")),
             "{err:?}"
         );
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 8);
@@ -1801,7 +1799,7 @@ mod tests {
         let err = migrate(&mut conn).expect_err("partial set is corruption");
 
         assert!(
-            matches!(err, AuditError::CorruptRow(ref m) if m.contains("1 of 5")),
+            matches!(err, AuditError::CorruptRow { run_id: None, detail: ref m } if m.contains("1 of 5")),
             "got {err:?}"
         );
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version"), 5);

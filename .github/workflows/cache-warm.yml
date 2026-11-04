@@ -4,23 +4,52 @@
 #
 # WHY it exists: a pull request's cache is scoped to its merge ref, so no other
 # run can restore it, while a cache saved on main can be restored by every pull
-# request into main. The test, changes and e2e jobs in ci.yml restore this one,
-# so every input of rust-cache's key below must equal theirs: `shared-key`, the
-# toolchain, and the CARGO*/RUST* env (rust-cache hashes env vars by those
+# request into main. The test, changes and e2e jobs in ci.yml, and e2e-full.yml's
+# job, restore this one, so every input of rust-cache's key below must equal
+# theirs: `shared-key`, `prefix-key`, the toolchain, its rustup home, and the
+# CARGO*/RUST* env, workflow and job level (rust-cache hashes env vars by those
 # prefixes, Context7 /swatinem/rust-cache, `env-vars`). `cargo xtask ci-job
-# lint` holds them equal (workflow_drift). It also builds xtask as `cargo
-# xtask` does, so the changes job's build of the map is a restore, and the
-# three binaries the e2e job's Playwright config builds, with its arguments
-# (app/tests/e2e-bins.ts). The other jobs keep their own caches.
+# lint` holds them equal (workflow_drift). Besides the test build it builds the
+# foundation ratchet's own (`-p hylla-foundation --all-features` resolves other
+# features), xtask as `cargo xtask` does, so the changes job's build of the map
+# is a restore, and the three binaries the e2e job's Playwright config builds,
+# with its arguments (app/tests/e2e-bins.ts). The other jobs keep their own caches.
+#
+# WHY this file's own hash is in the key (DL-716): this workflow is an input of
+# what the warm builds, and rust-cache does not hash it. Without it, a change
+# here that moves no lockfile hits the old key, builds nothing, and leaves the
+# old artifacts as the cache. The steps of `ci-job cache-warm` in
+# xtask/src/ci_job.rs are not in the key either. The hash goes in `prefix-key`, because rust-cache drops `key` when `shared-key`
+# is set (src/config.ts at the pin below); the prefix keeps its default
+# `v0-rust` in front. Every restoring job carries the same `prefix-key`, and
+# its checkout holds this file, so `hashFiles` gives both sides one value.
+# `ci-job lint` refuses any rust-cache step under this shared key whose
+# `prefix-key` differs (workflow_drift).
+#
+# WHY it builds only on a key miss (DL-716 item 1): an exact key hit saves
+# nothing, so a merge that leaves the key's inputs alone would pay a full cold
+# build for no reuse. The job decides, not a workflow-level `paths:` filter: a
+# path list is not the key and the gate map cannot see it. The first rust-cache
+# step looks up the saving step's exact key without downloading (`lookup-only`,
+# Context7 /swatinem/rust-cache, rust-cache action.yml at the pin below), and
+# every later step runs only when `cache-hit` is not 'true'. The key already
+# hashes Cargo.lock, every Cargo.toml, the rustc version and the CARGO*/RUST*
+# env, so a hit is exactly "nothing the key holds changed". `!= 'true'` builds
+# when the lookup fails too. `ci-job lint` holds both steps to one key and every
+# later step to the gate (workflow_drift).
 #
 # Pins: see ci.yml's header.
 
 name: cache-warm
 
+# The weekly run refills a cache GitHub evicted after seven days unused: its
+# lookup then misses and it builds.
 on:
     push:
         branches:
             - main
+    schedule:
+        - cron: "0 4 * * 1"
     workflow_dispatch:
 
 permissions: read-all
@@ -43,33 +72,58 @@ jobs:
         runs-on: ubuntu-24.04
         # The cold build alone measured ~50-60 min on the 2-core runner.
         timeout-minutes: 90
+        # WHY a rustup home of its own (PINNED_RUSTUP_HOME in xtask/src/workflow_drift.rs):
+        # rust-cache hashes the rustc of every toolchain the rustup home holds, not only the
+        # active one (getRustVersions, src/config.ts at the pin below), and the image ships its
+        # own `stable` in the default home. There, an image update moves the key while the pin
+        # stays put. Here the only toolchain is the pin, and the path is in the hashed env.
+        # `add-rust-environment-hash-key: false` would drop the lockfile hash and its restore
+        # key with it. Every restoring job declares the same home; `ci-job lint` holds them.
+        env:
+            RUSTUP_HOME: /home/runner/.rustup-pinned
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
 
-            - name: Free runner disk
-              run: |
-                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-                  df -h /
-
             - name: Install Rust toolchain
               uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master 2026-09-12
               with:
                   toolchain: 1.99.0
 
+            # The key hashes the rustc the toolchain step installed, so this runs
+            # after it. It never saves: its post step would save under the same key.
+            - name: Look up the cache key
+              id: cache-lookup
+              uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+              with:
+                  shared-key: workspace-test
+                  lookup-only: true
+                  save-if: false
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
+
+            - name: Free runner disk
+              if: steps.cache-lookup.outputs.cache-hit != 'true'
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
             - name: Cache cargo build artifacts
+              if: steps.cache-lookup.outputs.cache-hit != 'true'
               uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
               with:
                   shared-key: workspace-test
                   cache-on-failure: true
+                  prefix-key: v0-rust-${{ hashFiles('.github/workflows/cache-warm.yml') }}
 
             - name: Install cargo-nextest
+              if: steps.cache-lookup.outputs.cache-hit != 'true'
               uses: taiki-e/install-action@dfae9bf3d6f6c6f20ef4ebb3486c01a51341ff12 # v2.87.18
               with:
                   tool: cargo-nextest@0.9.146
                   fallback: none
 
             - name: Checks
+              if: steps.cache-lookup.outputs.cache-hit != 'true'
               run: cargo xtask ci-job cache-warm

@@ -66,6 +66,8 @@ function card(): KanbanFreeCard {
     questions: [],
     outcomes: [],
     attachments: [shot],
+    // A reply starts with the card's own recipients.
+    to: ["lead"],
   };
 }
 

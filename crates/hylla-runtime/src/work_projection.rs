@@ -6,7 +6,7 @@
 //! the DECLARED vocabulary in `settings.db` at the moment the event is projected; nothing here
 //! names a column or an event.
 //!
-//! Every column change is ONE guarded, versioned write through [`WorkGraph::revise`]: the prior
+//! Every column change is ONE guarded, versioned write through [`WorkGraph::revise`](hylla_work::WorkGraph::revise): the prior
 //! window closes where the new one opens, so "which column, when" stays queryable, and a card
 //! another writer moved first is a typed drift rather than a silent overwrite.
 

@@ -162,6 +162,7 @@ fn definition_over(steps: &[&str]) -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: steps
                 .iter()

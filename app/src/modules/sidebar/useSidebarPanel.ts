@@ -44,6 +44,14 @@ export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_DEFAULT_WIDTH = SIDEBAR_MIN_WIDTH;
 export const SIDEBAR_MAX_WIDTH = 480;
 
+/** The panel knows its fold state; pixel rounding is only a missing-ref fallback. */
+export function sidebarFoldedByPerson(
+  collapsed: boolean | undefined,
+  inPixels: number,
+): boolean {
+  return collapsed ?? Math.round(inPixels) < SIDEBAR_MIN_WIDTH;
+}
+
 function clampSidebarWidth(width: number): number {
   return Math.min(
     SIDEBAR_MAX_WIDTH,

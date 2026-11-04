@@ -255,15 +255,21 @@ export class ExplorerFsListenerAuthority {
       unlisten: null,
     };
     this.current = registration;
-    const ready = this.listen((paths) => {
-      if (
-        this.current === registration &&
-        !registration.closed &&
-        registration.ready
-      ) {
-        callback(paths);
-      }
-    }).then((unlisten) => {
+    let listening: Promise<() => void>;
+    try {
+      listening = this.listen((paths) => {
+        if (
+          this.current === registration &&
+          !registration.closed &&
+          registration.ready
+        ) {
+          callback(paths);
+        }
+      });
+    } catch (failure) {
+      listening = Promise.reject(failure);
+    }
+    const ready = listening.then((unlisten) => {
       if (this.current === registration && !registration.closed) {
         registration.unlisten = unlisten;
         registration.ready = true;

@@ -408,7 +408,7 @@ fn mentions_code_token(text: &str, token: &str) -> bool {
 
 /// True iff `text` carries the provider's TYPED per-request code, quoted from
 /// the EB-P1 capture of the real OpenRouter-relayed rejection
-/// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Substring, not
+/// (`docs/evidence/EB_P1_CAPTURE.txt:237` at commit 54510fe6e) — never guessed. Substring, not
 /// equality, because the caller feeds this the MESSAGE and the whole raw body
 /// as well as the typed fields, and at those two ends the code sits INSIDE
 /// longer text — escaped relayed JSON, prose around it — which equality could
@@ -946,7 +946,8 @@ mod tests {
         assert!(!is_length_error(&LlmError::Transport("refused".into())));
     }
 
-    /// Verbatim provider 400 body from `docs/evidence/EB_P1_CAPTURE.txt:237` —
+    /// Verbatim provider 400 body from `docs/evidence/EB_P1_CAPTURE.txt:237`
+    /// (commit 54510fe6e) —
     /// the aggregate per-request refusal, relayed by OpenRouter with the
     /// upstream JSON nested as a string and an INTEGER outer `code`.
     const EB_P1_AGGREGATE_400_BODY: &str = r#"{"error":{"message":"HTTP 400: {\n    \"error\": {\n        \"message\": \"Requested 8359489 tokens, max 300000 tokens per request\",\n        \"type\": \"max_tokens_per_request\",\n        \"param\": null,\n        \"code\": \"max_tokens_per_request\"\n    }\n}\n","code":400}}"#;
@@ -1644,7 +1645,12 @@ mod tests {
                 | LlmError::UnparseableRequestExtra { .. }
                 | LlmError::NonObjectRequestExtra { .. }
                 | LlmError::RequestExtraCollision { .. }
-                | LlmError::NoContent { .. }),
+                | LlmError::NoContent { .. }
+                | LlmError::InvalidConversation { .. }
+                | LlmError::DuplicateToolCallId { .. }
+                | LlmError::DuplicateToolResult { .. }
+                | LlmError::UnknownToolCall { .. }
+                | LlmError::InvalidToolArguments { .. }),
             ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),
         };
         assert_eq!(out.len(), 3);

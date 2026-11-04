@@ -7,6 +7,7 @@
  */
 
 import { settleToasts } from "@/components/ui/sonner.test-support";
+import type { DesktopSessionInfo } from "@/modules/sidebar/lib/desktopSession";
 import type { Tab } from "@/modules/tabs";
 import type { RemoteTarget } from "@/modules/terminal/lib/remote-bridge";
 import {
@@ -33,10 +34,13 @@ vi.mock(
 
 /** What the desktop holds and answers; each test sets what it needs. */
 const desktop = {
-  sessions: [] as { id: number; shell_pid: number }[],
+  sessions: [] as DesktopSessionInfo[],
   lists: 0,
   /** Held open until a test releases it, so a listing is in flight. */
   gate: null as Promise<void> | null,
+  /** Listings answered before the desktop goes quiet, so a loop that never
+   * stops ends as a failed count instead of starving the test of memory. */
+  cap: Number.POSITIVE_INFINITY,
   stored: new Map<string, unknown>(),
 };
 
@@ -46,11 +50,14 @@ const answer: IpcAnswer = (cmd, raw) => {
   switch (cmd) {
     case "remote_sessions": {
       desktop.lists += 1;
+      if (desktop.lists > desktop.cap) return new Promise<never>(() => {});
       const gate = desktop.gate;
       return gate === null
         ? desktop.sessions
         : gate.then(() => desktop.sessions);
     }
+    case "pty_sessions":
+      return [];
     case "hylla_app_store_get":
       return desktop.stored.get(at) ?? null;
     case "hylla_app_store_set":
@@ -76,6 +83,16 @@ const { TERMINAL_GONE } = await import("@/modules/notices/open");
 const { useActivateTerminalTarget, usePhoneLaunchMirror } = await import(
   "./useTerminalTargets"
 );
+const { setLinkStatus, linkNotices, clearLinkNotices } = await import(
+  "@/lib/remote/linkStatus"
+);
+const { SESSIONS_UNREADABLE } = await import(
+  "@/modules/sidebar/lib/desktopSession"
+);
+const { useTerminalNames } = await import(
+  "@/modules/terminal/lib/terminalNames"
+);
+type DesktopTab = import("@/modules/spaces/lib/mirrorDesktop").DesktopTab;
 
 const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
   ({
@@ -89,11 +106,12 @@ const terminal = (id: number, leaf: number, extra: object = {}): Tab =>
 
 beforeEach(() => {
   desktop.sessions = [
-    { id: 9, shell_pid: 900 },
-    { id: 11, shell_pid: 1100 },
+    { id: 9, cols: 80, rows: 24, shell_pid: 900 },
+    { id: 11, cols: 80, rows: 24, shell_pid: 1100 },
   ];
   desktop.lists = 0;
   desktop.gate = null;
+  desktop.cap = Number.POSITIVE_INFINITY;
   useSpaces.setState({ activeId: "a" });
 });
 
@@ -212,8 +230,16 @@ function Mirror(props: {
   enabled: boolean;
   tabsRef: RefObject<Tab[]>;
   attach: (remote: RemoteTarget) => void;
+  drop?: (gone: DesktopTab) => void;
+  mirror?: (leafId: number, to: RemoteTarget) => void;
 }) {
-  usePhoneLaunchMirror(props.enabled, props.tabsRef, props.attach, () => {});
+  usePhoneLaunchMirror(
+    props.enabled,
+    props.tabsRef,
+    props.attach,
+    props.drop ?? (() => {}),
+    props.mirror ?? (() => {}),
+  );
   return null;
 }
 
@@ -304,7 +330,13 @@ describe("the phone's launch mirror", () => {
       tabsRef: RefObject<Tab[]>;
       attach: (remote: RemoteTarget) => void;
     }) {
-      mirror(true, props.tabsRef, props.attach, () => {});
+      mirror(
+        true,
+        props.tabsRef,
+        props.attach,
+        () => {},
+        () => {},
+      );
       return null;
     }
     return { link, FreshMirror };
@@ -367,6 +399,25 @@ describe("the phone's launch mirror", () => {
     ).toEqual([11]);
   });
 
+  // F4: the desktop restarts, and the link comes back. The person had moved
+  // off the mirrored terminal (to the board, say): nothing is opened over
+  // where they are.
+  it("opens nothing over where the person is when the link comes back", async () => {
+    const attach = vi.fn();
+    const tabsRef = { current: [terminal(1, 2)] };
+    render(<Mirror enabled={true} tabsRef={tabsRef} attach={attach} />);
+    await settled();
+    expect(attach).toHaveBeenCalledTimes(1);
+
+    act(() => setLinkStatus("lost"));
+    act(() => setLinkStatus("live"));
+    await settled();
+    expect({
+      listed: desktop.lists,
+      attached: attach.mock.calls.length,
+    }).toEqual({ listed: 2, attached: 1 });
+  });
+
   // The listing awaits; a tab the boot restores meanwhile is read at the end.
   it("reads the tabs again after listing the desktop's terminals", async () => {
     const attach = vi.fn();
@@ -378,5 +429,150 @@ describe("the phone's launch mirror", () => {
     await settled();
 
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  // DL-660 item 2: closed from any device, a terminal's tab here goes at once,
+  // not at the next launch or reconnect, and the words name it as the phone
+  // last named it.
+  it("closes a tab whose terminal the desktop stops listing, by the name it showed", async () => {
+    const drop = vi.fn();
+    const tabsRef = {
+      current: [
+        terminal(3, 4, {
+          remote: { sessionId: 9, shellPid: 900 },
+          title: "Terminal 1",
+          sessionTitle: "workspace · zsh 2",
+        }),
+      ],
+    };
+    render(
+      <Mirror enabled={true} tabsRef={tabsRef} attach={vi.fn()} drop={drop} />,
+    );
+    await settled();
+    expect(drop).not.toHaveBeenCalled();
+
+    // Closed from Settings: the desktop lists it no more, and tells the phone.
+    desktop.sessions = desktop.sessions.filter((s) => s.id !== 9);
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+
+    expect(drop.mock.calls.map((c) => c[0])).toEqual([
+      { tabId: 3, sessionId: 9, shellPid: 900, name: "workspace · zsh 2" },
+    ]);
+  });
+
+  // DL-661: a new shell started in the desktop's own kept tab takes that
+  // tab's place there; the phone's tab on it follows, and is never closed as
+  // a terminal "no longer on your computer".
+  it("follows a kept tab to the new shell started in its place", async () => {
+    const drop = vi.fn();
+    const tabsRef = {
+      current: [terminal(3, 4, { remote: { sessionId: 9, shellPid: 0 } })],
+    };
+    // As the tabs' own mirror does: the tab now shows the new shell, in a
+    // fresh pane, so the next listing has nothing more to follow.
+    const mirror = vi.fn((_leaf: number, to: RemoteTarget) => {
+      tabsRef.current = [
+        terminal(3, 5, {
+          remote: { sessionId: to.sessionId, shellPid: to.shellPid },
+        }),
+      ];
+    });
+    desktop.sessions = [
+      {
+        id: 9,
+        cols: 0,
+        rows: 0,
+        shell_pid: 0,
+        kept: { name: "a", why: "restart" },
+      },
+    ];
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={tabsRef}
+        attach={vi.fn()}
+        drop={drop}
+        mirror={mirror}
+      />,
+    );
+    await settled();
+    desktop.sessions = [
+      { id: 12, cols: 80, rows: 24, shell_pid: 1200, replaces: 9 },
+    ];
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+    // By the tab's own pane: that tab, and no new one, shows the new shell.
+    expect({
+      dropped: drop.mock.calls.length,
+      mirrored: mirror.mock.calls.map(([leaf, to]) => [
+        leaf,
+        to.sessionId,
+        to.shellPid,
+      ]),
+    }).toEqual({ dropped: 0, mirrored: [[4, 12, 1200]] });
+  });
+
+  // A tab of several panes gets the new shell in a tab of its own and stays on
+  // the old terminal, so every listing names it again. Reading the names
+  // lists again; following each time would never stop.
+  it("follows a tab to one new shell once, however often it is listed", async () => {
+    const mirror = vi.fn();
+    const tabsRef = {
+      current: [terminal(3, 4, { remote: { sessionId: 9, shellPid: 0 } })],
+    };
+    desktop.sessions = [
+      { id: 12, cols: 80, rows: 24, shell_pid: 1200, replaces: 9 },
+    ];
+    desktop.cap = 50;
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={tabsRef}
+        attach={vi.fn()}
+        mirror={mirror}
+      />,
+    );
+    await settled();
+    act(() => useTerminalNames.setState({ sessions: [], loaded: true }));
+    await settled();
+    expect({
+      mirrored: mirror.mock.calls.length,
+      settles: desktop.lists < 10,
+    }).toEqual({ mirrored: 1, settles: true });
+  });
+
+  // A bad answer at launch is said where the phone says what the link cost
+  // (its role=alert band), in plain words, never only in the console; a list
+  // that reads later takes it down, because it is no longer true.
+  it("says a terminal list it cannot read in the notice band, and takes it down once one reads", async () => {
+    const good = desktop.sessions;
+    desktop.sessions = { not: "a list" } as unknown as DesktopSessionInfo[];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const attach = vi.fn();
+    render(
+      <Mirror
+        enabled={true}
+        tabsRef={{ current: [terminal(1, 2)] }}
+        attach={attach}
+      />,
+    );
+    await settled();
+    const said = [...linkNotices()];
+
+    desktop.sessions = good;
+    act(() => setLinkStatus("lost"));
+    act(() => setLinkStatus("live"));
+    await settled();
+    logged.mockRestore();
+    const after = [...linkNotices()];
+    clearLinkNotices();
+
+    expect({ said, after, attached: attach.mock.calls.length }).toEqual({
+      said: [SESSIONS_UNREADABLE],
+      after: [],
+      // The first listing that read is the launch's: it still mirrors.
+      attached: 1,
+    });
   });
 });

@@ -9,7 +9,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Drains request line, headers and body off `stream`.
 ///
@@ -228,6 +229,255 @@ pub fn spawn_recording_fixture_server(
     });
 
     (format!("http://{addr}"), seen)
+}
+
+/// Serves one caller-supplied response per chat request, in order, and records
+/// every raw request. This is an external-provider wire boundary, not a model.
+pub fn spawn_scripted_chat_server(
+    replies: Vec<(u16, Vec<u8>)>,
+) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+
+    std::thread::spawn(move || {
+        for (status, body) in replies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let (request_line, headers, request_body) = read_request(&stream);
+            if let Ok(mut entries) = log.lock() {
+                entries.push(RecordedRequest {
+                    request_line,
+                    headers,
+                    body: request_body,
+                });
+            }
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // A cancelled request leaves no peer to report a fixture write to.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    (format!("http://{addr}"), seen)
+}
+
+/// Wire observations distinguish a live request from a cancelled one.
+pub struct CancellationProbe {
+    /// Resolves only after the complete request has arrived.
+    pub arrived: futures::channel::oneshot::Receiver<()>,
+    /// Resolves after a read timeout while the peer remains connected.
+    pub pending: futures::channel::oneshot::Receiver<()>,
+    /// EOF or reset succeeds; fixture patience and other I/O errors fail.
+    pub disconnected: futures::channel::oneshot::Receiver<std::io::Result<()>>,
+}
+
+/// Holds one chat request unanswered; read timeouts never count as disconnects.
+pub fn spawn_cancellation_probe() -> (String, CancellationProbe) {
+    let (url, probe, _worker) = cancellation_probe(Duration::from_secs(10));
+    (url, probe)
+}
+
+fn cancellation_probe(
+    patience: Duration,
+) -> (String, CancellationProbe, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    let addr = listener.local_addr().expect("read bound addr");
+    let (arrived_tx, arrived) = futures::channel::oneshot::channel();
+    let (pending_tx, pending) = futures::channel::oneshot::channel();
+    let (disconnected_tx, disconnected) = futures::channel::oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        run_cancellation_probe(
+            listener,
+            patience,
+            arrived_tx,
+            pending_tx,
+            disconnected_tx,
+            |listener| listener.accept(),
+            |stream, bytes| stream.read(bytes),
+        );
+    });
+    (
+        format!("http://{addr}"),
+        CancellationProbe {
+            arrived,
+            pending,
+            disconnected,
+        },
+        worker,
+    )
+}
+
+fn run_cancellation_probe(
+    listener: TcpListener,
+    patience: Duration,
+    arrived_tx: futures::channel::oneshot::Sender<()>,
+    pending_tx: futures::channel::oneshot::Sender<()>,
+    disconnected_tx: futures::channel::oneshot::Sender<std::io::Result<()>>,
+    mut accept: impl FnMut(&TcpListener) -> std::io::Result<(TcpStream, std::net::SocketAddr)>,
+    mut read: impl FnMut(&mut TcpStream, &mut [u8]) -> std::io::Result<usize>,
+) {
+    let deadline = std::time::Instant::now() + patience;
+    let mut arrived_tx = Some(arrived_tx);
+    let mut pending_tx = Some(pending_tx);
+    let check = |arrived: &Option<futures::channel::oneshot::Sender<()>>,
+                 pending: &Option<futures::channel::oneshot::Sender<()>>| {
+        if disconnected_tx.is_canceled()
+            || arrived.as_ref().is_some_and(|tx| tx.is_canceled())
+            || pending.as_ref().is_some_and(|tx| tx.is_canceled())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "probe observer dropped",
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "cancellation probe patience expired",
+            ));
+        }
+        Ok(())
+    };
+    let result = (|| {
+        let mut stream = loop {
+            check(&arrived_tx, &pending_tx)?;
+            match accept(&listener) {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    // Only accept polling waits; a socket timeout supplies the live-peer oracle.
+                    std::thread::park_timeout(
+                        Duration::from_millis(10)
+                            .min(deadline.saturating_duration_since(std::time::Instant::now())),
+                    );
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        };
+        // Accepted sockets can inherit nonblocking mode; pending must mean a real read timeout.
+        stream.set_nonblocking(false)?;
+        let mut request = Vec::new();
+        let mut expected = None;
+        let mut bytes = [0_u8; 4096];
+        loop {
+            check(&arrived_tx, &pending_tx)?;
+            stream.set_read_timeout(Some(
+                Duration::from_millis(100)
+                    .min(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .max(Duration::from_millis(1)),
+            ))?;
+            match read(&mut stream, &mut bytes) {
+                Ok(0) if arrived_tx.is_none() => return Ok(()),
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "incomplete HTTP request",
+                    ));
+                }
+                Ok(_) if arrived_tx.is_none() => {
+                    return Err(std::io::Error::other("unexpected bytes after request"));
+                }
+                Ok(n) => {
+                    request.extend_from_slice(&bytes[..n]);
+                    if expected.is_none() {
+                        expected = cancellation_request_length(&request)?;
+                    }
+                    if let Some(expected) = expected {
+                        if request.len() > expected {
+                            return Err(std::io::Error::other("unexpected bytes after request"));
+                        }
+                        if request.len() == expected {
+                            arrived_tx
+                                .take()
+                                .expect("arrival sent once")
+                                .send(())
+                                .map_err(|()| {
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::Interrupted,
+                                        "arrival observer dropped",
+                                    )
+                                })?;
+                        }
+                    }
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ConnectionReset
+                        && arrived_tx.is_none() =>
+                {
+                    return Ok(());
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    if arrived_tx.is_none()
+                        && let Some(tx) = pending_tx.take()
+                    {
+                        tx.send(()).map_err(|()| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::Interrupted,
+                                "pending observer dropped",
+                            )
+                        })?;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    drop(arrived_tx);
+    drop(pending_tx);
+    drop(listener);
+    // An abandoned receiver needs no result, but still stops the worker.
+    let _ = disconnected_tx.send(result);
+}
+
+fn cancellation_request_length(request: &[u8]) -> std::io::Result<Option<usize>> {
+    let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid HTTP request framing",
+        )
+    };
+    let header = std::str::from_utf8(&request[..end]).map_err(|_| invalid())?;
+    let mut lines = header.split("\r\n");
+    if lines
+        .next()
+        .is_none_or(|line| line.split_whitespace().count() != 3)
+    {
+        return Err(invalid());
+    }
+    let mut length = None;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or_else(invalid)?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(invalid());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.is_some() {
+                return Err(invalid());
+            }
+            length = Some(value.trim().parse::<usize>().map_err(|_| invalid())?);
+        }
+    }
+    (end + 4)
+        .checked_add(length.unwrap_or(0))
+        .map(Some)
+        .ok_or_else(invalid)
 }
 
 /// Spins up a loopback server that ACCEPTS every connection, drains the
@@ -582,6 +832,71 @@ pub struct BagOfWordsServer {
     pub refused_sends: AtomicUsize,
 }
 
+/// A point a [`spawn_bag_of_words_embeddings_server_holding`] server stops
+/// at: the first request carrying `marker` in any text waits, unanswered,
+/// until the test releases it, so the test can change what the client is
+/// embedding while the client waits on the model.
+#[derive(Debug)]
+pub struct EmbedHold {
+    marker: &'static str,
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+/// How long a held request waits for its release before it is answered
+/// anyway, so a test that never releases fails on its own assertion rather
+/// than hanging.
+const HOLD_GIVE_UP: Duration = Duration::from_secs(30);
+
+impl EmbedHold {
+    /// A hold on the first request carrying `marker`.
+    #[must_use]
+    pub fn on(marker: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            marker,
+            state: Mutex::new((false, false)),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// Waits up to `limit` for a request to be held; true once one is.
+    #[must_use]
+    pub fn wait_held(&self, limit: Duration) -> bool {
+        let state = self.state.lock().expect("hold state");
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, limit, |(held, _)| !*held)
+            .expect("hold state");
+        state.0
+    }
+
+    /// Lets the held request, and every later one, be answered.
+    pub fn release(&self) {
+        self.state.lock().expect("hold state").1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Holds this request if it is the one marked and the hold is not
+    /// released yet.
+    fn hold(&self, texts: &[String]) {
+        if !texts.iter().any(|t| t.contains(self.marker)) {
+            return;
+        }
+        let mut state = self.state.lock().expect("hold state");
+        if state.1 {
+            return;
+        }
+        state.0 = true;
+        self.changed.notify_all();
+        // A test that never releases is answered after the give-up, so it
+        // fails on what it asserts instead of hanging.
+        let _ = self
+            .changed
+            .wait_timeout_while(state, HOLD_GIVE_UP, |(_, released)| !*released)
+            .expect("hold state");
+    }
+}
+
 /// The vector the bag-of-words server answers `text` with: each word adds one
 /// to a slot chosen by its hash, so two texts sharing words point the same
 /// way. Public so a test can compute the vector a text will get.
@@ -625,6 +940,25 @@ pub fn spawn_bag_of_words_embeddings_server(
     fail_from_call: Option<usize>,
     refuse_marker: &'static str,
 ) -> Arc<BagOfWordsServer> {
+    spawn_bag_of_words(dim, fail_from_call, refuse_marker, None)
+}
+
+/// [`spawn_bag_of_words_embeddings_server`] whose first request carrying
+/// `hold`'s marker waits for [`EmbedHold::release`] before it is answered.
+pub fn spawn_bag_of_words_embeddings_server_holding(
+    dim: usize,
+    refuse_marker: &'static str,
+    hold: Arc<EmbedHold>,
+) -> Arc<BagOfWordsServer> {
+    spawn_bag_of_words(dim, None, refuse_marker, Some(hold))
+}
+
+fn spawn_bag_of_words(
+    dim: usize,
+    fail_from_call: Option<usize>,
+    refuse_marker: &'static str,
+    hold: Option<Arc<EmbedHold>>,
+) -> Arc<BagOfWordsServer> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
     let addr = listener.local_addr().expect("read bound addr");
     let server = Arc::new(BagOfWordsServer {
@@ -661,6 +995,9 @@ pub fn spawn_bag_of_words_embeddings_server(
                 ),
                 (true, Some(texts)) => {
                     let call = counters.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if let Some(hold) = &hold {
+                        hold.hold(&texts);
+                    }
                     if fail_from_call.is_some_and(|from| call >= from) {
                         (
                             503,
@@ -760,6 +1097,7 @@ mod tests {
         ChatReply, EmbeddingsReply, bag_of_words_vector, spawn_bag_of_words_embeddings_server,
         spawn_chat_server, spawn_echo_embeddings_server, spawn_embeddings_server,
         spawn_fixture_server, spawn_recording_fixture_server, spawn_repeating_fixture_server,
+        spawn_scripted_chat_server,
     };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
@@ -775,6 +1113,694 @@ mod tests {
     /// connection lock below runs on the bytes a real provider emitted.
     const LENGTH_REJECTION_FIXTURE: &[u8] =
         include_bytes!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
+
+    #[test]
+    fn scripted_chat_replies_in_order_and_records_null_content_and_large_bodies() {
+        let replies = vec![
+            (
+                200,
+                br#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"one","type":"function","function":{"name":"lookup","arguments":"{\"n\":9007199254740993}"}}]}}]}"#
+                    .to_vec(),
+            ),
+            (503, b"provider unavailable".to_vec()),
+        ];
+        let (base_url, seen) = spawn_scripted_chat_server(replies);
+        let large = "λ\"\\\n".repeat(200_000);
+        let first = serde_json::json!({
+            "messages": [{"role": "assistant", "content": null}, {"role": "tool", "tool_call_id": "one", "content": large}]
+        })
+        .to_string();
+
+        let response = request(&base_url, "POST", "/v1/chat/completions", first.as_bytes());
+        assert_eq!(split_response(&response).0, "HTTP/1.1 200 OK");
+        let response = request(&base_url, "POST", "/v1/chat/completions", b"{}");
+        let (status, _, body) = split_response(&response);
+        assert_eq!(status, "HTTP/1.1 503 ERROR");
+        assert_eq!(body, b"provider unavailable");
+
+        let seen = seen.lock().expect("request log");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            seen[0].json()["messages"][0]["content"],
+            serde_json::Value::Null
+        );
+        assert_eq!(seen[0].json()["messages"][1]["content"], large);
+        assert_eq!(seen[0].body, first.as_bytes());
+    }
+
+    #[test]
+    fn cancellation_probe_keeps_a_live_peer_through_read_timeout_then_observes_eof() {
+        let (base_url, mut probe) = super::spawn_cancellation_probe();
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("read timeout observed");
+        assert!(matches!(probe.disconnected.try_recv(), Ok(None)));
+        peer.shutdown(std::net::Shutdown::Write).expect("send EOF");
+        futures::executor::block_on(probe.disconnected)
+            .expect("probe completed")
+            .expect("EOF, not a read timeout");
+    }
+
+    #[test]
+    fn cancellation_probe_rejects_one_trailing_byte_after_arrival_and_pending() {
+        let (base_url, probe, worker) =
+            super::cancellation_probe(std::time::Duration::from_secs(10));
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("post-arrival read timeout observed");
+        peer.write_all(b"x").expect("send one trailing byte");
+        let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+        worker.join().expect("worker stopped");
+        let error = result.expect_err("trailing byte is not a disconnect");
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "unexpected bytes after request");
+    }
+
+    #[test]
+    fn cancellation_probe_accepts_exact_request_eof_after_arrival_and_pending() {
+        let (base_url, mut probe, worker) =
+            super::cancellation_probe(std::time::Duration::from_secs(10));
+        let mut peer = TcpStream::connect(base_url.strip_prefix("http://").expect("HTTP URL"))
+            .expect("connect probe");
+        peer.write_all(
+            b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("send complete request");
+        futures::executor::block_on(probe.arrived).expect("request arrived");
+        futures::executor::block_on(probe.pending).expect("post-arrival read timeout observed");
+        assert!(matches!(probe.disconnected.try_recv(), Ok(None)));
+        peer.shutdown(std::net::Shutdown::Write).expect("send EOF");
+        let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+        worker.join().expect("worker stopped");
+        result.expect("exact request followed by EOF is accepted");
+    }
+
+    // Only OS accept/read outcomes are scripted; sockets, framing and observers stay real.
+    fn scripted_cancellation_probe(
+        accept_errors: &[std::io::ErrorKind],
+        reads: Vec<Result<&'static [u8], std::io::ErrorKind>>,
+    ) -> (std::io::Result<()>, super::CancellationProbe, usize, usize) {
+        let (_peer, stream) = loopback_pair_with(TcpStream::connect_timeout)
+            .expect("bounded established accept control");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("owned listener");
+        let mut accepted = Some((stream, _peer.local_addr().expect("owned peer address")));
+        let (arrived_tx, arrived) = futures::channel::oneshot::channel();
+        let (pending_tx, pending) = futures::channel::oneshot::channel();
+        let (disconnected_tx, disconnected) = futures::channel::oneshot::channel();
+        let mut accept_errors = accept_errors.iter().copied();
+        let mut reads = reads.into_iter();
+        let mut accepts = 0;
+        let mut read_calls = 0;
+        super::run_cancellation_probe(
+            listener,
+            std::time::Duration::from_secs(2),
+            arrived_tx,
+            pending_tx,
+            disconnected_tx,
+            |_| {
+                accepts += 1;
+                if let Some(kind) = accept_errors.next() {
+                    Err(std::io::Error::from(kind))
+                } else {
+                    accepted.take().ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::BrokenPipe,
+                            "accept script exhausted",
+                        )
+                    })
+                }
+            },
+            |_, buffer| {
+                read_calls += 1;
+                match reads.next().unwrap_or(Ok(b"")) {
+                    Ok(bytes) => {
+                        buffer[..bytes.len()].copy_from_slice(bytes);
+                        Ok(bytes.len())
+                    }
+                    Err(kind) => Err(std::io::Error::from(kind)),
+                }
+            },
+        );
+        let mut probe = super::CancellationProbe {
+            arrived,
+            pending,
+            disconnected,
+        };
+        let result = probe
+            .disconnected
+            .try_recv()
+            .expect("worker reported result")
+            .expect("synchronous runner finished");
+        (result, probe, accepts, read_calls)
+    }
+
+    #[test]
+    fn cancellation_probe_accept_retries_only_would_block_and_interrupted() {
+        use std::io::ErrorKind;
+
+        for retry in [ErrorKind::WouldBlock, ErrorKind::Interrupted] {
+            let (result, mut probe, accepts, reads) = scripted_cancellation_probe(
+                &[retry],
+                vec![
+                    Ok(b"POST / HTTP/1.1\r\n\r\n"),
+                    Err(ErrorKind::TimedOut),
+                    Ok(b""),
+                ],
+            );
+            result.expect("retry then real accept and complete request");
+            assert_eq!(accepts, 2);
+            assert_eq!(reads, 3);
+            assert_eq!(probe.arrived.try_recv(), Ok(Some(())));
+            assert_eq!(probe.pending.try_recv(), Ok(Some(())));
+        }
+        let (result, mut probe, accepts, reads) = scripted_cancellation_probe(
+            &[ErrorKind::PermissionDenied, ErrorKind::BrokenPipe],
+            vec![],
+        );
+        assert_eq!(
+            result.expect_err("fatal accept is not retried").kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(accepts, 1);
+        assert_eq!(reads, 0);
+        assert!(probe.arrived.try_recv().is_err());
+        assert!(probe.pending.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancellation_probe_read_retries_only_timeouts_and_interrupted() {
+        use std::io::ErrorKind;
+
+        for retry in [
+            ErrorKind::TimedOut,
+            ErrorKind::WouldBlock,
+            ErrorKind::Interrupted,
+        ] {
+            let (result, mut probe, accepts, reads) = scripted_cancellation_probe(
+                &[],
+                vec![
+                    Err(retry),
+                    Ok(b"POST / HTTP/1.1\r\n\r\n"),
+                    Err(ErrorKind::TimedOut),
+                    Ok(b""),
+                ],
+            );
+            result.expect("read progress after retry");
+            assert_eq!(accepts, 1);
+            assert_eq!(reads, 4);
+            assert_eq!(probe.arrived.try_recv(), Ok(Some(())));
+            assert_eq!(probe.pending.try_recv(), Ok(Some(())));
+        }
+        let (result, mut probe, accepts, reads) = scripted_cancellation_probe(
+            &[],
+            vec![Err(ErrorKind::PermissionDenied), Err(ErrorKind::BrokenPipe)],
+        );
+        assert_eq!(
+            result.expect_err("fatal read is not retried").kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(accepts, 1);
+        assert_eq!(reads, 1);
+        assert!(probe.arrived.try_recv().is_err());
+        assert!(probe.pending.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancellation_probe_reset_requires_complete_request() {
+        use std::io::ErrorKind;
+
+        let (result, mut probe, _, reads) = scripted_cancellation_probe(
+            &[],
+            vec![Err(ErrorKind::ConnectionReset), Err(ErrorKind::BrokenPipe)],
+        );
+        assert_eq!(
+            result.expect_err("reset before arrival is fatal").kind(),
+            ErrorKind::ConnectionReset
+        );
+        assert_eq!(reads, 1);
+        assert!(probe.arrived.try_recv().is_err());
+        assert!(probe.pending.try_recv().is_err());
+
+        let (result, mut probe, _, reads) = scripted_cancellation_probe(
+            &[],
+            vec![
+                Ok(b"POST / HTTP/1.1\r\n\r\n"),
+                Err(ErrorKind::TimedOut),
+                Err(ErrorKind::ConnectionReset),
+                Err(ErrorKind::BrokenPipe),
+            ],
+        );
+        result.expect("reset after complete live request is disconnect");
+        assert_eq!(reads, 3);
+        assert_eq!(probe.arrived.try_recv(), Ok(Some(())));
+        assert_eq!(probe.pending.try_recv(), Ok(Some(())));
+    }
+
+    fn loopback_pair_with(
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+    ) -> std::io::Result<(TcpStream, TcpStream)> {
+        loopback_pair_using(connect, |listener| listener.accept())
+    }
+
+    fn loopback_pair_using(
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+        mut accept: impl FnMut(
+            &std::net::TcpListener,
+        ) -> std::io::Result<(TcpStream, std::net::SocketAddr)>,
+    ) -> std::io::Result<(TcpStream, TcpStream)> {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| std::io::Error::new(ErrorKind::TimedOut, "loopback setup deadline"))
+        };
+        // The listening backlog permits a bounded dial without a setup worker.
+        let observer = connect(&listener.local_addr()?, remaining()?)?;
+        loop {
+            remaining()?;
+            match accept(&listener) {
+                Ok((peer, _)) => {
+                    peer.set_nonblocking(false)?;
+                    return Ok((observer, peer));
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    std::thread::yield_now();
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    // This observes the OS boundary only: cancellation_probe never writes bytes for its peer to leave unread.
+    fn loopback_close_observation(drain_before_close: bool) -> std::io::Result<usize> {
+        loopback_close_observation_with(drain_before_close, TcpStream::connect_timeout)
+    }
+
+    fn loopback_close_observation_with(
+        drain_before_close: bool,
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+    ) -> std::io::Result<usize> {
+        loopback_close_observation_hooks(drain_before_close, connect, || {}, || {})
+    }
+
+    fn loopback_close_observation_hooks(
+        drain_before_close: bool,
+        connect: impl FnOnce(&std::net::SocketAddr, std::time::Duration) -> std::io::Result<TcpStream>,
+        after_unread: impl FnOnce(),
+        completed: impl FnOnce() + Send,
+    ) -> std::io::Result<usize> {
+        use std::sync::mpsc::sync_channel;
+        use std::time::Duration;
+
+        let bound = Duration::from_secs(2);
+        let (mut observer, mut peer) = loopback_pair_with(connect)?;
+        observer
+            .set_read_timeout(Some(bound))
+            .expect("bounded observation");
+        observer
+            .set_write_timeout(Some(bound))
+            .expect("bounded send");
+        peer.set_read_timeout(Some(bound))
+            .expect("bounded peer peek");
+        std::thread::scope(|scope| {
+            let (unread_tx, unread_rx) = sync_channel(1);
+            // This sender must drop before scope joins on every foreground exit.
+            let (close_tx, close_rx) = sync_channel(1);
+            let worker = scope.spawn(move || {
+                let mut byte = [0_u8; 1];
+                assert_eq!(peer.peek(&mut byte).expect("peek queued byte"), 1);
+                assert_eq!(byte, *b"x");
+                if unread_tx.send(byte).is_err() {
+                    drop(peer);
+                    completed();
+                    return;
+                }
+                match close_rx.recv_timeout(bound) {
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        drop(peer);
+                        completed();
+                        return;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("permission to close peer timed out");
+                    }
+                }
+                if drain_before_close {
+                    peer.read_exact(&mut byte)
+                        .expect("control drains receive byte");
+                    assert_eq!(byte, *b"x");
+                }
+                drop(peer);
+                completed();
+            });
+            observer.write_all(b"x").expect("send one receive byte");
+            assert_eq!(
+                unread_rx
+                    .recv_timeout(bound)
+                    .expect("peer proved unread data"),
+                *b"x"
+            );
+            after_unread();
+            close_tx.send(()).expect("release ordinary peer close");
+            worker.join().expect("peer closed and worker joined");
+        });
+        let outcome = observer.read(&mut [0_u8; 1]);
+        match &outcome {
+            Ok(0) => eprintln!("loopback close drain_before_close={drain_before_close}: EOF"),
+            Ok(n) => eprintln!("loopback close drain_before_close={drain_before_close}: bytes={n}"),
+            Err(error) => eprintln!(
+                "loopback close drain_before_close={drain_before_close}: kind={:?} raw_os_error={:?} error={error}",
+                error.kind(),
+                error.raw_os_error()
+            ),
+        }
+        outcome
+    }
+
+    #[test]
+    fn loopback_setup_deadline_beats_finite_accept_retry_sentinel() {
+        use std::io::ErrorKind;
+        use std::time::{Duration, Instant};
+
+        for retry in [ErrorKind::WouldBlock, ErrorKind::Interrupted] {
+            let mut injected_retries = 0;
+            let mut real_accept_polls = 0;
+            let pair = loopback_pair_using(TcpStream::connect_timeout, |listener| {
+                if injected_retries == 0 {
+                    injected_retries += 1;
+                    Err(std::io::Error::from(retry))
+                } else {
+                    real_accept_polls += 1;
+                    listener.accept()
+                }
+            });
+            pair.expect("retry reaches a real accepted socket");
+            assert_eq!(injected_retries, 1);
+            assert!(real_accept_polls > 0);
+
+            let mut calls = 0;
+            let outcome = loopback_pair_using(TcpStream::connect_timeout, |_| {
+                calls += 1;
+                if calls == 1 {
+                    // The distinct next error bounds a missing-deadline fault trial.
+                    let wake = Instant::now() + Duration::from_millis(2100);
+                    while let Some(remaining) = wake.checked_duration_since(Instant::now()) {
+                        std::thread::park_timeout(remaining);
+                    }
+                    Err(std::io::Error::from(retry))
+                } else {
+                    Err(std::io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "finite accept sentinel after deadline",
+                    ))
+                }
+            });
+            let error = outcome.expect_err("accept retry must expire");
+            assert_eq!(error.kind(), ErrorKind::TimedOut);
+            assert_eq!(error.to_string(), "loopback setup deadline");
+            assert_eq!(calls, 1, "deadline wins before the fatal sentinel");
+        }
+    }
+
+    #[test]
+    fn loopback_close_unwind_finishes_worker_before_failure_escapes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for unwind in [false, true] {
+            let completed = AtomicBool::new(false);
+            let acknowledged = AtomicBool::new(false);
+            let outcome = std::panic::catch_unwind(|| {
+                loopback_close_observation_hooks(
+                    true,
+                    TcpStream::connect_timeout,
+                    || {
+                        acknowledged.store(true, Ordering::SeqCst);
+                        assert!(!unwind, "injected failure after unread acknowledgement");
+                    },
+                    || completed.store(true, Ordering::SeqCst),
+                )
+            });
+            // The worker's own socket and channel waits stay bounded even if release breaks.
+            assert!(
+                completed.load(Ordering::SeqCst),
+                "worker completed before escape"
+            );
+            assert!(
+                acknowledged.load(Ordering::SeqCst),
+                "unread data was acknowledged"
+            );
+            if unwind {
+                let panic = outcome.expect_err("foreground assertion must escape");
+                assert_eq!(
+                    panic.downcast_ref::<&str>().copied(),
+                    Some("injected failure after unread acknowledgement")
+                );
+            } else {
+                assert_eq!(
+                    outcome.expect("no assertion failure").expect("EOF control"),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loopback_setup_permission_denied_releases_resources_before_failure_escapes() {
+        use std::io::ErrorKind;
+        use std::time::Duration;
+
+        for inject_failure in [false, true] {
+            let mut established_socket = None;
+            let mut setup_address = None;
+            let mut injected = None;
+            let outcome = loopback_close_observation_with(true, |address, limit| {
+                setup_address = Some(*address);
+                assert!(!limit.is_zero() && limit <= Duration::from_secs(2));
+                let socket = TcpStream::connect_timeout(address, limit)?;
+                if inject_failure {
+                    socket
+                        .set_read_timeout(Some(limit))
+                        .expect("bound queued connection before setup failure");
+                    established_socket = Some(socket);
+                    let error = std::io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        "injected loopback setup failure",
+                    );
+                    injected = Some(error.kind());
+                    Err(error)
+                } else {
+                    Ok(socket)
+                }
+            });
+            let address = setup_address.expect("connector ran against a real listener");
+            if inject_failure {
+                let listener = std::net::TcpListener::bind(address)
+                    .expect("setup listener released before failure escaped");
+                assert_eq!(injected, Some(ErrorKind::PermissionDenied));
+                let error = outcome.expect_err("injected setup failure must escape");
+                assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                assert_eq!(error.to_string(), "injected loopback setup failure");
+                let mut socket = established_socket.expect("real connection preceded failure");
+                match socket.read(&mut [0_u8; 1]) {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+                    other => panic!("setup connection outlived failure: {other:?}"),
+                }
+                drop(listener);
+            } else {
+                assert_eq!(outcome.expect("real accepted and drained EOF control"), 0);
+                assert_eq!(injected, None);
+            }
+        }
+    }
+
+    #[test]
+    fn loopback_ordinary_close_with_unread_data_reports_reset_or_eof() {
+        match loopback_close_observation(false) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("ordinary close experiment observed neither reset nor EOF: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loopback_ordinary_close_after_draining_reports_eof_control() {
+        assert_eq!(
+            loopback_close_observation(true).expect("drained peer closes without reset"),
+            0,
+            "ordinary EOF control"
+        );
+    }
+
+    #[test]
+    fn cancellation_probe_bounds_accept_and_partial_requests() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nHost: local"[..]),
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, mut probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_millis(200));
+            let _peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            let error = futures::executor::block_on(probe.disconnected)
+                .expect("probe completed")
+                .expect_err("incomplete request expired");
+            assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+            assert!(
+                probe.arrived.try_recv().is_err(),
+                "incomplete request never arrived"
+            );
+            assert!(
+                probe.pending.try_recv().is_err(),
+                "incomplete request is not a live complete request"
+            );
+            worker.join().expect("bounded worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(
+                TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err(),
+                "listener released"
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_observer_drop_stops_accept_and_request_drain() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nHost: local"[..]),
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let _peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            let super::CancellationProbe {
+                arrived,
+                pending,
+                disconnected,
+            } = probe;
+            drop(arrived);
+            drop(pending);
+            let error = futures::executor::block_on(disconnected)
+                .expect("worker reported shutdown")
+                .expect_err("observer drop stops worker");
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            worker.join().expect("worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_each_observer_drop_stops_the_worker() {
+        for drop_arrived in [true, false] {
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let super::CancellationProbe {
+                arrived,
+                pending,
+                disconnected,
+            } = probe;
+            let start = std::time::Instant::now();
+            let retained = if drop_arrived {
+                drop(arrived);
+                pending
+            } else {
+                drop(pending);
+                arrived
+            };
+            let error = futures::executor::block_on(disconnected)
+                .expect("worker reports observer loss")
+                .expect_err("one dropped observer must stop the worker");
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+            worker.join().expect("worker stopped");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+            drop(retained);
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_drop_releases_listener_and_connected_peer() {
+        for request in [
+            None,
+            Some(&b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..]),
+        ] {
+            let start = std::time::Instant::now();
+            let (url, probe, worker) =
+                super::cancellation_probe(std::time::Duration::from_secs(10));
+            let mut peer = request.map(|request| {
+                let mut peer = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+                peer.write_all(request).unwrap();
+                peer
+            });
+            if let Some(peer) = &peer {
+                peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+            }
+            drop(probe);
+            worker.join().expect("worker stopped on drop");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(TcpStream::connect(url.strip_prefix("http://").unwrap()).is_err());
+            if let Some(peer) = &mut peer {
+                match peer.read(&mut [0]) {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => panic!("fixture must close its connected socket: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_probe_rejects_partial_header_and_short_body_eof() {
+        for request in [
+            &b"POST / HTTP/1.1\r\nHost: local"[..],
+            &b"POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n{}"[..],
+        ] {
+            let (base_url, mut probe) = super::spawn_cancellation_probe();
+            let mut peer = TcpStream::connect(base_url.strip_prefix("http://").unwrap()).unwrap();
+            peer.write_all(request).unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            let result = futures::executor::block_on(probe.disconnected).expect("probe completed");
+            assert_eq!(
+                result.expect_err("incomplete request must fail").kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert!(
+                probe.arrived.try_recv().is_err(),
+                "incomplete request never arrived"
+            );
+        }
+    }
 
     const TWO_INPUT_PAYLOAD: &[u8] =
         br#"{"model":"qwen3-embedding:8b","input":["hello world","second string"]}"#;

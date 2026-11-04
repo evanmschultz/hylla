@@ -1578,7 +1578,7 @@ mod tests {
     /// directory a test runner chooses. Absent markers are a LOUD failure: a
     /// scan that quietly finds nothing reports green.
     fn repo_root() -> std::path::PathBuf {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let root = std::path::Path::new(crate::source_root::test_package_dir_str())
             .ancestors()
             .nth(2)
             .expect("crates/<crate> sits two levels under the repo root")

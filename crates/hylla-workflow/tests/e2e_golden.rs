@@ -286,6 +286,7 @@ fn golden_prefix() -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph { nodes, edges },
     }
 }
@@ -442,7 +443,7 @@ fn cache_bytes(base: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
 /// Compare `actual` against a checked-in plain-file golden (no `insta` dep).
 /// `HYLLA_WF_BLESS=1` writes/refreshes the snapshot instead of asserting.
 fn assert_golden(name: &str, actual: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("runtime test package"))
         .join("tests/snapshots")
         .join(name);
     if std::env::var("HYLLA_WF_BLESS").is_ok() {
@@ -774,6 +775,7 @@ fn seeded_cond_def() -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![Node::Conditional {
                 id: "c".into(),
@@ -895,6 +897,7 @@ async fn different_upstream_output_misses_leaf_cache() {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![
                 agent("up", "enrichment", Inputs::new()),
@@ -964,6 +967,7 @@ async fn concurrent_completion_order_stable() {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![
                 agent("a0", "enrichment", Inputs::new()),
@@ -1037,6 +1041,7 @@ fn crash_chain() -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph { nodes, edges },
     }
 }

@@ -191,7 +191,7 @@ use std::path::{Path, PathBuf};
 const REACH_DEPTH: usize = 4;
 
 fn src_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+    Path::new(hylla_test_support::test_package_dir_str()).join("src")
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

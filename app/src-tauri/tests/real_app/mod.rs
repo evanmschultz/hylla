@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 #[path = "../background/mod.rs"]
-mod background;
+pub mod background;
 pub mod clipboard;
 
 use std::path::Path;
@@ -25,6 +25,21 @@ pub fn manifest_dir() -> std::path::PathBuf {
 
 /// Path to a binary built with `--features wdio`.
 pub const BIN_ENV: &str = "HYLLA_REALAPP_BIN";
+
+/// Panics as an owned deadline that ran out, led by the shared marker
+/// (`app/tests/fixture-bound-protocol.json`). It is the only panic the gate's
+/// load-flake step reads as a timeout (`xtask/src/gate_flakes.rs`), so only a
+/// deadline this harness owns may raise it, never a wrong value.
+pub fn bound_expired(detail: &str) -> ! {
+    let protocol: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixture-bound-protocol.json"))
+            .expect("the fixture bound wire declaration");
+    let marker = protocol["timeout"].as_str().expect("its timeout marker");
+    panic!(
+        "{marker}: {}",
+        detail.replace(marker, "fixture bound expiry")
+    )
+}
 
 /// The wdio binary. An opt-in test is `#[ignore]`d, so a default run reports it
 /// SKIPPED; one asked for with `--run-ignored` must run, so a missing binary
@@ -47,7 +62,14 @@ impl RealApp {
     /// Starts `bin` on `data_dir` and opens a session once its WebDriver answers.
     /// The app gets a home of its own, removed when it stops.
     pub async fn launch(bin: &str, data_dir: &Path) -> Self {
-        Self::launch_with(bin, data_dir, None).await
+        Self::start(bin, data_dir, None, None).await
+    }
+
+    /// [`Self::launch`] under the bundle id `id`, which must be one
+    /// [`background::next_launch_id`] minted.
+    #[cfg(target_os = "macos")]
+    pub async fn launch_as(bin: &str, data_dir: &Path, id: &str) -> Self {
+        Self::start(bin, data_dir, Some(id), None).await
     }
 
     /// [`Self::launch`] with `home` as the app's HOME, which the caller owns
@@ -55,7 +77,7 @@ impl RealApp {
     /// the app restores its saved tabs, whose folders are in the first
     /// launch's home, and a home made per launch is gone by then.
     pub async fn launch_in_home(bin: &str, data_dir: &Path, home: &Path) -> Self {
-        Self::launch_with(bin, data_dir, Some(home)).await
+        Self::start(bin, data_dir, None, Some(home)).await
     }
 
     /// Starts `bin` again after `before` has exited by itself, on the same
@@ -84,19 +106,10 @@ impl RealApp {
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Self::launch_inner(bin, data_dir, Some(&home), Some(&id)).await
+        Self::start(bin, data_dir, Some(&id), Some(&home)).await
     }
 
-    async fn launch_with(bin: &str, data_dir: &Path, home: Option<&Path>) -> Self {
-        Self::launch_inner(bin, data_dir, home, None).await
-    }
-
-    async fn launch_inner(
-        bin: &str,
-        data_dir: &Path,
-        home: Option<&Path>,
-        id: Option<&str>,
-    ) -> Self {
+    async fn start(bin: &str, data_dir: &Path, id: Option<&str>, home: Option<&Path>) -> Self {
         let port = free_port();
         let base = format!("http://127.0.0.1:{port}");
         let mut env = vec![
@@ -122,17 +135,38 @@ impl RealApp {
             .build()
             .expect("client");
         wait_for_status(&client, &base, &mut app).await;
-        let session = post_json(
-            &client,
-            format!("{base}/session"),
-            serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } }),
-        )
-        .await;
+        let url = format!("{base}/session");
+        let response = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = app.pid;
+                let alive = app.alive();
+                eprintln!(
+                    "session-create failed: pid={pid:?} bundle={:?} alive={alive} error={error:?}\napp output:\n{}",
+                    app.bundle_id(),
+                    app.output()
+                );
+                request_failed(&format!("POST {url}"), &error)
+            });
+        let text = response
+            .text()
+            .await
+            .unwrap_or_else(|error| request_failed(&format!("POST {url} body"), &error));
+        let session: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("POST {url} -> {text}: {error}"));
         let session = session["value"]["sessionId"]
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        let real = Self {
+        let mut real = Self {
             app,
             client,
             base,
@@ -140,15 +174,36 @@ impl RealApp {
         };
         // WebDriver answers before the window has loaded the app's page, and a
         // page with no IPC bridge yet fails a test's first `invoke`.
-        real.until_ok(
-            "the app's page and its IPC bridge",
-            Duration::from_secs(60),
-            "const done = arguments[arguments.length - 1];
-             done({ ok: document.readyState === 'complete'
-                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
-               url: location.href, state: document.readyState });",
-        )
-        .await;
+        let within = Duration::from_secs(60);
+        let deadline = Instant::now() + within;
+        loop {
+            let value = real
+                .run_async(
+                    "const done = arguments[arguments.length - 1];
+                     done({ ok: document.readyState === 'complete'
+                         && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+                       url: location.href, state: document.readyState });",
+                )
+                .await;
+            if value["ok"] == serde_json::Value::Bool(true) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = real.app.pid;
+                let alive = real.app.alive();
+                eprintln!(
+                    "page-readiness failed: pid={pid:?} bundle={:?} alive={alive}\napp output:\n{}",
+                    real.app.bundle_id(),
+                    real.app.output()
+                );
+                until_ok_expired(
+                    &format!("the app's page and its IPC bridge: not within {within:?}"),
+                    &value,
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         real
     }
 
@@ -164,6 +219,16 @@ impl RealApp {
     }
 
     /// [`Self::run_async`] with `args` as the script's leading arguments.
+    pub async fn run(&self, script: &str) -> serde_json::Value {
+        let answer = post_json(
+            &self.client,
+            format!("{}/session/{}/execute/sync", self.base, self.session),
+            serde_json::json!({ "script": script, "args": [] }),
+        )
+        .await;
+        answer["value"].clone()
+    }
+
     pub async fn run_async_with(&self, script: &str, args: serde_json::Value) -> serde_json::Value {
         let answer = post_json(
             &self.client,
@@ -174,8 +239,33 @@ impl RealApp {
         answer["value"].clone()
     }
 
+    /// [`Self::run_async_with`], with a WebDriver that stops answering
+    /// reported, not panicked on: for a script that may end the app.
+    pub async fn try_run_async_with(
+        &self,
+        script: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let url = format!("{}/session/{}/execute/async", self.base, self.session);
+        let sent = self
+            .client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "script": script, "args": args }).to_string())
+            .send()
+            .await
+            .map_err(|e| format!("POST {url}: {e}"))?;
+        let text = sent
+            .text()
+            .await
+            .map_err(|e| format!("POST {url} body: {e}"))?;
+        let answer: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("POST {url} -> {text}: {e}"))?;
+        Ok(answer["value"].clone())
+    }
+
     /// Re-runs `script` until its answer carries `"ok": true`, or panics with
-    /// the last answer once `within` has passed.
+    /// the last answer once `within` has passed ([`until_ok_expired`]).
     pub async fn until_ok(&self, what: &str, within: Duration, script: &str) -> serde_json::Value {
         let deadline = Instant::now() + within;
         loop {
@@ -183,7 +273,9 @@ impl RealApp {
             if value["ok"] == serde_json::Value::Bool(true) {
                 return value;
             }
-            assert!(Instant::now() < deadline, "{what}: last answer {value}");
+            if Instant::now() >= deadline {
+                until_ok_expired(&format!("{what}: not within {within:?}"), &value);
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
@@ -270,8 +362,50 @@ impl RealApp {
             ),
         )
         .await;
-        // Its offer answered by now; no repository, so not opened.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        // Wait for the folder's offer to be answered, and refused: an offer
+        // still on its way when `.git` appears would open it, with no moment
+        // offering it again. The launch offer may have gone before this can
+        // watch it, so the page is told its window came back until an offer
+        // it watched comes back refused; the page offers the folder again
+        // only once its last offer was refused, so none is then on its way.
+        // Offers are watched on `fetch`, which Tauri's IPC calls by name for
+        // each command (`ipc://localhost/<command>`): its `invoke` is a
+        // property that cannot be replaced.
+        self.until_ok(
+            "the folder was offered and refused",
+            Duration::from_secs(30),
+            &format!(
+                "const done = arguments[arguments.length - 1];
+                 const want = {};
+                 const w = window;
+                 if (!w.__realappOffers) {{
+                   const inner = w.fetch.bind(w);
+                   w.__realappOffers = [];
+                   w.fetch = (url, init) => {{
+                     const sent = inner(url, init);
+                     if (String(url).endsWith('/hylla_open_project_set')) {{
+                       let dir = null;
+                       try {{ dir = JSON.parse(init?.body ?? 'null')?.dir ?? null; }} catch {{}}
+                       const offer = {{ dir, state: 'on its way' }};
+                       w.__realappOffers.push(offer);
+                       sent.then((r) => r.clone().json().then((body) => {{
+                         offer.state = r.headers.get('Tauri-Response') === 'ok' ? 'opened'
+                           : body?.choose_project === true ? 'refused' : 'failed: ' + JSON.stringify(body);
+                       }}), (e) => {{ offer.state = 'failed: ' + String(e); }});
+                     }}
+                     return sent;
+                   }};
+                 }}
+                 const offers = w.__realappOffers.filter((o) => o.dir === want);
+                 const failed = offers.find((o) => o.state !== 'refused' && o.state !== 'on its way');
+                 if (failed) {{ done({{ ok: false, error: failed.state, offers }}); return; }}
+                 if (offers.some((o) => o.state === 'refused')) {{ done({{ ok: true, offers }}); return; }}
+                 if (!offers.some((o) => o.state === 'on its way')) w.dispatchEvent(new Event('focus'));
+                 done({{ ok: false, offers }});",
+                serde_json::to_string(&want).expect("json")
+            ),
+        )
+        .await;
         let before = self.opened_project().await;
         assert_ne!(
             before.as_deref(),
@@ -279,14 +413,6 @@ impl RealApp {
             "{want} opened before it was a repository"
         );
         std::fs::create_dir_all(dir.join(".git")).expect("a repository");
-        // A new repository sends no event: until the window comes back,
-        // what was open stays open.
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        assert_eq!(
-            self.opened_project().await,
-            before,
-            "the project changed with no moment to offer the folder again"
-        );
         let raised = self
             .run_async(
                 "const done = arguments[arguments.length - 1];
@@ -302,16 +428,21 @@ impl RealApp {
     /// `after` says what should have opened it.
     pub async fn until_project(&self, dir: &Path, after: &str) {
         let want = dir.display().to_string();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let within = Duration::from_secs(20);
+        let deadline = Instant::now() + within;
+        let first = self.opened_project().await;
         loop {
             let open = self.opened_project().await;
             if open.as_deref() == Some(want.as_str()) {
                 return;
             }
-            assert!(
-                Instant::now() < deadline,
-                "{after} and {want} is not the project: {open:?}"
-            );
+            if Instant::now() >= deadline {
+                project_wait_expired(
+                    &format!("{after} and {want} is not the project within {within:?}"),
+                    first.as_deref(),
+                    open.as_deref(),
+                );
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
@@ -334,6 +465,53 @@ impl RealApp {
             "the window is not painting ({seen}); a screenshot now would show a stale frame. \
              Uncover some of its window and re-run; never bring it to the front."
         );
+        let b64 = self.window_png_b64().await;
+        std::fs::write(path, decode_b64(&b64)).expect("write screenshot");
+        println!("screenshot: {}", path.display());
+    }
+
+    /// Drives the window labelled `handle` from now on (W3C Switch To
+    /// Window), once it is open: a window just asked for opens a moment later.
+    pub async fn switch_to(&self, handle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let body = self
+                .client
+                .get(format!(
+                    "{}/session/{}/window/handles",
+                    self.base, self.session
+                ))
+                .send()
+                .await
+                .expect("window handles")
+                .text()
+                .await
+                .expect("window handles body");
+            let handles: serde_json::Value =
+                serde_json::from_str(&body).expect("window handles json");
+            if handles["value"]
+                .as_array()
+                .is_some_and(|hs| hs.iter().any(|h| h == handle))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no window {handle} within 20s: {handles}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        post_json(
+            &self.client,
+            format!("{}/session/{}/window", self.base, self.session),
+            serde_json::json!({ "handle": handle }),
+        )
+        .await;
+    }
+
+    /// The window's pixels as WebDriver hands them over, a base64 PNG, with no
+    /// check that the window paints: for a test whose subject is that check.
+    pub async fn window_png_b64(&self) -> String {
         let body = self
             .client
             .get(format!("{}/session/{}/screenshot", self.base, self.session))
@@ -344,9 +522,10 @@ impl RealApp {
             .await
             .expect("screenshot body");
         let encoded: serde_json::Value = serde_json::from_str(&body).expect("screenshot json");
-        let b64 = encoded["value"].as_str().expect("screenshot base64");
-        std::fs::write(path, decode_b64(b64)).expect("write screenshot");
-        println!("screenshot: {}", path.display());
+        encoded["value"]
+            .as_str()
+            .expect("screenshot base64")
+            .to_owned()
     }
 
     /// Ends the session; the app stops when this value drops.
@@ -395,13 +574,89 @@ pub enum Writer {
 /// `HYLLA_REALAPP_DATA_DIR` (the app's data dir) and `HYLLA_REALAPP_CLI`.
 pub async fn run_specs_as(test: &str, specs: &[&str], writer: Writer) {
     let data = tempfile::tempdir().expect("data dir");
-    run_specs_in(test, specs, data.path(), &[], writer).await;
+    run_specs_in(test, specs, data.path(), &[], writer, Ending::Runs, None).await;
+}
+
+/// A diagnostic selects one exact case without weakening the full-suite check.
+pub async fn run_case_as(test: &str, spec: &str, case: &str, writer: Writer) {
+    let data = tempfile::tempdir().expect("data dir");
+    run_specs_in(
+        test,
+        &[spec],
+        data.path(),
+        &[],
+        writer,
+        Ending::Runs,
+        Some(case),
+    )
+    .await;
 }
 
 /// [`run_specs`] on `data`, a data dir the caller has already seeded, with
 /// `env` set for the specs as well.
 pub async fn run_specs_on(test: &str, specs: &[&str], data: &Path, env: &[(&str, &Path)]) {
-    run_specs_in(test, specs, data, env, Writer::None).await;
+    run_specs_in(test, specs, data, env, Writer::None, Ending::Runs, None).await;
+}
+
+/// [`run_specs`] for specs that end the app themselves, as an install's
+/// update does: the app must be gone when they finish. They are given its data
+/// directory as `HYLLA_REALAPP_DATA_DIR`.
+pub async fn run_specs_quitting(test: &str, specs: &[&str]) {
+    let data = tempfile::tempdir().expect("data dir");
+    let env = [("HYLLA_REALAPP_DATA_DIR", data.path())];
+    run_specs_in(
+        test,
+        specs,
+        data.path(),
+        &env,
+        Writer::None,
+        Ending::Quits,
+        None,
+    )
+    .await;
+}
+
+/// How the app stands once the specs finish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Still running: a spec that ended it failed.
+    Runs,
+    /// Gone: the specs end it, and one still running failed.
+    Quits,
+}
+
+/// How long a fresh app's page is given to become visible.
+const VISIBLE_WITHIN: Duration = Duration::from_secs(10);
+
+/// Why specs cannot run on a page whose `document.visibilityState` is
+/// `state`, or `None` when they can. WebKit freezes animations in a hidden
+/// page, so a popover or dialog that closes never leaves it, and every spec
+/// after the first fails far from that cause.
+pub fn hidden_page_refusal(test: &str, state: &serde_json::Value) -> Option<String> {
+    (state != "visible").then(|| {
+        format!(
+            "{test}: NOT RUN: the test app's page is not visible (document.visibilityState is \
+             {state}). WebKit freezes animations in a hidden page, so a popover or dialog that \
+             closes stays drawn, and the specs would fail on that. Make the test window \
+             visible on a screen and run again."
+        )
+    })
+}
+
+/// Waits for `app`'s page to be visible, and fails at once naming it when it
+/// does not become so.
+async fn require_visible(app: &RealApp, test: &str) {
+    let deadline = Instant::now() + VISIBLE_WITHIN;
+    loop {
+        let state = app.run("return document.visibilityState").await;
+        let Some(refusal) = hidden_page_refusal(test, &state) else {
+            return;
+        };
+        if Instant::now() > deadline {
+            panic!("{refusal}");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 async fn run_specs_in(
@@ -410,9 +665,13 @@ async fn run_specs_in(
     data: &Path,
     env: &[(&str, &Path)],
     writer: Writer,
+    ending: Ending,
+    case: Option<&str>,
 ) {
     let bin = wdio_bin(test);
+    println!("{test}: fresh spec launch starting: {specs:?}");
     let app = RealApp::launch(&bin, data).await;
+    require_visible(&app, test).await;
     // The specs open a session of their own.
     let base = app.base().to_owned();
     let mut running = app.end().await;
@@ -424,16 +683,25 @@ async fn run_specs_in(
         env,
         writer,
     }
-    .run(&base, running.home())
+    .run_selected(&base, running.home(), case)
     .await;
     // A spec that timed out on an app that had died would otherwise read as
     // the page's fault.
-    let gone = (!running.alive()).then(|| running.exit_report());
+    let still = running.alive();
+    let gone = (!still && ending == Ending::Runs).then(|| running.exit_report());
     running.stop();
     if let Some(gone) = gone {
         panic!("while the specs ran, {gone}");
     }
-    ran.check();
+    assert!(
+        !(still && ending == Ending::Quits),
+        "{test}: the specs were to end the app, and it still ran"
+    );
+    if let Some(case) = case {
+        ran.check_case(specs[0], case);
+    } else {
+        ran.check();
+    }
 }
 
 /// One vitest run of real-app specs, against an app the caller launched.
@@ -462,6 +730,10 @@ impl Specs<'_> {
     /// Runs the specs against the app serving WebDriver at `base`, whose HOME
     /// is `home`, and returns once vitest exits.
     pub async fn run(&self, base: &str, home: &Path) -> Ran {
+        self.run_selected(base, home, None).await
+    }
+
+    async fn run_selected(&self, base: &str, home: &Path, case: Option<&str>) -> Ran {
         let Self {
             test,
             specs,
@@ -482,7 +754,8 @@ impl Specs<'_> {
             #[cfg(not(unix))]
             panic!("NOT RUN {test}: the CLI-as-hylla link is unix-only");
         }
-        let status = spawn_vitest(specs, base, &workspace, data, env, writer, &cli).await;
+        let cli = (writer == Writer::Orchestrator).then_some(cli.as_path());
+        let status = spawn_vitest(specs, base, &workspace, data, env, cli, case).await;
         Ran {
             test: test.to_owned(),
             specs: specs.iter().map(|s| (*s).to_owned()).collect(),
@@ -498,8 +771,8 @@ async fn spawn_vitest(
     workspace: &Path,
     data: &Path,
     env: &[(&str, &Path)],
-    writer: Writer,
-    cli: &Path,
+    cli: Option<&Path>,
+    case: Option<&str>,
 ) -> std::process::ExitStatus {
     let app_dir = manifest_dir()
         .parent()
@@ -527,7 +800,17 @@ async fn spawn_vitest(
         .env_remove("HYLLA_REALAPP_CLI")
         .env_remove("HYLLA_REALAPP_SHOTS")
         .env_remove("HYLLA_REALAPP_PICTURES");
-    if writer == Writer::Orchestrator {
+    command.args(diagnostic::case_args(case));
+    // Under the gate's load-flake step, the gate's own second report too: vitest's JSON report
+    // cannot show an error outside a test, and beside a timeout that would read as the timeout.
+    if std::env::var_os(REPORT_DIR_ENV).is_some() {
+        let reporter = std::env::var(GATE_REPORTER_ENV)
+            .unwrap_or_else(|_| panic!("{REPORT_DIR_ENV} is set and {GATE_REPORTER_ENV} is not"));
+        command
+            .arg(format!("--reporter={reporter}"))
+            .env("GATE_FLAKES_VITEST_REPORT", gate_report(&report));
+    }
+    if let Some(cli) = cli {
         command
             .env("HYLLA_REALAPP_DATA_DIR", data)
             .env("HYLLA_REALAPP_CLI", cli);
@@ -540,6 +823,7 @@ async fn spawn_vitest(
     }
     // A report left by an earlier run on this data dir would be read as this one's.
     let _ = std::fs::remove_file(&report);
+    let _ = std::fs::remove_file(gate_report(&report));
     let mut child = command.spawn().expect("start vitest");
     let deadline = Instant::now() + SPEC_RUN_LIMIT;
     loop {
@@ -556,10 +840,69 @@ async fn spawn_vitest(
     }
 }
 
+#[path = "diagnostic.rs"]
+mod diagnostic;
+
+/// Where, when set, each test keeps the vitest report it is judged on, as
+/// `<test>.json`, replaced by each later check. The gate's load-flake step
+/// reads it (`xtask/src/gate_flakes.rs`): the report itself sits in the
+/// test's data dir, which goes when the test ends. A tooling knob, so it
+/// stays out of the `HYLLA_` names the app reads as configuration.
+pub const REPORT_DIR_ENV: &str = "XTASK_REALAPP_REPORT_DIR";
+
+/// The gate's second vitest reporter (`xtask/src/gate_flakes_vitest_reporter.mjs`), which the
+/// step writes out and names here whenever it sets [`REPORT_DIR_ENV`].
+pub const GATE_REPORTER_ENV: &str = "XTASK_REALAPP_GATE_REPORTER";
+
+/// Where the gate's second report of the run reporting to `report` goes.
+fn gate_report(report: &Path) -> std::path::PathBuf {
+    report.with_extension("gate.json")
+}
+
 impl Ran {
+    /// Keeps both reports in [`REPORT_DIR_ENV`] before they are judged, as `<test>.json` and
+    /// `<test>.gate.json`.
+    fn keep(&self) {
+        // With no report, the check fails on its own words, and nothing is kept.
+        let Ok(dir) = std::env::var(REPORT_DIR_ENV) else {
+            return;
+        };
+        if !self.report.exists() {
+            return;
+        }
+        let dir = Path::new(&dir);
+        for (from, to) in [
+            (self.report.clone(), format!("{}.json", self.test)),
+            (
+                gate_report(&self.report),
+                format!("{}.gate.json", self.test),
+            ),
+        ] {
+            let to = dir.join(to);
+            // A second report that is missing is kept missing: the gate reads that as real.
+            if !from.exists() {
+                let _ = std::fs::remove_file(&to);
+                continue;
+            }
+            std::fs::create_dir_all(dir)
+                .and_then(|()| std::fs::copy(&from, &to).map(drop))
+                .unwrap_or_else(|e| panic!("keep {} as {}: {e}", from.display(), to.display()));
+        }
+    }
+
+    fn check_case(self, spec: &str, case: &str) {
+        self.keep();
+        let text = std::fs::read_to_string(&self.report)
+            .unwrap_or_else(|e| panic!("no vitest report at {}: {e}", self.report.display()));
+        diagnostic::validate(self.status.success(), &text, spec, case)
+            .unwrap_or_else(|e| panic!("{}: {e}", self.test));
+        println!("{}: exactly one selected case passed: {case}", self.test);
+    }
+
     /// Panics unless every spec ran and every test in them passed: a spec's
     /// own SKIP is a spec that saw no app, and proved nothing.
     pub fn check(self) {
+        self.keep();
         let Self {
             test,
             specs,
@@ -595,20 +938,26 @@ impl Ran {
 }
 
 async fn wait_for_status(client: &reqwest::Client, base: &str, app: &mut Reaped) {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let within = Duration::from_secs(90);
+    let deadline = Instant::now() + within;
     loop {
         if !app.alive() {
             panic!("before serving WebDriver, {}", app.exit_report());
         }
-        if let Ok(resp) = client.get(format!("{base}/status")).send().await {
-            if resp.status().is_success() {
-                return;
+        // What the app answered this time, if it answered: an error status
+        // from a live app is its own failure, and only no answer is the clock's.
+        let answered = match client.get(format!("{base}/status")).send().await {
+            Ok(resp) if resp.status().is_success() => return,
+            Ok(resp) => Some(resp.status()),
+            Err(_) => None,
+        };
+        if Instant::now() >= deadline {
+            let what = format!("no WebDriver /status at {base} within {within:?}");
+            match answered {
+                Some(status) => panic!("{what}: it answered {status}"),
+                None => bound_expired(&what),
             }
         }
-        assert!(
-            Instant::now() < deadline,
-            "no WebDriver /status at {base} within 90s"
-        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -624,11 +973,44 @@ async fn post_json(
         .body(body.to_string())
         .send()
         .await
-        .unwrap_or_else(|e| panic!("POST {url}: {e}"))
+        .unwrap_or_else(|e| request_failed(&format!("POST {url}"), &e))
         .text()
         .await
-        .unwrap_or_else(|e| panic!("POST {url} body: {e}"));
+        .unwrap_or_else(|e| request_failed(&format!("POST {url} body"), &e));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("POST {url} -> {text}: {e}"))
+}
+
+/// Panics for an [`RealApp::until_ok`] wait whose last answer was `last`: as
+/// a bound expiry only when that answer was a plain not-yet, `"ok": false`
+/// with no error. A rejected invoke or a script error answered something
+/// else, and that is a failure of its own, never the clock's.
+pub fn until_ok_expired(what: &str, last: &serde_json::Value) -> ! {
+    let not_yet =
+        last.get("ok") == Some(&serde_json::Value::Bool(false)) && last.get("error").is_none();
+    if not_yet {
+        bound_expired(&format!("{what}; last answer {last}"));
+    }
+    panic!("{what}; last answer {last}")
+}
+
+/// Panics for a wait on a project that did not open: as a bound expiry only
+/// while nothing is open or nothing changed since the wait began (`first`).
+/// Another project open is a wrong value, never the clock's.
+pub fn project_wait_expired(what: &str, first: Option<&str>, open: Option<&str>) -> ! {
+    if open.is_none() || open == first {
+        bound_expired(&format!("{what}: {open:?}"));
+    }
+    panic!("{what}: another project is open: {open:?}")
+}
+
+/// Panics for a WebDriver request that failed: as a bound expiry only when
+/// the client's own timeout ran out. A refused connection is what a dead app
+/// gives, so it stays a plain failure.
+pub fn request_failed(what: &str, e: &reqwest::Error) -> ! {
+    if e.is_timeout() {
+        bound_expired(&format!("{what}: {e}"));
+    }
+    panic!("{what}: {e}")
 }
 
 /// Standard base64 with no dependency: the screenshot is the only decoder this

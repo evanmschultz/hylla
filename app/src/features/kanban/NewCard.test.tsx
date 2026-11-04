@@ -9,6 +9,7 @@ import type { HyllaClient, KanbanColumn } from "@/lib/hylla";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -70,6 +71,13 @@ function desk(
 /** Whom the board says a new card goes to unless picked otherwise. */
 const DEFAULT_TO = ["lead", "reviewer"];
 
+/** A board with two columns that are the person's alone, Drafts first. */
+const WITH_DRAFTS: KanbanColumn[] = [
+  ...COLUMNS,
+  { name: "ideas", label: "Ideas", position: 50, private: true },
+  { name: "drafts", label: "Drafts", position: 40, private: true },
+];
+
 function open(
   c: HyllaClient,
   defaults: readonly string[] = DEFAULT_TO,
@@ -77,13 +85,14 @@ function open(
     participants?: readonly string[];
     aliases?: Record<string, string>;
   } = {},
+  columns: KanbanColumn[] = COLUMNS,
 ) {
   const onCreated = vi.fn();
   const onClose = vi.fn();
   render(
     <NewCardPanel
       client={c}
-      columns={COLUMNS}
+      columns={columns}
       person="developer"
       recipientsDefault={defaults}
       participants={known.participants}
@@ -288,7 +297,7 @@ describe("a new card", () => {
     }
     expect(create.hasAttribute("aria-disabled")).toBe(true);
     expect(within(form).getByTestId("composer-to-none").textContent).toBe(
-      "Pick who gets this, or type @name.",
+      "Pick who gets this, or type @ to pick a name.",
     );
     fireEvent.keyDown(within(form).getByLabelText("Details"), {
       key: "Enter",
@@ -316,6 +325,230 @@ describe("a new card", () => {
       expect(d.calls("hylla_card_create")).toEqual([
         { request: expect.objectContaining({ to: ["reviewer"] }) },
       ]),
+    );
+  });
+
+  it("saves a draft for no one into the board's first private column, while Create still waits for a pick (DL-738 item 4)", async () => {
+    const d = desk();
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    // A draft needs a title, as any card does.
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    fireEvent.click(save);
+    expect(d.calls("hylla_card_create")).toEqual([]);
+    // Spaces are no title.
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "   " },
+    });
+    expect(save.hasAttribute("aria-disabled")).toBe(true);
+    expect(
+      within(form)
+        .getByRole("button", { name: "Create card" })
+        .hasAttribute("aria-disabled"),
+    ).toBe(true);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "An idea" },
+    });
+    fireEvent.change(within(form).getByLabelText("Details"), {
+      target: { value: "first words" },
+    });
+    for (const name of DEFAULT_TO) {
+      fireEvent.click(
+        within(form).getByRole("button", { name: `Remove ${name}` }),
+      );
+    }
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
+    expect(save.hasAttribute("aria-disabled")).toBe(false);
+    // Said under the buttons, so the person knows where it goes.
+    expect(save.getAttribute("aria-describedby")).toBeTruthy();
+    expect(
+      document.getElementById(save.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Save draft keeps it in Drafts, for you alone, until you send it.");
+    fireEvent.click(save);
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: {
+            key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            title: "An idea",
+            body: "first words",
+            column: "drafts",
+            to: [],
+          },
+        },
+      ]),
+    );
+    await waitFor(() =>
+      expect(onCreated).toHaveBeenCalledWith(
+        "An idea",
+        "hylla.work@main/card/new",
+      ),
+    );
+  });
+
+  it("keeps whoever was picked on a saved draft, whatever column is chosen", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Later" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Save draft" }));
+    await waitFor(() =>
+      expect(d.calls("hylla_card_create")).toEqual([
+        {
+          request: expect.objectContaining({
+            column: "drafts",
+            to: DEFAULT_TO,
+          }),
+        },
+      ]),
+    );
+  });
+
+  it("saves one draft however fast Save draft and Create are pressed while it is on its way", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Quick" },
+    });
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    fireEvent.click(
+      within(form).getByRole("button", { name: /Create card|Creating…/ }),
+    );
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(1));
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(d.calls("hylla_card_create")).toHaveLength(1);
+  });
+
+  it("makes one card when Create and Save draft are pressed again before the form is drawn again", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const { form, onCreated } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Twice" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    // All three land before the render that marks the form busy.
+    act(() => {
+      create.click();
+      save.click();
+      create.click();
+    });
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(1));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toHaveLength(1);
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+
+  it("refuses a Save draft pressed with no title, though the press lands", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, WITH_DRAFTS);
+    const save = within(form).getByRole("button", { name: "Save draft" });
+    for (const title of ["", "   "]) {
+      fireEvent.change(within(form).getByLabelText("Title"), {
+        target: { value: title },
+      });
+      fireEvent.click(save);
+    }
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("holds Create back on a board that declares no columns", async () => {
+    const d = desk();
+    const { form } = open(d.client, DEFAULT_TO, {}, []);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Nowhere to go" },
+    });
+    const create = within(form).getByRole("button", { name: "Create card" });
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
+    fireEvent.click(create);
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("locks the form while the card is on its way, and clears the last refusal as it goes", async () => {
+    let calls = 0;
+    let answer: (v: unknown) => void = () => undefined;
+    const d = desk(() => {
+      calls += 1;
+      if (calls === 1) throw { error: "The board is busy. Try again." };
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    });
+    const { form, onCreated } = open(d.client);
+    const title = within(form).getByLabelText("Title") as HTMLInputElement;
+    fireEvent.change(title, { target: { value: "Plan" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    expect((await within(form).findByRole("alert")).textContent).toContain(
+      "The board is busy. Try again.",
+    );
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await waitFor(() => expect(d.calls("hylla_card_create")).toHaveLength(2));
+    // On its way: the old refusal is gone, and nothing can be changed.
+    expect(within(form).queryByRole("alert")).toBe(null);
+    expect(title.disabled).toBe(true);
+    expect(
+      within(form).getByRole("button", { name: "Creating…" }),
+    ).toBeTruthy();
+    answer({
+      node_id: "hylla.work@main/card/new",
+      card_id: "hylla.work@main/card/new",
+      attached: 0,
+    });
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+  });
+
+  it("takes a refusal away when it is dismissed, keeping what was typed", async () => {
+    const d = desk(() => {
+      throw { error: "That column is not on this board. Pick another." };
+    });
+    const { form } = open(d.client);
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    await within(form).findByRole("alert");
+    fireEvent.click(
+      within(form).getByRole("button", { name: "Dismiss this error" }),
+    );
+    await waitFor(() => expect(within(form).queryByRole("alert")).toBe(null));
+    expect(
+      (within(form).getByLabelText("Title") as HTMLInputElement).value,
+    ).toBe("Plan");
+  });
+
+  it("offers no Save draft where the board has no private column", () => {
+    const { form } = open(desk().client);
+    expect(within(form).queryByRole("button", { name: "Save draft" })).toBe(
+      null,
     );
   });
 
@@ -383,7 +616,7 @@ describe("a new card", () => {
     expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
   });
 
-  it("lets a typed @name address it with no one picked, and leaves the name to the desktop (DL-619 item 1)", async () => {
+  it("never wakes Create for a typed @name: nothing is read out of the text (DL-681 item 2)", () => {
     const d = desk();
     const { form } = open(d.client);
     fireEvent.change(within(form).getByLabelText("Title"), {
@@ -395,18 +628,45 @@ describe("a new card", () => {
       );
     }
     const create = within(form).getByRole("button", { name: "Create card" });
-    expect(create.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.change(within(form).getByLabelText("Details"), {
       target: { value: "@planner can you take this?" },
     });
-    expect(create.hasAttribute("aria-disabled")).toBe(false);
+    expect(create.hasAttribute("aria-disabled")).toBe(true);
     fireEvent.click(create);
+    expect(d.calls("hylla_card_create")).toEqual([]);
+  });
+
+  it("picks with @ in Details: the name joins To and goes with the card as a mention its own recipients may hold (DL-681 items 1 and 5)", async () => {
+    const d = desk();
+    const { form } = open(d.client, ["lead"], {
+      participants: ["lead", "planner"],
+    });
+    fireEvent.change(within(form).getByLabelText("Title"), {
+      target: { value: "Plan" },
+    });
+    const details = within(form).getByLabelText(
+      "Details",
+    ) as HTMLTextAreaElement;
+    details.focus();
+    for (const ch of "Ask @pl") {
+      fireEvent.change(details, { target: { value: details.value + ch } });
+    }
+    expect(
+      within(screen.getByRole("listbox", { name: "Who to mention" }))
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["planner"]);
+    fireEvent.keyDown(details, { key: "Enter" });
+    // The box shows the name; the card's text keeps the link it stands for.
+    expect(details.value).toBe("Ask @planner ");
+    fireEvent.click(within(form).getByRole("button", { name: "Create card" }));
     await waitFor(() =>
       expect(d.calls("hylla_card_create")).toEqual([
         {
           request: expect.objectContaining({
-            to: [],
-            body: "@planner can you take this?",
+            body: "Ask [@planner](./ref/r1) ",
+            to: ["lead", "planner"],
+            links: [{ key: "r1", target: { kind: "person", name: "planner" } }],
           }),
         },
       ]),

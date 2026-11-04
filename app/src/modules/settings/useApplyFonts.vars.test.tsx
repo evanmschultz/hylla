@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+const FALLBACK = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace';
 
 /** WebKit as measured: only an installed face loads as `local()`. */
 let installed: string[] = [];
@@ -58,6 +58,20 @@ async function load() {
 }
 
 describe("the font variables each window writes", () => {
+  it("the interface uses the system chain unless the user names a face", async () => {
+    const { usePreferencesStore, useApplyFonts } = await load();
+    release();
+    usePreferencesStore.setState({ uiFontFamily: "" });
+    renderHook(() => useApplyFonts());
+    expect(root("--ui-font-family")).toBe(
+      "system-ui, -apple-system, sans-serif",
+    );
+    act(() => usePreferencesStore.setState({ uiFontFamily: "Lexend" }));
+    expect(root("--ui-font-family")).toBe(
+      '"Lexend", system-ui, -apple-system, sans-serif',
+    );
+  });
+
   it("a blank Code font is written only once detection has settled, as the installed face", async () => {
     const { usePreferencesStore, useApplyFonts } = await load();
     usePreferencesStore.setState({ codeFontFamily: "" });

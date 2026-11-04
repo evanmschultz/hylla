@@ -13,13 +13,16 @@
 //!   (not blob-stored: it is small, human/agent-readable text destined for a
 //!   graph node's own text predicate, not opaque binary content).
 //!
-//! Hostile input dies before the native parser: [`crate::gate`] screens raw
+//! Hostile input dies before the native parser: [`crate::gate()`] screens raw
 //! bytes in pure Rust and rejected bytes are never parsed, which is what keeps
 //! pdfium — the attack surface — from ever seeing an adversarial document. The
 //! native library itself is already bound and its process-global initialised
 //! when the loader is constructed, so residency is outside the gate's reach.
 
 use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use camino::Utf8Path;
 use hylla_storage::BlobStore;
@@ -46,6 +49,18 @@ pub const PDFIUM_MAC_ARM64_DOWNLOAD_URL: &str = "https://github.com/bblanchon/pd
 /// Errors from loading a document through [`PdfiumDocLoader`].
 #[derive(Debug, thiserror::Error)]
 pub enum DocLoadError {
+    /// The requested native library path could not be resolved.
+    #[error("failed to resolve pdfium library path {path}: {source}")]
+    LibraryPath { path: PathBuf, source: io::Error },
+
+    /// A different native library is already bound in this process.
+    #[error("pdfium library already bound at {bound}; requested {requested}")]
+    LibraryAlreadyBound { bound: PathBuf, requested: PathBuf },
+
+    /// The shared owner's state cannot be trusted after a construction panic.
+    #[error("pdfium library owner mutex is poisoned")]
+    LibraryOwnerPoisoned,
+
     /// Binding to (or calling into) the native pdfium library failed.
     ///
     /// This is the ONE failure mode this crate refuses to swallow into a
@@ -121,9 +136,7 @@ pub trait DocLoader {
     ) -> impl Future<Output = Result<LoadedDoc, Self::Error>>;
 }
 
-/// A borrowed loader loads as the loader itself. pdfium binds once per
-/// process ([`PdfiumDocLoader::bind_at`]), so a second owner of the same
-/// library can only borrow the first.
+/// A borrowed loader preserves the loader's declared gate caps.
 impl<T: DocLoader + ?Sized> DocLoader for &T {
     type Error = T::Error;
 
@@ -136,18 +149,25 @@ impl<T: DocLoader + ?Sized> DocLoader for &T {
     }
 }
 
-/// The pdfium-backed [`DocLoader`]: PDF pages rendered/extracted via
-/// `pdfium-render` 0.9.2.
+struct OwnedBinding {
+    path: PathBuf,
+    pdfium: Arc<Pdfium>,
+}
+
+// Pdfium's bindings are process-global. Retain our owner and serialize construction
+// so only a verified matching library path can share it.
+static PDFIUM_OWNER: Mutex<Option<OwnedBinding>> = Mutex::new(None);
+
+/// The pdfium-backed [`DocLoader`], with a shared native owner and local gate caps.
 pub struct PdfiumDocLoader {
-    pdfium: Pdfium,
+    pdfium: Arc<Pdfium>,
     caps: PdfGateCaps,
 }
 
 impl PdfiumDocLoader {
     /// Binds to the native pdfium dynamic library located at `lib_dir` (the
     /// directory containing `libpdfium.dylib`/`libpdfium.so`/`pdfium.dll`),
-    /// per the `Pdfium::bind_to_library` + `pdfium_platform_library_name_at_path`
-    /// pattern verified live against `pdfium-render` 0.9.2 in `tech_apis.md`.
+    /// without falling back to a system library.
     ///
     /// Takes an explicit `lib_dir` rather than reading an environment
     /// variable itself — `hylla-config` is the sole reader of `std::env`
@@ -155,27 +175,54 @@ impl PdfiumDocLoader {
     /// passes it in. `caps` are the operator's declared gate caps
     /// ([`PdfGateCaps::from_declared`]); every load is screened under them.
     ///
-    /// `Pdfium::new` sets a process-global `OnceCell`, so this succeeds at most
-    /// once per process: on a second call `Pdfium::bind_to_library` sees the
-    /// global already set and returns
-    /// `PdfiumError::PdfiumLibraryBindingsAlreadyInitialized`, which `?`
-    /// propagates before `Pdfium::new` is reached — a typed error, not a
-    /// silent rebind. Both the bind and that global therefore happen here, at
-    /// construction, before any PDF byte is read; the structural gate runs
-    /// later, per load, and governs only what reaches the parser.
+    /// Each call resolves the full native library path before sharing Hylla's
+    /// owner. Matching canonical paths share that owner; gate caps remain local
+    /// to each loader. The owner stays alive because Pdfium's bindings are
+    /// process-global. Construction precedes PDF screening; the structural gate
+    /// governs only what reaches the parser.
+    ///
+    /// External initialization is not adopted: its already-initialized error
+    /// propagates. External code racing a bind or `Pdfium::new` against this
+    /// constructor is unsupported; this mutex serializes Hylla constructors only.
     ///
     /// # Errors
-    /// Returns [`DocLoadError::Pdfium`] if no native library is found at
-    /// `lib_dir` (typically `PdfiumError::LoadLibraryError`), or if this
-    /// process already bound the library. See
+    /// Returns [`DocLoadError::LibraryPath`] if the full path cannot be resolved,
+    /// [`DocLoadError::LibraryAlreadyBound`] for a different canonical path, or
+    /// [`DocLoadError::LibraryOwnerPoisoned`] if the owner's mutex is poisoned.
+    /// Native binding errors propagate as [`DocLoadError::Pdfium`]. See
     /// [`PDFIUM_MAC_ARM64_DOWNLOAD_URL`] for where to fetch the library.
     pub fn bind_at(lib_dir: &Utf8Path, caps: PdfGateCaps) -> Result<Self, DocLoadError> {
         let library_path = Pdfium::pdfium_platform_library_name_at_path(lib_dir.as_std_path());
-        let bindings = Pdfium::bind_to_library(library_path)?;
-        Ok(Self {
-            pdfium: Pdfium::new(bindings),
-            caps,
-        })
+        let canonical_path =
+            library_path
+                .canonicalize()
+                .map_err(|source| DocLoadError::LibraryPath {
+                    path: library_path,
+                    source,
+                })?;
+        let mut owner = PDFIUM_OWNER
+            .lock()
+            .map_err(|_| DocLoadError::LibraryOwnerPoisoned)?;
+        if let Some(bound) = owner.as_ref() {
+            if bound.path != canonical_path {
+                return Err(DocLoadError::LibraryAlreadyBound {
+                    bound: bound.path.clone(),
+                    requested: canonical_path,
+                });
+            }
+            return Ok(Self {
+                pdfium: Arc::clone(&bound.pdfium),
+                caps,
+            });
+        }
+
+        let bindings = Pdfium::bind_to_library(&canonical_path)?;
+        let pdfium = Arc::new(Pdfium::new(bindings));
+        *owner = Some(OwnedBinding {
+            path: canonical_path,
+            pdfium: Arc::clone(&pdfium),
+        });
+        Ok(Self { pdfium, caps })
     }
 
     /// The gate caps every load is screened under.

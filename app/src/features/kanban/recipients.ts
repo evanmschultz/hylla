@@ -109,15 +109,102 @@ function onceEach(
   return out;
 }
 
+/** The id of the newest recipients change on `card`, or `null` for none. */
+export function lastRecipientsChange(
+  card: AnyCard | null | undefined,
+): string | null {
+  if (card === null || card === undefined) return null;
+  let last: string | null = null;
+  for (const entry of card.comments) {
+    if (entry.change?.action === "recipients") last = entry.id;
+  }
+  return last;
+}
+
+/**
+ * The defaults taken off `card`, by current name: each a recipients change on
+ * it removed and that it does not go to now. The card's own list wins for it
+ * (DL-694 item 1), so its later items start without them. With `after`, only
+ * changes later than that entry count; one the card no longer holds counts
+ * them all.
+ */
+function takenOff(
+  card: AnyCard | null | undefined,
+  aliases: Aliases,
+  after: string | null = null,
+): Set<string> {
+  const off = new Set<string>();
+  if (card === null || card === undefined) return off;
+  // A run's step card is sent to no one, so has no list of its own.
+  const own = "to" in card ? (card.to ?? []) : [];
+  const now = new Set(onceEach(own, null, aliases));
+  // No `after`, or one the card no longer holds, finds no entry: from the
+  // first.
+  const from = card.comments.findIndex((e) => e.id === after) + 1;
+  for (const entry of card.comments.slice(from)) {
+    if (entry.change?.action !== "recipients") continue;
+    const removed: unknown = entry.change.removed;
+    if (!Array.isArray(removed)) continue;
+    for (const name of removed) {
+      if (typeof name !== "string") continue;
+      const current = currentName(name, { aliases });
+      if (!now.has(current)) off.add(current);
+    }
+  }
+  return off;
+}
+
+/** `names.defaults`, less any taken off `card`. */
+function defaultsFor(
+  names: BoardNames,
+  card: AnyCard | null | undefined,
+): string[] {
+  const off = takenOff(card, names.aliases);
+  return names.defaults.filter((name) => !off.has(currentName(name, names)));
+}
+
 /**
  * Who a new card or comment goes to when the person picks no one else: the
- * declared default recipients.
+ * declared default recipients, less any taken off `card`, the card it is
+ * written on. Every other card still has them (DL-694 item 2).
  */
 export function defaultRecipients(
   names: BoardNames,
   person: string | null,
+  card?: AnyCard | null,
 ): string[] {
-  return onceEach(names.defaults, person, names.aliases);
+  return onceEach(defaultsFor(names, card), person, names.aliases);
+}
+
+/**
+ * Who a reply on `card` starts addressed to: the card's own recipients now,
+ * by current names, never the board's defaults and never the reader. A name
+ * taken off the card is not on it, so it stays off. Where that leaves no one,
+ * the card's author, whom the reader can untick; on the reader's own card,
+ * no one, and the reader picks (card 98ade94c item 4).
+ */
+export function cardRecipients(
+  card: AnyCard,
+  person: string | null,
+  aliases: Aliases,
+): string[] {
+  const own = "to" in card ? (card.to ?? []) : [];
+  const named = onceEach(own, person, aliases);
+  return named.length > 0 ? named : onceEach([card.author], person, aliases);
+}
+
+/**
+ * A pick kept on `card`'s box, by current names, once each, less any name a
+ * recipients change the person had not seen took off the card (DL-694 item
+ * 1). A name they ticked back after the change stays: that tick is theirs.
+ */
+export function keptOnCard(
+  kept: { names: readonly string[]; seen: string | null },
+  names: { aliases: Aliases },
+  card: AnyCard | null | undefined,
+): string[] {
+  const off = takenOff(card, names.aliases, kept.seen);
+  return onceEach(kept.names, null, names.aliases).filter((n) => !off.has(n));
 }
 
 /**
@@ -142,14 +229,16 @@ export function nextAfterSend(
 
 /**
  * Who a reply goes to when the person picks no one else: whoever asked, then
- * the declared default recipients, who receive everything (DL-554 item 1).
+ * the declared default recipients, who receive everything (DL-554 item 1)
+ * but a card that took them off (DL-694).
  */
 export function replyRecipients(
   asker: string,
   names: BoardNames,
   person: string | null,
+  card?: AnyCard | null,
 ): string[] {
-  return onceEach([asker, ...names.defaults], person, names.aliases);
+  return onceEach([asker, ...defaultsFor(names, card)], person, names.aliases);
 }
 
 /**
