@@ -2232,8 +2232,14 @@ mod tests {
         )
         .unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("page server aborted: abort: controlled page-server failure"));
-        assert!(message.contains("Node v"));
+        assert!(
+            message.contains("page server aborted: abort: controlled page-server failure"),
+            "unexpected page-server guard error: {error:#}"
+        );
+        assert!(
+            message.contains("Node v"),
+            "missing runtime diagnostic: {error:#}"
+        );
         let report = read_json(&out).unwrap();
         assert_eq!(
             report["suites"][0]["specs"][1]["tests"][0]["results"],

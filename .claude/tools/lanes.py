@@ -428,17 +428,14 @@ STEPS = {
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
-    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
-    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
-    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
-    # which in a seed's throwaway checkout is nobody's.
+    # The unsigned simulator seed keeps the tracked production identity so its materialized
+    # inputs stay valid for publication. Lane builds apply their own identity.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
-                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
-                     "{override}"]),
+                     "--no-sign", "--config", "{override}"]),
     ],
 }
 
@@ -967,6 +964,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         inputs = materialized_inputs(src)
         _placeholder_frontend(src, set_name)
         env = cargo_env(build)
+        if set_name == "mobile":
+            # Unsigned seeds must not bake a caller's signing team into tracked Xcode inputs.
+            env.pop("APPLE_DEVELOPMENT_TEAM", None)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
