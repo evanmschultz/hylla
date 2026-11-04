@@ -1343,7 +1343,7 @@ fn outside_open_folder(state: &RouterState, path: &str) -> Option<Response> {
 
 /// A place outside the folders open on this host: refused before anything is
 /// read or written, in the words every host uses.
-fn outside_open_folders(refusal: crate::attachment_save::AttachmentSaveRefusal) -> Response {
+fn outside_open_folders(refusal: Box<crate::attachment_save::AttachmentSaveRefusal>) -> Response {
     (StatusCode::FORBIDDEN, Json(refusal)).into_response()
 }
 
@@ -4442,14 +4442,14 @@ mod tests {
         let (status, _) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0}"#,
+            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, unnamed) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1}"#,
+            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "on with no model named");
@@ -4458,7 +4458,7 @@ mod tests {
         let (status, set) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1}"#,
+            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{set}");
@@ -4521,7 +4521,7 @@ mod tests {
             axum::http::Request::post("/board_search_settings")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1}"#,
+                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
                 ))
                 .expect("request"),
         )
