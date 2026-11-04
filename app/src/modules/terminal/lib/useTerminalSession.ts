@@ -57,6 +57,7 @@ import {
   askShellsAgain,
   type EndedNotice,
   READ_AGAIN_FAILED_EVENT,
+  readShellsAgain,
 } from "./reattach";
 import {
   attachRemote,
@@ -653,8 +654,15 @@ function onAgentRunExited(ptyId: number): void {
 function typingRefusal(leafId: number, s: Session): string | null {
   if (s.replyMute > 0)
     return "it is redrawing its screen; try again in a moment";
-  if (s.spawnFailed && endedNotices.get(leafId)?.kind === "unread")
-    return "Hylla could not read whether its shell runs; press Enter in it to read again";
+  // Under a cover the grid takes no typing: the words point at the cover's
+  // own button and say what the cover says.
+  const cover = endedNotices.get(leafId);
+  if (cover?.kind === "unread" && cover.running)
+    return "Hylla could not connect to its shell, which is still running; use Try again on it";
+  if (cover?.kind === "unread")
+    return "Hylla could not read whether its shell runs; use Try again on it";
+  if (cover !== undefined)
+    return "its shell is not running; use Start a new shell on it";
   if (s.spawnFailed)
     return "its shell is not running; press Enter in it for a new shell";
   if (s.shellExited) return "its shell has ended";
@@ -1045,6 +1053,60 @@ function ensureLostListener(): void {
 }
 
 /**
+ * The desktop's word that a shown terminal's typing was dropped while the
+ * terminal carried on; `INPUT_DROPPED_EVENT` in
+ * `src-tauri/src/modules/pty/session.rs` must match.
+ */
+export const PTY_INPUT_DROPPED_EVENT = "hylla:pty-input-dropped";
+
+let droppedListening = false;
+
+function ensureInputDroppedListener(): void {
+  if (droppedListening || typeof window === "undefined") return;
+  droppedListening = true;
+  void listen<{ id: number; undelivered: number; waited_ms: number }>(
+    PTY_INPUT_DROPPED_EVENT,
+    (e) => markInputDropped(e.payload.id, e.payload.waited_ms),
+  ).catch((e: unknown) => {
+    sayListenRefused(
+      new ListenRefused(
+        PTY_INPUT_DROPPED_EVENT,
+        "dropped typing will not be said",
+        {
+          title: "Hylla cannot hear when typing is dropped.",
+          body: "If a terminal's program stops taking input, its pane will not say what was lost.",
+        },
+        e,
+      ),
+    );
+  });
+}
+
+/** The pane's words for typing the program in it never took. */
+export function inputDroppedWords(waitedMs: number): string {
+  const seconds = Math.max(1, Math.round(waitedMs / 1000));
+  return `The program in this terminal did not read your typing for ${seconds} s, so what you typed then was lost. Type it again when the program answers.`;
+}
+
+/**
+ * The program behind `ptyId` took none of its input for the input timeout:
+ * that typing is gone, and the terminal carries on. Said once in the pane,
+ * where the person is typing, in the same place a refused keystroke is said.
+ */
+export function markInputDropped(ptyId: number, waitedMs: number): void {
+  const leafId = leafIdForPty(ptyId);
+  if (leafId === null) return;
+  const s = sessions.get(leafId);
+  if (!s || s.remote || s.disposed) return;
+  deliverPtyBytes(
+    leafId,
+    textEncoder.encode(
+      `\r\n\x1b[33m[hylla] ${inputDroppedWords(waitedMs)}\x1b[0m\r\n`,
+    ),
+  );
+}
+
+/**
  * The shell behind `ptyId` was lost without an exit. Its pane stays with
  * the words, where an exit would close it, and Enter starts a new shell.
  * Where its terminal service stopped, the shell went with it: the tab is
@@ -1096,6 +1158,7 @@ async function openPtyWithRetry(
     if (
       e instanceof ShellGone ||
       e instanceof ShellNotHere ||
+      e instanceof ShellClosed ||
       e instanceof StartedOnDesktop ||
       e instanceof StartRefused
     )
@@ -1125,6 +1188,12 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
     // The pane's cover says why and offers a new shell; Enter does too.
     s.shellExited = true;
     s.spawnFailed = true;
+    return;
+  }
+  if (e instanceof ShellClosed) {
+    s.shellExited = true;
+    s.spawnFailed = true;
+    for (const cb of shellClosedListeners) cb(leafId);
     return;
   }
   if (e instanceof ShellGone) {
@@ -1717,6 +1786,26 @@ class ShellNotHere extends Error {
   }
 }
 
+const shellClosedListeners = new Set<(leafId: number) => void>();
+
+/**
+ * Hears of a restored pane whose shell a person closed, found when taking it
+ * back failed: whoever closes such panes closes it (DL-660 item 2).
+ */
+export function subscribeShellClosed(cb: (leafId: number) => void): () => void {
+  shellClosedListeners.add(cb);
+  return () => {
+    shellClosedListeners.delete(cb);
+  };
+}
+
+/** A restored leaf whose shell a person closed: its pane goes. */
+class ShellClosed extends Error {
+  constructor() {
+    super("its shell was closed");
+  }
+}
+
 /** Restored leaves' declared launch commands, not yet run. */
 const restoreLaunch = new Map<number, string>();
 
@@ -1840,7 +1929,28 @@ async function openPtyForSession(
     try {
       got = await reattachPty(live, { ...handlers, onData: gate.onData });
     } catch (e) {
-      console.warn("[hylla] reattach failed, starting a new shell:", e);
+      // Only a shell the computer no longer runs is replaced. One that still
+      // runs, or a list that cannot say, keeps the pane on it with Try
+      // again: a second shell beside it would run its restart command again.
+      const shells = await readShellsAgain();
+      // A shell a person closed never comes back (DL-660 item 2): its pane
+      // goes, with no new shell to run its restart command in.
+      if (shells.kind === "read" && shells.closed.has(live)) {
+        console.warn("[hylla] reattach failed, its shell was closed:", e);
+        restoreLaunch.delete(leafId);
+        throw new ShellClosed();
+      }
+      if (shells.kind !== "read" || shells.live.has(live)) {
+        console.warn("[hylla] reattach failed, the shell it names kept:", e);
+        const error = String(e).replace(/[\x00-\x1f\x7f]/g, " ");
+        const notice: EndedNotice =
+          shells.kind === "read"
+            ? { kind: "unread", error, running: true }
+            : { kind: "unread", error };
+        claimEndedShell(leafId, notice, live);
+        throw new ShellNotHere(notice);
+      }
+      console.warn("[hylla] reattach failed, its shell is gone:", e);
     }
     if (got) {
       gate.open(got);
@@ -2124,7 +2234,10 @@ function attachSession(
   // agent runs over the link, so every terminal hears them; only a local
   // shell can be lost here.
   ensureAgentActivityListener(onAgentRunExited);
-  if (!s.remote) ensureLostListener();
+  if (!s.remote) {
+    ensureLostListener();
+    ensureInputDroppedListener();
+  }
 
   if (!s.pty && !s.ptyOpening && !s.shellExited) {
     s.ptyOpening = true;

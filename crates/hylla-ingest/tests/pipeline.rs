@@ -80,6 +80,445 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("temp dir path is valid UTF-8")
 }
 
+#[derive(Clone, Copy)]
+enum RetainedCallerRoute {
+    Full,
+    Update,
+}
+
+impl RetainedCallerRoute {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Update => "update",
+        }
+    }
+}
+
+/// Path endpoints must have an open node window; this does not bind edges to node UUIDs.
+async fn open_edge_endpoint_violations(
+    storage: &SqliteStorage,
+    scope: &hylla_model::Scope,
+) -> Vec<(
+    hylla_model::NodeId,
+    hylla_model::NodeId,
+    hylla_model::NodeId,
+)> {
+    use futures::TryStreamExt;
+    use hylla_model::EdgeQuery;
+
+    let edges: Vec<hylla_model::Edge> = storage
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("open edges");
+    assert!(!edges.is_empty(), "endpoint oracle must read an open edge");
+    let mut violations = Vec::new();
+    for edge in edges {
+        for endpoint in [&edge.from, &edge.to] {
+            let windows = storage
+                .node_windows(scope, endpoint)
+                .await
+                .expect("endpoint windows");
+            if !windows.iter().any(|window| window.end.is_none()) {
+                violations.push((edge.from.clone(), edge.to.clone(), endpoint.clone()));
+            }
+        }
+    }
+    violations
+}
+
+async fn retained_caller_reversioned_target_case(route: RetainedCallerRoute) {
+    use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
+
+    let storage = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let repo = TempDir::new().expect("tempdir");
+    let root = utf8_root(&repo);
+    let workspace_dir = TempDir::new().expect("workspace tempdir");
+    let workspace = utf8_root(&workspace_dir);
+    let pipeline = embedding_pipeline(storage.clone(), blobs).with_language_servers(
+        testing::rust_analyzer()
+            .in_workspace_root(workspace.clone())
+            .with_session_bounds(hylla_ingest::SessionBounds {
+                initialize_timeout: std::time::Duration::from_secs(60),
+                call_timeout: std::time::Duration::from_secs(10),
+                rename_deadline: std::time::Duration::from_secs(10),
+                rename_retry: std::time::Duration::from_millis(50),
+                query_deadline: std::time::Duration::from_secs(10),
+                query_retry: std::time::Duration::from_millis(50),
+                ready_deadline: std::time::Duration::from_secs(120),
+                ready_retry: std::time::Duration::from_millis(50),
+                shutdown_timeout: std::time::Duration::from_secs(2),
+                exit_deadline: std::time::Duration::from_secs(2),
+                exit_poll: std::time::Duration::from_millis(20),
+                ..Default::default()
+            })
+            .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                idle_timeout: std::time::Duration::ZERO,
+                max_idle: 0,
+                query_parallelism: std::num::NonZeroUsize::MIN,
+                query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+            }),
+    );
+    std::fs::create_dir(root.join("src")).expect("src dir");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"edge_lock\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "mod callee;\nuse std::mem::take;\nuse callee::bar;\npub fn drain(values: &mut Vec<i32>) -> Vec<i32> {\n    take(values)\n}\npub fn foo() -> i32 {\n    bar()\n}\n",
+    )
+    .expect("caller file");
+    std::fs::write(
+        root.join("src/callee.rs"),
+        "pub fn bar() -> i32 {\n    2\n}\n",
+    )
+    .expect("callee file");
+    let artifact =
+        ArtifactRef::new(format!("github.com/me/edge-{}", route.name()), "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    async fn call_windows(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        from: &hylla_model::NodeId,
+        to: &hylla_model::NodeId,
+    ) -> Vec<hylla_storage::RowWindowTimes> {
+        storage
+            .edge_windows(scope, from, to, "depends_on", Some("calls"))
+            .await
+            .expect("call edge windows")
+    }
+    let (s1, s2) = (
+        Snapshot::committed(1).unwrap(),
+        Snapshot::committed(2).unwrap(),
+    );
+    pipeline
+        .ingest(&root, artifact.clone(), s1)
+        .await
+        .expect("seed caller and callee");
+    let at_s1 = NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(SnapshotPredicate::at(s1)),
+        ..Default::default()
+    };
+    let old_nodes = storage
+        .nodes_page(at_s1, std::num::NonZeroU32::new(100).unwrap(), None)
+        .await
+        .expect("snapshot-one nodes");
+    assert!(!old_nodes.truncated);
+    let caller_id = old_nodes
+        .items
+        .iter()
+        .find(|node| {
+            node.core.name == "foo"
+                && node
+                    .core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|locator| locator.file_path == "src/lib.rs")
+        })
+        .expect("caller function in its own file")
+        .core
+        .id
+        .clone();
+    let callee_id = old_nodes
+        .items
+        .iter()
+        .find(|node| {
+            node.core.name == "bar"
+                && node
+                    .core
+                    .locator
+                    .as_ref()
+                    .is_some_and(|locator| locator.file_path == "src/callee.rs")
+        })
+        .expect("callee function in its own file")
+        .core
+        .id
+        .clone();
+    let old_windows = storage
+        .node_windows(&scope, &caller_id)
+        .await
+        .expect("caller windows");
+    let old_caller = old_windows[0].uuid.clone();
+    let old_windows = storage
+        .node_windows(&scope, &callee_id)
+        .await
+        .expect("callee windows");
+    let old_callee = old_windows[0].uuid.clone();
+    let old_edge = call_windows(&storage, &scope, &caller_id, &callee_id).await;
+    assert_eq!(old_edge.len(), 1, "one caller-to-callee edge");
+    let old_edge_uuid = old_edge[0].uuid.clone();
+
+    std::fs::write(
+        repo.path().join("src/callee.rs"),
+        "pub fn bar() -> i32 {\n    3\n}\n",
+    )
+    .expect("edit only the callee declaration");
+    if matches!(route, RetainedCallerRoute::Full) {
+        let pipeline =
+            IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blob_store().0)
+                .with_content_embedding(testing::content_embedding_runtime_for_model(
+                    "full-route-model",
+                ))
+                .with_embedding_units(testing::shipped_embedding_units())
+                .with_language_servers(testing::serverless_languages())
+                .with_language_servers(
+                    testing::rust_analyzer()
+                        .in_workspace_root(workspace.clone())
+                        .with_session_bounds(hylla_ingest::SessionBounds {
+                            initialize_timeout: std::time::Duration::from_secs(60),
+                            call_timeout: std::time::Duration::from_secs(10),
+                            rename_deadline: std::time::Duration::from_secs(10),
+                            rename_retry: std::time::Duration::from_millis(50),
+                            query_deadline: std::time::Duration::from_secs(10),
+                            query_retry: std::time::Duration::from_millis(50),
+                            ready_deadline: std::time::Duration::from_secs(120),
+                            ready_retry: std::time::Duration::from_millis(50),
+                            shutdown_timeout: std::time::Duration::from_secs(2),
+                            exit_deadline: std::time::Duration::from_secs(2),
+                            exit_poll: std::time::Duration::from_millis(20),
+                            ..Default::default()
+                        })
+                        .with_session_pool_policy(hylla_ingest::SessionPoolPolicy {
+                            idle_timeout: std::time::Duration::ZERO,
+                            max_idle: 0,
+                            query_parallelism: std::num::NonZeroUsize::MIN,
+                            query_in_flight: std::num::NonZeroUsize::new(4).expect("nonzero"),
+                        }),
+                );
+        let full = pipeline
+            .ingest(&root, artifact.clone(), s2)
+            .await
+            .expect("full restatement");
+        assert_eq!(full.unchanged.nodes, 0);
+    } else {
+        pipeline
+            .ingest(&root, artifact.clone(), s2)
+            .await
+            .expect("re-ingest changed callee");
+    }
+
+    let new_nodes = storage
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("open nodes");
+    assert!(!new_nodes.truncated);
+    if matches!(route, RetainedCallerRoute::Update) {
+        let caller_at = |nodes: &[hylla_model::Node]| {
+            nodes
+                .iter()
+                .find(|node| node.core.id == caller_id)
+                .expect("the same caller path identity remains present")
+                .core
+                .locator
+                .clone()
+                .expect("caller carries persisted file identity")
+        };
+        let before = caller_at(&old_nodes.items);
+        let after = caller_at(&new_nodes.items);
+        assert_eq!(before.file_path, Utf8PathBuf::from("src/lib.rs"));
+        assert_eq!(after, before, "caller file hashes and span stay identical");
+        let callee_at = |nodes: &[hylla_model::Node]| {
+            nodes
+                .iter()
+                .find(|node| node.core.id == callee_id)
+                .expect("callee path identity remains present")
+                .core
+                .locator
+                .clone()
+                .expect("callee carries persisted file identity")
+        };
+        assert_ne!(
+            callee_at(&old_nodes.items).file_raw_hash,
+            callee_at(&new_nodes.items).file_raw_hash,
+            "the edited callee must not retain its old file-byte identity"
+        );
+        // A dependent's file-byte identity can survive while its row UUID changes.
+    }
+    let new_caller = storage
+        .node_windows(&scope, &caller_id)
+        .await
+        .expect("caller windows")
+        .into_iter()
+        .find(|window| window.end.is_none())
+        .expect("open caller")
+        .uuid;
+    let new_callee = storage
+        .node_windows(&scope, &callee_id)
+        .await
+        .expect("callee windows")
+        .into_iter()
+        .find(|window| window.end.is_none())
+        .expect("open callee")
+        .uuid;
+    assert_ne!(
+        old_caller, new_caller,
+        "caller UUID changes at snapshot two"
+    );
+    assert_ne!(
+        old_callee, new_callee,
+        "callee UUID changes at snapshot two"
+    );
+    for (id, old_uuid, new_uuid) in [
+        (&caller_id, &old_caller, &new_caller),
+        (&callee_id, &old_callee, &new_callee),
+    ] {
+        let windows = storage
+            .node_windows(&scope, id)
+            .await
+            .expect("node windows");
+        let old = windows
+            .iter()
+            .find(|w| &w.uuid == old_uuid)
+            .expect("old window");
+        let new = windows
+            .iter()
+            .find(|w| &w.uuid == new_uuid)
+            .expect("new window");
+        assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
+        assert_eq!(new.start.snapshot, s2);
+        assert!(new.end.is_none());
+    }
+
+    let calls = call_windows(&storage, &scope, &caller_id, &callee_id).await;
+    let old = calls
+        .iter()
+        .find(|edge| edge.uuid == old_edge_uuid)
+        .expect("old call generation");
+    assert_eq!(old.end.as_ref().map(|end| end.snapshot), Some(s2));
+    let replacement = calls
+        .iter()
+        .find(|edge| edge.start.snapshot == s2 && edge.end.is_none())
+        .expect("replacement call generation");
+    assert_ne!(replacement.uuid, old_edge_uuid);
+    for endpoint in [&caller_id, &callee_id] {
+        let windows = storage
+            .node_windows(&scope, endpoint)
+            .await
+            .expect("endpoint windows");
+        assert!(
+            windows.iter().any(|window| window.end.is_none()),
+            "open edge endpoint {endpoint} has no open generation"
+        );
+    }
+
+    assert_eq!(
+        open_edge_endpoint_violations(&storage, &scope).await,
+        Vec::new(),
+        "every open edge path endpoint must have an open node generation"
+    );
+}
+
+#[tokio::test]
+async fn open_edge_endpoint_oracle_rejects_a_closed_only_endpoint() {
+    use futures::TryStreamExt;
+    use hylla_model::{ChangeSet, EdgeQuery, NodeQuery, Scope};
+
+    let source = embedding_store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/closed-endpoint-oracle", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let s1 = Snapshot::committed(1).unwrap();
+    let s2 = Snapshot::committed(2).unwrap();
+    embedding_pipeline(source.clone(), blobs)
+        .ingest(&utf8_root(&repo), artifact, s1)
+        .await
+        .expect("real bage fixture");
+    let edges: Vec<hylla_model::Edge> = source
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .try_collect()
+        .await
+        .expect("fixture edges");
+    let edge = edges
+        .into_iter()
+        .find(|edge| edge.from != edge.to)
+        .expect("fixture has a non-self containment edge");
+    let nodes = source
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+            std::num::NonZeroU32::new(100).unwrap(),
+            None,
+        )
+        .await
+        .expect("bage nodes");
+    assert!(!nodes.truncated);
+    let mut pair: Vec<_> = nodes
+        .items
+        .into_iter()
+        .filter(|node| node.core.id == edge.from || node.core.id == edge.to)
+        .collect();
+    assert_eq!(pair.len(), 2, "both real endpoints must be present");
+    for closed_only in [false, true] {
+        let storage = store().await;
+        if closed_only {
+            let endpoint = pair
+                .iter_mut()
+                .find(|node| node.core.id == edge.to)
+                .expect("target endpoint");
+            endpoint.version = endpoint.version.close(s2).expect("forward close");
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: pair.clone(),
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("persist the oracle control fixture");
+        let windows = storage
+            .node_windows(&scope, &edge.to)
+            .await
+            .expect("target windows");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(
+            windows[0].end.as_ref().map(|end| end.snapshot),
+            closed_only.then_some(s2)
+        );
+        let violations = open_edge_endpoint_violations(&storage, &scope).await;
+        if closed_only {
+            assert_eq!(
+                violations,
+                vec![(edge.from.clone(), edge.to.clone(), edge.to.clone())],
+                "guard must identify the edge and its closed-only endpoint"
+            );
+        } else {
+            assert!(violations.is_empty(), "normal open endpoints must pass");
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_caller_reversioned_target_full_route() {
+    retained_caller_reversioned_target_case(RetainedCallerRoute::Full).await;
+}
+
+#[tokio::test]
+async fn retained_caller_reversioned_target_update_route() {
+    retained_caller_reversioned_target_case(RetainedCallerRoute::Update).await;
+}
+
 #[tokio::test]
 async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_counts() {
     let storage = embedding_store().await;

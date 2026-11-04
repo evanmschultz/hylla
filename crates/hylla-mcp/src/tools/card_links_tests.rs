@@ -463,6 +463,7 @@ async fn an_edit_replaces_the_cards_links_and_one_without_keeps_them() {
         body: Some(body.into()),
         links,
         to: None,
+        editors: None,
     };
     orch.run_card_edit(edit(
         "[notes](./ref/n)",
@@ -1218,9 +1219,21 @@ async fn line_zero_is_refused_and_the_schema_says_lines_start_at_one() {
         .find(|t| t.name == "hylla_card_comment")
         .expect("the comment tool is routed");
     let schema = serde_json::Value::Object((*tool.input_schema).clone());
-    let span = &schema["$defs"]["LinkSpan"]["properties"];
-    assert_eq!(span["start"]["minimum"], 1, "{schema:#}");
-    assert_eq!(span["end"]["minimum"], 1, "{schema:#}");
+    let targets = schema["properties"]["links"]["items"]["properties"]["target"]["oneOf"]
+        .as_array()
+        .expect("tagged link targets");
+    let file = targets
+        .iter()
+        .find(|target| target["properties"]["kind"]["const"] == "file")
+        .expect("file target");
+    let span = file["properties"]["lines"]["anyOf"]
+        .as_array()
+        .expect("optional line span")
+        .iter()
+        .find(|span| span["type"] == "object")
+        .expect("line span object");
+    assert_eq!(span["properties"]["start"]["minimum"], 1, "{schema:#}");
+    assert_eq!(span["properties"]["end"]["minimum"], 1, "{schema:#}");
 
     let w = World::new().await;
     let orch = w.orch().await;

@@ -383,6 +383,10 @@ impl Watching {
                         *end.lock().unwrap() = Some(Ok(exit));
                         return;
                     }
+                    Ok(dropped @ Event::InputDropped { .. }) => {
+                        *end.lock().unwrap() = Some(Err(format!("{dropped:?}")));
+                        return;
+                    }
                     Err(e) => {
                         *end.lock().unwrap() = Some(Err(e.to_string()));
                         return;
@@ -601,6 +605,7 @@ fn exit_of(client: &mut Client) -> hylla_sessions::Exited {
         match client.next_event() {
             Ok(Event::Output(_)) | Err(ClientError::NoReply { .. }) => {}
             Ok(Event::Exit(exit)) => return exit,
+            Ok(dropped @ Event::InputDropped { .. }) => panic!("waiting for the exit: {dropped:?}"),
             Err(e) => panic!("waiting for the exit: {e}"),
         }
     }

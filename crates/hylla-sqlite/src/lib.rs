@@ -25,6 +25,7 @@
 //! own error, and the seam's own faults reach that error through
 //! [`From<Fault>`].
 
+pub mod admission;
 pub mod contention;
 pub mod utc;
 
@@ -49,6 +50,7 @@ macro_rules! uuid_v4_default {
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -83,9 +85,57 @@ pub enum Fault {
 #[derive(Clone)]
 pub struct Conn {
     gate: Arc<Mutex<Connection>>,
+    timing: Arc<OperationTiming>,
+}
+
+#[derive(Default)]
+struct OperationTiming {
+    gate_ns: AtomicU64,
+    queue_ns: AtomicU64,
+    operation_ns: AtomicU64,
+    intervals: std::sync::Mutex<Option<Vec<(std::time::Instant, std::time::Instant)>>>,
+}
+
+/// Cumulative elapsed nanoseconds at the connection's execution boundaries.
+/// Concurrent snapshots are not atomic; clones share the observations.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OperationTimingSnapshot {
+    pub gate_ns: u64,
+    pub queue_ns: u64,
+    pub operation_ns: u64,
+}
+
+fn elapsed_ns(start: std::time::Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 impl Conn {
+    /// Enables operation interval capture, or drains and disables an active capture.
+    pub fn observe_operations(
+        &self,
+        enabled: bool,
+    ) -> Vec<(std::time::Instant, std::time::Instant)> {
+        let mut intervals = self
+            .timing
+            .intervals
+            .lock()
+            .expect("operation observation lock");
+        let previous = intervals.take().unwrap_or_default();
+        if enabled {
+            *intervals = Some(Vec::new());
+        }
+        previous
+    }
+
+    #[must_use]
+    pub fn operation_timing(&self) -> OperationTimingSnapshot {
+        OperationTimingSnapshot {
+            gate_ns: self.timing.gate_ns.load(Ordering::Relaxed),
+            queue_ns: self.timing.queue_ns.load(Ordering::Relaxed),
+            operation_ns: self.timing.operation_ns.load(Ordering::Relaxed),
+        }
+    }
+
     /// Opens the connection `open` builds, on the blocking pool.
     ///
     /// `open` is where a store registers what belongs to the connection rather
@@ -109,6 +159,7 @@ impl Conn {
         .await?;
         Ok(Self {
             gate: Arc::new(Mutex::new(conn)),
+            timing: Arc::new(OperationTiming::default()),
         })
     }
 
@@ -131,10 +182,31 @@ impl Conn {
         T: Send + 'static,
         E: From<Fault> + Send + 'static,
     {
+        let started = std::time::Instant::now();
         let mut conn = Arc::clone(&self.gate).lock_owned().await;
+        self.timing
+            .gate_ns
+            .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+        let queued = std::time::Instant::now();
+        let timing = Arc::clone(&self.timing);
         join(tokio::task::spawn_blocking(move || {
+            timing
+                .queue_ns
+                .fetch_add(elapsed_ns(queued), Ordering::Relaxed);
             end_stray_transaction(&conn)?;
+            let started = std::time::Instant::now();
             let outcome = catch_unwind(AssertUnwindSafe(|| operation(&mut conn)));
+            timing
+                .operation_ns
+                .fetch_add(elapsed_ns(started), Ordering::Relaxed);
+            if let Some(intervals) = timing
+                .intervals
+                .lock()
+                .expect("operation observation lock")
+                .as_mut()
+            {
+                intervals.push((started, std::time::Instant::now()));
+            }
             let stray = end_stray_transaction(&conn);
             match outcome {
                 // The operation's own panic or failure is the cause to report.
@@ -172,6 +244,7 @@ impl Conn {
     pub fn from_connection(conn: Connection) -> Self {
         Self {
             gate: Arc::new(Mutex::new(conn)),
+            timing: Arc::new(OperationTiming::default()),
         }
     }
 }
@@ -565,6 +638,7 @@ mod tests {
         .unwrap();
         let store = Conn {
             gate: Arc::new(Mutex::new(conn)),
+            timing: Arc::new(OperationTiming::default()),
         };
 
         store.with_conn(|conn| insert(conn, "next")).await.unwrap();

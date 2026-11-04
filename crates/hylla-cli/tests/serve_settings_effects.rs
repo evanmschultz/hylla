@@ -181,6 +181,420 @@ fn request_windows(ids: &[String], diffs: &[RowDiff]) -> BTreeSet<i64> {
         .collect()
 }
 
+#[test]
+fn projection_bookkeeping_refuses_unpaired_state_and_foreign_route() {
+    let state = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+    );
+    let route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "other-receipt",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(!request_projection_bookkeeping(
+        "work_receipt_projection_state",
+        &state,
+        &[],
+        &["request".into()]
+    ));
+    let mut node = vec![Value::Null; ROW_UUID + 1];
+    for (index, value) in BOARD_SCOPE.into_iter().enumerate() {
+        node[index] = json!(value);
+    }
+    node[NODE_ID] = json!("request-receipt");
+    node[NODE_KIND] = json!("work.receipt");
+    node[VERSION_START] = json!(1000000);
+    node[NODE_CONTENT] = json!(json!({"receipt": {"to": "reader"}}).to_string());
+    let diffs = vec![
+        ("nodes".into(), format!("+{}", Value::Array(node))),
+        (
+            "edges".into(),
+            format!(
+                "+{}",
+                json!([
+                    "artifact",
+                    "hylla.work",
+                    "main",
+                    "request-receipt",
+                    "request",
+                    "depends_on",
+                    "receipt_of"
+                ])
+            ),
+        ),
+        (
+            "work_receipt_projection_state".into(),
+            format!(
+                "-{}",
+                json!(["uuid", "artifact", "hylla.work", "main", 0, 0])
+            ),
+        ),
+        ("work_receipt_projection_state".into(), state.clone()),
+    ];
+    let ids = vec!["request".into(), "request-receipt".into()];
+    assert!(request_projection_bookkeeping(
+        "work_receipt_projection_state",
+        &state,
+        &diffs,
+        &ids
+    ));
+    let own_route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request-receipt",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(request_projection_bookkeeping(
+        "work_receipt_routes",
+        &own_route,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_projection_bookkeeping(
+        "work_receipt_routes",
+        &route,
+        &diffs,
+        &ids
+    ));
+}
+
+#[test]
+fn addressed_bookkeeping_requires_owned_paired_metadata() {
+    let mut node = vec![Value::Null; ROW_UUID + 1];
+    for (index, value) in BOARD_SCOPE.into_iter().enumerate() {
+        node[index] = json!(value);
+    }
+    node[NODE_ID] = json!("request");
+    node[NODE_KIND] = json!("work.question");
+    node[VERSION_START] = json!(1000000);
+    node[NODE_CONTENT] =
+        json!(json!({"body":"question","author":"writer","to":["reader"]}).to_string());
+    let own = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request",
+            1000000,
+            json!({"body":"","author":"writer","to":["reader"]}).to_string()
+        ])
+    );
+    let before = format!(
+        "-{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 0, 0])
+    );
+    let after = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 1, 1])
+    );
+    let diffs = vec![
+        ("nodes".into(), format!("+{}", Value::Array(node))),
+        ("work_addressed_versions".into(), own.clone()),
+        ("work_addressed_projection_state".into(), before),
+        ("work_addressed_projection_state".into(), after.clone()),
+    ];
+    let ids = vec!["request".into()];
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_versions",
+        &own,
+        &diffs,
+        &ids
+    ));
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &after,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &after,
+        &[],
+        &ids
+    ));
+    let foreign = own.replace("request", "foreign");
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_versions",
+        &foreign,
+        &diffs,
+        &ids
+    ));
+    let route = format!(
+        "+{}",
+        json!([
+            "uuid",
+            "artifact",
+            "hylla.work",
+            "main",
+            "request",
+            1000000,
+            "reader"
+        ])
+    );
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_routes",
+        &route,
+        &diffs,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_routes",
+        &route.replace("reader", "foreign"),
+        &diffs,
+        &ids
+    ));
+    let mut revised = diffs.clone();
+    let mut closed = cells(&revised[0].1);
+    closed[VERSION_START] = json!(500000);
+    closed[VERSION_END] = json!(1000000);
+    revised.push(("nodes".into(), format!("+{}", Value::Array(closed))));
+    for (table, line) in &mut revised {
+        if table == "work_addressed_projection_state" && line.starts_with('+') {
+            *line = format!(
+                "+{}",
+                json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+            );
+        }
+    }
+    let revised_state = format!(
+        "+{}",
+        json!(["uuid", "artifact", "hylla.work", "main", 2, 2])
+    );
+    assert!(request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &revised_state,
+        &revised,
+        &ids
+    ));
+    assert!(!request_addressed_bookkeeping(
+        "work_addressed_projection_state",
+        &revised_state,
+        &diffs,
+        &ids
+    ));
+}
+
+fn request_addressed_bookkeeping(
+    table: &str,
+    line: &str,
+    diffs: &[RowDiff],
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if row.get(1..4) != Some(&BOARD_SCOPE.map(|part| json!(part))[..]) {
+        return false;
+    }
+    let items: Vec<_> = diffs
+        .iter()
+        .filter(|(table, line)| table == "nodes" && line.starts_with('+'))
+        .map(|(_, line)| cells(line))
+        .filter(|node| {
+            on_board(node)
+                && node.get(VERSION_END) == Some(&Value::Null)
+                && node
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|owned| owned == id))
+                && node
+                    .get(NODE_KIND)
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| {
+                        matches!(
+                            kind,
+                            "work.card" | "work.comment" | "work.question" | "work.answer"
+                        )
+                    })
+        })
+        .collect();
+    if items.is_empty() {
+        return false;
+    }
+    if table == "work_addressed_versions" || table == "work_addressed_routes" {
+        return line.starts_with('+')
+            && items.iter().any(|node| {
+                if row.get(4) != node.get(NODE_ID) || row.get(5) != node.get(VERSION_START) {
+                    return false;
+                }
+                let Some(payload) = content_of(node) else {
+                    return false;
+                };
+                let mut payload = Value::Object(payload);
+                if table == "work_addressed_versions" {
+                    if node.get(NODE_KIND).and_then(Value::as_str) != Some("work.card")
+                        || payload
+                            .get("column")
+                            .is_some_and(|column| !column.is_null())
+                    {
+                        payload["body"] = json!("");
+                    }
+                    return row
+                        .get(6)
+                        .and_then(Value::as_str)
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        == Some(payload);
+                }
+                let mut names = BTreeSet::new();
+                if let Some(to) = payload.get("to").and_then(Value::as_array) {
+                    names.extend(to.iter().filter_map(Value::as_str));
+                }
+                if payload.pointer("/change/action").and_then(Value::as_str) == Some("recipients")
+                    && let Some(added) = payload.pointer("/change/added").and_then(Value::as_array)
+                {
+                    names.extend(added.iter().filter_map(Value::as_str));
+                }
+                row.get(6)
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| names.contains(name))
+            });
+    }
+    if items.iter().any(|node| {
+        !diffs.iter().any(|(table, line)| {
+            let metadata = cells(line);
+            table == "work_addressed_versions"
+                && line.starts_with('+')
+                && metadata.get(4) == node.get(NODE_ID)
+                && metadata.get(5) == node.get(VERSION_START)
+                && request_addressed_bookkeeping(table, line, diffs, ids)
+        })
+    }) {
+        return false;
+    }
+    let other = diffs
+        .iter()
+        .find(|(other_table, other_line)| {
+            other_table == table
+                && other_line.starts_with(if line.starts_with('+') { '-' } else { '+' })
+                && same_but(&row, &cells(other_line), &[4, 5])
+        })
+        .map(|(_, line)| cells(line));
+    let Some(other) = other else {
+        return false;
+    };
+    let (before, after) = if line.starts_with('+') {
+        (&other, &row)
+    } else {
+        (&row, &other)
+    };
+    let (Some(start), Some(end)) = (
+        before.get(4).and_then(Value::as_i64),
+        after.get(4).and_then(Value::as_i64),
+    ) else {
+        return false;
+    };
+    let closes = diffs
+        .iter()
+        .filter(|(table, line)| {
+            let closed = cells(line);
+            table == "nodes"
+                && line.starts_with('+')
+                && on_board(&closed)
+                && closed.get(VERSION_END).is_some_and(|end| !end.is_null())
+                && items.iter().any(|item| {
+                    item.get(NODE_ID) == closed.get(NODE_ID)
+                        && item.get(VERSION_START) == closed.get(VERSION_END)
+                })
+        })
+        .count();
+    end - start == (items.len() + closes) as i64
+        && before.get(5) == before.get(4)
+        && after.get(5) == after.get(4)
+}
+
+fn request_projection_bookkeeping(
+    table: &str,
+    line: &str,
+    diffs: &[RowDiff],
+    ids: &[String],
+) -> bool {
+    let row = cells(line);
+    if row.get(1..4) != Some(&BOARD_SCOPE.map(|part| json!(part))[..]) {
+        return false;
+    }
+    let receipts: Vec<_> = diffs
+        .iter()
+        .filter(|(table, line)| table == "nodes" && line.starts_with('+'))
+        .map(|(_, line)| cells(line))
+        .filter(|node| {
+            on_board(node)
+                && node.get(NODE_KIND) == Some(&json!("work.receipt"))
+                && node
+                    .get(NODE_ID)
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| ids.iter().any(|owned| owned == id))
+        })
+        .filter(|node| {
+            diffs.iter().any(|(table, line)| {
+                let edge = cells(line);
+                table == "edges"
+                    && line.starts_with('+')
+                    && on_board(&edge)
+                    && edge.get(3) == node.get(NODE_ID)
+                    && edge.get(6) == Some(&json!("receipt_of"))
+                    && edge
+                        .get(4)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| ids.iter().any(|owned| owned == id))
+            })
+        })
+        .collect();
+    if receipts.is_empty() {
+        return false;
+    }
+    if table == "work_receipt_routes" {
+        return line.starts_with('+')
+            && receipts.iter().any(|node| {
+                row.get(4) == node.get(NODE_ID)
+                    && row.get(5) == node.get(VERSION_START)
+                    && content_of(node)
+                        .and_then(|payload| payload.get("receipt").cloned())
+                        .and_then(|receipt| receipt.get("to").cloned())
+                        .as_ref()
+                        == row.get(6)
+            });
+    }
+    let counterpart = diffs
+        .iter()
+        .find(|(other_table, other_line)| {
+            other_table == table
+                && other_line.starts_with(if line.starts_with('+') { '-' } else { '+' })
+                && same_but(&row, &cells(other_line), &[4, 5])
+        })
+        .map(|(_, line)| cells(line));
+    let Some(other) = counterpart else {
+        return false;
+    };
+    let (before, after) = if line.starts_with('+') {
+        (&other, &row)
+    } else {
+        (&row, &other)
+    };
+    let (Some(start), Some(end)) = (
+        before.get(4).and_then(Value::as_i64),
+        after.get(4).and_then(Value::as_i64),
+    ) else {
+        return false;
+    };
+    end - start == 2 * receipts.len() as i64
+        && before.get(5) == before.get(4)
+        && after.get(5) == after.get(4)
+}
+
 /// The board's own bookkeeping for the write the request made, matched
 /// exactly: the `snapshots` row of a snapshot the request's own rows opened,
 /// and a column's node versioned in that same write, which changes nothing
@@ -195,6 +609,18 @@ fn request_bookkeeping(
     ids: &[String],
 ) -> bool {
     let row = cells(line);
+    if matches!(
+        table,
+        "work_addressed_projection_state" | "work_addressed_versions" | "work_addressed_routes"
+    ) {
+        return request_addressed_bookkeeping(table, line, diffs, ids);
+    }
+    if matches!(
+        table,
+        "work_receipt_projection_state" | "work_receipt_routes"
+    ) {
+        return request_projection_bookkeeping(table, line, diffs, ids);
+    }
     if !on_board(&row) {
         return false;
     }

@@ -175,17 +175,11 @@ fn direct_cli_moves_report_actor_and_change_without_rewriting_version_author() {
                     "title": key, "body": "move fixture"}),
             )],
         )[0]);
+        // A style, not an edit: only a card's maker edits its words, and a
+        // style by `writer` makes the version theirs all the same.
         cli(
             &data,
-            &[
-                "card",
-                "edit",
-                key,
-                "--body",
-                "authored fixture",
-                "--author",
-                writer,
-            ],
+            &["card", "style", key, "--colour", "teal", "--author", writer],
         );
     }
     for (key, other, writer, mover) in [

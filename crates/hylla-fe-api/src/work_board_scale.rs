@@ -17,7 +17,7 @@ use hylla_settings::SettingsDb;
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, PromoteReport, PromoteWorking, ReconcileReport,
     RowWindowTimes, SnapshotTime, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
+    WorkCardFacts, WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
 };
 use hylla_storage_sqlite::SqliteStorage;
 use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNode, WorkNodeKind};
@@ -160,6 +160,77 @@ impl Storage for CallCount {
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.call();
         self.inner.get_node(scope, id).await
+    }
+    async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, StorageError> {
+        self.call();
+        self.inner.get_node_at(scope, id, at).await
+    }
+    async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, StorageError> {
+        self.call();
+        self.inner.work_recipient_removals(scope, card, at).await
+    }
+    async fn work_card_facts_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<WorkCardFacts>, StorageError> {
+        self.call();
+        self.inner.work_card_facts_of(scope, cards, at).await
+    }
+    fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.call();
+        self.inner.work_pending_request_ids(scope, at)
+    }
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        self.inner.nodes_by_ids_at(scope, ids, at)
+    }
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        use futures::StreamExt;
+        self.call();
+        self.streams.fetch_add(1, Ordering::SeqCst);
+        let scope = scope.clone();
+        let ids = ids.to_vec();
+        let kinds = kinds.to_vec();
+        match self.before_edges.lock().expect("hook").take() {
+            Some(write) => futures::stream::once(write)
+                .flat_map(move |()| {
+                    self.inner
+                        .edges_by_ids_at(&scope, &ids, incoming, &kinds, at)
+                })
+                .boxed(),
+            None => self
+                .inner
+                .edges_by_ids_at(&scope, &ids, incoming, &kinds, at),
+        }
     }
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         self.call();
@@ -511,9 +582,10 @@ async fn one_board_read_at_five_hundred_cards() {
         board == per_card,
         "the batched read differs from the per-card read"
     );
-    // The mark of the latest write, one view of nodes, one of edges, and the
-    // first versions of the cards: four calls, whatever the board holds.
-    assert_eq!((calls, streams), (4, 3), "batched board read");
+    // The mark of the latest write, one view of nodes, one of edges, the
+    // first versions of the cards, and the ids of pending settings requests:
+    // five calls, whatever the board holds.
+    assert_eq!((calls, streams), (5, 3), "batched board read");
     assert_eq!((mark_calls, mark_streams), (1, 0), "mark read");
 }
 

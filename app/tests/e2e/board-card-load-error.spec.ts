@@ -1,6 +1,7 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { BACKEND_URL, backendRoute } from "./backend";
+import { backendRoute } from "./backend";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 
 /**
  * A card open on a small phone when the board stops loading, against the LIVE
@@ -13,9 +14,8 @@ import { openPinnedBox } from "./card-box";
  * Runs in Chromium and in WebKit, the engine the phone renders with, at an
  * SE's screen and at the room Safari's bars leave on one.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one long card per
- * viewport size keyed `e2e-long-<device>-<width>x<height>`. This spec only
- * reads it and never answers, as `board-long-question.spec.ts` does.
+ * Each room case owns its long-question card so its reply box cannot share
+ * a draft with another case. It never sends an answer.
  */
 
 const HEADLINE = "Which way should long board questions be shown?";
@@ -26,21 +26,12 @@ const ROOMS = [
   { name: "safari", height: 568 },
 ] as const;
 
-async function longCardId(page: Page, testInfo: TestInfo): Promise<string> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: { id: string }[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  return card.id;
+async function longCardId(
+  page: Page,
+  testInfo: TestInfo,
+  fixedCase: string,
+): Promise<string> {
+  return (await ownedLongCard(page, testInfo, "card-load-error", fixedCase)).id;
 }
 
 test.describe("board read fails with a card open (live devserver)", () => {
@@ -56,7 +47,7 @@ test.describe("board read fails with a card open (live devserver)", () => {
         !["mobile-375x667", "webkit-375x667"].includes(testInfo.project.name),
         "the small-phone case, once per engine",
       );
-      const cardId = await longCardId(page, testInfo);
+      const cardId = await longCardId(page, testInfo, room.name);
       await page.setViewportSize({ width: 375, height: room.height });
       // The backend goes away on cue, as a stopped server does.
       let offline = false;

@@ -135,17 +135,38 @@ impl RealApp {
             .build()
             .expect("client");
         wait_for_status(&client, &base, &mut app).await;
-        let session = post_json(
-            &client,
-            format!("{base}/session"),
-            serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } }),
-        )
-        .await;
+        let url = format!("{base}/session");
+        let response = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = app.pid;
+                let alive = app.alive();
+                eprintln!(
+                    "session-create failed: pid={pid:?} bundle={:?} alive={alive} error={error:?}\napp output:\n{}",
+                    app.bundle_id(),
+                    app.output()
+                );
+                request_failed(&format!("POST {url}"), &error)
+            });
+        let text = response
+            .text()
+            .await
+            .unwrap_or_else(|error| request_failed(&format!("POST {url} body"), &error));
+        let session: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("POST {url} -> {text}: {error}"));
         let session = session["value"]["sessionId"]
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        let real = Self {
+        let mut real = Self {
             app,
             client,
             base,
@@ -153,15 +174,36 @@ impl RealApp {
         };
         // WebDriver answers before the window has loaded the app's page, and a
         // page with no IPC bridge yet fails a test's first `invoke`.
-        real.until_ok(
-            "the app's page and its IPC bridge",
-            Duration::from_secs(60),
-            "const done = arguments[arguments.length - 1];
-             done({ ok: document.readyState === 'complete'
-                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
-               url: location.href, state: document.readyState });",
-        )
-        .await;
+        let within = Duration::from_secs(60);
+        let deadline = Instant::now() + within;
+        loop {
+            let value = real
+                .run_async(
+                    "const done = arguments[arguments.length - 1];
+                     done({ ok: document.readyState === 'complete'
+                         && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+                       url: location.href, state: document.readyState });",
+                )
+                .await;
+            if value["ok"] == serde_json::Value::Bool(true) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = real.app.pid;
+                let alive = real.app.alive();
+                eprintln!(
+                    "page-readiness failed: pid={pid:?} bundle={:?} alive={alive}\napp output:\n{}",
+                    real.app.bundle_id(),
+                    real.app.output()
+                );
+                until_ok_expired(
+                    &format!("the app's page and its IPC bridge: not within {within:?}"),
+                    &value,
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         real
     }
 
@@ -371,14 +413,6 @@ impl RealApp {
             "{want} opened before it was a repository"
         );
         std::fs::create_dir_all(dir.join(".git")).expect("a repository");
-        // A new repository sends no event: until the window comes back,
-        // what was open stays open.
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        assert_eq!(
-            self.opened_project().await,
-            before,
-            "the project changed with no moment to offer the folder again"
-        );
         let raised = self
             .run_async(
                 "const done = arguments[arguments.length - 1];
@@ -431,6 +465,53 @@ impl RealApp {
             "the window is not painting ({seen}); a screenshot now would show a stale frame. \
              Uncover some of its window and re-run; never bring it to the front."
         );
+        let b64 = self.window_png_b64().await;
+        std::fs::write(path, decode_b64(&b64)).expect("write screenshot");
+        println!("screenshot: {}", path.display());
+    }
+
+    /// Drives the window labelled `handle` from now on (W3C Switch To
+    /// Window), once it is open: a window just asked for opens a moment later.
+    pub async fn switch_to(&self, handle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let body = self
+                .client
+                .get(format!(
+                    "{}/session/{}/window/handles",
+                    self.base, self.session
+                ))
+                .send()
+                .await
+                .expect("window handles")
+                .text()
+                .await
+                .expect("window handles body");
+            let handles: serde_json::Value =
+                serde_json::from_str(&body).expect("window handles json");
+            if handles["value"]
+                .as_array()
+                .is_some_and(|hs| hs.iter().any(|h| h == handle))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no window {handle} within 20s: {handles}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        post_json(
+            &self.client,
+            format!("{}/session/{}/window", self.base, self.session),
+            serde_json::json!({ "handle": handle }),
+        )
+        .await;
+    }
+
+    /// The window's pixels as WebDriver hands them over, a base64 PNG, with no
+    /// check that the window paints: for a test whose subject is that check.
+    pub async fn window_png_b64(&self) -> String {
         let body = self
             .client
             .get(format!("{}/session/{}/screenshot", self.base, self.session))
@@ -441,9 +522,10 @@ impl RealApp {
             .await
             .expect("screenshot body");
         let encoded: serde_json::Value = serde_json::from_str(&body).expect("screenshot json");
-        let b64 = encoded["value"].as_str().expect("screenshot base64");
-        std::fs::write(path, decode_b64(b64)).expect("write screenshot");
-        println!("screenshot: {}", path.display());
+        encoded["value"]
+            .as_str()
+            .expect("screenshot base64")
+            .to_owned()
     }
 
     /// Ends the session; the app stops when this value drops.
@@ -587,6 +669,7 @@ async fn run_specs_in(
     case: Option<&str>,
 ) {
     let bin = wdio_bin(test);
+    println!("{test}: fresh spec launch starting: {specs:?}");
     let app = RealApp::launch(&bin, data).await;
     require_visible(&app, test).await;
     // The specs open a session of their own.

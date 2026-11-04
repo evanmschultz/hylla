@@ -378,7 +378,61 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_archive", get(board_archive_get))
         .route("/board_archive_set", post(board_archive_set))
         .route("/board_tag", post(board_tag_route))
+        .route("/draft_get", post(draft_get_route))
+        .route("/draft_save", post(draft_save_route))
+        .route("/draft_clear", post(draft_clear_route))
         .with_state(state)
+}
+
+impl From<crate::drafts::DraftApiError> for SettingsHttpError {
+    fn from(e: crate::drafts::DraftApiError) -> Self {
+        match e {
+            crate::drafts::DraftApiError::Refused(said) => SettingsHttpError::Bad(said),
+            crate::drafts::DraftApiError::Work(inner) => {
+                SettingsHttpError::Internal(inner.to_string())
+            }
+        }
+    }
+}
+
+/// `POST /draft_get`: the person's draft of a comment or an answer.
+async fn draft_get_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftTargetRequest>,
+) -> Result<Json<Option<crate::drafts::KanbanDraft>>, SettingsHttpError> {
+    board_person(&state)?;
+    Ok(Json(
+        crate::drafts::kanban_draft_get(&state.work, &req).await?,
+    ))
+}
+
+/// `POST /draft_save`: the person saves a draft over the version read.
+async fn draft_save_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftSaveRequest>,
+) -> Result<Json<crate::drafts::DraftSaveOutcome>, SettingsHttpError> {
+    board_person(&state)?;
+    let cascade = state.board_cascade.as_deref().ok_or_else(|| {
+        SettingsHttpError::NotHosted(
+            "this host holds no work.limits declaration, so no draft can be sized".to_owned(),
+        )
+    })?;
+    let limits = hylla_work::WorkLimits::resolve(cascade)
+        .map_err(|e| SettingsHttpError::Internal(e.to_string()))?;
+    Ok(Json(
+        crate::drafts::kanban_draft_save(&state.work, &limits, req).await?,
+    ))
+}
+
+/// `POST /draft_clear`: the person's draft was sent or thrown away.
+async fn draft_clear_route(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<crate::drafts::DraftClearRequest>,
+) -> Result<Json<crate::drafts::DraftClearOutcome>, SettingsHttpError> {
+    board_person(&state)?;
+    Ok(Json(
+        crate::drafts::kanban_draft_clear(&state.work, &req).await?,
+    ))
 }
 
 async fn list_artifacts(
@@ -1844,10 +1898,12 @@ impl From<CardChangeError> for SettingsHttpError {
             CardChangeError::Recipients(inner) => {
                 SettingsHttpError::Bad(crate::card_write::recipient_refusal(&inner).error)
             }
-            CardChangeError::RecipientsWithText => SettingsHttpError::Bad(e.to_string()),
-            CardChangeError::Refused(_) | CardChangeError::NotApproved(_) => {
+            CardChangeError::RecipientsWithText | CardChangeError::EditorsWithOther => {
                 SettingsHttpError::Bad(e.to_string())
             }
+            CardChangeError::Refused(_)
+            | CardChangeError::NotApproved(_)
+            | CardChangeError::NotAllowed(_) => SettingsHttpError::Bad(e.to_string()),
             CardChangeError::Board(inner) => inner.into(),
             CardChangeError::Work(_) | CardChangeError::SessionUnknown { .. } => {
                 SettingsHttpError::Internal(e.to_string())
@@ -5566,12 +5622,13 @@ mod tests {
             .declared()
             .expect("declared");
         let mut made = Vec::new();
-        for key in ["a", "b"] {
+        // The person made B, so the person may change its words.
+        for (key, maker) in [("a", "agent"), ("b", "developer")] {
             made.push(
                 work.create_card(
                     hylla_work::NewCard {
                         key: key.into(),
-                        author: hylla_work::Author::new("agent").expect("author"),
+                        author: hylla_work::Author::new(maker).expect("author"),
                         title: key.into(),
                         column: "backlog".into(),
                         body: "b".into(),
@@ -6275,6 +6332,48 @@ mod tests {
             .expect("body");
         let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
         assert_eq!(body["error"], "declare data_dir to answer cards", "{body}");
+    }
+
+    /// A change only the card's maker may make, and a send that names no one,
+    /// are the caller's to put right: 400, in the board's own words.
+    #[test]
+    fn a_card_change_not_allowed_is_the_callers_to_put_right() {
+        use hylla_work::BoardControlError as B;
+
+        for (refusal, words) in [
+            (
+                B::NotTheAuthor {
+                    maker: "orchestrator".into(),
+                    editors: vec!["librarian".into()],
+                },
+                "Only orchestrator, who made this card, or librarian, whom it names to edit it",
+            ),
+            (
+                B::EditorsRefused {
+                    reason: "Only orchestrator, who made this card, names who may edit it".into(),
+                },
+                "names who may edit it",
+            ),
+            (
+                B::NoRecipients {
+                    title: "Idea".into(),
+                    column: "Drafts".into(),
+                },
+                "goes to no one yet, so it stays in Drafts",
+            ),
+        ] {
+            let change = CardChangeError::of("c", refusal);
+            assert!(
+                matches!(change, CardChangeError::NotAllowed(_)),
+                "{change:?}"
+            );
+            let http = SettingsHttpError::from(change);
+            assert!(
+                matches!(&http, SettingsHttpError::Bad(said) if said.contains(words)),
+                "{http:?}"
+            );
+            assert_eq!(http.into_response().status(), StatusCode::BAD_REQUEST);
+        }
     }
 
     /// Every refusal an answer can meet reaches the wire at its own status: the caller's blank

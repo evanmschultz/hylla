@@ -201,6 +201,7 @@ export default defineConfig(
           extends: true,
           test: {
             name: "app",
+            setupFiles: ["tests/serve-folder.setup.ts"],
             exclude: [
               ...SPEC_EXCLUDE,
               ...PHONE_SPECS,

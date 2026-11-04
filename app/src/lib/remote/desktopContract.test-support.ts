@@ -6,7 +6,8 @@
  * listener bookkeeping, listing and attaching a desktop terminal, a terminal
  * the phone starts, which is the desktop's like any other, from open through
  * attach, resize, write and close, a terminal that is gone, the launch
- * directory, push registration, and an undeclared command. A value the desktop
+ * directory, push registration, the person's drafts where none is kept and
+ * one saved, overtaken and removed, and an undeclared command. A value the desktop
  * chooses (an id, a pid, a connection number) is held to its type, never its
  * value.
  */
@@ -173,9 +174,111 @@ export async function runContract(
       topic: "io.hylla.mobile.dev",
     }),
   );
+  // The person's drafts: none kept for a card, and removing none is no
+  // refusal (DL-738).
+  contract.draftNone = await outcome(
+    rpc.invoke("hylla_draft_get", { request: { card_id: NO_CARD } }),
+  );
+  contract.draftClearNone = await outcome(
+    rpc.invoke("hylla_draft_clear", {
+      request: { card_id: NO_CARD, base: NO_VERSION },
+    }),
+  );
+  // A draft for no one on a card both desktops have: saved, a second first
+  // save is stale and carries the first one's text, a save over the version
+  // read lands, and a removal over the older version is stale too.
+  const save = (text: string, base?: string) =>
+    outcome(
+      rpc.invoke("hylla_draft_save", {
+        request: {
+          card_id: DRAFT_CARD,
+          text,
+          to: [],
+          ...(base === undefined ? {} : { base }),
+        },
+      }),
+    );
+  const first = await save("Begun here");
+  const firstVersion = versionOf(first);
+  contract.draftSaved = drafted(first);
+  contract.draftSecondFirst = drafted(await save("Begun elsewhere"));
+  const further = await save("Written further", firstVersion);
+  contract.draftFurther = drafted(further);
+  contract.draftClearOlder = drafted(
+    await outcome(
+      rpc.invoke("hylla_draft_clear", {
+        request: { card_id: DRAFT_CARD, base: firstVersion ?? NO_VERSION },
+      }),
+    ),
+  );
+  contract.draftClear = await outcome(
+    rpc.invoke("hylla_draft_clear", {
+      request: {
+        card_id: DRAFT_CARD,
+        base: versionOf(further) ?? NO_VERSION,
+      },
+    }),
+  );
+  contract.draftGone = await outcome(
+    rpc.invoke("hylla_draft_get", { request: { card_id: DRAFT_CARD } }),
+  );
   contract.undeclared = await outcome(rpc.invoke("secrets_get", {}));
   return contract;
 }
+
+/** A card neither desktop has, and a draft version none of them made. */
+const NO_CARD = "hylla.work@main/card/contract-no-such-card";
+const NO_VERSION = "00000000-0000-4000-8000-000000000000";
+
+/** A card both desktops have, in a column the board shows. */
+export const DRAFT_CARD = "hylla.work@main/card/contract-draft";
+
+type Answered = {
+  draft?: Record<string, unknown>;
+  current?: Record<string, unknown>;
+};
+
+/** The version a draft answer carries, saved or current. */
+function versionOf(o: Outcome): string | undefined {
+  if (!("ok" in o) || o.ok === null || typeof o.ok !== "object")
+    return undefined;
+  const a = o.ok as Answered;
+  const v = (a.draft ?? a.current)?.version;
+  return typeof v === "string" ? v : undefined;
+}
+
+/**
+ * `o` with the draft's version and time held to their type: each desktop
+ * chooses its own.
+ */
+function drafted(o: Outcome): Outcome {
+  if (!("ok" in o) || o.ok === null || typeof o.ok !== "object") return o;
+  const shape = (d: Record<string, unknown> | undefined) =>
+    d === undefined
+      ? undefined
+      : {
+          ...d,
+          version: typeof d.version === "string",
+          at: typeof d.at === "string",
+        };
+  const a = o.ok as Answered & Record<string, unknown>;
+  return {
+    ok: {
+      ...a,
+      ...(a.draft === undefined ? {} : { draft: shape(a.draft) }),
+      ...(a.current === undefined ? {} : { current: shape(a.current) }),
+    },
+  };
+}
+
+/** A draft on {@link DRAFT_CARD} as both desktops answer it, for no one. */
+const DRAFT = (text: string) => ({
+  card_id: DRAFT_CARD,
+  text,
+  to: [],
+  version: true,
+  at: true,
+});
 
 /** What every desktop owes {@link runContract}, word for word. */
 export const CONTRACT: Record<string, Outcome> = {
@@ -210,6 +313,18 @@ export const CONTRACT: Record<string, Outcome> = {
   closeGone: { ok: null },
   launchDir: { ok: "/work" },
   pushRegister: { ok: null },
+  draftNone: { ok: null },
+  draftClearNone: { ok: { outcome: "cleared" } },
+  draftSaved: { ok: { outcome: "saved", draft: DRAFT("Begun here") } },
+  draftSecondFirst: {
+    ok: { outcome: "stale", current: DRAFT("Begun here") },
+  },
+  draftFurther: { ok: { outcome: "saved", draft: DRAFT("Written further") } },
+  draftClearOlder: {
+    ok: { outcome: "stale", current: DRAFT("Written further") },
+  },
+  draftClear: { ok: { outcome: "cleared" } },
+  draftGone: { ok: null },
   undeclared: {
     err: '"secrets_get" is not declared in Settings > Pairing > What the phone may start',
   },

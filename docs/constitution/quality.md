@@ -53,7 +53,7 @@ paragraph.
   regular-file type, device/inode, link count, byte size, SHA-256 all matching a reviewed
   deletion manifest before removing that file + separately verified sidecars. NEVER infer a
   deletion target from a generic corpus override; NEVER delete the versioned FE3b fixture.
-  Current exact authority = `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`. Rebuild from raw
+  Rebuild from raw
   sources using (a) reproducible disposable real Git fixture whose recipe predetermines file
   bytes/modes, parent topology, object format, identities, timestamps/timezones, refs, generator
   version/seed, ordered clean checkouts/ingests, asserted hashes; (b) raw versioned

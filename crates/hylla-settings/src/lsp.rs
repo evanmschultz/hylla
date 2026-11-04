@@ -137,6 +137,20 @@ pub struct LspCandidate {
     /// existed hash as they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_bounds: Option<LspQueryBounds>,
+    /// Literal delimiters for missing-tool errors this server reports.
+    /// An omitted declaration disables this classification.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_executable_patterns: Vec<LspMissingExecutablePattern>,
+}
+
+/// The server's literal text surrounding a missing executable name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspMissingExecutablePattern {
+    /// Text immediately before the executable name.
+    pub prefix: String,
+    /// Text immediately after the executable name.
+    pub suffix: String,
 }
 
 /// One server's limits on a code-navigation query, in milliseconds.
@@ -289,6 +303,7 @@ impl LspCandidate {
             private_home: false,
             workspace: None,
             query_bounds: None,
+            missing_executable_patterns: Vec::new(),
         }
     }
 }
@@ -317,6 +332,11 @@ pub enum InvalidLspDeclaration {
          with an empty method"
     )]
     EmptyStatusMethod { language: String, position: usize },
+    /// Empty or control-character delimiters cannot safely name a missing tool.
+    #[error(
+        "lsp declaration for `{language}`: candidate {position} has invalid missing_executable_patterns delimiters; use non-empty text without control characters"
+    )]
+    InvalidMissingExecutablePattern { language: String, position: usize },
     /// Candidate `position` declares a failure message pointer that is not an
     /// RFC 6901 pointer, so it could never find the message.
     #[error(
@@ -420,6 +440,17 @@ impl LspDeclaration {
             }
             if c.install_hint.as_deref() == Some("") {
                 return Err(InvalidLspDeclaration::EmptyInstallHint { language, position });
+            }
+            if c.missing_executable_patterns.iter().any(|p| {
+                p.prefix.is_empty()
+                    || p.suffix.is_empty()
+                    || p.prefix.chars().any(char::is_control)
+                    || p.suffix.chars().any(char::is_control)
+            }) {
+                return Err(InvalidLspDeclaration::InvalidMissingExecutablePattern {
+                    language,
+                    position,
+                });
             }
             let methods = c.ready_signals.iter().map(|s| s.method.as_str());
             if methods
@@ -639,11 +670,6 @@ fn current_declaration_hash(
     }
 }
 
-/// Binds a declaration's columns in `(language, command, args, root_markers,
-/// install_hint, fallbacks, initialization_options, send_process_id,
-/// experimental_capabilities, ready_signals, ready_failures, private_home,
-/// workspace, query_bounds, updated_at)` order.
-///
 /// Only the PRIMARY candidate's handshake members take columns; every fallback
 /// carries its own inside the `fallbacks` JSON, so a fallback is declared on
 /// exactly the same terms as the primary.
@@ -686,6 +712,7 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
             Some(b) => Value::Text(serde_json::to_string(b)?),
             None => Value::Null,
         },
+        Value::Text(serde_json::to_string(&primary.missing_executable_patterns)?),
         Value::Text(now),
     ])
 }
@@ -693,13 +720,13 @@ fn declaration_params(decl: &LspDeclaration, now: String) -> Result<Vec<Value>, 
 /// The columns a full declaration reads back, in [`row_to_declaration`] order.
 const DECLARATION_SELECT: &str = "language, command, args, root_markers, install_hint, fallbacks, \
      initialization_options, send_process_id, experimental_capabilities, ready_signals, \
-     ready_failures, private_home, workspace, query_bounds";
+     ready_failures, private_home, workspace, query_bounds, missing_executable_patterns";
 
 /// Upserts a whole declaration from [`declaration_params`].
 const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, args, root_markers, \
      install_hint, fallbacks, initialization_options, send_process_id, experimental_capabilities, \
-     ready_signals, ready_failures, private_home, workspace, query_bounds, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+     ready_signals, ready_failures, private_home, workspace, query_bounds, missing_executable_patterns, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
      ON CONFLICT(language) DO UPDATE SET
         command = excluded.command, args = excluded.args,
         root_markers = excluded.root_markers,
@@ -712,6 +739,7 @@ const DECLARATION_UPSERT: &str = "INSERT INTO lsp_servers (language, command, ar
         private_home = excluded.private_home,
         workspace = excluded.workspace,
         query_bounds = excluded.query_bounds,
+        missing_executable_patterns = excluded.missing_executable_patterns,
         updated_at = excluded.updated_at";
 
 impl SettingsDb {
@@ -936,7 +964,7 @@ impl SettingsDb {
                     install_hint = excluded.install_hint, fallbacks = '[]',
                     initialization_options = NULL, send_process_id = 1,
                     experimental_capabilities = NULL, ready_signals = '[]',
-                    ready_failures = '[]', private_home = 0, workspace = NULL,
+                    ready_failures = '[]', missing_executable_patterns = '[]', private_home = 0, workspace = NULL,
                     updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -1066,6 +1094,7 @@ fn row_to_declaration(row: &Row) -> Result<LspDeclaration, SettingsError> {
         private_home: private_home != 0,
         workspace: workspace.map(|s| serde_json::from_str(&s)).transpose()?,
         query_bounds: query_bounds.map(|s| serde_json::from_str(&s)).transpose()?,
+        missing_executable_patterns: serde_json::from_str(&row.get::<String>(14).seal()?)?,
     });
     candidates.extend(fallbacks);
     LspDeclaration::new(&server.language, candidates, server.root_markers)
@@ -1077,6 +1106,135 @@ mod tests {
     use super::*;
 
     const CODE_LANGUAGES: [&str; 6] = ["go", "javascript", "python", "rust", "tsx", "typescript"];
+
+    #[tokio::test]
+    async fn missing_executable_patterns_round_trip_per_candidate() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let primary = serde_json::json!({
+            "command": "primary-server",
+            "missing_executable_patterns": [{"prefix": "exec: \"", "suffix": "\": missing"}]
+        });
+        let fallback = serde_json::json!({
+            "command": "fallback-server",
+            "missing_executable_patterns": [{"prefix": "tool `", "suffix": "` unavailable"}]
+        });
+        let candidates = [primary, fallback]
+            .into_iter()
+            .map(|value| serde_json::from_value::<LspCandidate>(value).expect("declared patterns"))
+            .collect();
+        let declaration = LspDeclaration::new("rust", candidates, None).expect("declaration");
+        db.lsp_declare(&declaration).await.expect("store");
+        let stored = db.lsp_declaration("rust").await.expect("read");
+        assert_eq!(stored, declaration);
+        let encoded = serde_json::to_value(stored.candidates()).expect("encode");
+        assert_eq!(
+            encoded[0]["missing_executable_patterns"],
+            serde_json::json!([
+                {"prefix": "exec: \"", "suffix": "\": missing"}
+            ])
+        );
+        assert_eq!(
+            encoded[1]["missing_executable_patterns"],
+            serde_json::json!([
+                {"prefix": "tool `", "suffix": "` unavailable"}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_server_replacement_clears_missing_tool_grammar() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let declaration = LspDeclaration::new(
+            "custom",
+            vec![LspCandidate {
+                missing_executable_patterns: vec![LspMissingExecutablePattern {
+                    prefix: "tool [".into(),
+                    suffix: "] missing".into(),
+                }],
+                ..LspCandidate::new("old-server", vec![])
+            }],
+            None,
+        )
+        .expect("declaration");
+        db.lsp_declare(&declaration).await.expect("declare");
+        db.lsp_set(&LspServer {
+            language: "custom".into(),
+            command: "replacement".into(),
+            args: vec![],
+            root_markers: None,
+            install_hint: None,
+        })
+        .await
+        .expect("replace");
+        let stored = db.lsp_declaration("custom").await.expect("read");
+        assert_eq!(stored.candidates()[0].command, "replacement");
+        assert!(
+            stored.candidates()[0]
+                .missing_executable_patterns
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_tool_delimiters_refuse_invalid_candidates() {
+        for (prefix, suffix) in [
+            ("", "after"),
+            ("before", ""),
+            ("bad\n", "after"),
+            ("before", "bad\0"),
+        ] {
+            let candidate = LspCandidate {
+                missing_executable_patterns: vec![LspMissingExecutablePattern {
+                    prefix: prefix.into(),
+                    suffix: suffix.into(),
+                }],
+                ..LspCandidate::new("server", vec![])
+            };
+            assert!(matches!(
+                LspDeclaration::new("custom", vec![candidate], None),
+                Err(InvalidLspDeclaration::InvalidMissingExecutablePattern { position: 0, .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn missing_tool_patterns_distinguish_absent_empty_and_malformed() {
+        for value in [
+            serde_json::json!({"command": "server"}),
+            serde_json::json!({"command": "server", "missing_executable_patterns": []}),
+        ] {
+            let candidate: LspCandidate = serde_json::from_value(value).expect("empty grammar");
+            assert!(candidate.missing_executable_patterns.is_empty());
+        }
+        for patterns in [
+            serde_json::json!(null),
+            serde_json::json!([{"prefix": "before"}]),
+            serde_json::json!([{"prefix": "before", "suffix": "after", "typo": true}]),
+        ] {
+            assert!(
+                serde_json::from_value::<LspCandidate>(serde_json::json!({
+                    "command": "server", "missing_executable_patterns": patterns,
+                }))
+                .is_err()
+            );
+        }
+        let shipped = shipped_lsp_declarations().expect("seed");
+        let go = shipped.iter().find(|d| d.language() == "go").expect("go");
+        assert_eq!(
+            go.candidates()[0].missing_executable_patterns,
+            [LspMissingExecutablePattern {
+                prefix: "exec: \"".into(),
+                suffix: "\": executable file not found in $PATH".into(),
+            }]
+        );
+        assert!(
+            shipped
+                .iter()
+                .filter(|d| d.language() != "go")
+                .flat_map(LspDeclaration::candidates)
+                .all(|c| c.missing_executable_patterns.is_empty())
+        );
+    }
 
     /// A freshly seeded settings.db declares every code language with a
     /// non-empty command and install hint on every candidate.
@@ -1519,7 +1677,14 @@ mod tests {
                 mode: LspReadyMode::Once,
             }]
         );
-        assert!(primary.ready_failures.is_empty());
+        assert_eq!(
+            primary.ready_failures,
+            [LspReadyFailure {
+                method: "window/showMessage".into(),
+                when: serde_json::json!({"type": 1}),
+                message_pointer: Some("/message".into()),
+            }]
+        );
     }
 
     /// A signal silent about its mode is `latest`, as every declaration
@@ -1626,6 +1791,34 @@ mod tests {
         }
     }
 
+    /// Seed upgrades must recognize the exact prior declaration, not a clone of new defaults.
+    #[tokio::test]
+    async fn prior_go_once_body_takes_missing_tool_failure_declarations() {
+        let value = serde_json::json!({
+            "command": "gopls", "args": [], "install_hint": "go install golang.org/x/tools/gopls@latest",
+            "ready_signals": [{"method": "window/showMessage", "when": {"message": "Finished loading packages."}, "mode": "once"}],
+            "workspace": {"restart_on": ["go.mod", "go.sum", "go.work", "go.work.sum"]}
+        });
+        let candidate: LspCandidate = serde_json::from_value(value).expect("old body");
+        let prior = LspDeclaration::new(
+            "go",
+            vec![candidate],
+            Some(vec!["go.mod".into(), "go.work".into()]),
+        )
+        .expect("prior");
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_declare(&prior).await.expect("old row");
+        let report = db.seed_default_lsp_servers().await.expect("upgrade");
+        assert_eq!(report.updated, ["go"]);
+        let current = db.lsp_declaration("go").await.expect("read");
+        let shipped = shipped_lsp_declarations()
+            .expect("seed")
+            .into_iter()
+            .find(|declaration| declaration.language() == "go")
+            .expect("Go declaration");
+        assert_eq!(current, shipped);
+    }
+
     /// A go row holding the signal a release wrote before the mode existed —
     /// read as `latest` — is unedited, so a re-seed moves it to `once`;
     /// whether or not that release recorded what it wrote.
@@ -1636,6 +1829,8 @@ mod tests {
         let shipped = fresh.lsp_declaration("go").await.expect("go");
         let mut earlier = shipped.clone();
         earlier.candidates[0].ready_signals[0].mode = LspReadyMode::Latest;
+        earlier.candidates[0].missing_executable_patterns.clear();
+        earlier.candidates[0].ready_failures.clear();
         assert_ne!(earlier, shipped, "the shipped go signal is not `once`");
 
         let db = SettingsDb::open_in_memory().await.expect("open");

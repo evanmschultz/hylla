@@ -168,6 +168,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![Node::Agent {
                 id: NODE_ID.to_string(),

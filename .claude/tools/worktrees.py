@@ -3,7 +3,7 @@
 A builder works on its OWN branch in its OWN worktree, never in `main/` (HYLLA §6: each unit of work
 gets its own branch and worktree, merged then deleted).
 
-WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md):
+WHY THESE FLAGS, each measured or documented (docs/evidence/AGENT_ISOLATION_RESEARCH_2026-09-17.md at commit 54510fe6e):
 - `--no-track` from a SHA: tracking writes `.git/config`, and concurrent adds then collide on its lock.
 - `--lock --reason "... pid=N"`: a concurrent `git worktree prune` cannot remove a live job's worktree,
   and recovery can tell a dead job's worktree from a live one by the PID in the reason.
@@ -44,7 +44,11 @@ Report mode is read-only.
 
 import contextlib
 import fcntl
+import hashlib
 import json
+from pathlib import Path
+import shutil
+import stat
 import os
 import re
 import subprocess
@@ -136,12 +140,17 @@ def _ensure_free(repo, paths, env, tmp_root, free, sweep):
         print(f"disk guard sweep: deleted {path} ({reap._gib(size)}): {why}", file=sys.stderr)
     for path, err in failed:
         print(f"disk guard sweep: FAILED delete {path}: {err}", file=sys.stderr)
+    # Said, never a refusal: this guard decides on free space alone.
+    for label, err in report.get("leftover_failed", []):
+        print(f"disk guard sweep: FAILED leftover pass {label}: {err}", file=sys.stderr)
     try:
         reap.check_free(paths, env=env, root=tmp_root, free=free)
     except reap.DiskGuardError as e:
         kept = "\n".join(f"  kept {p}: {why}" for p, why in report["kept"]) or "  (nothing kept)"
         notes = "".join(f"\n  NOTE {n}" for n in report["notes"])
         fails = "".join(f"\n  FAILED delete {p}: {err}" for p, err in failed)
+        fails += "".join(f"\n  FAILED leftover pass {label}: {err}"
+                         for label, err in report.get("leftover_failed", []))
         raise reap.DiskGuardError(f"{e}\nstill short after an automatic sweep that deleted "
                                   f"{len(report['deleted'])} paths{notes}{fails}\n{kept}") from None
 
@@ -182,6 +191,234 @@ def create(repo, job, base="HEAD", pid=None, tmp_root=None, env=None, free=None,
     return path
 
 
+def _evidence_stat(path):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise WorktreeError(f"browser evidence symlink refused: {path}")
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _evidence_root(path, aliases):
+    """Keep descendant redirects visible while normalizing the verified OS ancestor alias."""
+    original = Path(os.path.abspath(path))
+    canonical = original
+    for ancestor in (original, *original.parents):
+        info = ancestor.lstat()
+        if not stat.S_ISLNK(info.st_mode):
+            if ancestor in aliases:
+                raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+            continue
+        target = Path("/private/var")
+        if (sys.platform != "darwin" or ancestor != Path("/var")
+                or original == ancestor):
+            raise WorktreeError(f"browser evidence symlink refused: {ancestor}")
+        link_identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        link_target = os.readlink(ancestor)
+        if Path(os.path.abspath(ancestor.parent / link_target)) != target:
+            raise WorktreeError(f"browser evidence platform alias target mismatch: {ancestor}")
+        for parent in (target, *target.parents):
+            _evidence_stat(parent)
+        target_identity = _evidence_stat(target)
+        alias_identity = (link_identity, link_target, target_identity[:3])
+        if aliases.setdefault(ancestor, alias_identity) != alias_identity:
+            raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+        if ancestor.resolve(strict=True) != target or not ancestor.samefile(target):
+            raise WorktreeError(f"browser evidence platform alias identity mismatch: {ancestor}")
+        canonical = target / original.relative_to(ancestor)
+        # Only the trusted prefix changes; neither a lane nor its evidence is realpathed.
+        for parent in (canonical, *canonical.parents):
+            _evidence_stat(parent)
+        if not original.samefile(canonical):
+            raise WorktreeError(f"browser evidence platform alias identity mismatch: {original}")
+        current = ancestor.lstat()
+        if (not stat.S_ISLNK(current.st_mode)
+                or (current.st_dev, current.st_ino, current.st_mtime_ns, current.st_ctime_ns)
+                != link_identity or os.readlink(ancestor) != link_target
+                or _evidence_stat(target) != target_identity):
+            raise WorktreeError(f"browser evidence platform alias changed: {ancestor}")
+    return canonical
+
+
+def _evidence_inventory(checkout):
+    inventory, retained, empty_runs = {}, {}, []
+
+    def inspect(path):
+        identity = _evidence_stat(path)
+        relative = str(path.relative_to(checkout))
+        if stat.S_ISDIR(identity[2]):
+            inventory[relative] = (identity, None)
+            files = {}
+            for child in sorted(path.iterdir()):
+                files.update(inspect(child))
+            return files
+        if not stat.S_ISREG(identity[2]):
+            raise WorktreeError(f"browser evidence is not a regular file: {path}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if _evidence_stat(path) != identity:
+            raise WorktreeError(f"browser evidence changed while reading: {path}")
+        inventory[relative] = (identity, digest)
+        return {relative: {"path": relative, "bytes": identity[3], "sha256": digest}}
+
+    def plain_directory(path):
+        if not os.path.lexists(path):
+            return False
+        identity = _evidence_stat(path)
+        if not stat.S_ISDIR(identity[2]):
+            raise WorktreeError(f"browser evidence root is not a directory: {path}")
+        inventory[str(path.relative_to(checkout))] = (identity, None)
+        return True
+
+    def run(path):
+        files = inspect(path)
+        metadata = path / ".last-run.json"
+        green = False
+        if os.path.lexists(metadata):
+            # Unreadable metadata is not the same as an unfinished or malformed run.
+            text = metadata.read_text(encoding="utf-8")
+            try:
+                state = json.loads(text)
+            except ValueError:
+                state = None
+            # Match the browser sweeper: metadata alone cannot discard failure markers.
+            holds_failure = any(
+                child.is_dir() and any(os.path.lexists(child / marker)
+                                       for marker in ("trace.zip", "pw-protocol.log"))
+                for child in path.iterdir())
+            green = (isinstance(state, dict) and state.get("status") == "passed"
+                     and state.get("failedTests") == [] and not holds_failure)
+        if not green:
+            retained.update(files)
+            if not files:
+                empty_runs.append(str(path.relative_to(checkout)))
+
+    if plain_directory(checkout / "app"):
+        root = checkout / "app/test-results"
+        if plain_directory(root):
+            for candidate in sorted(root.iterdir()):
+                if candidate.name.startswith("run-"):
+                    if not plain_directory(candidate):
+                        raise WorktreeError(f"browser run disappeared: {candidate}")
+                    run(candidate)
+    if plain_directory(checkout / ".hylla"):
+        canonical = checkout / ".hylla/fe3b-evidence"
+        if plain_directory(canonical):
+            run(canonical)
+    return inventory, retained, sorted(empty_runs)
+
+
+def preserve_browser_evidence(repo, path, job, tmp_root=None):
+    """Verify a fresh evidence copy before the cooperative lifecycle unlocks a lane.
+
+    The lifecycle must first settle its writers. Rechecking identities and bytes catches changes
+    during the transfer; it is not an atomic boundary against an uncooperative writer.
+    """
+    _check_job(job)
+    checkout = Path(os.path.abspath(path))
+    aliases = {}
+    try:
+        checkout = _evidence_root(checkout, aliases)
+        identity = _evidence_stat(checkout)
+        if not stat.S_ISDIR(identity[2]):
+            raise WorktreeError(f"lane is not a plain directory: {checkout}")
+        # Ancestor symlinks would make the recorded source identity ambiguous.
+        for parent in checkout.parents:
+            _evidence_stat(parent)
+        inventory, files, empty_runs = _evidence_inventory(checkout)
+        if not files and not empty_runs:
+            if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
+                    or _evidence_stat(checkout) != identity
+                    or _evidence_root(path, aliases) != checkout):
+                raise WorktreeError(f"browser evidence changed before retirement: {checkout}")
+            return
+        head = _git(str(checkout), "rev-parse", "--verify", "HEAD^{commit}").strip()
+        card = lane_config(repo).get(job, {}).get("card")
+        _check_card(card)
+        reap._check_card(card)
+        declared_root = Path(reap._root(tmp_root))
+        root = _evidence_root(declared_root, aliases)
+        root_identity = _evidence_stat(root)
+        for parent in (root, *root.parents):
+            _evidence_stat(parent)
+        key = hashlib.sha256(str(checkout).encode()).hexdigest()[:16]
+        destination = root / f"{reap.EVIDENCE_PREFIX}lane-{job}-{key}"
+        reap._confine(str(destination))
+        # Exclusive creation also refuses our own interrupted or complete prior copy.
+        destination.mkdir()
+        reap.evidence(f"lane-{job}-{key}", [card], root=str(root))
+        source = {"checkout": str(checkout), "job": job, "head": head, "card": card}
+        for relative, row in sorted(files.items()):
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(checkout / relative, target, follow_symlinks=False)
+            copied = _evidence_stat(target)
+            if (not stat.S_ISREG(copied[2]) or copied[3] != row["bytes"]
+                    or hashlib.sha256(target.read_bytes()).hexdigest() != row["sha256"]):
+                raise WorktreeError(f"browser evidence copy verification failed: {target}")
+            with target.open("rb") as stream:
+                os.fsync(stream.fileno())
+        for relative in empty_runs:
+            (destination / relative).mkdir(parents=True, exist_ok=True)
+        manifest = {"source": source, "files": [files[k] for k in sorted(files)],
+                    "empty_runs": empty_runs}
+        manifest_path = destination / "manifest.json"
+        with manifest_path.open("x", encoding="utf-8") as stream:
+            json.dump(manifest, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if json.loads(manifest_path.read_text(encoding="utf-8")) != manifest:
+            raise WorktreeError(f"browser evidence manifest verification failed: {manifest_path}")
+        if reap.evidence_cards(str(destination)) != [card]:
+            raise WorktreeError(f"browser evidence card verification failed: {destination}")
+        for relative, row in files.items():
+            target = destination / relative
+            for parent in (target, *target.parents):
+                _evidence_stat(parent)
+            if (target.stat().st_size != row["bytes"]
+                    or hashlib.sha256(target.read_bytes()).hexdigest() != row["sha256"]):
+                raise WorktreeError(f"browser evidence changed after copying: {target}")
+        # File syncs alone do not persist the directory entries naming the verified copy.
+        directories = [destination, *(p for p in destination.rglob("*") if p.is_dir())]
+        for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True) + [root]:
+            _evidence_stat(directory)
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        if (_evidence_inventory(checkout) != (inventory, files, empty_runs)
+                or _evidence_stat(checkout) != identity
+                or _evidence_root(path, aliases) != checkout
+                or _evidence_root(declared_root, aliases) != root
+                or _evidence_stat(root)[:3] != root_identity[:3]
+                or _git(str(checkout), "rev-parse", "--verify", "HEAD^{commit}").strip() != head
+                or lane_config(repo).get(job, {}).get("card") != card):
+            raise WorktreeError(f"browser evidence source changed during transfer: {checkout}")
+    except (OSError, ValueError, reap.ReapError) as error:
+        raise WorktreeError(f"browser evidence kept in locked lane {checkout}: {error}") from error
+
+
+def _remove_locked_lane(repo, path, job, tmp_root=None):
+    preserve_browser_evidence(repo, path, job, tmp_root)
+    reason = next((lane.get("locked", "") for lane in list_lanes(repo)
+                   if lane["worktree"] == str(path)), "")
+    try:
+        _git(repo, "worktree", "unlock", str(path), check=False)
+        _git(repo, "worktree", "remove", "--force", str(path))
+    except BaseException as primary:
+        # Git can deregister before a partial deletion; the verified copy remains protected.
+        try:
+            entry = next((lane for lane in list_lanes(repo)
+                          if lane["worktree"] == str(path)), None)
+            if entry is not None and entry.get("locked") != reason:
+                _git(repo, "worktree", "lock", "--reason", reason, str(path))
+        except BaseException as error:
+            message = f"FAILED to restore lock on {path}: {error}"
+            primary.add_note(message)
+            print(message, file=sys.stderr)
+        raise
+
+
 def remove(repo, job, delete_branch=True, tmp_root=None, prefix=None):
     """Remove the job's worktree, then its cargo target dirs; delete its branch only if fully merged.
 
@@ -193,9 +430,8 @@ def remove(repo, job, delete_branch=True, tmp_root=None, prefix=None):
     path = os.path.join(lanes_root(repo), PREFIX + job)
     done = []
     with _locked(repo):
-        if os.path.exists(path):
-            _git(repo, "worktree", "unlock", path, check=False)
-            _git(repo, "worktree", "remove", "--force", path)
+        if os.path.lexists(path):
+            _remove_locked_lane(repo, path, job, tmp_root)
             done.append(f"removed {path}")
         _git(repo, "worktree", "prune")
         if os.path.lexists(path) or any(
@@ -441,9 +677,14 @@ def recover(repo, remove=False, prefix=None, drafts=None):
             if not remove:
                 report["removed"].append(path)
                 continue
-            _git(repo, "worktree", "unlock", path, check=False)
-            if os.path.exists(path):
-                _git(repo, "worktree", "remove", "--force", path)
+            if os.path.lexists(path):
+                try:
+                    _remove_locked_lane(repo, path, job)
+                except WorktreeError as error:
+                    report["kept_dirty"].append(f"{path}: {error}")
+                    continue
+            else:
+                _git(repo, "worktree", "unlock", path, check=False)
             report["removed"].append(path)
             # The lane's cargo target dir is the disk; the worktree is a rounding error beside it.
             job = os.path.basename(path)[len(PREFIX):]
@@ -960,6 +1201,12 @@ def _delete_merged(repo, items):
             if it["missing"]:
                 _git(repo, "worktree", "prune")
             else:
+                job = os.path.basename(path).removeprefix(PREFIX)
+                try:
+                    preserve_browser_evidence(repo, path, job)
+                except WorktreeError as error:
+                    acts.append(f"KEPT {name}: {error}")
+                    continue
                 p = _run(repo, "worktree", "remove", path)
                 if p.returncode:
                     acts.append(f"KEPT {name}: git worktree remove {path}: "
