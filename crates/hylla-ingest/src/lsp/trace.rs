@@ -20,6 +20,7 @@ pub struct TraceError {
 pub enum TraceFailureKind {
     DestinationExists,
     InvalidPath,
+    InvalidCapacity,
     Open,
     Write,
     Sync,
@@ -231,6 +232,18 @@ pub(crate) struct TraceWriter {
 
 impl TraceWriter {
     pub(crate) fn open(declared: &TraceDeclaration) -> Result<(Self, TraceSender), TraceError> {
+        // Refuse before creating evidence; card bagetrace-capacity-channel-upper-bound-2026-11-04.
+        let maximum = tokio::sync::Semaphore::MAX_PERMITS;
+        if declared.capacity.get() > maximum {
+            return Err(TraceError {
+                path: declared.path.clone(),
+                kind: TraceFailureKind::InvalidCapacity,
+                cause: format!(
+                    "request trace capacity {} exceeds supported maximum {maximum}",
+                    declared.capacity
+                ),
+            });
+        }
         // Existing evidence is never truncated by a retry.
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -714,6 +727,44 @@ mod tests {
             std::fs::read_to_string(path).expect("retained"),
             "retained evidence"
         );
+    }
+
+    #[tokio::test]
+    async fn request_trace_capacity_over_limit_refuses_before_creating_evidence() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let maximum = tokio::sync::Semaphore::MAX_PERMITS;
+        for capacity in [maximum + 1, usize::MAX] {
+            let path = Utf8PathBuf::from_path_buf(dir.path().join(format!("{capacity}.jsonl")))
+                .expect("UTF-8 path");
+            let result = TraceWriter::open(&TraceDeclaration {
+                path: path.clone(),
+                capacity: NonZeroUsize::new(capacity).unwrap(),
+            });
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => panic!("unsupported capacity was accepted"),
+            };
+            assert_eq!(error.path, path);
+            assert_eq!(error.kind, TraceFailureKind::InvalidCapacity);
+            assert!(!path.exists(), "refusal must precede evidence creation");
+            assert!(error.cause.contains(&capacity.to_string()), "{error}");
+            assert!(error.cause.contains(&maximum.to_string()), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn request_trace_capacity_at_limit_is_accepted() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("boundary.jsonl")).unwrap();
+        let (writer, sender) = TraceWriter::open(&TraceDeclaration {
+            path: path.clone(),
+            capacity: NonZeroUsize::new(tokio::sync::Semaphore::MAX_PERMITS).unwrap(),
+        })
+        .expect("supported boundary");
+        sender.send(line());
+        drop(sender);
+        writer.finish().await.expect("boundary trace drains");
+        assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
     }
 
     #[tokio::test]
