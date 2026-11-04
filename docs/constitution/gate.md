@@ -939,7 +939,9 @@ What the code cannot say for itself:
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
   type-checked by no other step (DL-335).
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
-  verdict.
+  verdict. Hosted, it runs as `FRONTEND_UNIT_SHARDS` shards (`XTASK_CI_FRONTEND_UNIT_SHARD`): each
+  runs its slice of app's spec files, and shard 1 also runs mobile's vitest and the lanes suites.
+  Unset, `ci-job frontend-unit` runs everything unsharded.
 - `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it, so an open
   advisory is caught by hosted CI: on a pull request that changes what it reads, and daily. The
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;

@@ -994,8 +994,12 @@ mod tests {
         );
     }
 
+    /// A comment send reads its own card's rows and never another card's, so a
+    /// send costs the same on a board of any size. Each size sends on a fresh
+    /// card, so the sent card's own thread is the same at every size, and both
+    /// a picked and an unpicked send are measured.
     #[tokio::test]
-    async fn comment_send_delay_baseline_with_unrelated_board_growth() {
+    async fn a_comment_send_reads_no_row_of_another_card() {
         use hylla_config::{
             Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
         };
@@ -1009,80 +1013,73 @@ mod tests {
             .expect("file work graph");
         let settings = settings().await;
         let column = a_column(&settings).await;
-        let made = card_create(
-            &work,
-            &settings,
-            &person(),
-            create("delay-target", "Target", &column, vec![]),
-        )
-        .await
-        .expect("target");
+        // (other cards, picked send rows, unpicked send rows, both sends' time)
+        let mut measured: Vec<(usize, u64, u64, std::time::Duration)> = Vec::new();
         let mut created = 0;
-        for unrelated in [0, 256, 4100] {
-            if unrelated != 0 {
-                for index in created..unrelated {
-                    let other = card_create(
-                        &work,
-                        &settings,
-                        &person(),
-                        create(
-                            &format!("delay-unrelated-{index}"),
-                            "Unrelated",
-                            &column,
-                            vec![],
-                        ),
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = card_create(
+                    &work,
+                    &settings,
+                    &person(),
+                    create(&format!("other-{index}"), "Other", &column, vec![]),
+                )
+                .await
+                .expect("other card");
+                let other_id = crate::parse_node_id(&other.card_id).expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: vec![DEFAULT.to_owned()],
+                        },
+                        &[(WorkEdgeKind::On, other_id.clone())],
                     )
                     .await
-                    .expect("unrelated card");
-                    let other_id = crate::parse_node_id(&other.card_id).expect("other id");
-                    for entry in 0..4 {
-                        work.create(
-                            NewWorkNode {
-                                kind: WorkNodeKind::Comment,
-                                key: format!("delay-thread-{index}-{entry}"),
-                                author: person(),
-                                body: "Owned realistic thread payload. ".repeat(32),
-                                to: vec![DEFAULT.to_owned()],
-                            },
-                            &[(WorkEdgeKind::On, other_id.clone())],
-                        )
-                        .await
-                        .expect("unrelated thread entry");
-                    }
+                    .expect("other thread entry");
                 }
-                created = unrelated;
             }
-            let rows = work
-                .reader_payload_row_count()
-                .expect("real adapter observer");
-            let before = work.reader_timing().expect("reader timing");
-            let started = std::time::Instant::now();
-            let outcome = card_comment(
+            created = unrelated;
+            let made = card_create(
                 &work,
                 &settings,
                 &person(),
-                comment_to(
-                    &made.card_id,
-                    &format!("delay-send-{unrelated}"),
-                    &[DEFAULT],
-                ),
+                create(&format!("sent-on-{unrelated}"), "Sent on", &column, vec![]),
             )
             .await
-            .expect("comment committed");
-            let elapsed = started.elapsed();
-            let after = work.reader_timing().expect("reader timing");
-            let scanned = work.reader_payload_row_count().expect("rows") - rows;
-            let persisted = work
-                .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
-                .await
-                .expect("independent persisted read");
-            assert_eq!(persisted.body, format!("comment delay-send-{unrelated}"));
-            println!(
-                "SEND_BASELINE unrelated={unrelated} elapsed_us={} payload_rows={scanned} reader_gate_ns={} reader_queue_ns={} reader_operation_ns={}",
-                elapsed.as_micros(),
-                after.0 - before.0,
-                after.1 - before.1,
-                after.2 - before.2
+            .expect("card sent on");
+            let started = std::time::Instant::now();
+            let mut rows = Vec::new();
+            for (send, picked) in [("picked", Some(to(&[DEFAULT]))), ("unpicked", None)] {
+                let key = format!("send-{unrelated}-{send}");
+                let mut request = comment_to(&made.card_id, &key, &[]);
+                request.to = picked;
+                let before = work
+                    .reader_payload_row_count()
+                    .expect("real adapter observer");
+                let outcome = card_comment(&work, &settings, &person(), request)
+                    .await
+                    .expect("comment committed");
+                rows.push(work.reader_payload_row_count().expect("rows") - before);
+                let persisted = work
+                    .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                    .await
+                    .expect("independent persisted read");
+                assert_eq!(persisted.body, format!("comment {key}"));
+                assert_eq!(persisted.to, to(&[DEFAULT]), "{send} send");
+            }
+            measured.push((unrelated, rows[0], rows[1], started.elapsed()));
+        }
+        let (_, picked, unpicked, _) = measured[0];
+        for &(unrelated, p, u, _) in &measured {
+            assert_eq!(
+                (p, u),
+                (picked, unpicked),
+                "beside {unrelated} other cards a send read (picked, unpicked) = ({p}, {u}) \
+                 rows; beside none it read ({picked}, {unpicked}): {measured:?}"
             );
         }
     }

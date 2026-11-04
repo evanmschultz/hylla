@@ -2021,24 +2021,33 @@ pub(crate) async fn card_writers_of(
         id: card_id.to_owned(),
     };
     let id = crate::parse_node_id(card_id).map_err(|_| not_a_card())?;
-    let view = BoardView::read(work).await?;
-    match view.head.node(&id) {
-        Ok(node) if node.kind == WorkNodeKind::Card => {}
-        Ok(_) => return Err(not_a_card()),
-        Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => return Ok(Vec::new()),
-        Err(other) => return Err(other.into()),
-    }
+    // Every write checks its recipients here, so it reads this card's rows
+    // alone: a whole-board read would make each send slower as the board grows.
+    let at = work.high_water().await?;
+    let fact = work
+        .card_facts_of_at(std::slice::from_ref(&id), at)
+        .await?
+        .into_iter()
+        .next();
+    let Some(fact) = fact else {
+        return match work.node(&id).await {
+            Ok(_) => Err(not_a_card()),
+            Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(Vec::new()),
+            Err(other) => Err(other.into()),
+        };
+    };
     // HEAD's author is whoever last moved or archived the card; its first
     // version's made it, as the board read names its maker.
-    let maker = view
-        .created
-        .get(&id)
+    let maker = work
+        .card_at(&id, fact.first_start)
+        .await?
         .ok_or_else(|| corrupt(&id, "card at HEAD has no first version"))?
         .node
         .author
         .as_str()
         .to_owned();
-    let thread = card_thread(&view.head, &id).await?;
+    let head = work.card_thread_head_at(&id, at).await?;
+    let thread = card_thread(&head, &id).await?;
     Ok(card_writers(
         &maker,
         &thread.comments,
