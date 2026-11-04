@@ -5912,8 +5912,9 @@ def budget_is_a_share_of_the_cores_by_holders():
         got = lanes.run_budget(holders, cores)
         assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
-    for before, want in ((0, 12), (1, 6), (5, 2)):
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (3, 3)):
         leases = held_by(root, before)
         try:
             command, dump = env_probe(root)
@@ -5929,20 +5930,21 @@ def budget_is_a_share_of_the_cores_by_holders():
             assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
                            "PLAYWRIGHT_WORKERS": str(min(want, 6)),
                            "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
-            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+            assert any(f"holder {before + 1} of 4; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
                 lease.close()
             with lanes.queue_state(root) as state:
                 state["holders"] = []
     # The ruling keeps the slot count: a run never changes it.
-    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert queue_snapshot(root)["settings"]["slots"] == 4
     assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
 
 
 def budget_caps_a_higher_caller_value_loudly():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     command, dump = env_probe(root)
     notes = []
     environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
@@ -5980,7 +5982,8 @@ def budget_caps_a_higher_caller_value_loudly():
 
 def history_records_every_field_and_the_peaks():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
                  + [(9.0, 4.5, 1.0)] * 100)
     counts = iter([1, 4, 2] + [2] * 100)
@@ -6267,7 +6270,8 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
 
 def simulator_boots_take_the_one_boot_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     fake = os.path.join(root, "bin")
     marker = os.path.join(root, "booted")
     write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
@@ -6372,7 +6376,8 @@ def budget_run(root, job, command, cores=4, out=None, environ=None):
 
 def budget_refuses_a_value_the_command_raises_itself():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "must-not-run")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
@@ -6417,7 +6422,8 @@ def budget_refuses_a_value_the_command_raises_itself():
 
 def budget_refuses_tool_flags_over_the_budget():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "ran")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
@@ -6512,7 +6518,8 @@ def runs_and_clears(root, job, command, environ=None):
 
 def budget_refuses_an_unset_or_a_cleared_env():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for name in BUDGET_NAMES:
         for command in (["bash", "-c", f"unset {name}; {touch}"],
@@ -6536,7 +6543,8 @@ def budget_refuses_an_unset_or_a_cleared_env():
 
 def budget_covers_libtest_test_threads():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
     command, dump = env_probe(root)
     notes = []
@@ -6561,7 +6569,8 @@ def budget_covers_libtest_test_threads():
 
 def budget_reads_tool_flags_on_any_word():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # `false &&` keeps the tool from running; the run still reads the command it names.
     for spell in ("/abs/fake/bin/playwright test --workers {}",
@@ -6585,7 +6594,8 @@ def budget_reads_tool_flags_on_any_word():
 
 def budget_refuses_a_budget_name_it_cannot_read():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
                        ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
@@ -6611,7 +6621,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     from unittest.mock import patch
 
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
     refused_before_the_wait(root, "unreadable",
@@ -6645,7 +6656,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, marker = budget_marker(root)
 
     def waited():
@@ -6660,7 +6672,8 @@ def budget_refuses_a_bad_caller_value_before_the_wait():
 
 def history_row_is_rewritten_while_the_run_holds_its_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     seen, calls = [], [0]
 
     def procs(pid):
@@ -6705,7 +6718,8 @@ def unreadable_simctl_command_counts_as_a_boot():
 
 def exception_after_admission_records_not_completed():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
 
     def broken(pid):
         raise RuntimeError("sampler broke")
@@ -6737,7 +6751,8 @@ def exception_after_admission_records_not_completed():
 
 def interrupted_wrapper_with_a_live_child_is_not_ended():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     child = []
 
     def interrupt(pid):
