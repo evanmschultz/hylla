@@ -5740,7 +5740,7 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None):
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
     """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
     `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
     before anything is touched and written last, so a refused flag beside them leaves every file as
@@ -5776,6 +5776,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
+        all_cores = cores or os.cpu_count() or 1
+        if capacity_change and capacity > all_cores:
+            # build_jobs and cargo_target_guard refuse more jobs than cores, so such a budget
+            # would only fail later, inside the run.
+            raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
+                            f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
@@ -5783,6 +5789,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
             changes.pop("wait_s")
         settings = {**state["settings"], **changes}
         queue_settings(settings)
+        if capacity_change or "slots" in changes:
+            max_slots = min(all_cores, capacity) // 3
+            if settings["slots"] > max_slots:
+                raise LaneError(f"slots {settings['slots']} exceed {max_slots} for "
+                                f"{all_cores} cores and budget_capacity {capacity}; "
+                                "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
         policy = queue_policy(root)
@@ -5972,7 +5984,10 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 if slot is not None:
                     # Written under the queue lock, so the next waiter's gap already counts it.
                     _, weighted_holders = queue_occupancy(state)
-                    budget = run_budget(weighted_holders, capacity=budget_capacity(root, cores))
+                    capacity = budget_capacity(root, cores)
+                    budget = run_budget(weighted_holders, capacity=capacity)
+                    budget_why = (f"capacity {capacity} / {weighted_holders} holder(s) = "
+                                  f"{budget}")
                     row = {"token": ticket["token"], "job": job,
                            "program": os.path.basename(command[0]), "slot": number,
                            "holders": len(holder_rows), "budget": budget,
@@ -6019,7 +6034,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
         out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; {memory_said}; "
-            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} "
+            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} ({budget_why}) "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
@@ -6458,7 +6473,8 @@ def main(argv):
     queue.add_argument("--simulator-weight", type=int,
                        help="budget holders per owned simulator; positive integer; idle only")
     queue.add_argument("--budget-capacity", type=int,
-                       help="positive parallelism capacity; default logical cores; idle queue only")
+                       help="parallelism capacity, 1 to the logical cores (the default); "
+                            "idle queue only")
     queue.add_argument("--wait-s", type=float)
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
