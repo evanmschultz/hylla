@@ -195,6 +195,21 @@ async fn check(f: &Fixture, first: i64, last: i64) -> Result<(), Box<dyn std::an
 }
 
 #[tokio::test]
+async fn recovery_control_requires_the_committed_offender_inside_its_window() {
+    let f = fixture().await;
+    let first = band(&f.graph).await;
+    let offender = add(&f.graph, WorkNodeKind::Comment, "committed-offender", &[]).await;
+    let last = band(&f.graph).await;
+    let evidence = serde_json::json!({
+        "failure": first,
+        "recovery": last,
+        "comments": [f.comment.id.as_str(), offender.id.as_str()],
+        "offender": { "band": last, "id": offender.id.as_str() },
+    });
+    recovery_oracle::require_committed_offender(&f.graph, &evidence).await;
+}
+
+#[tokio::test]
 async fn recovery_control_unchanged_committed_band() {
     let f = fixture().await;
     let first = band(&f.graph).await;
@@ -334,7 +349,7 @@ async fn recovery_control_rejects_transient_non_notice_between_equal_endpoints()
     let last = band(&f.graph).await;
     assert_eq!(last, middle + 1, "ORACLE_SETUP: Run retirement band");
     expect_band(&f, first, &[], &[on(&f)]).await;
-    expect_band(&f, middle, &[row.clone()], &[on(&f)]).await;
+    expect_band(&f, middle, std::slice::from_ref(&row), &[on(&f)]).await;
     expect_band(&f, last, &[], &[on(&f)]).await;
     for (at, expected) in [
         (first, Vec::new()),

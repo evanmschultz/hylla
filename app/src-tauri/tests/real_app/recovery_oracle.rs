@@ -334,14 +334,13 @@ mod final_anchor_controls {
             first < last,
             "retirement must commit inside a nonempty interval"
         );
-        assert!(
-            !graph
-                .head()
-                .await
-                .expect("final snapshot")
-                .ids_of(WorkNodeKind::Notice)
-                .contains(&foreign_id)
-        );
+        let foreign_retained = graph
+            .head()
+            .await
+            .expect("final snapshot")
+            .ids_of(WorkNodeKind::Notice)
+            .contains(&foreign_id);
+        assert!(!foreign_retained);
         rejects(
             graph,
             json!({ "failure": first, "recovery": last, "comments": [own] }),

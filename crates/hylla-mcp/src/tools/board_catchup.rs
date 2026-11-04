@@ -1,4 +1,5 @@
-//! Board catch-up declarations use the canonical settings approval gate.
+//! `hylla_settings_board_catchup_get` and `hylla_settings_board_catchup_set`
+//! use the canonical settings approval gate.
 
 use hylla_settings::BoardCatchupSettings;
 use rmcp::handler::server::wrapper::{Json, Parameters};

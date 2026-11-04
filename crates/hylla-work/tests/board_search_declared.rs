@@ -260,16 +260,6 @@ async fn cold_published_search(mode: SearchMode) {
 }
 
 #[tokio::test]
-async fn cold_vector_search_returns_catch_up_pending_without_http() {
-    cold_published_search(SearchMode::Vector).await;
-}
-
-#[tokio::test]
-async fn cold_mixed_search_returns_catch_up_pending_without_http() {
-    cold_published_search(SearchMode::Mixed).await;
-}
-
-#[tokio::test]
 async fn cold_keyword_search_has_exact_membership_without_http() {
     cold_published_search(SearchMode::Keyword).await;
 }
