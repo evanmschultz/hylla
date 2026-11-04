@@ -5740,7 +5740,7 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None):
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
     """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
     `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
     before anything is touched and written last, so a refused flag beside them leaves every file as
@@ -5776,6 +5776,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
+        all_cores = cores or os.cpu_count() or 1
+        if capacity_change and capacity > all_cores:
+            raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
+                            f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
@@ -5783,6 +5787,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
             changes.pop("wait_s")
         settings = {**state["settings"], **changes}
         queue_settings(settings)
+        if capacity_change or "slots" in changes:
+            max_slots = min(all_cores, capacity) // 3
+            if settings["slots"] > max_slots:
+                raise LaneError(f"slots {settings['slots']} exceed {max_slots} for "
+                                f"{all_cores} cores and budget_capacity {capacity}; "
+                                "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
         policy = queue_policy(root)
