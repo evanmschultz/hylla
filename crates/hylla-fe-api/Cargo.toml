@@ -57,8 +57,8 @@ tracing = { workspace = true }
 # The FE HTTP route table as a library (`router` module), so every host serves
 # ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
 router = ["card-answer", "dep:hylla-settings", "dep:hylla-workflow"]
-# The kanban board read over work.db + the declared column vocabulary; the
-# desktop shell enables it alone because it serves IPC, not the route table.
+# The kanban board read over work.db + the declared column vocabulary, with no
+# route table: the desktop shell takes it through `card-answer`, since it serves IPC.
 work-board = ["dep:hylla-settings", "dep:hylla-work", "dep:hylla-prompt", "hylla-ingest/settings-translation"]
 # Driving a declared run from the host: starting one, and resuming the one a card's question holds.
 run-control = [

@@ -51,6 +51,20 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// The cards one compact facts read covers, so its cost follows those cards and
+/// a bad row anywhere else neither costs it nor fails it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkCardSelection {
+    /// The cards with these ids; an id with no card at the pin is left out.
+    Ids(Vec<NodeId>),
+    /// The cards whose id starts with this text.
+    IdsStarting(String),
+    /// The open cards each of these columns holds. A row that holds no such
+    /// column as text is in none of them, and an archived card has no place in
+    /// a column's order, so neither is read.
+    Columns(Vec<String>),
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -2767,13 +2781,16 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
-    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    /// Reads compact card ordering facts of the selected cards alone, at one pin, with
+    /// activity grouped per card.
     ///
     /// # Errors
-    /// Storage failure or an adapter without the compact projection.
-    async fn work_card_facts(
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_facts_of(
         &self,
         _scope: &Scope,
+        _cards: &WorkCardSelection,
         _at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
@@ -2837,6 +2854,87 @@ pub trait Storage: Send + Sync {
         Box::pin(futures::stream::once(async {
             Err(StorageError::WorkBoardReadUnsupported)
         }))
+    }
+
+    /// Atomically admits durable pending work, coalesced by artifact, branch and
+    /// resolved non-secret declaration identity within this adapter's store.
+    /// Repeated and concurrent admissions return the same persisted job UUID.
+    /// Requires Work schema initialization; never launches a worker or marks coverage ready.
+    async fn admit_work_embedding_job(
+        &self,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<crate::WorkEmbeddingJob, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Claims unowned or expired pending intent. Every claim advances the epoch,
+    /// including an expired claim by the same owner. Active owners must renew with
+    /// their current token instead of claiming again.
+    async fn claim_work_embedding_job(
+        &self,
+        _job_uuid: &str,
+        _owner_uuid: &str,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Renews a live exact token with a strictly later expiry and a new epoch.
+    /// Old tokens cease to authorize work, even for the same owner.
+    async fn renew_work_embedding_job(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checks an exact live ownership token at the adapter's write lock.
+    /// This check alone cannot authorize a later write: a future checkpoint or
+    /// publication operation must repeat it inside its own write transaction.
+    async fn validate_work_embedding_job_fence(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _now_ms: i64,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checkpoints accepted provider outcomes without publishing vectors. The exact live
+    /// fence is checked inside the checkpoint transaction, including on retries.
+    async fn checkpoint_work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _batch: crate::WorkEmbeddingAcceptedBatch,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Publishes a durable accepted attempt atomically with its terminal state.
+    /// The captured declaration must match admission; callers still owe a paired
+    /// settings-freshness bridge. Content anchors do not authorize summary writes.
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Internal recovery only. Requires the job's current live fence, not the owner
+    /// that originally accepted the batch. Never expose payloads in public status.
+    async fn work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _now_ms: i64,
+    ) -> Result<Option<crate::WorkEmbeddingJobResult>, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
     }
 
     /// Initializes derived receipt storage only for a Work store.
@@ -3032,7 +3130,7 @@ pub trait Storage: Send + Sync {
 }
 
 /// One terminal result from the provider-authoritative embedding guard.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EmbeddingOutcome {
     /// Persist this exact provider-produced vector and clear a prior reject.
     Embedded(Vec<f32>),
@@ -3045,7 +3143,7 @@ pub enum EmbeddingOutcome {
 /// `expected_version_start` closes forward/ABA drift. The content fingerprint
 /// additionally catches an in-place re-apply at the same snapshot, so a vector
 /// computed from stale bytes can never be filed under a changed open row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingWrite {
     /// Caller-known target identity within the batch's single `scope`.
     pub node_id: NodeId,
@@ -3163,6 +3261,20 @@ pub trait VectorIndex: Send + Sync {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, StorageError>;
+
+    /// Admits an atomic batch only if `deadline` has not passed after the
+    /// adapter acquires its actual write lock. `None` means no writes were
+    /// admitted. Once admitted, callers must await the authoritative outcome,
+    /// even if the commit finishes after the deadline.
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        let _ = (scope, writes, deadline); // Unsupported adapters must not publish unguarded.
+        Err(StorageError::EmbeddingDeadlineUnsupported)
+    }
 }
 
 #[cfg(test)]

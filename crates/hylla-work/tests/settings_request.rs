@@ -680,12 +680,16 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
     let facts = w
         .work
         .storage()
-        .work_card_facts(&scope, head.at())
+        .work_card_facts_of(
+            &scope,
+            &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+            head.at(),
+        )
         .await
         .expect("compact card facts");
     let mut compact = w
         .work
-        .board_order_at(head.at())
+        .board_order_from_facts_at(&facts, head.at())
         .await
         .expect("compact order");
     ahead

@@ -286,6 +286,17 @@ jobs:
             - name: Language servers
               uses: ./.github/actions/language-servers
 
+            # The Rust page-server guard runs the app's real Playwright CLI.
+            # Node is installed by the language-servers action above.
+            - name: Install pnpm
+              uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+              with:
+                  package_json_file: app/package.json
+
+            - name: Install app dependencies
+              working-directory: app
+              run: pnpm install --frozen-lockfile
+
             # BEFORE the entry point: it exports the library dir and requires
             # it, so a real-pdfium test runs here or fails, never skips.
             - name: pdfium

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hylla_model::{NodeId, Snapshot};
+use hylla_work::settings_request::DecisionsAhead;
 use hylla_work::{
     Author, BoardChange, ReceiptStage, WorkEdgeKind, WorkError, WorkGraph, WorkHead, WorkNode,
     WorkNodeKind,
@@ -348,17 +349,125 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 /// Nothing on a card in a column that is the person's alone (`private`) goes
 /// out (DL-574 item 3), whoever it names, save the one line saying the card
 /// went in; that line shows the card by its key alone, since its title may
-/// have changed inside.
+/// have changed inside. A card is in the column `decided` leaves it in: the
+/// person's decision takes effect when it is recorded, before the board holds it.
 pub(crate) async fn due_events(
     head: &mut WorkHead,
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
     private: &BTreeSet<String>,
+    decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
     let mut pending = Vec::new();
     let mut pairs = Vec::new();
+    let hidden_in = |card: &NodeId, holds: Option<&str>| {
+        decided
+            .column_of(card, holds)
+            .is_some_and(|column| private.contains(column))
+    };
+    for (item, card_id, card_key) in addressed_items(head, channel, names, sent)? {
+        let card = head.node(&card_id)?;
+        // A card sent out of the person's own column reaches each reader
+        // as the line that sent it, which carries the whole card; the card
+        // itself would tell them twice.
+        if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
+            continue;
+        }
+        let hidden = hidden_in(&card_id, card.column.as_deref());
+        let went_in = matches!(
+            item.change,
+            Some(BoardChange::Moved {
+                concealed: true,
+                ..
+            })
+        );
+        if hidden && !went_in {
+            continue;
+        }
+        let receipts = head.receipts_of(&item.id)?;
+        let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
+        if mine(ReceiptStage::Received) {
+            continue;
+        }
+        let again = mine(ReceiptStage::Delivered);
+        let files = head.attachments_of(&item.id)?.len();
+        let title = if hidden {
+            card_key.clone()
+        } else {
+            card.title.clone().unwrap_or_else(|| card_key.clone())
+        };
+        // A re-parent line names each parent now, and one in the person's
+        // own columns only as a private card (DL-684 items 2-3).
+        let sees = |id: &NodeId| {
+            head.node(id)
+                .map_or(true, |c| !hidden_in(id, c.column.as_deref()))
+        };
+        let said = item.words(|id| head.line_name(id, sees(id)))?;
+        // A card the reader was added to later is their one notice, so it
+        // names who added them (DL-688 item 1).
+        let adder = match item.kind {
+            WorkNodeKind::Card => added_by(head, &card_id, &me)?,
+            _ => None,
+        };
+        match item.kind {
+            WorkNodeKind::Answer => {
+                if let Some(question) = edge_to(head, &item.id, WorkEdgeKind::Answers)? {
+                    pairs.push((question, card.id.clone()));
+                }
+            }
+            WorkNodeKind::Question => {
+                let question =
+                    followed(head, &item.id)?.map_or_else(|| item.id.clone(), |prior| prior.id);
+                pairs.push((question, card.id.clone()));
+            }
+            _ => {}
+        }
+        pending.push((
+            item.clone(),
+            said,
+            card,
+            card_key,
+            title,
+            again,
+            files,
+            adder,
+        ));
+    }
+    head.prepare_question_words(&pairs).await?;
+    let mut events = Vec::new();
+    for (item, said, card, card_key, title, again, files, adder) in pending {
+        events.push(
+            event(
+                head,
+                &item,
+                &said,
+                &card,
+                &card_key,
+                &title,
+                again,
+                files,
+                adder.as_deref(),
+            )
+            .await?,
+        );
+    }
+    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
+    Ok(events)
+}
+
+/// The items in `head` addressed to this reader and not sent yet, inside its pin if it has
+/// one, each with its card's id and key. Where a card is does not enter into this: what
+/// decides that is read for these items.
+fn addressed_items<'h>(
+    head: &'h WorkHead,
+    channel: &BoardChannel,
+    names: &[String],
+    sent: &HashSet<NodeId>,
+) -> Result<Vec<(&'h WorkNode, NodeId, String)>, WorkError> {
+    let me = |name: &str| names.iter().any(|n| n == name);
+    let mut items = Vec::new();
     for kind in [
         WorkNodeKind::Card,
         WorkNodeKind::Comment,
@@ -384,95 +493,37 @@ pub(crate) async fn due_events(
             if channel.card.as_deref().is_some_and(|pin| pin != card_key) {
                 continue;
             }
-            let card = head.node(&card_id)?;
-            // A card sent out of the person's own column reaches each reader
-            // as the line that sent it, which carries the whole card; the card
-            // itself would tell them twice.
-            if item.kind == WorkNodeKind::Card && sent_whole_to(head, &card_id, &me)? {
-                continue;
-            }
-            let hidden = card.column.as_ref().is_some_and(|c| private.contains(c));
-            let went_in = matches!(
-                item.change,
-                Some(BoardChange::Moved {
-                    concealed: true,
-                    ..
-                })
-            );
-            if hidden && !went_in {
-                continue;
-            }
-            let receipts = head.receipts_of(&id)?;
-            let mine = |stage| receipts.iter().any(|r| me(&r.to) && r.stage == stage);
-            if mine(ReceiptStage::Received) {
-                continue;
-            }
-            let again = mine(ReceiptStage::Delivered);
-            let files = head.attachments_of(&id)?.len();
-            let title = if hidden {
-                card_key.clone()
-            } else {
-                card.title.clone().unwrap_or_else(|| card_key.clone())
-            };
-            // A re-parent line names each parent now, and one in the person's
-            // own columns only as a private card (DL-684 items 2-3).
-            let sees = |id: &NodeId| {
-                head.node(id).map_or(true, |c| {
-                    !c.column.as_ref().is_some_and(|c| private.contains(c))
-                })
-            };
-            let said = item.words(|id| head.line_name(id, sees(id)))?;
-            // A card the reader was added to later is their one notice, so it
-            // names who added them (DL-688 item 1).
-            let adder = match item.kind {
-                WorkNodeKind::Card => added_by(head, &card_id, &me)?,
-                _ => None,
-            };
-            match item.kind {
-                WorkNodeKind::Answer => {
-                    if let Some(question) = edge_to(head, &item.id, WorkEdgeKind::Answers)? {
-                        pairs.push((question, card.id.clone()));
-                    }
-                }
-                WorkNodeKind::Question => {
-                    let question =
-                        followed(head, &item.id)?.map_or_else(|| item.id.clone(), |prior| prior.id);
-                    pairs.push((question, card.id.clone()));
-                }
-                _ => {}
-            }
-            pending.push((
-                item.clone(),
-                said,
-                card,
-                card_key,
-                title,
-                again,
-                files,
-                adder,
-            ));
+            items.push((item, card_id, card_key));
         }
     }
-    head.prepare_question_words(&pairs).await?;
-    let mut events = Vec::new();
-    for (item, said, card, card_key, title, again, files, adder) in pending {
-        events.push(
-            event(
-                head,
-                &item,
-                &said,
-                &card,
-                &card_key,
-                &title,
-                again,
-                files,
-                adder.as_deref(),
-            )
-            .await?,
-        );
+    Ok(items)
+}
+
+/// The decisions on the cards a scan of `head` can send or name: each addressed item's
+/// card, and every card its line names. A damaged decision on any other card stops nothing
+/// this reader is sent. A reader with no such card asks about no request.
+///
+/// # Errors
+/// A damaged decision on one of those cards, since nothing then says where that card is; a
+/// row [`due_events`] would fail on too; a `settings.db` or work read failure.
+pub(crate) async fn decisions_a_scan_needs(
+    work: &WorkGraph,
+    head: &WorkHead,
+    (channel, names, sent): (&BoardChannel, &[String], &HashSet<NodeId>),
+    settings: &hylla_settings::SettingsDb,
+) -> Result<DecisionsAhead, WorkError> {
+    let mut cards = BTreeSet::new();
+    for (item, card, _) in addressed_items(head, channel, names, sent)? {
+        cards.insert(card);
+        item.words(|named| {
+            cards.insert(named.clone());
+            Ok::<_, WorkError>(String::new())
+        })?;
     }
-    events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
-    Ok(events)
+    if cards.is_empty() {
+        return Ok(DecisionsAhead::default());
+    }
+    DecisionsAhead::read_on_cards(work, head, settings, &cards).await
 }
 
 /// Whether a line sent `card` whole, out of the person's own column, to a
@@ -845,7 +896,22 @@ impl Watcher {
         let head_us = head_started.elapsed().as_micros();
         #[cfg(test)]
         let started = std::time::Instant::now();
-        let events = due_events(&mut head, &self.channel, &names, &self.sent, &private).await?;
+        let decided = match &self.settings {
+            Some(db) => {
+                let scan = (&self.channel, names.as_slice(), &self.sent);
+                decisions_a_scan_needs(&self.work, &head, scan, db).await?
+            }
+            None => DecisionsAhead::default(),
+        };
+        let events = due_events(
+            &mut head,
+            &self.channel,
+            &names,
+            &self.sent,
+            &private,
+            &decided,
+        )
+        .await?;
         #[cfg(test)]
         {
             self.stages_us[2] = started.elapsed().as_micros();
@@ -1916,7 +1982,7 @@ mod tests {
             .expect("malformed work payload through real storage");
         let mut head = work.head().await.expect("head reads undecoded rows");
         assert!(matches!(
-            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new()).await,
+            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()).await,
             Err(WorkError::Corrupt { id, .. }) if id == on.id
         ));
         for _ in 0..2 {
@@ -2114,6 +2180,7 @@ mod tests {
                     &names(&["orchestrator"]),
                     &HashSet::new(),
                     &BTreeSet::new(),
+                    &DecisionsAhead::default(),
                 )
                 .await
                 .unwrap();
@@ -2863,6 +2930,413 @@ mod tests {
         );
     }
 
+    /// A settings request on `on`, not decided yet, and the changes it asks.
+    async fn asked_settings(
+        work: &WorkGraph,
+        settings: &hylla_settings::SettingsDb,
+        on: &WorkNode,
+    ) -> (WorkNode, hylla_settings::SettingsChangeSet) {
+        let copy = settings.scratch_copy().await.expect("copy");
+        copy.db()
+            .setting_set("probe.on", &serde_json::json!(true))
+            .await
+            .expect("write the copy");
+        let changes = copy.changes().await.expect("compare");
+        let question = work
+            .ask_settings(
+                &on.id,
+                NewQuestion {
+                    key: format!("ask-{}", on.id.as_str().replace(['/', '@', '.'], "-")),
+                    author: author("asker"),
+                    title: "Approve a settings change?".to_owned(),
+                    body: "One setting.".to_owned(),
+                    refs: Vec::new(),
+                    to: Vec::new(),
+                    terminal: None,
+                },
+                hylla_work::AskedChange {
+                    reason: None,
+                    calls: Vec::new(),
+                    changes: changes.clone(),
+                },
+                &WorkLimits::resolve(&cascade()).expect("limits"),
+            )
+            .await
+            .expect("ask");
+        (question, changes)
+    }
+
+    /// A settings request on `on` that `settings.db` decided and the board has not
+    /// answered: what a reader of the board must already go by.
+    async fn decided_ahead(
+        work: &WorkGraph,
+        settings: &hylla_settings::SettingsDb,
+        on: &WorkNode,
+    ) -> WorkNode {
+        let (question, changes) = asked_settings(work, settings, on).await;
+        settings
+            .settings_request_decide(
+                question.id.as_str(),
+                hylla_settings::SettingsDecision::Approve,
+                &changes,
+            )
+            .await
+            .expect("record only");
+        question
+    }
+
+    /// A recorded move into a private column stops what the channel sends, though the
+    /// card's row still says an open column: no key, no title, no words, and no receipt
+    /// saying it went. The card beside it is delivered.
+    #[tokio::test]
+    async fn a_decision_into_a_private_column_stops_what_the_channel_sends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let hush = card(&work, "hush", "developer", &[]).await;
+        let open = card(&work, "open", "developer", &[]).await;
+        let said = comment(&work, &hush, "hush-words", "writer", &["orchestrator"]).await;
+        let kept = comment(&work, &open, "open-words", "writer", &["orchestrator"]).await;
+        decided_ahead(&work, &settings, &hush).await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+        assert_eq!(items, vec![&kept.id], "{events:?}");
+        assert!(
+            events
+                .iter()
+                .all(|e| !e.content.contains("hush") && e.meta["card_id"] != "hush"),
+            "{events:?}"
+        );
+        let head = work.head().await.expect("head");
+        assert!(
+            head.receipts_of(&said.id).expect("receipts").is_empty(),
+            "nothing went, so nothing says it did"
+        );
+        assert!(
+            !head.receipts_of(&kept.id).expect("receipts").is_empty(),
+            "the control: what went says so"
+        );
+    }
+
+    /// A decision is written to `settings.db` alone, so the board's mark does not move.
+    /// The next poll still reconsiders what it held back for sending.
+    #[tokio::test]
+    async fn a_decision_alone_takes_an_item_back_from_the_next_send() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "hush", "developer", &[]).await;
+        let said = comment(&work, &on, "hush-words", "writer", &["orchestrator"]).await;
+        let (question, changes) = asked_settings(&work, &settings, &on).await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let mut pending = watcher.poll().await.expect("no decision yet");
+        assert!(pending.iter().any(|e| e.item == said.id), "{pending:?}");
+
+        let written = work.high_water().await.expect("before");
+        settings
+            .settings_request_decide(
+                question.id.as_str(),
+                hylla_settings::SettingsDecision::Approve,
+                &changes,
+            )
+            .await
+            .expect("record only");
+        assert_eq!(work.high_water().await.expect("after"), written);
+
+        let before = (watcher.last, watcher.eligibility_completed);
+        let fresh = watcher.poll().await.expect("the decision is seen");
+        assert!(fresh.iter().all(|e| e.item != said.id), "{fresh:?}");
+        watcher.replace_pending(&mut pending, before, fresh);
+        assert!(
+            pending.iter().all(|e| e.item != said.id),
+            "no held item goes out: {pending:?}"
+        );
+    }
+
+    /// The reverse: a recorded move out of a private column delivers what waits on that
+    /// card, though its row still says the private column. Only that card comes back.
+    #[tokio::test]
+    async fn a_decision_out_of_a_private_column_delivers_what_waits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let moved = card(&work, "moved", "developer", &[]).await;
+        let kept = card(&work, "kept", "developer", &[]).await;
+        let back = comment(&work, &moved, "moved-words", "writer", &["orchestrator"]).await;
+        comment(&work, &kept, "kept-words", "writer", &["orchestrator"]).await;
+        decided_ahead(&work, &settings, &moved).await;
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+        assert_eq!(items, vec![&back.id], "{events:?}");
+        assert!(events[0].content.contains("Title moved"), "{events:?}");
+    }
+
+    /// A re-parent line names a parent as a reader may see it now, and a decision ahead
+    /// decides that as a column does.
+    #[tokio::test]
+    async fn a_re_parent_line_names_a_parent_a_decision_takes_private_only_as_private() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author("orchestrator"),
+            title: format!("SECRET {key}"),
+            column: "ready".to_owned(),
+            body: "b".to_owned(),
+            to: Vec::new(),
+        };
+        let open = work.create_card(new("open"), &declared).await.expect("o");
+        let hush = work.create_card(new("hush"), &declared).await.expect("h");
+        let kid = work.create_card(new("kid"), &declared).await.expect("k");
+        let other = work.create_card(new("oth"), &declared).await.expect("x");
+        let board = hylla_work::Board::new(&work, &settings);
+        let developer = author(hylla_work::DEVELOPER);
+        board
+            .reparent(&kid, &developer, Some(&hush.id))
+            .await
+            .expect("under hush");
+        board
+            .reparent(&other, &developer, Some(&open.id))
+            .await
+            .expect("under open");
+        decided_ahead(&work, &settings, &hush).await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        let said = |card: &str| {
+            events
+                .iter()
+                .find(|e| e.meta["card_id"] == card && e.meta["action"] == "reparented")
+                .unwrap_or_else(|| panic!("{card}: {events:?}"))
+                .content
+                .clone()
+        };
+        assert_eq!(
+            said("kid"),
+            "developer changed kid \"SECRET kid\":\nPut under a private card."
+        );
+        assert!(!said("kid").contains(hush.id.as_str()));
+        assert_eq!(
+            said("oth"),
+            "developer changed oth \"SECRET oth\":\nPut under “SECRET open”."
+        );
+    }
+
+    /// The one line a private card sends, saying it went in, still goes when a decision
+    /// is ahead on that card, and still by the key alone.
+    #[tokio::test]
+    async fn the_line_saying_a_card_went_in_goes_with_a_decision_ahead() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let open = work
+            .create_card(
+                NewCard {
+                    key: "o1".to_owned(),
+                    author: author(hylla_work::DEVELOPER),
+                    title: "SECRET o1".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "secret body".to_owned(),
+                    to: names(&["orchestrator"]),
+                },
+                &declared,
+            )
+            .await
+            .expect("open");
+        hylla_work::Board::new(&work, &settings)
+            .place(&open, &author(hylla_work::DEVELOPER), "drafts", None)
+            .await
+            .expect("into drafts");
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+        decided_ahead(&work, &settings, &open).await;
+
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let events = take(&mut watcher).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            events[0].content,
+            "developer changed o1 \"o1\":\nMoved from Ready to Drafts."
+        );
+    }
+
+    /// A damaged decision on a card this reader's items are not on stops nothing it is
+    /// sent. On a card they are on, nothing can say where that card is, so the poll fails
+    /// loud and sends nothing.
+    #[tokio::test]
+    async fn a_damaged_decision_stops_only_the_reader_it_could_mislead() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let elsewhere = card(&work, "elsewhere", "developer", &[]).await;
+        let mine = card(&work, "mine", "developer", &[]).await;
+        let said = comment(&work, &mine, "my-words", "writer", &["orchestrator"]).await;
+        decided_ahead(&work, &settings, &elsewhere).await;
+        let path = dir.path().join("settings.db");
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &path,
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            1,
+            "one decision to damage"
+        );
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings.clone()));
+        let events = watcher.poll().await.expect("the damage is on another card");
+        assert!(events.iter().any(|e| e.item == said.id), "{events:?}");
+
+        decided_ahead(&work, &settings, &mine).await;
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &path,
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            2,
+            "both decisions damaged"
+        );
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        let refused = watcher.poll().await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
+    /// A serve pinned to one card is sent nothing from another, so a damaged decision
+    /// there stops nothing, though its items are in the head the scan reads.
+    #[tokio::test]
+    async fn a_damaged_decision_on_a_card_outside_the_pin_stops_no_delivery() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let mine = card(&work, "mine", "developer", &[]).await;
+        let outside = card(&work, "outside", "developer", &[]).await;
+        let said = comment(&work, &mine, "my-words", "writer", &["orchestrator"]).await;
+        comment(&work, &outside, "out-words", "writer", &["orchestrator"]).await;
+        decided_ahead(&work, &settings, &outside).await;
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("settings.db"),
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            1,
+            "one decision to damage"
+        );
+        let mut watcher = Watcher::start(channel(Some("mine")), Arc::clone(&work), Some(settings));
+        let events = watcher.poll().await.expect("the damage is outside the pin");
+        let items: Vec<&NodeId> = events.iter().map(|e| &e.item).collect();
+        assert_eq!(items, vec![&said.id], "{events:?}");
+    }
+
+    /// A card named by a line this reader is sent counts as much as the card the line is
+    /// on: a pinned reader is told about its parent by what the decision there says, and
+    /// a damaged decision there leaves nothing to say it by.
+    #[tokio::test]
+    async fn a_pinned_reader_goes_by_the_decision_on_a_parent_its_line_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: names(&["orchestrator"]),
+            })
+            .await
+            .expect("recipients");
+        let declared = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .declared()
+            .expect("declared");
+        let new = |key: &str| NewCard {
+            key: key.to_owned(),
+            author: author("orchestrator"),
+            title: format!("SECRET {key}"),
+            column: "ready".to_owned(),
+            body: "b".to_owned(),
+            to: Vec::new(),
+        };
+        let hush = work.create_card(new("hush"), &declared).await.expect("h");
+        let kid = work.create_card(new("kid"), &declared).await.expect("k");
+        hylla_work::Board::new(&work, &settings)
+            .reparent(&kid, &author(hylla_work::DEVELOPER), Some(&hush.id))
+            .await
+            .expect("under hush");
+        decided_ahead(&work, &settings, &hush).await;
+        settings
+            .board_column_set_private("done", true)
+            .await
+            .expect("private");
+
+        let mut watcher = Watcher::start(
+            channel(Some("kid")),
+            Arc::clone(&work),
+            Some(settings.clone()),
+        );
+        let events = watcher.poll().await.expect("poll");
+        let line = events
+            .iter()
+            .find(|e| e.meta["action"] == "reparented")
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(
+            line.content,
+            "developer changed kid \"SECRET kid\":\nPut under a private card."
+        );
+
+        assert_eq!(
+            hylla_test_support::sqlite_fault::damage_with(
+                &dir.path().join("settings.db"),
+                "UPDATE settings_decisions SET recipients = '[1]'",
+            ),
+            1,
+            "one decision to damage"
+        );
+        let mut watcher = Watcher::start(channel(Some("kid")), Arc::clone(&work), Some(settings));
+        let refused = watcher.poll().await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+
     /// A running session marks its name as connected when it starts and
     /// again once the mark is old, never on every poll; a pinned serve marks
     /// nothing.
@@ -3090,6 +3564,57 @@ mod tests {
                 "case {case}: {result:?}"
             );
         }
+    }
+
+    /// A private column stops an item being sent, and delivery decides that only
+    /// after selection has read the row. The real private set is in force here, so
+    /// a broken row cannot pass as one this reader was never meant to see.
+    #[tokio::test]
+    async fn corrupt_comment_on_a_private_card_ends_the_poll_naming_the_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let on = card(&work, "private-corrupt", "developer", &[]).await;
+        let item = comment(&work, &on, "private-row", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), Some(settings));
+        // A valid row sends nothing, so only the broken row can end the poll below.
+        let valid = watcher.poll().await.expect("poll with a valid comment");
+        assert!(valid.is_empty(), "{valid:?}");
+        let scope = hylla_model::Scope::Artifact(
+            hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+        );
+        let mut row = work
+            .storage()
+            .get_node(&scope, &item.id)
+            .await
+            .expect("row");
+        let at = Snapshot::committed(
+            work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1,
+        )
+        .expect("next");
+        row.version = hylla_model::SnapshotWindow::open(at);
+        row.core.content = Some("not a payload".into());
+        work.storage()
+            .apply(hylla_model::ChangeSet {
+                scope,
+                nodes: vec![row],
+                edges: Vec::new(),
+                evict_file_paths: Vec::new(),
+            })
+            .await
+            .expect("corrupt comment");
+        let result = watcher.poll().await;
+        assert!(
+            matches!(
+                &result,
+                Err(BoardChannelError::Work(WorkError::Corrupt { id, .. })) if *id == item.id
+            ),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

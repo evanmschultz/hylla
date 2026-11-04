@@ -17,6 +17,7 @@ pub mod artifact;
 pub mod artifact_mutation;
 #[cfg(test)]
 mod baseline_tests;
+mod board_embedding_settings;
 mod conn;
 pub mod contention;
 pub mod cursor;
@@ -33,6 +34,9 @@ pub mod search;
 pub mod snapshot_time;
 mod text;
 pub mod vector;
+mod work_embedding_jobs;
+pub use board_embedding_settings::{BoardEmbeddingPublicationError, BoardEmbeddingSettings};
+pub use work_embedding_jobs::BoardEmbeddingPublication;
 mod work_receipts;
 
 use std::collections::HashMap;
@@ -282,6 +286,14 @@ impl std::error::Error for BackendError {
 /// impl below.
 #[derive(Debug, Error)]
 pub enum SqliteError {
+    /// Durable Work job ownership was refused.
+    #[error(transparent)]
+    WorkEmbeddingJob(#[from] hylla_storage::WorkEmbeddingJobError),
+
+    /// Job admission is restricted to an explicitly initialized Work store.
+    #[error("work embedding job admission requires Work schema initialization")]
+    WorkEmbeddingJobSchemaRequired,
+
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
     /// round-trip contract).
@@ -1097,6 +1109,12 @@ impl From<SqliteError> for hylla_storage::StorageError {
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: SqliteError) -> Self {
         match err {
+            SqliteError::WorkEmbeddingJob(error) => {
+                hylla_storage::StorageError::WorkEmbeddingJob(error)
+            }
+            SqliteError::WorkEmbeddingJobSchemaRequired => {
+                hylla_storage::StorageError::WorkEmbeddingJobSchemaRequired
+            }
             SqliteError::WorkNodeCorrupt { id, reason } => {
                 hylla_storage::StorageError::WorkNodeCorrupt { id, reason }
             }
@@ -1889,12 +1907,13 @@ impl Storage for SqliteStorage {
             .map_err(StorageError::from)
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        SqliteStorage::work_card_facts(self, scope, at)
+        SqliteStorage::work_card_facts_of(self, scope, cards, at)
             .await
             .map_err(StorageError::from)
     }
@@ -1961,6 +1980,89 @@ impl Storage for SqliteStorage {
             SqliteStorage::edges_by_ids_at(self, scope, ids, incoming, kinds, at),
             |row| row.map_err(StorageError::from),
         ))
+    }
+
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        SqliteStorage::admit_work_embedding_job(self, scope, declaration)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::claim_work_embedding_job(self, job_uuid, owner_uuid, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        SqliteStorage::renew_work_embedding_job(self, fence, lease)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        SqliteStorage::validate_work_embedding_job_fence(self, fence, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::checkpoint_work_embedding_result(self, fence, batch, now_ms)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        SqliteStorage::publish_work_embedding_accepted_attempt(
+            self,
+            fence,
+            attempt_uuid,
+            scope,
+            declaration,
+            now_ms,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        SqliteStorage::work_embedding_result(self, fence, attempt_uuid, now_ms)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {

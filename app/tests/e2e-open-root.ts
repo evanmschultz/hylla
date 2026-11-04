@@ -9,7 +9,13 @@
  * own checkout's runs, never a folder another lane's live run is still using.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import path from "node:path";
 import { CAPTURE_FILE } from "./e2e-failure-evidence";
 
@@ -57,48 +63,64 @@ function holdsFailure(run: string): boolean {
         ),
     );
   } catch {
-    // A run another sweep removed meanwhile holds nothing.
-    return false;
+    // Unreadable evidence is not proof that a run is safe to remove.
+    return true;
   }
 }
 
-/**
- * Deletes all but the newest `retain` run directories directly under `root`,
- * by name, which sorts by the ISO stamp in it, and keeps besides the newest
- * `retainFailed` older ones that hold a failed test's evidence. Returns what it
- * removed.
- */
+/** Only proven-green runs count toward the declared retention bound. */
 export function sweepRuns(
   root: string,
-  retain: number,
-  retainFailed = 0,
+  retain?: number,
+  retainFailed?: number,
 ): string[] {
-  const older = readdirSync(root)
-    .filter((entry) => entry.startsWith(RUN_PREFIX))
+  if (retain !== undefined && (!Number.isSafeInteger(retain) || retain < 0))
+    throw new Error("retain must be a non-negative safe integer");
+  if (
+    retainFailed !== undefined &&
+    (!Number.isSafeInteger(retainFailed) || retainFailed < 0)
+  )
+    throw new Error("retainFailed must be a non-negative safe integer");
+  // Compatibility arguments cannot authorize deletion of failure evidence.
+  if (retain === undefined) return [];
+  const stale = readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(RUN_PREFIX))
+    .map((entry) => entry.name)
+    .filter((entry) => {
+      const run = path.join(root, entry);
+      try {
+        const result = JSON.parse(
+          readFileSync(path.join(run, ".last-run.json"), "utf8"),
+        );
+        if (
+          result?.status === "passed" &&
+          Array.isArray(result.failedTests) &&
+          result.failedTests.length === 0 &&
+          !holdsFailure(run)
+        )
+          return true;
+      } catch {
+        // An incomplete or unreadable run is not proven safe to remove.
+      }
+      console.info(
+        `[hylla-e2e] retained failure or unfinished evidence: ${run}`,
+      );
+      return false;
+    })
     .sort()
-    .slice(0, -retain);
-  const failed =
-    retainFailed > 0
-      ? older
-          .filter((entry) => holdsFailure(path.join(root, entry)))
-          .slice(-retainFailed)
-      : [];
-  const stale = older.filter((entry) => !failed.includes(entry));
+    .slice(0, retain === 0 ? undefined : -retain);
   for (const entry of stale) {
     rmSync(path.join(root, entry), { recursive: true, force: true });
   }
   return stale;
 }
 
-/**
- * Makes this run's open folder and sweeps this checkout's older ones, keeping
- * `retain` in all. Returns the folder.
- */
+/** Open folders without a proven-green result remain available to their lane. */
 export function prepareOpenRoot(opts: {
   toplevel: string;
   tmp: string;
   runId: string;
-  retain: number;
+  retain?: number;
 }): string {
   const openRoot = openRootFor(opts.toplevel, opts.tmp, opts.runId);
   mkdirSync(openRoot, { recursive: true });

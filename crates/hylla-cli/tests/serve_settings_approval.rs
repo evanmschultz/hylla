@@ -179,6 +179,95 @@ async fn limit(settings: &SettingsDb) -> Option<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn board_catchup_waits_for_approval_and_denial_preserves_the_row() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let mut serve = Serve::spawn(fixture.path());
+    let settings = fixture.settings().await;
+    let before = settings
+        .require_board_catchup()
+        .await
+        .expect("seeded bounds");
+    let mut declared = before;
+    declared.rescan_ms += 1;
+    let requested = serde_json::to_value(declared).expect("arguments");
+    let request = waiting(&serve.call("hylla_settings_board_catchup_set", requested.clone()));
+    assert_eq!(
+        settings.require_board_catchup().await.expect("pending"),
+        before
+    );
+    assert_eq!(request.body["once_approved"][0]["settings"], requested);
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    assert_eq!(
+        settings.require_board_catchup().await.expect("approved"),
+        declared
+    );
+    let read = serve.call("hylla_settings_board_catchup_get", json!({}));
+    assert_eq!(
+        read["result"]["structuredContent"]["settings"], requested,
+        "{read}"
+    );
+
+    let mut denied = declared;
+    denied.shutdown_ms += 1;
+    let request = waiting(&serve.call(
+        "hylla_settings_board_catchup_set",
+        serde_json::to_value(denied).expect("arguments"),
+    ));
+    decide(
+        fixture.path(),
+        &request,
+        CardDecision::Deny,
+        "Keep the bounds",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(
+        settings.require_board_catchup().await.expect("denied"),
+        declared
+    );
+
+    let before_invalid = settings
+        .setting_get(hylla_settings::BOARD_CATCHUP_KEY)
+        .await
+        .expect("row");
+    for renew_ms in [0, declared.lease_ms, declared.lease_ms + 1] {
+        let bad = hylla_settings::BoardCatchupSettings {
+            renew_ms,
+            ..declared
+        };
+        let response = serve.call(
+            "hylla_settings_board_catchup_set",
+            serde_json::to_value(bad).expect("bad arguments"),
+        );
+        assert!(
+            response.get("error").is_some() || response["result"]["isError"] == json!(true),
+            "invalid bounds must refuse: {response}"
+        );
+        let refusal = response.to_string();
+        assert!(
+            !refusal.contains("waiting_for_approval"),
+            "invalid bounds must not create an approval request: {response}"
+        );
+        assert!(
+            refusal.contains("renew_ms"),
+            "refusal must name the invalid bound: {response}"
+        );
+        assert_eq!(
+            settings
+                .setting_get(hylla_settings::BOARD_CATCHUP_KEY)
+                .await
+                .expect("unchanged"),
+            before_invalid
+        );
+    }
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_settings_call_waits_and_only_the_persons_yes_applies_it() {
     let (sink, pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
@@ -1128,7 +1217,8 @@ async fn meaning_search_is_made_ready_by_the_yes_and_never_by_the_asking() {
     let mut serve = Serve::spawn(fixture.path());
     let turn_on = |threshold: f64| {
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": threshold, "keyword_weight": 1.0, "vector_weight": 1.0})
+               "similarity_threshold": threshold, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000})
     };
 
     let request = waiting(&serve.call("hylla_settings_board_search_set", turn_on(0.3)));
@@ -1224,7 +1314,8 @@ async fn a_meaning_search_approval_returns_at_once_under_a_held_work_db() {
     let request = waiting(&serve.call(
         "hylla_settings_board_search_set",
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000}),
     ));
     let runner = std::sync::Arc::new(settings_approval::runner(fixture.path()).await);
     runner.caught_up().await;
@@ -1326,7 +1417,8 @@ async fn a_failed_answer_catch_up_still_makes_the_meaning_search_index() {
     let request = waiting(&serve.call(
         "hylla_settings_board_search_set",
         json!({"embeddings": true, "embedding_model": "embed_content",
-               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+               "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+               "search_deadline_ms": 30_000}),
     ));
     serve.finish();
 
@@ -1410,6 +1502,7 @@ async fn a_meaning_search_index_that_cannot_be_made_is_said_with_its_reason_and_
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");
@@ -1507,6 +1600,7 @@ async fn turning_meaning_search_on_when_the_host_fails_keeps_the_settings_own_re
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         },
     )
     .await
@@ -1548,6 +1642,7 @@ async fn a_serve_whose_own_index_build_failed_says_so_rather_than_getting_ready(
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(30_000),
         })
         .await
         .expect("meaning search on");
