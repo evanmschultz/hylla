@@ -757,6 +757,7 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
         })
         .await
         .expect("enable embeddings");
@@ -993,6 +994,7 @@ async fn enabled_board_write_persists_its_vector_before_any_search() {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
         })
         .await
         .expect("turn embeddings off");
@@ -1036,6 +1038,7 @@ async fn a_failed_write_embedding_is_recorded_and_search_repairs_the_saved_item(
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
         })
         .await
         .expect("enable embeddings");
@@ -1147,6 +1150,7 @@ async fn a_write_embedding_deadline_keeps_the_item_and_releases_its_permit() {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(5000),
         })
         .await
         .expect("enable embeddings");

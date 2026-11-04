@@ -66,7 +66,7 @@ pub async fn kanban_card_edit(
             .set_editors(&card, &by, editors)
             .await
             .map_err(|e| CardChangeError::of(&request.card_id, e))?;
-        return Ok(changed(&named));
+        return Ok(changed(work, &named).await);
     }
     if let Some(to) = request.to {
         if request.title.is_some() || request.body.is_some() || request.links.is_some() {

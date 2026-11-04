@@ -17,10 +17,68 @@ use std::path::Path;
 use camino::Utf8PathBuf;
 use hylla_config::Cascade;
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::{wdio_bin, RealApp};
-use serde_json::{json, Value};
+use real_app::{RealApp, wdio_bin};
+use serde_json::{Value, json};
 
 const TITLE: &str = "Board control spike";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
+async fn real_app_saved_write_reports_its_embedding_failure_over_ipc() {
+    let bin = wdio_bin("real_app_saved_write_reports_its_embedding_failure_over_ipc");
+    let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
+    let settings_path =
+        Utf8PathBuf::from_path_buf(data.path().join("settings.db")).expect("utf8 settings path");
+    let settings = hylla_settings::SettingsDb::open(&settings_path)
+        .await
+        .expect("settings");
+    // Persisted declarations can outlive their model. The native write must
+    // keep the item and expose the failure rather than pretend it embedded.
+    settings
+        .board_search_set(&hylla_settings::BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("native_missing_model".into()),
+            similarity_threshold: Some(0.5),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(1000),
+        })
+        .await
+        .expect("saved declaration");
+    drop(settings);
+    let app = RealApp::launch(&bin, data.path()).await;
+    let answer = app
+        .run_async(
+            r"
+const done = arguments[arguments.length - 1];
+const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+(async () => {
+  const made = await call('hylla_card_create', { request: {
+    key: 'native-write-warning', title: 'Saved native warning', body: 'Keep these words.',
+    column: 'backlog', to: ['orchestrator']
+  }});
+  const read = await call('hylla_kanban_card', { cardId: made.node_id });
+  done({ ok: true, made, read });
+})().catch(e => done({ ok: false, error: typeof e === 'string' ? e : JSON.stringify(e) }));
+",
+        )
+        .await;
+    drop(app.end().await);
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    assert!(
+        answer["made"]["embedding"]["failure"].is_object(),
+        "{answer}"
+    );
+    let card = &answer["read"]["free_card"];
+    assert_eq!(card["body"], json!("Keep these words."), "{answer}");
+    assert!(
+        !answer["read"]["embedding_warnings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("warnings: {answer}"))
+            .is_empty(),
+        "{answer}"
+    );
+}
 
 fn cascade() -> Cascade {
     let mut cascade = Cascade::new();
@@ -219,12 +277,14 @@ async fn real_app_board_control_reaches_the_stores_over_ipc() {
         .await
         .expect("settings.db");
     assert!(settings.board_archived_lane().await.expect("lane").shown);
-    assert!(settings
-        .board_colours()
-        .await
-        .expect("colours")
-        .iter()
-        .any(|c| c.name == colour));
+    assert!(
+        settings
+            .board_colours()
+            .await
+            .expect("colours")
+            .iter()
+            .any(|c| c.name == colour)
+    );
     let columns = hylla_work::board_columns(&settings).await.expect("columns");
     assert!(columns.get(new_column).is_err(), "removed");
 }
@@ -495,10 +555,12 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     let saved = &out["second"]["saved"];
     assert_eq!(saved["size"], json!(2 * 1024 * 1024 + 10), "{out}");
     let on_disk = std::fs::read(saved["path"].as_str().expect("saved path")).expect("saved file");
-    assert!(on_disk
-        .iter()
-        .enumerate()
-        .all(|(i, b)| usize::from(*b) == i % 251));
+    assert!(
+        on_disk
+            .iter()
+            .enumerate()
+            .all(|(i, b)| usize::from(*b) == i % 251)
+    );
     assert!(
         saved["path"]
             .as_str()

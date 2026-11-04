@@ -5523,7 +5523,7 @@ impl HyllaServer {
                 .set_editors(&card, &author, editors)
                 .await
                 .map_err(|source| CardToolError::board(TOOL, source))?;
-            return Ok(card_state(key, changed, None));
+            return Ok(card_state(self.work_for(TOOL)?, key, changed, None).await);
         }
         if let Some(to) = params.to {
             if params.title.is_some() || params.body.is_some() || params.links.is_some() {
@@ -10762,6 +10762,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(5000),
             })
             .await
             .expect("enable declared slot");

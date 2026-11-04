@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { DEVSERVER, pinnedBinary } from "../e2e-bins";
 import { backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { openPinnedBox } from "./card-box";
 import embeddingDeclaration from "./fixtures/embedding-declaration.json" with {
   type: "json",
 };
@@ -379,6 +380,86 @@ test.describe("the search's line on the real board page", () => {
   test.afterAll(async () => {
     await backend?.stop();
     await model?.close();
+  });
+
+  test("a failed write stays saved, shows its meaning warning, and search repair clears it", async ({
+    page,
+  }, testInfo) => {
+    await carryTo(page, backend);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    model.down = false;
+    await page.goto("/kanban.html");
+    await page.getByText(`A ${ONE} over the field`, { exact: true }).click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const words = `Saved ${ONE} reply despite the provider failure.`;
+    await form.locator("textarea").fill(words);
+    model.down = true;
+    const asked = model.asked;
+    await form
+      .getByRole("button", { name: "Send comment", exact: true })
+      .click();
+    await expect(detail.getByText(words, { exact: true })).toBeVisible();
+    await expect.poll(() => model.asked).toBeGreaterThan(asked);
+    const warning = detail.getByRole("alert").filter({
+      hasText: "Saved. Meaning search is not ready",
+    });
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("data-tone", "error");
+    await warning.getByText("Show meaning-search problems").click();
+    await expect(warning).toContainText(/503|down/);
+    await page.screenshot({
+      path: testInfo.outputPath("write-saved-warning.png"),
+    });
+
+    // A reload must read the saved item and its failure, not a local send result.
+    await page.reload();
+    await page.getByText(`A ${ONE} over the field`, { exact: true }).click();
+    await expect(detail.getByText(words, { exact: true })).toBeVisible();
+    await expect(warning).toBeVisible();
+    await openPinnedBox(detail);
+    const draft = "Unsent second draft survives meaning repair.";
+    await form.locator("textarea").fill(draft);
+    const disclosure = warning.locator("details");
+    const summary = warning.getByText("Show meaning-search problems");
+    await expect(disclosure).not.toHaveAttribute("open", "");
+    await summary.click();
+    await expect(disclosure).toHaveAttribute("open", "");
+    await summary.click();
+    await expect(disclosure).not.toHaveAttribute("open", "");
+    await summary.click();
+    await expect(form.locator("textarea")).toHaveValue(draft);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: testInfo.outputPath("phone-warning-with-unsent-draft.png"),
+    });
+    // Keep this detail mounted while another caller repairs search. A fresh
+    // open could hide a broken embedding-revision notification.
+    await detail.evaluate((element) =>
+      element.setAttribute("data-held-proof", "yes"),
+    );
+    model.down = false;
+    const repaired = await page.request.post(`${backend.origin}/board_search`, {
+      data: { query: ONE, mode: "vector" },
+    });
+    expect(repaired.ok(), await repaired.text()).toBe(true);
+    await expect(detail).toHaveAttribute("data-held-proof", "yes");
+    await expect(detail.getByText(words, { exact: true })).toBeVisible();
+    await expect(warning).toHaveCount(0);
+    await expect(form.locator("textarea")).toHaveValue(draft);
+    await expect(detail.getByText(words, { exact: true })).toHaveCount(1);
+    await expect(
+      detail.locator("[data-entry-id]").filter({ hasText: draft }),
+    ).toHaveCount(0);
+    await page.screenshot({
+      path: testInfo.outputPath("write-warning-repaired.png"),
+    });
   });
 
   test("keep every card in its place and uncovered as the line's news comes and goes, and say the model's failure plainly", async ({
