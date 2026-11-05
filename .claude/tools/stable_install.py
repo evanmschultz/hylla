@@ -1,7 +1,8 @@
 """Install a new Hylla build over an installed one without ending a single terminal.
 
     python3 -B .claude/tools/stable_install.py --app /Applications/Hylla.app \\
-        --new <built>/Hylla.app --data-dir "<the installed app's data directory>"
+        --new <built>/Hylla.app --data-dir "<the installed app's data directory>" \\
+        --cli <target>/release/hylla
 
 What it does, in order, and the one thing it never does:
 
@@ -26,6 +27,10 @@ What it does, in order, and the one thing it never does:
 5. Asks the daemon to hand every terminal to the new install's daemon program, then CHECKS that
    the same shells, by name and pid, are alive in a daemon running the new file. Any shell
    missing is a loud failure naming it.
+   The command-line program from the same build (`--cli`, checked to run before step 2) goes to
+   `--cli-dest` (default `~/.cargo/bin/hylla`, which every agent's board server runs), by
+   rename. Without it a schema the new app writes leaves every new board server refusing to
+   open the data.
 6. Opens the new app in the background (`open -g`) and removes the old bundle.
 
 IT NEVER SIGNALS THE DAEMON, nor the app: the app quits on request and the daemon moves by
@@ -225,6 +230,32 @@ def swap(app: Path, new: Path) -> Path:
         os.rename(aside, app)
         raise
     return aside
+
+
+def check_cli(cli: Path) -> None:
+    """The new command-line program must run, before anything is asked to quit."""
+    if not cli.is_file() or not os.access(cli, os.X_OK):
+        raise InstallError(f"{cli} is not an executable file; nothing was changed")
+    ran = subprocess.run([str(cli), "--version"], capture_output=True, text=True, timeout=60)
+    if ran.returncode != 0:
+        raise InstallError(f"{cli} --version failed ({ran.returncode}): "
+                           f"{ran.stderr.strip()}; nothing was changed")
+
+
+def install_cli(cli: Path, dest: Path) -> None:
+    """Puts the command-line program from the same build at `dest`, by rename, so a board
+    server already running keeps its own file and every new one opens the data this app wrote.
+    An app update that moves a database schema without it leaves every agent's board server
+    refusing to start."""
+    staged = dest.with_name(f".{dest.name}.installing-{os.getpid()}")
+    if staged.exists():
+        raise InstallError(f"{staged} already exists")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cli, staged)
+    os.chmod(staged, 0o755)
+    os.rename(staged, dest)
+    if hashlib.sha256(dest.read_bytes()).digest() != hashlib.sha256(cli.read_bytes()).digest():
+        raise InstallError(f"{dest} does not match {cli} after the install")
 
 
 def check_moved(before: list[Shell], old: Daemon, now: Daemon | None, listing,
@@ -450,6 +481,8 @@ def install(args) -> int:
     new_program = program_of(new)
     if not new_program.is_file():
         raise InstallError(f"{new} carries no {DAEMON_PROGRAM}; it cannot hold the terminals")
+    cli, cli_dest = Path(args.cli), Path(args.cli_dest)
+    check_cli(cli)
     # Before anything asks the app to quit: a failed backup stops here, with nothing changed.
     backup(data)
 
@@ -504,6 +537,11 @@ def install(args) -> int:
     log(f"installed {new} at {app}; the old bundle is at {aside} until the check passes")
 
     problems: list[str] = []
+    try:
+        install_cli(cli, cli_dest)
+        log(f"installed the command-line program {cli} at {cli_dest}")
+    except (InstallError, OSError) as e:
+        problems.append(f"the command-line program was not installed at {cli_dest}: {e}")
     if old is not None:
         moved = subprocess.run(
             [str(program_of(app)), "handover", "--socket", str(data / SESSIONS_SOCKET),
@@ -553,9 +591,13 @@ def parse(argv):
                         "past it the update is called off and nothing is changed")
     p.add_argument("--no-launch", dest="launch", action="store_false",
                    help="leave the new app closed (a lane relaunches through lanes.py)")
+    p.add_argument("--cli", help="the command-line program built from the same commit as --new "
+                                 "(`<target>/release/hylla`); every agent's board server runs it")
+    p.add_argument("--cli-dest", default=str(Path.home() / ".cargo" / "bin" / "hylla"),
+                   help="where the board servers run the command-line program from")
     args = p.parse_args(argv)
-    if not args.backup_only and not (args.app and args.new):
-        p.error("--app and --new are required, unless --backup-only")
+    if not args.backup_only and not (args.app and args.new and args.cli):
+        p.error("--app, --new and --cli are required, unless --backup-only")
     return args
 
 
