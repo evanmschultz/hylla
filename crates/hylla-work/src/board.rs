@@ -1339,23 +1339,30 @@ impl<'a> Board<'a> {
         let used_by = self.work.id_for(WorkNodeKind::Comment, &key)?;
         let claimed = self
             .work
-            .create_entry(
+            .entry_with_links(
                 crate::NewWorkNode {
                     kind: WorkNodeKind::Comment,
                     key,
                     author: by.clone(),
                     body: format!(
-                        "{}, as the person approved in {}: {}.",
+                        "{}, as the person approved in [their answer](./ref/approval): {}.",
                         claim.done,
-                        answer.id.as_str(),
                         wanted.describe()
                     ),
                     to: Vec::new(),
                 },
-                &[(crate::WorkEdgeKind::On, card)],
+                &card,
+                Vec::new(),
                 crate::EntryMeta {
                     label: None,
                     notify: Some(false),
+                },
+                crate::ItemLinks {
+                    links: vec![crate::NewLink {
+                        key: "approval".to_owned(),
+                        target: crate::NewLinkTarget::Comment(answer.id.clone()),
+                    }],
+                    ..Default::default()
                 },
             )
             .await;
