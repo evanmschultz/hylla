@@ -276,6 +276,28 @@ mod tests {
         storage
     }
 
+    /// A declaration written for one test is gone once that test's process
+    /// has ended.
+    #[test]
+    fn a_written_declaration_leaves_nothing_behind() {
+        for test in [
+            "a_declared_group_is_readable_back_as_a_concept_group",
+            "a_member_matching_two_live_nodes_refuses_and_writes_nothing",
+            "seeding_an_artifact_with_no_open_nodes_refuses",
+            "a_member_naming_no_live_node_refuses_and_writes_nothing",
+        ] {
+            let left = hylla_test_support::tmp_leak::left_in_tmp(
+                &format!("concept_seed::tests::{test}"),
+                false,
+            );
+            assert_eq!(
+                left,
+                Vec::<String>::new(),
+                "{test}: a declaration outlived it"
+            );
+        }
+    }
+
     fn write_decl(dir: &Utf8PathBuf, body: &str) -> Utf8PathBuf {
         let path = dir.join("concepts.json");
         std::fs::write(path.as_std_path(), body).expect("write decl");
@@ -289,8 +311,8 @@ mod tests {
             decl_node("src/inventory.rs", "total_cents", "code.function_item"),
         ])
         .await;
-        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
-            .expect("utf8 tempdir");
+        let held = tempfile::tempdir().expect("tempdir");
+        let dir = Utf8PathBuf::from_path_buf(held.path().to_path_buf()).expect("utf8 tempdir");
         let path = write_decl(
             &dir,
             r#"{
@@ -333,8 +355,8 @@ mod tests {
             decl_node("src/pricing.rs", "apply", "code.impl_item"),
         ])
         .await;
-        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
-            .expect("utf8 tempdir");
+        let held = tempfile::tempdir().expect("tempdir");
+        let dir = Utf8PathBuf::from_path_buf(held.path().to_path_buf()).expect("utf8 tempdir");
         let path = write_decl(
             &dir,
             r#"{
@@ -381,8 +403,8 @@ mod tests {
     #[tokio::test]
     async fn seeding_an_artifact_with_no_open_nodes_refuses() {
         let storage = store_with(Vec::new()).await;
-        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
-            .expect("utf8 tempdir");
+        let held = tempfile::tempdir().expect("tempdir");
+        let dir = Utf8PathBuf::from_path_buf(held.path().to_path_buf()).expect("utf8 tempdir");
         let path = write_decl(
             &dir,
             r#"{
@@ -423,8 +445,8 @@ mod tests {
             "code.function_item",
         )])
         .await;
-        let dir = Utf8PathBuf::from_path_buf(tempfile::tempdir().expect("tempdir").keep())
-            .expect("utf8 tempdir");
+        let held = tempfile::tempdir().expect("tempdir");
+        let dir = Utf8PathBuf::from_path_buf(held.path().to_path_buf()).expect("utf8 tempdir");
         let path = write_decl(
             &dir,
             r#"{

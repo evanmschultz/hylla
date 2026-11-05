@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -332,14 +333,17 @@ def live_owner_failures() -> list[str]:
 
 
 def hook_rebuild_failures() -> list[str]:
-    """The full commit+merge path must not start graphify's rebuild of a lane it is deleting.
+    """Landing committed work must not start a lane's post-commit writer or main's merge rebuild.
 
-    The hook's writer runs OUTSIDE the lane, so `settle` cannot see it: only the skip variable on
-    the commit keeps the folder from coming back.
+    The writer runs outside the lane, so settling the lane cannot stop a rebuild from a new commit.
     """
     bad = []
     with tempfile.TemporaryDirectory(dir=BOX) as tmp:
         repo, _, lane, branch = make_lane(Path(tmp), "hook", merged=False)
+        git("add", "-A", cwd=lane)
+        committed = git("commit", "-q", "-m", "feat(x): intended hook work", cwd=lane)
+        if committed.returncode:
+            return [f"control: fixture commit failed: {committed.stderr}"]
         writer = Path(tmp) / "writer.py"
         writer.write_text(WRITER)
         hook = Path(git("rev-parse", "--git-common-dir", cwd=repo).stdout.strip())
@@ -379,6 +383,10 @@ def landed_graph_failures(graphify: str, name: str) -> list[str]:
     with tempfile.TemporaryDirectory(dir=BOX) as tmp:
         repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
         (lane / "src" / "landed.rs").write_text("pub fn landed_here() -> u32 { 3 }\n")
+        git("add", "-A", cwd=lane)
+        committed = git("commit", "-q", "-m", "feat(x): intended graph work", cwd=lane)
+        if committed.returncode:
+            return [f"control: fixture commit failed: {committed.stderr}"]
         lanegraph.GRAPHIFY = graphify
         try:
             rc = land_main(name, "-m", "feat(x): land with a graph")
@@ -415,6 +423,11 @@ def main_graph_failures() -> list[str]:
             with tempfile.TemporaryDirectory(dir=BOX) as tmp:
                 repo, _, lane, _ = make_lane(Path(tmp), name, merged=False)
                 (lane / "src" / "more.rs").write_text("pub fn more() {}\n")
+                git("add", "-A", cwd=lane)
+                committed = git("commit", "-q", "-m", "feat(x): intended graph failure work", cwd=lane)
+                if committed.returncode:
+                    bad.append(f"control: fixture commit failed: {committed.stderr}")
+                    continue
                 lanegraph.GRAPHIFY = fake
                 if land_main(name, "-m", "feat(x): land it") == 0:
                     bad.append(f"a landing whose graph rebuild ran {fake} reported success")
@@ -953,6 +966,130 @@ def discard_race_failures() -> list[str]:
     return bad
 
 
+def dirty_landing_failures() -> list[str]:
+    """Dirty input must not turn a landing request into authority to commit it."""
+    import worktrees
+
+    bad = []
+    cases = ("untracked", "unstaged", "staged", "partial", "rename")
+    for case in cases:
+        for check_only in (True, False):
+            label = f"dirty {case} {'--check' if check_only else '-m'}"
+            with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+                root = Path(tmp)
+                repo, _, lane, branch = make_lane(root, "dirty", merged=False)
+
+                def checked_git(*args, cwd=lane):
+                    done = git(*args, cwd=cwd)
+                    if done.returncode:
+                        raise AssertionError(f"{label}: fixture git {args!r}: {done.stderr}")
+                    return done.stdout
+
+                original = " original -> file .txt"
+                (lane / original).write_bytes(b"committed original\n")
+                checked_git("add", "-A")
+                checked_git("commit", "-q", "-m", "feat(x): committed control")
+                checked_git("worktree", "lock", "--reason",
+                            worktrees.lock_reason("dirty", os.getpid()), str(lane), cwd=repo)
+                worktrees.record_mint(str(repo), "dirty", "card-dirty")
+                if case == "untracked":
+                    paths = [f" untracked -> file {n} .txt" for n in range(6)]
+                    for path in paths:
+                        (lane / path).write_bytes(b"untracked bytes\x00\xff\n")
+                elif case == "rename":
+                    renamed = " renamed -> file .txt"
+                    checked_git("mv", "--", original, renamed)
+                    paths = [original, renamed]
+                else:
+                    paths = [original]
+                    (lane / original).write_bytes(b"first edit\x00\xff\n")
+                    if case in ("staged", "partial"):
+                        checked_git("add", "--", original)
+                    if case == "partial":
+                        (lane / original).write_bytes(b"second edit\x00\xfe\n")
+
+                hook_log = root / "hooks-called"
+                common = Path(checked_git("rev-parse", "--git-common-dir", cwd=repo).strip())
+                if not common.is_absolute():
+                    common = repo / common
+                for hook_name in ("pre-commit", "post-commit", "post-merge"):
+                    hook = common / "hooks" / hook_name
+                    hook.write_text(f"#!{sys.executable}\n"
+                                    "from pathlib import Path\n"
+                                    f"with Path({str(hook_log)!r}).open('a') as log:\n"
+                                    f"    log.write({hook_name!r} + '\\n')\n")
+                    hook.chmod(0o755)
+
+                def raw_git(cwd, *args):
+                    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                                          env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+                    if done.returncode:
+                        raise AssertionError(f"{label}: snapshot {args!r}: {done.stderr!r}")
+                    return done.stdout
+
+                index = Path(checked_git("rev-parse", "--git-path", "index").strip())
+                if not index.is_absolute():
+                    index = lane / index
+
+                def snapshot():
+                    files = {}
+                    for name, checkout in (("main", repo), ("lane", lane)):
+                        if checkout.exists():
+                            files[name] = {
+                                str(p.relative_to(checkout)): p.read_bytes()
+                                for p in checkout.rglob("*")
+                                if p.is_file() and ".git" not in p.relative_to(checkout).parts
+                            }
+                    return {
+                        "files": files,
+                        "index": index.read_bytes() if index.exists() else None,
+                        "main index": (common / "index").read_bytes(),
+                        "lane HEAD": ((index.parent / "HEAD").read_bytes()
+                                      if (index.parent / "HEAD").exists() else None),
+                        "refs": raw_git(repo, "show-ref"),
+                        "main HEAD": raw_git(repo, "rev-parse", "HEAD"),
+                        "registration and lock": raw_git(repo, "worktree", "list", "--porcelain", "-z"),
+                        "config": (common / "config").read_bytes(),
+                        "hooks": hook_log.read_bytes() if hook_log.exists() else None,
+                    }
+
+                calls = []
+                real_run = land.run
+
+                def recording_run(args, cwd, env=None):
+                    calls.append(tuple(args))
+                    return real_run(args, cwd, env)
+
+                with patched_env({"GIT_OPTIONAL_LOCKS": "0"}):
+                    before = snapshot()
+                    observed_paths = land.landing_dirty_paths(lane)
+                    if observed_paths != set(paths):
+                        bad.append(f"{label}: exact dirty paths differ: "
+                                   f"expected {set(paths)!r}, got {observed_paths!r}")
+                    land.run = recording_run
+                    try:
+                        args = ("--check",) if check_only else ("-m", "feat(x): refuse dirty input")
+                        rc, out, err = land_capture("dirty", *args)
+                    finally:
+                        land.run = real_run
+                    after = snapshot()
+                if rc != 1 or "REFUSE:" not in out + err:
+                    bad.append(f"{label}: expected explicit refusal, got {rc}: {out!r} {err!r}")
+                for path in paths:
+                    if path not in out + err:
+                        bad.append(f"{label}: refusal did not name exact path {path!r}: {out!r} {err!r}")
+                for key in before:
+                    if before[key] != after[key]:
+                        bad.append(f"{label}: changed {key} before refusing")
+                forbidden = {"add", "commit", "merge", "update-ref", "branch"}
+                for call in calls:
+                    if (len(call) > 1 and call[0] == "git" and
+                            (call[1] in forbidden or call[1:3] == ("worktree", "remove") or
+                             call[1:3] == ("worktree", "unlock"))):
+                        bad.append(f"{label}: attempted mutation before refusal: {call!r}")
+    return bad
+
+
 def committed_lane_failures() -> list[str]:
     """A lane whose work is already committed lands with -m: no stage, no commit, the merge, the
     reap and main's graph as for any landing. So does a branch whose worktree is already gone. A
@@ -1104,14 +1241,44 @@ def writer_wait_failures() -> list[str]:
         _, _, lane, _ = make_lane(Path(tmp), "holder")
         (lane / "target").mkdir()
         hold = Path(tmp) / "hold.py"
-        hold.write_text(WRITER_HOLD)
-        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log"),
-                                 "2"], cwd="/", start_new_session=True)
-        time.sleep(0.5)
-        if proc.pid not in land.lane_processes(lane)[0]:
-            bad.append("a process holding a lane file open for writing is not read as a writer")
-        rc, out, err = land_capture("holder", "--reap")
-        proc.wait(timeout=30)
+        # The writer must survive both the control listing and the reap's own listing.
+        hold.write_text("import sys\n"
+                        "with open(sys.argv[1], 'w') as fh:\n"
+                        "    fh.write('x')\n"
+                        "    fh.flush()\n"
+                        "    sys.stdout.buffer.write(b'R')\n"
+                        "    sys.stdout.buffer.flush()\n"
+                        "    sys.stdin.buffer.read()\n")
+        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log")],
+                                cwd="/", start_new_session=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        real_processes, observed = land.lane_processes, []
+
+        def release_observed_writer(path):
+            result = real_processes(path)
+            if path == lane and proc.pid in result[0]:
+                observed.append(proc.pid)
+                if not proc.stdin.closed:
+                    proc.stdin.close()
+            return result
+
+        try:
+            assert select.select([proc.stdout], [], [], 30)[0], "writer readiness timed out"
+            assert os.read(proc.stdout.fileno(), 1) == b"R", "writer exited before readiness"
+            if proc.pid not in real_processes(lane)[0]:
+                bad.append("a process holding a lane file open for writing is not read as a writer")
+            land.lane_processes = release_observed_writer
+            rc, out, err = land_capture("holder", "--reap")
+            if not observed:
+                bad.append("control: the reap's real listing never observed the writer")
+        finally:
+            land.lane_processes = real_processes
+            if not proc.stdin.closed:
+                proc.stdin.close()
+            try:
+                assert proc.wait(timeout=30) == 0, "writer did not exit cleanly after release"
+            finally:
+                proc.stdout.close()
         if rc != 0:
             bad.append(f"--reap failed while a writer finished inside the bound: {err!r}")
         if str(proc.pid) not in out:
@@ -1844,7 +2011,11 @@ def gate_prune_failures() -> list[str]:
                     or "sys.exit(" not in err.split("re-run by hand", 1)[-1]:
                 bad.append(f"a reap whose prune failed returned {rc} and said {err.strip()!r}")
         with tempfile.TemporaryDirectory(dir=BOX) as tmp:
-            repo = make_lane(Path(tmp), "landed", merged=False)[0]
+            repo, _, lane, _ = make_lane(Path(tmp), "landed", merged=False)
+            git("add", "-A", cwd=lane)
+            committed = git("commit", "-q", "-m", "feat(x): intended prune work", cwd=lane)
+            if committed.returncode:
+                return bad + [f"control: fixture commit failed: {committed.stderr}"]
             rc, _, err = land_capture("landed", "-m", "feat(x): two")
             if rc == 0 or "re-run by hand" not in err:
                 bad.append(f"a land whose prune failed returned {rc} and said {err.strip()!r}")
@@ -2200,7 +2371,526 @@ def scratch_guard_failures() -> list[str]:
     return bad
 
 
+def handover_fixture_failures() -> list[str]:
+    """Real foreign-owner control before the orchestrator-only transfer is implemented."""
+    import laneclaim
+    import worktrees
+
+    bad = []
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, _ = make_lane(Path(tmp), "handback")
+        owner = subprocess.Popen(["/bin/sleep", "300"])
+        try:
+            reason = worktrees.lock_reason("handback", owner.pid)
+            locked = git("worktree", "lock", "--reason", reason, str(lane), cwd=repo)
+            if locked.returncode:
+                return ["control: fixture lock failed: " + locked.stderr]
+            if not land.owner_refusal(lane):
+                return ["control: live foreign owner was not refused before transfer"]
+
+            def identity(pid):
+                value = lanetest.identity(pid)
+                if value is None:
+                    raise AssertionError(f"fixture process {pid} disappeared")
+                return {"pid": pid, "start": value[0], "executable": lanetest.executable(pid)}
+
+            parent = land.run([lanetest.PS, "-o", "ppid=", "-p", str(owner.pid)], repo)
+            if parent.returncode or parent.stdout.strip() != str(os.getpid()):
+                return ["control: could not prove fixture owner parent identity"]
+            selected = identity(os.getpid())
+            observed = {
+                "job": "handback", "path": str(lane.resolve()), "lock_reason": reason,
+                "head": git("rev-parse", "HEAD", cwd=lane).stdout.strip(),
+                "clean": not land.changed_paths(lane), "runs": [],
+                "owner": identity(owner.pid), "target": selected,
+                "owner_ancestry": [owner.pid, os.getpid()],
+                "target_ancestry": sorted(land._ancestry()),
+                "selected_orchestrator": selected,
+            }
+            payload = laneclaim.emit(observed, now=100, until=200)
+            transfer = getattr(land, "transfer_claim", None)
+            if transfer is None:
+                return ["RED: land.transfer_claim is absent; live foreign guard control passed"]
+            try:
+                transfer(lane, payload, observed, now=200)
+            except land.Refusal:
+                pass
+            else:
+                bad.append("stale claim was not refused")
+            if land.lock_reason(lane) != reason:
+                bad.append("stale claim changed the owner lock")
+                return bad
+            transfer(lane, payload, observed, now=101)
+            expected = worktrees.lock_reason("handback", os.getpid())
+            if land.lock_reason(lane) != expected:
+                bad.append("valid claim did not transfer to the selected orchestrator")
+            if land.owner_refusal(lane):
+                bad.append("selected orchestrator cannot use its transferred lane")
+        finally:
+            owner.kill()
+            owner.wait()
+    return bad
+
+
+@contextlib.contextmanager
+def handover_cli_fixture():
+    """Keep a cooperative owner alive without a run binding or further lane writes."""
+    import worktrees
+
+    saved = land.REPO, land.LANES
+    with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+        repo, _, lane, branch = make_lane(Path(tmp), "cli-handback")
+        owner = subprocess.Popen(
+            [sys.executable, "-B", "-c",
+             "import sys; print('no-more-writes', flush=True); sys.stdin.readline()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=repo)
+        try:
+            assert owner.stdout.readline().strip() == "no-more-writes"
+            reason = worktrees.lock_reason("cli-handback", owner.pid)
+            done = git("worktree", "lock", "--reason", reason, str(lane), cwd=repo)
+            assert done.returncode == 0, done.stderr
+            assert land.owner_refusal(lane), "foreign-owner control did not refuse"
+            lock = Path(git("rev-parse", "--path-format=absolute", "--git-path", "locked",
+                            cwd=lane).stdout.strip())
+            original = lock.read_bytes()
+            head = git("rev-parse", "HEAD", cwd=lane).stdout.strip()
+            yield repo, lane, branch, owner.pid, lock, original, head
+        finally:
+            owner.stdin.close()
+            owner.wait()
+            owner.stdout.close()
+            land.REPO, land.LANES = saved
+
+
+@contextlib.contextmanager
+def cooperative_handover_peer(repo):
+    """Keep a distinct nonancestor alive until the caller closes its input."""
+    peer = subprocess.Popen(
+        [sys.executable, "-B", "-c", "import sys; sys.stdin.read()"],
+        stdin=subprocess.PIPE, cwd=repo)
+    try:
+        yield peer
+    finally:
+        peer.stdin.close()
+        peer.wait()
+
+
+def handover_cli_payload(lane, owner, target):
+    """Use the transfer's real readers, not an invented clean/no-runs observation."""
+    import laneclaim
+    import lanes
+
+    selected = land._claim_identity(target)
+    root = reap._root(None)
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as source:
+            state = json.load(source)
+    except FileNotFoundError:
+        state = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
+    snapshot = land._claim_snapshot(
+        lane, {"job": "cli-handback", "owner": {"pid": owner}}, selected, root, state)
+    now = time.time()
+    return laneclaim.emit(snapshot, now=now, until=now + 300)
+
+
+def handover_cli_transfer_failures() -> list[str]:
+    """An accepted CLI control and a live nonancestor selection discriminate ancestry."""
+    import worktrees
+
+    bad = []
+    for case in ("accepted", "nonancestor"):
+        with handover_cli_fixture() as (repo, lane, branch, owner, lock, original, head):
+            payload = handover_cli_payload(lane, owner, os.getpid())
+            claim = lock.parent / "cooperative-claim.json"
+            retained = lock.parent / "handover-other-attempt"
+            sentinel = b"another attempt owns these bytes\n"
+            retained.write_bytes(sentinel)
+            with cooperative_handover_peer(repo) as peer:
+                if case == "nonancestor":
+                    assert peer.pid not in (owner, os.getpid())
+                    data = json.loads(payload)
+                    data["target"] = land._claim_identity(peer.pid)
+                    claim.write_text(json.dumps(data))
+                    selected = peer.pid
+                else:
+                    claim.write_text(payload)
+                    selected = os.getpid()
+                rc, out, err = land_capture("cli-handback", "--transfer-claim", str(claim),
+                                            "--select-orchestrator", str(selected))
+            if case == "accepted":
+                if rc != 0 or "ok cooperative lane ownership transferred" not in out:
+                    bad.append(f"accepted CLI control failed: rc={rc} {out!r} {err!r}")
+                expected = (worktrees.lock_reason("cli-handback", selected) + "\n").encode()
+                if lock.read_bytes() != expected or land.owner_refusal(lane):
+                    bad.append("accepted CLI did not publish usable selected ownership")
+            elif rc == 0 or "not the verified caller or its ancestor" not in err:
+                bad.append(f"nonancestor CLI did not refuse for ancestry: rc={rc} {err!r}")
+            if case == "nonancestor" and lock.read_bytes() != original:
+                bad.append("nonancestor refusal changed the old lock bytes")
+            if (not lane.is_dir() or
+                    git("rev-parse", branch, cwd=repo).stdout.strip() != head):
+                bad.append(f"{case}: transfer landed/reaped/moved the fixture")
+            if retained.read_bytes() != sentinel:
+                bad.append(f"{case}: CLI changed another attempt's sentinel")
+            if [p for p in lock.parent.glob("handover-*") if p != retained]:
+                bad.append(f"{case}: CLI left its own handover temporary file")
+    return bad
+
+
+def handover_cli_tempfailure_failures() -> list[str]:
+    """External publication failures preserve the old lock and other attempts' files."""
+    from unittest.mock import patch
+
+    bad = []
+    for case in ("fsync", "final-status", "replace"):
+        with handover_cli_fixture() as (_, lane, _, owner, lock, original, _):
+            claim = lock.parent / "cooperative-claim.json"
+            claim.write_text(handover_cli_payload(lane, owner, os.getpid()))
+            retained = lock.parent / "handover-other-attempt"
+            retained.write_bytes(b"another attempt owns these bytes\n")
+            fired = []
+            real_run = land.run
+            statuses = []
+
+            def fail_io(*args, **kwargs):
+                candidates = [p for p in lock.parent.glob("handover-*") if p != retained]
+                assert len(candidates) == 1, "publication seam lacks this attempt's temporary"
+                fired.append(str(candidates[0]))
+                raise OSError("owned publication failure " + case)
+
+            def status_io(args, cwd, *rest):
+                if args == ["git", "status", "--porcelain"]:
+                    statuses.append(True)
+                    if len(statuses) == 3:
+                        try:
+                            fail_io()
+                        except OSError as exc:
+                            return subprocess.CompletedProcess(args, 1, "", str(exc))
+                return real_run(args, cwd, *rest)
+
+            seam = (patch.object(land, "run", status_io) if case == "final-status" else
+                    patch.object(land.os, case, side_effect=fail_io))
+            with seam:
+                rc, out, err = land_capture("cli-handback", "--transfer-claim", str(claim),
+                                            "--select-orchestrator", str(os.getpid()))
+            if not fired:
+                bad.append(f"{case}: intended external I/O failure never fired")
+            if rc == 0 or "owned publication failure " + case not in err:
+                bad.append(f"{case}: CLI did not report the injected failure: {rc} {out!r} {err!r}")
+            if lock.read_bytes() != original:
+                bad.append(f"{case}: failure changed or unlocked the old ownership lock")
+            if not retained.is_file() or retained.read_bytes() != b"another attempt owns these bytes\n":
+                bad.append(f"{case}: cleanup touched another attempt's sentinel")
+            leftovers = [p.name for p in lock.parent.glob("handover-*") if p != retained]
+            if leftovers:
+                bad.append(f"{case}: failed attempt left temporary files: {leftovers}")
+    return bad
+
+
+def handover_cli_race_failures() -> list[str]:
+    """Owned boundary controls distinguish repeated snapshots and the final byte read."""
+    from unittest.mock import patch
+
+    bad = []
+    cases = {
+        "head-after-first-snapshot": "claim no longer matches observed head",
+        "head-after-fsync": "claim no longer matches observed head",
+        "lock-after-final-snapshot": "handover ownership lock changed before publication",
+    }
+    for case, refusal in cases.items():
+        with handover_cli_fixture() as (_, lane, _, owner, lock, original, _):
+            claim = lock.parent / "cooperative-claim.json"
+            claim.write_text(handover_cli_payload(lane, owner, os.getpid()))
+            retained = lock.parent / "handover-other-attempt"
+            sentinel = b"another attempt owns these bytes\n"
+            retained.write_bytes(sentinel)
+            expected = original
+            fired, statuses = [], []
+            real_run, real_fsync = land.run, land.os.fsync
+            tree = git("rev-parse", "HEAD^{tree}", cwd=lane)
+            assert tree.returncode == 0, tree.stderr
+            alternate = git("commit-tree", tree.stdout.strip(), "-p", "HEAD",
+                            "-m", "test: same-tree external HEAD update", cwd=lane)
+            assert alternate.returncode == 0, alternate.stderr
+
+            def change_head():
+                changed = git("update-ref", "HEAD", alternate.stdout.strip(), cwd=lane)
+                assert changed.returncode == 0, changed.stderr
+                fired.append(case)
+
+            def status_boundary(args, cwd, *rest):
+                nonlocal expected
+                result = real_run(args, cwd, *rest)
+                if args == ["git", "status", "--porcelain"]:
+                    statuses.append(True)
+                    if case == "head-after-first-snapshot" and len(statuses) == 1:
+                        change_head()
+                    if case == "lock-after-final-snapshot" and len(statuses) == 3:
+                        # Snapshot reason is already read. Only the direct reread sees these bytes.
+                        expected = original + b"legitimate concurrent owner update\n"
+                        lock.write_bytes(expected)
+                        fired.append(case)
+                return result
+
+            def fsync_boundary(fd):
+                real_fsync(fd)
+                if case == "head-after-fsync":
+                    change_head()
+
+            with patch.object(land, "run", status_boundary), \
+                    patch.object(land.os, "fsync", fsync_boundary):
+                rc, out, err = land_capture(
+                    "cli-handback", "--transfer-claim", str(claim),
+                    "--select-orchestrator", str(os.getpid()))
+            if fired != [case]:
+                bad.append(f"{case}: intended external boundary did not fire once: {fired}")
+            if rc == 0 or refusal not in err:
+                bad.append(f"{case}: wrong refusal: rc={rc} {out!r} {err!r}")
+            if lock.read_bytes() != expected:
+                bad.append(f"{case}: refusal changed current legitimate lock bytes")
+            if not retained.is_file() or retained.read_bytes() != sentinel:
+                bad.append(f"{case}: cleanup changed another attempt's sentinel")
+            leftovers = [p.name for p in lock.parent.glob("handover-*") if p != retained]
+            if leftovers:
+                bad.append(f"{case}: own temporary files survived: {leftovers}")
+    return bad
+
+
+def handover_cli_emission_failures() -> list[str]:
+    """The builder emits through the CLI without transferring ownership or writing git."""
+    import laneclaim
+    import worktrees
+
+    bad = []
+    saved = land.REPO, land.LANES
+    try:
+        with tempfile.TemporaryDirectory(dir=BOX) as tmp:
+            repo, _, lane, branch = make_lane(Path(tmp), "cli-handback")
+            reason = worktrees.lock_reason("cli-handback", os.getpid())
+            done = git("worktree", "lock", "--reason", reason, str(lane), cwd=repo)
+            assert done.returncode == 0, done.stderr
+            before = git("worktree", "list", "--porcelain", cwd=repo).stdout
+            head = git("rev-parse", branch, cwd=repo).stdout
+            real_run, writes = land.run, []
+
+            def readonly_git(args, cwd, *rest):
+                if args[:1] == ["git"] and args[1:2] not in (
+                        ["status"], ["rev-parse"], ["worktree"]):
+                    writes.append(args)
+                    raise AssertionError(f"claim emission attempted git mutation: {args}")
+                if args[:2] == ["git", "worktree"] and args[2:3] != ["list"]:
+                    writes.append(args)
+                    raise AssertionError(f"claim emission attempted worktree mutation: {args}")
+                return real_run(args, cwd, *rest)
+
+            until = time.time() + 300
+            rc_missing, out_missing, _ = land_capture(
+                "cli-handback", "--emit-claim", "--select-orchestrator", str(os.getppid()),
+                "--claim-until", str(until))
+            if rc_missing == 0 or out_missing.strip():
+                bad.append("builder CLI emitted without explicit no-more-writes attestation")
+            from unittest.mock import patch
+            with patch.object(land, "run", readonly_git):
+                rc, out, err = land_capture(
+                    "cli-handback", "--emit-claim", "--no-more-writes",
+                    "--select-orchestrator", str(os.getppid()), "--claim-until", str(until))
+            if rc != 0:
+                bad.append(f"builder claim-emission CLI failed: rc={rc} {err!r}")
+            else:
+                try:
+                    claim = laneclaim.parse(out)
+                    if (claim["owner"] != land._claim_identity(os.getpid()) or
+                            claim["target"] != land._claim_identity(os.getppid()) or
+                            claim["until"] != until or claim["lock_reason"] != reason or
+                            claim["head"] != head.strip()):
+                        bad.append("builder CLI emitted a claim with wrong observed identities/lifetime")
+                except laneclaim.ClaimError as exc:
+                    bad.append(f"builder CLI stdout is not one claim JSON document: {exc}")
+            if (writes or git("worktree", "list", "--porcelain", cwd=repo).stdout != before or
+                    git("rev-parse", branch, cwd=repo).stdout != head):
+                bad.append("builder claim emission changed git ownership or branch state")
+        with handover_cli_fixture() as (repo, lane, branch, _, lock, original, head):
+            retained = lock.parent / "handover-other-attempt"
+            sentinel = b"another attempt owns these bytes\n"
+            retained.write_bytes(sentinel)
+            rc, out, err = land_capture(
+                "cli-handback", "--emit-claim", "--no-more-writes",
+                "--select-orchestrator", str(os.getppid()),
+                "--claim-until", str(time.time() + 300))
+            if rc == 0 or out.strip() or \
+                    "claim emission requires the locked owner in caller ancestry" not in err:
+                bad.append(f"foreign-owner emission: wrong refusal: {rc} {out!r} {err!r}")
+            if lock.read_bytes() != original:
+                bad.append("foreign-owner emission changed current legitimate lock bytes")
+            if retained.read_bytes() != sentinel:
+                bad.append("foreign-owner emission changed another attempt's sentinel")
+            if [p for p in lock.parent.glob("handover-*") if p != retained]:
+                bad.append("foreign-owner emission left its own temporary files")
+            if git("rev-parse", branch, cwd=repo).stdout.strip() != head:
+                bad.append("foreign-owner emission moved the fixture branch")
+    finally:
+        land.REPO, land.LANES = saved
+    return bad
+
+
+def handover_queue_schema_failures() -> list[str]:
+    """Current queue declarations must not bypass occupancy or ownership checks."""
+    import copy
+    import laneclaim
+    import lanes
+    import worktrees
+
+    bad = []
+    legacy = {"settings": dict(lanes.QUEUE_DEFAULTS), "holders": [], "waiters": []}
+    idle = {**legacy, "schema": 2, "simulators": [], "simulator_weight": 1}
+    identity = lanetest.identity(os.getpid())
+    assert identity is not None, "fixture caller identity unavailable"
+    simulator = {"job": "cli-handback", "pid": os.getpid(),
+                 "identity": list(identity), "udid": "fixture-simulator", "booting": False}
+    cases = [("legacy-idle", legacy, True, True),
+             ("schema2-idle", idle, True, True),
+             ("schema2-declared-weight", {**idle, "simulator_weight": 7}, True, True),
+             ("other-job-simulator", {**idle, "simulators": [
+                 {**simulator, "job": "other-job"}]}, True, True)]
+    for name, row in (("booted", simulator),
+                      ("booting", {**simulator, "udid": None, "booting": True})):
+        cases.append((name, {**idle, "simulators": [row]}, True, False))
+    for kind in ("holders", "waiters"):
+        row = {"job": "cli-handback", "pid": os.getpid(),
+               "identity": list(identity), "token": "fixture-token"}
+        if kind == "holders":
+            row["slot"] = 0
+        cases.append((kind, {**idle, kind: [row]}, True, False))
+    for key, value in (("schema", 3), ("schema", True),
+                       ("simulator_weight", 0), ("simulator_weight", True),
+                       ("simulators", None), ("simulators", {}), ("unknown", []),
+                       ("settings", {}), ("holders", None), ("waiters", {})):
+        cases.append((f"invalid-{key}-{value!r}", {**idle, key: value}, False, False))
+    for key in ("schema", "simulators", "simulator_weight"):
+        cases.append(("missing-" + key,
+                      {k: v for k, v in idle.items() if k != key}, False, False))
+    for key, value in (("pid", True), ("identity", ["unknown"]),
+                       ("job", "../escape"), ("booting", "false"), ("udid", ""),
+                       ("unknown", True)):
+        cases.append(("invalid-simulator-" + key,
+                      {**idle, "simulators": [{**simulator, key: value}]}, False, False))
+    cases.append(("duplicate-simulator", {**idle, "simulators": [simulator, simulator]},
+                  False, False))
+
+    queue = Path(SCRATCH) / lanes.QUEUE_STATE
+    queue_lock = Path(SCRATCH) / lanes.QUEUE_LOCK
+    previous = queue.read_bytes() if queue.exists() else None
+    queue_lock.touch(exist_ok=True)
+    queue_lock_inode = queue_lock.stat().st_ino
+    try:
+        for name, state, valid, accepted in cases:
+            # The queue reader is the producer contract, not a second test-only validator.
+            with tempfile.TemporaryDirectory(dir=BOX) as check_root:
+                check_path = Path(check_root) / lanes.QUEUE_STATE
+                check_path.write_text(json.dumps(copy.deepcopy(state)))
+                try:
+                    with lanes.queue_state(check_root):
+                        pass
+                except (lanes.LaneError, lanetest.LaneTestError):
+                    if valid:
+                        bad.append(f"{name}: fixture rejected by real queue validator")
+                        continue
+                else:
+                    if not valid:
+                        bad.append(f"{name}: malformed fixture accepted by real queue validator")
+                        continue
+            for route in ("emission", "transfer"):
+                with handover_cli_fixture() as (repo, lane, branch, owner, lock, original, head):
+                    # Emit the transfer control before installing the tested queue state.
+                    queue.write_text(json.dumps(legacy))
+                    payload = handover_cli_payload(lane, owner, os.getpid())
+                    if route == "emission":
+                        own_reason = worktrees.lock_reason("cli-handback", os.getpid())
+                        lock.write_text(own_reason + "\n")
+                        original = lock.read_bytes()
+                    claim_path = lock.parent / "cooperative-claim.json"
+                    claim_path.write_text(payload)
+                    retained = lock.parent / "handover-other-attempt"
+                    sentinel = b"another attempt owns these bytes\n"
+                    retained.write_bytes(sentinel)
+                    queue.write_text(json.dumps(state))
+                    queue_bytes = queue.read_bytes()
+                    before = git("worktree", "list", "--porcelain", cwd=repo).stdout
+                    if route == "emission":
+                        args = ("--emit-claim", "--no-more-writes", "--claim-until",
+                                str(time.time() + 300))
+                    else:
+                        args = ("--transfer-claim", str(claim_path))
+                    selected = os.getppid() if route == "emission" else os.getpid()
+                    rc, out, err = land_capture(
+                        "cli-handback", *args, "--select-orchestrator", str(selected))
+                    label = f"{name}/{route}"
+                    if accepted:
+                        if rc != 0:
+                            bad.append(f"{label}: valid queue refused: rc={rc} {err!r}")
+                        elif route == "emission":
+                            emitted = laneclaim.parse(out)
+                            if (emitted["owner"] != land._claim_identity(os.getpid()) or
+                                    emitted["target"] != land._claim_identity(selected) or
+                                    emitted["head"] != head):
+                                bad.append(f"{label}: emitted incorrect identity or HEAD")
+                        elif "ok cooperative lane ownership transferred" not in out:
+                            bad.append(f"{label}: missing transfer confirmation: {out!r}")
+                    elif rc == 0 or not err.strip() or (route == "emission" and out.strip()):
+                        bad.append(f"{label}: expected loud refusal: {rc} {out!r} {err!r}")
+                    expected = ((worktrees.lock_reason("cli-handback", os.getpid()) + "\n").encode()
+                                if accepted and rc == 0 and route == "transfer" else original)
+                    if lock.read_bytes() != expected:
+                        bad.append(f"{label}: changed exact ownership lock bytes unexpectedly")
+                    if accepted and rc == 0 and land.owner_refusal(lane):
+                        bad.append(f"{label}: selected owner cannot use lane")
+                    if not accepted and route == "transfer" and not land.owner_refusal(lane):
+                        bad.append(f"{label}: refusal lost foreign-owner protection")
+                    if route == "emission" and git(
+                            "worktree", "list", "--porcelain", cwd=repo).stdout != before:
+                        bad.append(f"{label}: emission changed worktree ownership")
+                    if (not lane.is_dir() or
+                            git("rev-parse", branch, cwd=repo).stdout.strip() != head):
+                        bad.append(f"{label}: changed branch or reaped lane")
+                    if retained.read_bytes() != sentinel or [
+                            p for p in lock.parent.glob("handover-*") if p != retained]:
+                        bad.append(f"{label}: touched another attempt or left a temporary")
+                    if queue.read_bytes() != queue_bytes or queue_lock.stat().st_ino != queue_lock_inode:
+                        bad.append(f"{label}: changed queue state or replaced admission lock")
+    finally:
+        if previous is None:
+            queue.unlink(missing_ok=True)
+        else:
+            queue.write_bytes(previous)
+    return bad
+
+
 def main() -> int:
+    if sys.argv[1:] == ["--dirty-landing"]:
+        failures = dirty_landing_failures() + committed_lane_failures()
+        for failure in failures:
+            print(failure)
+        print(f"dirty landing: 10 refusal cases + committed controls; {len(failures)} failure(s)")
+        return int(bool(failures))
+    handover_selectors = {
+        "--handover-cli-transfer": handover_cli_transfer_failures,
+        "--handover-cli-tempfailure": handover_cli_tempfailure_failures,
+        "--handover-cli-emission": handover_cli_emission_failures,
+        "--handover-cli-races": handover_cli_race_failures,
+        "--handover-queue-schema": handover_queue_schema_failures,
+    }
+    if len(sys.argv) == 2 and sys.argv[1] in handover_selectors:
+        failures = handover_selectors[sys.argv[1]]()
+        for failure in failures:
+            print(failure)
+        print(f"{sys.argv[1]}: {len(failures)} failure(s)")
+        return int(bool(failures))
+    if sys.argv[1:] == ["--handover-fixture"]:
+        failures = handover_fixture_failures()
+        for failure in failures:
+            print(failure)
+        print(f"handover fixture: {len(failures)} failure(s)")
+        return int(bool(failures))
     failures = []
     for subject, expect in REFUSED:
         got = subject_problem(subject)
@@ -2241,6 +2931,7 @@ def main() -> int:
     failures.extend(foreign_reap_failures())
     failures.extend(discard_failures())
     failures.extend(discard_race_failures())
+    failures.extend(dirty_landing_failures())
     failures.extend(committed_lane_failures())
     failures.extend(recover_failures())
     failures.extend(writer_listing_failures())
@@ -2251,6 +2942,12 @@ def main() -> int:
     failures.extend(gate_prune_failures())
     failures.extend(gate_chain_failures())
     failures.extend(e2e_waiver_failures())
+    failures.extend(handover_fixture_failures())
+    failures.extend(handover_cli_transfer_failures())
+    failures.extend(handover_cli_tempfailure_failures())
+    failures.extend(handover_cli_emission_failures())
+    failures.extend(handover_cli_race_failures())
+    failures.extend(handover_queue_schema_failures())
 
     for line in failures:
         print(line)

@@ -680,12 +680,16 @@ async fn a_decision_ahead_of_the_board_reads_as_its_answer_will_leave_it() {
     let facts = w
         .work
         .storage()
-        .work_card_facts(&scope, head.at())
+        .work_card_facts_of(
+            &scope,
+            &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+            head.at(),
+        )
         .await
         .expect("compact card facts");
     let mut compact = w
         .work
-        .board_order_at(head.at())
+        .board_order_from_facts_at(&facts, head.at())
         .await
         .expect("compact order");
     ahead
@@ -902,6 +906,145 @@ async fn ask_on_the_board_with(
         .await
         .expect("ask");
     (w.work.node(&card.id).await.expect("card"), question)
+}
+
+#[tokio::test]
+async fn a_delayed_settings_answer_preserves_explicit_question_words() {
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "delayed-words").await;
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        None,
+    )
+    .await
+    .unwrap();
+    let edited = hylla_work::Board::new(&w.work, &w.settings)
+        .edit(
+            &card,
+            &who("orch"),
+            Some("Edited before settlement".into()),
+            Some("Edited request body".into()),
+            &w.limits,
+        )
+        .await
+        .unwrap();
+    let before = w.work.head().await.unwrap();
+    assert!(
+        before
+            .sources_into(&question.id, hylla_work::WorkEdgeKind::Answers)
+            .is_empty()
+    );
+    assert_eq!(
+        before
+            .card_question_words(&question, &card.id)
+            .await
+            .unwrap(),
+        (question.title.clone(), question.body.clone())
+    );
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .unwrap();
+    let after = w.work.head().await.unwrap();
+    assert_ne!(after.node(&card.id).unwrap().body, edited.body);
+    assert_eq!(
+        after
+            .card_question_words(&question, &card.id)
+            .await
+            .unwrap(),
+        (question.title.clone(), question.body.clone())
+    );
+}
+
+#[tokio::test]
+async fn automatic_provenance_on_a_delayed_settings_answer_pins_before_settlement() {
+    use futures::TryStreamExt;
+    use hylla_model::{ArtifactRef, ChangeSet, EdgeQuery, Scope};
+    use hylla_work::{NewWorkNode, WorkEdgeKind, WorkNodeKind};
+    let w = world().await;
+    let (card, question) = ask_on_the_board(&w, "automatic-delayed-words").await;
+    // Normal settings questions are explicit; this storage control exercises imported provenance.
+    let source = w
+        .work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Question,
+                key: "provenance-source".into(),
+                author: who("orch"),
+                body: "source".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::CausedBy, card.id.clone())],
+        )
+        .await
+        .unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut edges: Vec<_> = w
+        .work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            from: Some(source.id),
+            ..EdgeQuery::default()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(edges.len(), 1);
+    edges[0].from = question.id.clone();
+    w.work
+        .storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: Vec::new(),
+            edges,
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    hylla_work::settings_request::record(
+        &w.work,
+        &w.settings,
+        &question.id,
+        &who("developer"),
+        SettingsDecision::Approve,
+        None,
+    )
+    .await
+    .unwrap();
+    let edited = hylla_work::Board::new(&w.work, &w.settings)
+        .edit(
+            &card,
+            &who("orch"),
+            Some("Edited before landing".into()),
+            Some("Request seen before landing".into()),
+            &w.limits,
+        )
+        .await
+        .unwrap();
+    let before = w.work.head().await.unwrap();
+    assert_eq!(
+        before
+            .card_question_words(&question, &card.id)
+            .await
+            .unwrap(),
+        (edited.title.clone(), edited.body.clone())
+    );
+    hylla_work::settings_request::finish_decided(&w.work, &w.settings, &who("developer"))
+        .await
+        .unwrap();
+    let after = w.work.head().await.unwrap();
+    assert_ne!(after.node(&card.id).unwrap().body, edited.body);
+    assert_eq!(
+        after
+            .card_question_words(&question, &card.id)
+            .await
+            .unwrap(),
+        (edited.title.clone(), edited.body.clone())
+    );
 }
 
 /// DL-561: once decided, the request no longer waits on the person, so its
