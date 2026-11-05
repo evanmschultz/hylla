@@ -12,7 +12,7 @@ import type {
   KanbanSettingChange,
   KanbanSettingsRequest,
 } from "@/lib/hylla";
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 
 /** How many settings, in words. */
 export function settingsCount(n: number): string {
@@ -141,7 +141,7 @@ function timeIsOver(how: KanbanHowLong, now: Date): boolean {
 
 /**
  * How long a timed ask holds, whole and in plain words. Once its time is over it
- * says so instead, since Approve then changes nothing.
+ * says so instead, and why Approve is no longer there.
  */
 export function howLongLine(
   how: KanbanHowLong,
@@ -150,8 +150,59 @@ export function howLongLine(
 ): string {
   const until = untilWords(how.until, now, where);
   return timeIsOver(how, now)
-    ? `This asked for a time that ended at ${until}. Approve will change nothing. ${how.session} can ask again.`
+    ? `This asked for a time that ended at ${until}. It can no longer be approved. ${how.session} can ask again.`
     : `For ${how.length} from when ${how.session} asked, until ${until}. Then it goes back to ${how.returns_to}.`;
+}
+
+/** `setTimeout` takes a longer delay as no delay at all. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Hands `redraw` the time once `until` arrives, since nothing else draws a card
+ * left open. `null` waits for nothing. An end past the longest delay takes more
+ * than one wait, and only the last of them draws.
+ */
+function useRedrawAt(until: string | null, redraw: (now: Date) => void): void {
+  useEffect(() => {
+    if (until === null) return;
+    const end = new Date(until).getTime();
+    if (Number.isNaN(end)) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = (): void => {
+      const left = end - Date.now();
+      if (left <= 0) redraw(new Date());
+      else timer = setTimeout(wait, Math.min(left, LONGEST_TIMER_MS));
+    };
+    wait();
+    return () => clearTimeout(timer);
+  }, [until, redraw]);
+}
+
+/**
+ * The time a timed ask is judged at, and whether it is over while `open`. The
+ * time is state, never read in the render: the React Compiler keeps a value a
+ * render computes until an input changes, so a clock read there never moves.
+ */
+function useAskTime(
+  request: KanbanSettingsRequest | undefined,
+  open: boolean,
+): { over: boolean; now: Date } {
+  const [now, setNow] = useState(() => new Date());
+  const how = request?.how_long;
+  const over = open && how != null && timeIsOver(how, now);
+  useRedrawAt(open && !over ? (how?.until ?? null) : null, setNow);
+  return { over, now };
+}
+
+/**
+ * Whether the time `request` asked for is over while it is still `open`. Its
+ * caller draws again at the end, since nothing else does on a card left open.
+ */
+export function useAskOver(
+  request: KanbanSettingsRequest | undefined,
+  open: boolean,
+): boolean {
+  return useAskTime(request, open).over;
 }
 
 /**
@@ -173,10 +224,7 @@ export function SettingsRequestView({
   const stale = open && anyChangedSince(request);
   // The desktop refuses a yes once the time is over, so the card stops saying
   // that a change would happen.
-  const over =
-    open &&
-    request.how_long != null &&
-    timeIsOver(request.how_long, new Date());
+  const { over, now } = useAskTime(request, open);
   const list = (
     <ul aria-label="Every change" className="flex flex-col gap-1.5">
       {request.changes.map((c) => (
@@ -199,8 +247,12 @@ export function SettingsRequestView({
           className="text-body break-words font-bold"
         >
           A setting changed since this was asked.
-          <br />
-          Approve will not apply it. Deny it, and the agent can ask again.
+          {!over && (
+            <>
+              <br />
+              Approve will not apply it. Deny it, and the agent can ask again.
+            </>
+          )}
         </p>
       )}
       {reason !== "" && <p className="text-body break-words">{reason}</p>}
@@ -216,11 +268,14 @@ export function SettingsRequestView({
         )}
       </p>
       {open && request.how_long != null && (
+        // Polite and there from the start, so the end, which also turns Approve
+        // off, is heard as it comes.
         <p
           data-testid="kanban-settings-how-long"
+          aria-live="polite"
           className="text-body break-words"
         >
-          {howLongLine(request.how_long, new Date())}
+          {howLongLine(request.how_long, now)}
         </p>
       )}
       <More
@@ -274,13 +329,13 @@ export function decidedMessage(decision: CardDecision, shown: number): string {
  * body only when the desktop judged it so.
  */
 export const TIMED_ASK_ENDED =
-  "This asked for a time that has ended, so nothing changed. Ask again.";
+  "This asked for a time that has ended, so nothing changed. The asker can ask again.";
 
 /**
- * What the card says when the decision it holds was found by reading it,
- * after the person's own `asked` got no response: the outcome, and whether
- * it was theirs. `body` is the answer's words. A late yes says its refusal,
- * since the person pressed Approve and nobody denied it.
+ * What the card says when the desktop did not accept the person's own `asked`
+ * and a decision is held all the same: the outcome, and whether it was theirs.
+ * `body` is the answer's words. A late yes says its refusal, since the person
+ * pressed Approve and nobody denied it.
  */
 export function decidedAs(
   asked: CardDecision,

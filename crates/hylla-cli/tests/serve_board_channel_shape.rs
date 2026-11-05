@@ -60,7 +60,8 @@ const LATE_APPROVAL_WORDS: [&str; 2] = [
      ended, so ask again.",
 ];
 /// What a late yes reads to the person and to the session that asked.
-const LATE_YES: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
+const LATE_YES: &str =
+    "This asked for a time that has ended, so nothing changed. The asker can ask again.";
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -1015,6 +1016,53 @@ async fn the_card_says_one_setting_in_one_sentence_and_how_long() {
     serve.finish();
 }
 
+/// A long time reads in its largest whole unit, the same on the card every
+/// screen shows and in the question's text, with nothing rounded.
+#[tokio::test(flavor = "multi_thread")]
+async fn how_long_reads_in_days_hours_minutes_or_seconds_on_the_card_and_the_question() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    for (seconds, words) in [
+        (86_400, "1 day"),
+        (172_800, "2 days"),
+        (604_800, "7 days"),
+        (3_600, "1 hour"),
+        (7_200, "2 hours"),
+        (60, "1 minute"),
+        (90, "90 seconds"),
+        (3_599, "3599 seconds"),
+    ] {
+        let request = waiting(&serve.call(
+            SET,
+            json!({"shape": "preview", "preview_chars": 200, "for_seconds": seconds}),
+        ));
+        let settings = fixture.settings().await;
+        let work = fixture.work().await;
+        let card = hylla_fe_api::work_board::kanban_card_now(&work, &settings, &request.card)
+            .await
+            .expect("read the card")
+            .free_card
+            .expect("the request's card");
+        let question = &card.questions[0];
+        let how_long = question
+            .settings_request
+            .as_ref()
+            .expect("a request")
+            .how_long
+            .as_ref()
+            .expect("how long");
+        assert_eq!(how_long.length, words, "{seconds}: the card");
+        assert!(
+            question
+                .body
+                .contains(&format!("For {words} from when orch asked, until ")),
+            "{seconds}: the question: {}",
+            question.body
+        );
+    }
+    serve.finish();
+}
+
 /// The settings request on `card`, as every screen reads it now.
 async fn open_request(fixture: &Fixture, card: &str) -> hylla_fe_api::KanbanSettingsRequest {
     let settings = fixture.settings().await;
@@ -1242,6 +1290,90 @@ async fn a_late_yes_on_a_moved_row_gets_the_time_refusal() {
     assert!(!decided.approved, "{decided:?}");
     assert_eq!(decided.comment.as_deref(), Some(LATE_YES));
     assert_eq!(card.body, LATE_YES);
+    serve.finish();
+}
+
+/// The request card as every screen reads it now.
+async fn request_card(fixture: &Fixture, card: &str) -> hylla_fe_api::KanbanFreeCard {
+    hylla_fe_api::work_board::kanban_card_now(
+        &fixture.work().await,
+        &fixture.settings().await,
+        card,
+    )
+    .await
+    .expect("read the card")
+    .free_card
+    .expect("the request's card")
+}
+
+/// A time refusal is known by its words, so a Deny whose reason, once trimmed,
+/// is those words would read as a late yes to orch and on the card. It is
+/// refused before anything is written: no decision, the card as it was,
+/// nothing applied, nothing for orch. A reason holding those words and more
+/// is a plain denial.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deny_typed_as_the_time_refusal_is_refused_and_writes_nothing() {
+    let fixture = Fixture::new();
+    let mut serve = Serve::channel(&fixture.data_dir, ASKER);
+    let denied = waiting(&serve.call(
+        SET,
+        json!({"shape": "preview", "preview_chars": 100, "for_seconds": 600}),
+    ));
+    let open = request_card(&fixture, &denied.card).await;
+
+    // Padding is trimmed first, as the stored reason is.
+    let typed = format!(" {}\n", hylla_settings::TIMED_ASK_ENDED);
+    let refused = decide(&fixture.data_dir, &denied, CardDecision::Deny, &typed).await;
+    let Err(refused) = refused else {
+        panic!("a Deny in the time refusal's words is refused: {refused:?}");
+    };
+    assert!(
+        matches!(
+            refused,
+            hylla_fe_api::card_answer::CardAnswerError::DenyReasonReserved
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "These words are kept for a refused late yes. Please word your reason another way."
+    );
+    let settings = fixture.settings().await;
+    assert_eq!(
+        settings
+            .settings_request_decision(&denied.question)
+            .await
+            .expect("read the decision"),
+        None,
+        "nothing recorded"
+    );
+    assert_eq!(
+        request_card(&fixture, &denied.card).await,
+        open,
+        "the card is as it was"
+    );
+    assert_eq!(fixture.row(OWN_ROW).await, None, "nothing applied");
+
+    // The control: the same words and more are a plain denial.
+    let reason = format!("{} Not this week.", hylla_settings::TIMED_ASK_ENDED);
+    decide(&fixture.data_dir, &denied, CardDecision::Deny, &reason)
+        .await
+        .expect("a reason holding the words and more is accepted");
+    // The first event is this answer, so the refusal sent none.
+    let (event, text) = serve.next_text();
+    assert_eq!(event["meta"]["kind"], "answer", "{event}");
+    assert!(
+        text.contains("Denied") && text.ends_with(&reason),
+        "orch reads a denial: {text}"
+    );
+    let record = settings
+        .settings_request_decision(&denied.question)
+        .await
+        .expect("read the decision")
+        .expect("the Deny is recorded");
+    assert!(!record.approved, "{record:?}");
+    assert_eq!(record.comment.as_deref(), Some(reason.as_str()));
+    assert_eq!(fixture.row(OWN_ROW).await, None, "a denial applies nothing");
     serve.finish();
 }
 

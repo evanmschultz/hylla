@@ -122,9 +122,11 @@ CUT: <n> more characters unseen. Read before you act: <the one call that reads t
 - On a serve pinned to a card with no gate in front, `hylla_card_get with include_threads false` is refused as written, because `card_id` stays required there. The same read with the card id works.
 - An item goes whole when a cut would not save bytes, so a short item has no CUT line.
 - These always go whole: a card leaving the person's own column, the line saying a card went in, and an answer to a settings request.
+- A Deny's reason meets the same declared limit as the asker's reason (`work.limits.body_max_chars`). A longer one is refused before anything is recorded.
+- A Deny whose reason, once trimmed, is exactly the late-yes refusal's words is refused before anything is recorded, so a denial never reads as a late yes. Those words plus more are a plain denial.
 - `hylla_settings_board_channel_shape_set` changes this session's own row, for good or for `for_seconds`; `hylla_settings_board_channel_shape_get` says what holds now.
 - Today that set asks the person first, like every settings tool. The period starts at the ask, not at the approval.
-- An approval after the period ends changes nothing. It is refused, a timed shape still running keeps running, and the session's answer says: "This asked for a time that has ended, so nothing changed. Ask again."
+- An approval after the period ends changes nothing. It is refused, a timed shape still running keeps running, and the session's answer says: "This asked for a time that has ended, so nothing changed. The asker can ask again."
 - The request card says how long in plain words. The app says the end in the reader's own time. The question text, which a push and the agent read, says it in UTC.
 - `hylla settings get` and `hylla settings reset` take both rows. A reset of the default returns the shipped row; a reset of a session's row removes it under each of its names.
 

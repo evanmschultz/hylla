@@ -1897,6 +1897,8 @@ impl From<CardAnswerError> for SettingsHttpError {
             | CardAnswerError::NotASettingsRequest
             | CardAnswerError::DecisionWithFiles
             | CardAnswerError::DecisionWithLinks
+            | CardAnswerError::DenyReasonTooLong { .. }
+            | CardAnswerError::DenyReasonReserved
             | CardAnswerError::LinksOnRunCard => SettingsHttpError::Bad(e.to_string()),
             // A link the answer makes was refused; the answer was not written.
             CardAnswerError::Link(inner) => {

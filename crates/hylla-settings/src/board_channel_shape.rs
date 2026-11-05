@@ -322,7 +322,7 @@ pub struct ChannelShapeNow {
 /// time the ask named. Shape time starts at the ask, so a late yes would write an
 /// end already past, and that write would end any shape still running.
 pub const TIMED_ASK_ENDED: &str =
-    "This asked for a time that has ended, so nothing changed. Ask again.";
+    "This asked for a time that has ended, so nothing changed. The asker can ask again.";
 
 /// What a shape reads as inside a sentence, when the default cannot be read.
 const DEFAULT_WORDS: &str = "what the default holds";
@@ -378,14 +378,18 @@ fn shape_words(shape: ChannelShape) -> String {
     }
 }
 
-/// A length of time with nothing rounded: whole minutes read as minutes, and any
-/// other length in seconds, so 90 seconds never reads as 2 minutes.
+/// A length of time in the largest unit that holds it whole, so nothing is
+/// rounded: 86400 seconds reads as 1 day, 90 seconds never as 2 minutes.
 fn length_words(seconds: u64) -> String {
-    match seconds {
-        1 => "1 second".to_owned(),
-        60 => "1 minute".to_owned(),
-        s if s.is_multiple_of(60) => format!("{} minutes", s / 60),
-        s => format!("{s} seconds"),
+    const UNITS: [(u64, &str); 3] = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
+    let (count, unit) = UNITS
+        .iter()
+        .find(|(size, _)| seconds.is_multiple_of(*size) && seconds > 0)
+        .map_or((seconds, "second"), |(size, unit)| (seconds / size, *unit));
+    if count == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{count} {unit}s")
     }
 }
 
@@ -1489,10 +1493,12 @@ mod tests {
         );
     }
 
-    /// Lengths read as a person says them, with nothing rounded.
+    /// Lengths read as a person says them, in the largest whole unit, with
+    /// nothing rounded.
     #[test]
-    fn a_length_reads_in_minutes_only_when_it_is_whole_minutes() {
+    fn a_length_reads_in_the_largest_whole_unit() {
         for (seconds, words) in [
+            (0, "0 seconds"),
             (1, "1 second"),
             (45, "45 seconds"),
             (59, "59 seconds"),
@@ -1500,7 +1506,15 @@ mod tests {
             (90, "90 seconds"),
             (120, "2 minutes"),
             (600, "10 minutes"),
+            (3_599, "3599 seconds"),
+            (3_600, "1 hour"),
             (3_601, "3601 seconds"),
+            (5_400, "90 minutes"),
+            (7_200, "2 hours"),
+            (86_400, "1 day"),
+            (90_000, "25 hours"),
+            (172_800, "2 days"),
+            (604_800, "7 days"),
         ] {
             assert_eq!(length_words(seconds), words, "{seconds}");
         }
@@ -1578,7 +1592,9 @@ mod tests {
             "settings · board.attachment_limits",
             "value.max_bytes",
         )];
-        let refusal = Some("This asked for a time that has ended, so nothing changed. Ask again.");
+        let refusal = Some(
+            "This asked for a time that has ended, so nothing changed. The asker can ask again.",
+        );
         assert!(timed_ask_refused(&decided(false, refusal), &shape));
         assert!(!timed_ask_refused(&decided(false, refusal), &other));
         assert!(!timed_ask_refused(&decided(false, Some("No.")), &shape));

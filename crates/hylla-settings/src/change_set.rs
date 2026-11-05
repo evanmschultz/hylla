@@ -1098,7 +1098,7 @@ mod tests {
         assert!(matches!(refused, SettingsError::TimedAskEnded), "{refused}");
         assert_eq!(
             refused.to_string(),
-            "This asked for a time that has ended, so nothing changed. Ask again."
+            "This asked for a time that has ended, so nothing changed. The asker can ask again."
         );
         assert!(base.setting_get(SHAPE_ROW).await.unwrap().is_none());
         let held = base
@@ -1109,8 +1109,8 @@ mod tests {
         assert!(!held.approved);
         assert_eq!(held.changed, 0);
         assert_eq!(
-            held.comment.as_deref(),
-            Some("This asked for a time that has ended, so nothing changed. Ask again.")
+            held.comment.as_deref().expect("the refusal's words"),
+            "This asked for a time that has ended, so nothing changed. The asker can ask again."
         );
     }
 

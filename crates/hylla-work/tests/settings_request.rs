@@ -322,7 +322,8 @@ fn a_denial_names_settings_in_the_persons_words() {
 /// changed. The same words typed on another setting stay that person's no.
 #[test]
 fn a_late_yes_reads_as_the_refusal_and_a_shape_counts_once() {
-    const REFUSAL: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
+    const REFUSAL: &str =
+        "This asked for a time that has ended, so nothing changed. The asker can ask again.";
     let line = |setting: &str, field: &str| ShownChange {
         setting: setting.to_owned(),
         field: field.to_owned(),
@@ -390,7 +391,8 @@ fn how_long_comes_from_the_asked_seconds() {
 /// it, and the request is closed with no setting changed.
 #[tokio::test]
 async fn a_late_yes_is_answered_on_the_board_and_changes_nothing() {
-    const REFUSAL: &str = "This asked for a time that has ended, so nothing changed. Ask again.";
+    const REFUSAL: &str =
+        "This asked for a time that has ended, so nothing changed. The asker can ask again.";
     let w = world().await;
     let changes = asked_change(
         &w.settings,

@@ -129,7 +129,7 @@ export function secondAskRequest(until: string): KanbanSettingsRequest {
 
 /** What a late yes reads, as the desktop writes it on the answer and the card. */
 export const LATE_YES =
-  "This asked for a time that has ended, so nothing changed. Ask again.";
+  "This asked for a time that has ended, so nothing changed. The asker can ask again.";
 
 /**
  * The card as the desktop reads it once a late yes is recorded

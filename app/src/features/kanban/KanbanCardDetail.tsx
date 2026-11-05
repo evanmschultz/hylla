@@ -239,6 +239,7 @@ import {
   decisionBody,
   SettingsRequestView,
   TIMED_ASK_ENDED,
+  useAskOver,
 } from "./SettingsRequest";
 import { othersCommentsOn } from "./seen";
 import { leavesTooLittleRoom, useCardHeader } from "./useCardHeader";
@@ -659,6 +660,41 @@ function noReply(err: unknown): boolean {
   return err instanceof HyllaClientError && err.timeoutMs !== undefined;
 }
 
+/** A decision a settings request holds. */
+interface HeldDecision {
+  answer: KanbanEntry;
+  approved: boolean;
+}
+
+/** The decision `question` holds, if it holds one. */
+function heldDecision(
+  question: KanbanQuestion | undefined,
+): HeldDecision | null {
+  const answer = question?.answers.find(
+    (a) => a.settings_decision !== undefined,
+  );
+  if (answer?.settings_decision === undefined) return null;
+  return { answer, approved: answer.settings_decision.approved };
+}
+
+/**
+ * Whether `held` is the decision this press of `decision`, with `text` typed,
+ * put on the card. A late yes is the desktop's answer to an Approve. A yes
+ * keeps no words, so any yes on a yes is the press's own; a no is its own only
+ * with the words typed for it.
+ */
+function pressedOwn(
+  decision: CardDecision,
+  held: HeldDecision,
+  text: string,
+): boolean {
+  if (held.answer.body === TIMED_ASK_ENDED) return decision === "approve";
+  if (held.approved !== (decision === "approve")) return false;
+  if (held.approved) return true;
+  const said = held.answer.settings_decision?.comment ?? "";
+  return said.trim() === text.trim();
+}
+
 /**
  * The decision the card shows on settings request `questionId`, read now;
  * `null` when it shows none yet or the card cannot be read, which settles
@@ -668,15 +704,11 @@ async function decisionOn(
   client: HyllaClient,
   cardId: string,
   questionId: string,
-): Promise<{ answer: KanbanEntry; approved: boolean } | null> {
+): Promise<HeldDecision | null> {
   try {
     const read = await client.kanbanCard(cardId);
     const card = read.free_card ?? read.card;
-    const answer = card?.questions
-      .find((q) => q.id === questionId)
-      ?.answers.find((a) => a.settings_decision !== undefined);
-    if (answer?.settings_decision === undefined) return null;
-    return { answer, approved: answer.settings_decision.approved };
+    return heldDecision(card?.questions.find((q) => q.id === questionId));
   } catch (err) {
     console.warn(
       `board: the card could not be read to check the decision: ${err instanceof Error ? err.message : String(err)}`,
@@ -742,6 +774,8 @@ function AnswerForm({
   headingId,
   client,
   onAnswered,
+  onDeciding,
+  onDecidedElsewhere,
   onStale,
   reads,
   misses,
@@ -782,6 +816,13 @@ function AnswerForm({
     to: string[],
     said?: string,
   ) => void;
+  /** Approve or Deny was pressed, and its answer is on its way. */
+  onDeciding: (decision: CardDecision) => void;
+  /**
+   * The card holds a decision that is not this press's own; `said` is what
+   * the status line says of it. Nothing of this reader's was sent.
+   */
+  onDecidedElsewhere: (said: string) => void;
   onStale?: () => void;
   reads: number;
   misses: number;
@@ -840,6 +881,66 @@ function AnswerForm({
   // The server refuses a blank answer too; refusing here spares the round trip.
   const sendable =
     threadHeld && !threadStale && (asks || text.trim() !== "") && !sending;
+  // Once the time is over Approve changes nothing, so it takes no press. It
+  // keeps its place: gone, Deny would move under a press meant for Approve.
+  // The keyboard's shortcut only ever presses Deny.
+  const askOver = useAskOver(
+    question.settings_request,
+    question.answers.length === 0,
+  );
+  const approveEndedId = useId();
+  // The end can disable Approve under keyboard focus, and focus would fall to
+  // the page. Read before the render lands, while Approve still holds it; the
+  // form takes it, never Deny, which a key meant for Approve would press.
+  const approve = useRef<HTMLButtonElement | null>(null);
+  const formLosingApprove =
+    askOver &&
+    approve.current !== null &&
+    !approve.current.disabled &&
+    approve.current === document.activeElement
+      ? approve.current.form
+      : null;
+  useLayoutEffect(() => {
+    if (formLosingApprove === null) return;
+    // Focusable from a script only: the form is no Tab stop of its own.
+    if (!formLosingApprove.hasAttribute("tabindex"))
+      formLosingApprove.tabIndex = -1;
+    formLosingApprove.focus({ preventScroll: true });
+  });
+
+  // The decision a press got no answer of its own to, as the card holds it: the
+  // card's status line, which outlasts the box, says the outcome. Only this
+  // press's own decision closes the box: another's leaves the words typed
+  // unsent, kept until the person copies or discards them.
+  const settle = (decision: CardDecision, held: HeldDecision): void => {
+    const shown = question.settings_request?.changes.length ?? 0;
+    const said = decidedAs(decision, held.approved, shown, held.answer.body);
+    if (!pressedOwn(decision, held, text)) {
+      setState({ kind: "idle" });
+      onDecidedElsewhere(said);
+      onStale?.();
+      return;
+    }
+    draftSent();
+    void board.sent();
+    keepRecipients(toKey, null);
+    setText("");
+    setState({ kind: "answered" });
+    onAnswered(
+      {
+        answer_id: held.answer.id,
+        run_id: null,
+        step_key: null,
+        run_status: null,
+      },
+      held.answer.body,
+      held.answer.to ?? [],
+      said,
+    );
+    onStale?.();
+  };
+  const settleLatest = useRef(settle);
+  settleLatest.current = settle;
 
   useEffect(() => {
     if (state.kind !== "checking") return;
@@ -850,9 +951,11 @@ function AnswerForm({
       (read) => {
         if (!current) return;
         const card = read.free_card ?? read.card;
-        const answered = card?.questions.find((q) => q.id === question.id)
-          ?.answers.length;
-        if (answered) onStale?.();
+        const on = card?.questions.find((q) => q.id === question.id);
+        const held = heldDecision(on);
+        if (deciding !== null && held !== null)
+          settleLatest.current(deciding, held);
+        else if (on?.answers.length) onStale?.();
         else setState({ kind: "failed", message: state.message, unsure: true });
       },
       (err: unknown) => {
@@ -868,7 +971,7 @@ function AnswerForm({
     return () => {
       current = false;
     };
-  }, [state, client, cardId, question.id, reads, misses, onStale]);
+  }, [state, client, cardId, question.id, reads, misses, onStale, deciding]);
 
   // A tap, the click WebKit may still send after it and the keyboard chord
   // can all land before the render that disables Send: the first one sends,
@@ -879,8 +982,11 @@ function AnswerForm({
     if (to.length === 0) return;
     // A settings request is answered by a decision, never by words alone.
     if (asks !== (decision !== undefined)) return;
+    // A touch begun before the end can lift on the disabled button after it.
+    if (decision === "approve" && askOver) return;
     inFlight.current = true;
     setDeciding(decision ?? null);
+    if (decision !== undefined) onDeciding(decision);
     setState({ kind: "sending" });
     try {
       const outcome =
@@ -923,32 +1029,34 @@ function AnswerForm({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const dropped = droppedUnderway(err);
-      // A decision the desktop did not answer may still have been recorded,
-      // and the card says so from the moment it is: read it, and say what
-      // it holds rather than that nobody knows.
+      // The desktop records a late yes as the decision before it refuses it,
+      // so the question closes on the next read and takes this box with it:
+      // only the card's status line outlasts that.
+      const lateYes = refusalReason(message).endsWith(TIMED_ASK_ENDED);
+      // A decision that failed may be on the card all the same: its reply was
+      // lost, or it was refused because one is there already. Read it, and say
+      // what it holds rather than that nobody knows.
       const decided =
-        decision !== undefined && (noReply(err) || dropped)
+        decision !== undefined
           ? await decisionOn(client, cardId, question.id)
           : null;
-      if (decision !== undefined && decided !== null) {
-        draftSent();
-        void board.sent();
-        keepRecipients(toKey, null);
-        setText("");
-        setState({ kind: "answered" });
-        const shown = question.settings_request?.changes.length ?? 0;
-        onAnswered(
-          {
-            answer_id: decided.answer.id,
-            run_id: null,
-            step_key: null,
-            run_status: null,
-          },
-          decided.answer.body,
-          decided.answer.to ?? [],
-          decidedAs(decision, decided.approved, shown, decided.answer.body),
-        );
-        onStale?.();
+      // A read that failed takes nothing from a late yes: the desktop's words
+      // already say what it holds, and the next read brings the answer's id.
+      const held =
+        decided ??
+        (lateYes
+          ? {
+              answer: {
+                id: question.id,
+                author: "developer",
+                body: TIMED_ASK_ENDED,
+                to,
+              },
+              approved: false,
+            }
+          : null);
+      if (decision !== undefined && held !== null) {
+        settle(decision, held);
         return;
       }
       setState(
@@ -1002,11 +1110,7 @@ function AnswerForm({
             : state.unsure
               ? "No response yet"
               : asks
-                ? // The desktop records a late yes as the decision, so "Nothing
-                  // was decided" would be false of it.
-                  refusalReason(state.message).endsWith(TIMED_ASK_ENDED)
-                  ? "The time had ended"
-                  : "Nothing was decided"
+                ? "Nothing was decided"
                 : "Reply refused"}
         </AlertTitle>
         <AlertDescription>
@@ -1109,20 +1213,32 @@ function AnswerForm({
       sendVariant={asks ? "outline" : "default"}
       beforeSend={
         asks && (
-          <Button
-            type="button"
-            data-testid="kanban-settings-approve"
-            // As Send beside it (`Composer`): never natively disabled, so a
-            // second tap never falls through to what is under it, and a press
-            // keeps focus in the box. `submit` acts only while sendable.
-            aria-disabled={!sendable || closed || undefined}
-            onMouseDown={(e) => e.preventDefault()}
-            {...approveTap}
-          >
-            {state.kind === "sending" && deciding === "approve"
-              ? "Approving…"
-              : "Approve"}
-          </Button>
+          <>
+            <Button
+              ref={approve}
+              type="button"
+              data-testid="kanban-settings-approve"
+              // As Send beside it (`Composer`): while it can still act, never
+              // natively disabled, so a second tap never falls through to what
+              // is under it, and a press keeps focus in the box. `submit` acts
+              // only while sendable. Once the time is over it never acts
+              // again, so it takes no press and no Tab stop.
+              disabled={askOver || undefined}
+              aria-disabled={(!askOver && (!sendable || closed)) || undefined}
+              aria-describedby={askOver ? approveEndedId : undefined}
+              onMouseDown={(e) => e.preventDefault()}
+              {...approveTap}
+            >
+              {state.kind === "sending" && deciding === "approve"
+                ? "Approving…"
+                : "Approve"}
+            </Button>
+            {askOver && (
+              <span id={approveEndedId} className="sr-only">
+                The time it asked for has ended.
+              </span>
+            )}
+          </>
         )
       }
       withoutFiles={asks}
@@ -1521,6 +1637,7 @@ function QuestionItem({
     question.answers.length > 0 || sent === null ? question.answers : [sent];
   const open = answers.length === 0;
   const settings = question.settings_request;
+  const over = useAskOver(settings, open);
   const shown = questionShown(question, cardWords);
   const headline = shown.headline;
   // A settings request's words restate its changes for an agent or a push;
@@ -1733,7 +1850,9 @@ function QuestionItem({
               >
                 {settings === undefined
                   ? "Your reply goes in the box below."
-                  : "Approve or deny it in the box below."}
+                  : over
+                    ? "Deny it in the box below to close it."
+                    : "Approve or deny it in the box below."}
               </p>
             )
           ) : (
@@ -1747,7 +1866,11 @@ function QuestionItem({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onReply}
               >
-                {settings === undefined ? "Reply" : "Approve or deny"}
+                {settings === undefined
+                  ? "Reply"
+                  : over
+                    ? "Go to Deny"
+                    : "Approve or deny"}
               </Button>
             </div>
           ))}
@@ -3184,6 +3307,38 @@ function replyTarget(
   return card.questions.find(open) ?? null;
 }
 
+/** A press of Approve or Deny whose outcome the status line has not said. */
+interface PressedDecision {
+  cardId: string;
+  questionId: string;
+  decision: CardDecision;
+  /** How many changes the request showed at the press. */
+  shown: number;
+}
+
+/**
+ * What the status line says once `card` holds a decision on what was pressed.
+ * Any read can bring it, and that read can take the box and whatever it was
+ * saying away before the box hears of it.
+ */
+function decisionFound(
+  card: DetailCard | null,
+  pressed: PressedDecision | null,
+): string | null {
+  if (card === null || pressed === null || pressed.cardId !== card.id)
+    return null;
+  const held = heldDecision(
+    card.questions.find((q) => q.id === pressed.questionId),
+  );
+  if (held === null) return null;
+  return decidedAs(
+    pressed.decision,
+    held.approved,
+    pressed.shown,
+    held.answer.body,
+  );
+}
+
 /** A turn on the phone from one of the card's files to another (DL-662). */
 interface Turn {
   /** The card's files as listed when the person turned. */
@@ -3325,8 +3480,10 @@ export function KanbanCardDetail({
     null,
   );
   const board = card !== null && isBoardCard(card);
+  const [pressed, setPressed] = useState<PressedDecision | null>(null);
+  const found = decisionFound(card, pressed);
   const savedText =
-    saved !== null && saved.cardId === card?.id ? saved.text : null;
+    (saved !== null && saved.cardId === card?.id ? saved.text : null) ?? found;
   const cardId = card?.id ?? null;
   // One store per open card: its blobs are released when the card closes.
   const [store, setStore] = useState<AttachmentStore | null>(null);
@@ -3541,6 +3698,20 @@ export function KanbanCardDetail({
     if (cardOpen && focusQuestionId !== null)
       focusLinkedQuestion(focusQuestionId, dockBox.current);
   }, [cardOpen, focusQuestionId]);
+  // The box just left the page with what it held: focus goes where the outcome
+  // is said, unless the reader has since chosen another control. The card
+  // itself is no control: it holds focus only as the card opened, and a press
+  // of Approve or Deny leaves focus where it was.
+  useEffect(() => {
+    if (found === null) return;
+    const now = document.activeElement;
+    const status = statusRef.current;
+    if (
+      now === document.body ||
+      (now !== null && now === status?.closest("[data-card-panel]"))
+    )
+      status?.focus();
+  }, [found]);
   const answered = (
     cardId: string,
     questionId: string,
@@ -3549,6 +3720,7 @@ export function KanbanCardDetail({
     to: string[],
     said?: string,
   ): void => {
+    setPressed(null);
     setSaved({ cardId, text: said ?? answeredMessage(outcome) });
     setSentFrom((was) => ({
       cardId,
@@ -4528,6 +4700,20 @@ export function KanbanCardDetail({
                   onAnswered={(outcome, text, to, said) =>
                     answered(card.id, replyTo.id, outcome, text, to, said)
                   }
+                  onDeciding={(decision) => {
+                    // An older line would hide what this press finds.
+                    setSaved(null);
+                    setPressed({
+                      cardId: card.id,
+                      questionId: replyTo.id,
+                      decision,
+                      shown: replyTo.settings_request?.changes.length ?? 0,
+                    });
+                  }}
+                  onDecidedElsewhere={(said) => {
+                    setPressed(null);
+                    setSaved({ cardId: card.id, text: said });
+                  }}
                   onStale={onStale}
                   reads={reads}
                   misses={misses}
@@ -4556,7 +4742,10 @@ export function KanbanCardDetail({
                   to={commentRecipients}
                   setTo={(names) => setCommentTo(card, names)}
                   choices={choices}
-                  onSending={() => setSaved(null)}
+                  onSending={() => {
+                    setSaved(null);
+                    setPressed(null);
+                  }}
                   onSaved={(nodeId, sentTo) => {
                     // The next comment starts where a reply starts again, in
                     // the order the person put them in.
