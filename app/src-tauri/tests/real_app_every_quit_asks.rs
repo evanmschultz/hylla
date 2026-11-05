@@ -293,6 +293,10 @@ async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
     let pid = app.app.pid.expect("the app's pid");
     armed(&app).await;
     let report = data.path().join("native-input.json");
+    println!(
+        "quit activation after launch: {}",
+        windows(&app, &report).await
+    );
     let opened = app
         .run_async(
             "const done = arguments[arguments.length - 1];
@@ -310,6 +314,7 @@ async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
                 .is_some_and(|all| all.iter().any(|w| w["label"] == l && w["visible"] == true))
         };
         if has("settings") {
+            println!("quit activation after settings: {state}");
             break;
         }
         assert!(Instant::now() < deadline, "Settings never showed: {state}");
@@ -322,6 +327,7 @@ async fn real_app_a_quit_brings_a_minimised_window_back_to_ask() {
     let before = windows(&app, &report).await;
     let (_, main) = window(&before, "main");
     assert_eq!(main["miniaturized"], true, "{before}");
+    println!("quit activation after minimise: {before}");
 
     let cmd_q = serde_json::json!({ "kind": "command_key", "chars": "q", "key_code": 12 });
     let seen = asked(&app, pid, what, cmd_q, &report)

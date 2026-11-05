@@ -169,6 +169,18 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_details_fold_control() {
+    real_app::run_case_as(
+        "real_app_details_fold_control",
+        "tests/real-app/board.test.ts",
+        "the board on the real desktop app opens and closes a card's Details from its word and from the room between",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_refused_retry_reason() {
     real_app::run_case_as(
         "real_app_long_refused_retry_reason",
