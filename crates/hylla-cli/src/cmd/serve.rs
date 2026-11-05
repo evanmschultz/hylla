@@ -1279,7 +1279,7 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 11] = [
+    const RESIDUE_TABLES: [&str; 12] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
@@ -1291,6 +1291,7 @@ mod tests {
         "nodes_fts",
         "snapshot_versions",
         "snapshots",
+        "summary_replacements_due",
     ];
 
     /// The suffixes an FTS5 vtab appends to its own name for private storage,
