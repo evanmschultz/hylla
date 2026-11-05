@@ -2503,6 +2503,8 @@ pub(crate) mod tests {
                 assert!(l.matches("--shard").count() <= 1, "{l}");
             }
         }
+        let error = e2e_shard_refused(&root()).unwrap_err().to_string();
+        assert!(error.contains(E2E_SHARD_ENV), "{error}");
         assert_eq!(e2e_shard(None), Ok(None));
         assert_eq!(e2e_shard(Some("")), Ok(None));
         assert_eq!(e2e_shard(Some(" 2/4 ")), Ok(Some((2, 4))));
@@ -3050,6 +3052,10 @@ pub(crate) mod tests {
     #[test]
     fn a_malformed_frontend_unit_shard_is_refused() {
         let var = FRONTEND_UNIT_SHARD_ENV;
+        let error = frontend_unit_shard_refused(&root())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(var), "{error}");
         assert_eq!(shard_value(var, None), Ok(None));
         assert_eq!(shard_value(var, Some(" 2/3 ")), Ok(Some((2, 3))));
         for bad in ["0/3", "4/3", "1", "a/3", "1/b"] {
