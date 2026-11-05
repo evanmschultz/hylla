@@ -273,6 +273,10 @@ impl Report {
                         r.ingest.carried_summary_vectors
                     ));
                 }
+                match &r.ingest.request_trace_path {
+                    Some(path) => line.push_str(&format!("\nLSP request trace: {path}")),
+                    None => line.push_str("\nLSP request trace disabled: no path declared."),
+                }
                 if !r.ingest.not_read.is_empty() {
                     line.push('\n');
                     line.push_str(&r.ingest.not_read.to_string());
@@ -292,6 +296,15 @@ impl Report {
                         hylla_ingest::NO_READY_SIGNAL_WARNING,
                         servers.join(", ")
                     ));
+                }
+                if let Some(plain) = &r.ingest.plain_text {
+                    line.push_str(&format!(
+                        "\nWARNING: {}\nPlain-text label: {}; splitter version: {}; size: {} chars.",
+                        plain.warning, plain.label, plain.splitter_version, plain.size_chars
+                    ));
+                    for path in &plain.files {
+                        line.push_str(&format!("\n  {path:?}"));
+                    }
                 }
                 // Last, on its own line: the one thing a reader must not miss
                 // before searching this graph (DL-320 item 4).
@@ -1081,6 +1094,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn request_trace_status_is_rendered_once() {
+        for path in [
+            None,
+            Some(camino::Utf8PathBuf::from("evidence/requests.jsonl")),
+        ] {
+            let report = ingest_report(crate::cmd::ingest::IngestRunReport {
+                ingest: hylla_ingest::IngestReport {
+                    request_trace_path: path.clone(),
+                    ..Default::default()
+                },
+                doi_bind_error: None,
+            });
+            let human = report.human();
+            assert_eq!(human.matches("LSP request trace").count(), 1);
+            match path {
+                Some(path) => assert!(human.contains(path.as_str()), "{human}"),
+                None => assert!(human.contains("disabled: no path declared"), "{human}"),
+            }
+        }
+    }
+
     /// Every file the walk left out is named on the human output too.
     #[test]
     fn ingest_human_output_names_files_left_out() {
@@ -1132,6 +1167,71 @@ mod tests {
         })
         .human();
         assert!(!embedded.contains("WARNING"), "{embedded}");
+    }
+
+    #[test]
+    fn plain_text_report_warns_and_names_every_path_on_both_surfaces() {
+        let mut paths: Vec<camino::Utf8PathBuf> = (0..70)
+            .map(|i| format!("notes/note-{i:03}.txt").into())
+            .collect();
+        paths.extend([
+            "notes/new\n  forged-entry.txt".into(),
+            "notes/escape-\u{1b}[2J-control-\r\t\u{7}\u{7f}.txt".into(),
+            "notes/literal-\\n-\"quoted\".txt".into(),
+        ]);
+        let plain = hylla_ingest::PlainTextReport::new(paths.clone(), 731);
+        let expected = serde_json::to_value(&plain).expect("plain-text report");
+        let report = ingest_report(IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                plain_text: Some(plain.clone()),
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let human = report.human();
+        assert!(
+            human.contains(&format!("WARNING: {}", plain.warning)),
+            "{human}"
+        );
+        assert!(human.contains("WEAKER RESULT"), "{human}");
+        assert!(
+            human.contains(&format!(
+                "Plain-text label: {}; splitter version: {}; size: 731 chars.",
+                plain.label, plain.splitter_version
+            )),
+            "{human}"
+        );
+        let named: Vec<&str> = human
+            .lines()
+            .filter_map(|line| line.strip_prefix("  "))
+            .collect();
+        let escaped: Vec<String> = paths.iter().map(|p| format!("{:?}", p.as_str())).collect();
+        assert_eq!(named, escaped, "one quoted, escaped entry per file");
+        assert!(
+            human.chars().all(|ch| ch == '\n' || !ch.is_control()),
+            "filename controls must not reach the terminal: {human:?}"
+        );
+        let encoded = serde_json::to_string(&report).expect("CLI report");
+        let json: serde_json::Value = serde_json::from_str(&encoded).expect("JSON round-trip");
+        assert_eq!(json["plain_text"], expected);
+        let decoded: Vec<String> =
+            serde_json::from_value(json["plain_text"]["files"].clone()).expect("exact paths");
+        assert_eq!(
+            decoded,
+            paths.iter().map(|p| p.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn ingest_without_plain_text_omits_its_warning_and_metadata() {
+        let report = ingest_report(IngestRunReport {
+            ingest: hylla_ingest::IngestReport::default(),
+            doi_bind_error: None,
+        });
+        let human = report.human();
+        assert!(!human.contains("WEAKER RESULT"), "{human}");
+        assert!(!human.contains("splitter version"), "{human}");
+        assert!(serde_json::to_value(&report).expect("CLI report")["plain_text"].is_null());
     }
 
     /// F3: a destructive working-band sweep is surfaced on the human line —

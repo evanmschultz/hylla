@@ -234,6 +234,7 @@ fn declared(id: &str, name: &str) -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![Node::Agent {
                 id: "a".into(),

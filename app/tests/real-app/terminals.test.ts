@@ -705,15 +705,33 @@ describe.skipIf(WEBDRIVER === undefined)(
       await wd.run(
         `const s = document.createElement('style');
          s.id = 'realapp-held-fade';
-         s.textContent = '[role="dialog"][data-state="closed"] { animation-duration: 60s !important; }';
+         s.textContent = '@keyframes realapp-held-palette-exit { from { opacity: 1; } to { opacity: 0; } } [role="dialog"][data-state="closed"] { animation: realapp-held-palette-exit 60s linear both !important; }';
          document.head.append(s);`,
       );
       try {
         await palette("Terminal sessions");
-        const fading = await wd.run<boolean>(
-          `return document.querySelector('[role="dialog"][data-state="closed"] input[placeholder^="Type a command"]') !== null;`,
+        const fading = await wd.run<{
+          closedDialog: boolean;
+          input: boolean;
+          animationName: string | null;
+          animationDuration: string | null;
+        }>(
+          `const dialog = document.querySelector('[role="dialog"][data-state="closed"]');
+           const style = dialog ? getComputedStyle(dialog) : null;
+           return {
+             closedDialog: dialog !== null,
+             input: Boolean(dialog?.querySelector('input[placeholder^="Type a command"]')),
+             animationName: style?.animationName ?? null,
+             animationDuration: style?.animationDuration ?? null,
+           };`,
         );
-        expect(fading, "the last palette is still fading out").toBe(true);
+        console.log("held closed palette", JSON.stringify(fading));
+        expect(fading, "the last palette is still fading out").toEqual({
+          closedDialog: true,
+          input: true,
+          animationName: "realapp-held-palette-exit",
+          animationDuration: "60s",
+        });
         await palette("Terminal sessions");
       } finally {
         await wd.run("document.getElementById('realapp-held-fade')?.remove();");

@@ -147,6 +147,7 @@ class PairDesktop(dt.FakeDesktop):
         # The phone was unlocked earlier this launch: once enrolled it dials and is on the link.
         self.connected = connected
         self.devices, self.requests, self.shows = [], [], 0
+        self.offering = False
         self.lock = threading.Lock()
         super().__init__(identifier, **kw)
         self.current["enabled"], self.current["listen"] = False, None
@@ -170,7 +171,9 @@ class PairDesktop(dt.FakeDesktop):
             if cmd == "remote_pairing_offering":
                 if not isinstance(args.get("shown"), bool):
                     return {"error": f"bad offering {args}"}
-                return {"view": None}
+                before = self.offering
+                self.offering = args["shown"]
+                return {"view": before}
             if cmd == "remote_pairing_decide":
                 if args != {"id": "req-1", "allow": True} or not self.requests:
                     return {"error": f"bad decide {args}"}
@@ -863,12 +866,12 @@ def steps_of(r):
 PAIRED_STEPS = [
     ("desktop", "plugin:app|identifier"),
     ("desktop", "remote_link_settings_show"),
+    ("tap", "Show more"),
+    ("tap", "No camera? Paste the pairing link"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
     # The desktop listens for a pairing only while it is told a code is shown.
     ("desktop", "remote_pairing_offering", True),
-    ("tap", "Show more"),
-    ("tap", "No camera? Paste the pairing link"),
     ("text", True),
     ("tap", "Pair"),
     ("desktop", "remote_pairing_show"),
@@ -936,6 +939,20 @@ def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
 
 
 @case
+def successful_pair_restores_inherited_and_owned_offering():
+    for inherited in (False, True):
+        with rig() as r:
+            r["desktop"].offering = inherited
+            expect(f"success prior offering {inherited}", pair(r), 0)
+            if r["desktop"].offering is not inherited:
+                fail(f"success changed prior offering {inherited}")
+            offers = [s[2] for s in steps_of(r)
+                      if s[:2] == ("desktop", "remote_pairing_offering")]
+            if offers != [True, inherited]:
+                fail(f"success offering lifecycle {inherited}: {offers}")
+
+
+@case
 def a_failing_phone_step_fails_loud_without_the_link():
     """idb echoing the link in its error: exit 1, the step named, the link redacted."""
     with rig(text_fails=True) as r:
@@ -986,16 +1003,18 @@ def declare_is_saved_before_the_link_admits_the_phone():
         steps = steps_of(r)
         last_save = max(i for i, s in enumerate(steps)
                         if s == ("desktop", "remote_link_settings_save"))
-        first_tap = min(i for i, s in enumerate(steps) if s[0] == "tap")
-        if last_save > first_tap:
-            fail("pair --declare: a save came after the phone was touched:\n  "
+        paste_form = steps.index(("tap", "No camera? Paste the pairing link"))
+        pair_tap = steps.index(("tap", "Pair"))
+        if not paste_form < last_save < pair_tap:
+            fail("pair --declare: saves must follow preflight and precede admission:\n  "
                  + "\n  ".join(map(str, steps)))
         if f"declared full-app on app.hylla.test.slot1: {len(dt.SHIPPED)} commands" not in out:
             fail(f"pair --declare did not report the declaration: {out}")
-        # The declaration proves the desktop on its own session, before pairing opens its own.
+        # Preflight owns the outer session; the declaration's nested session ends first.
         d = r["desktop"]
-        if len(d.opened) != 2 or d.opened != d.closed:
-            fail(f"pair --declare: sessions opened {d.opened}, ended {d.closed}")
+        if len(d.opened) != 2 or d.closed != list(reversed(d.opened)):
+            fail("declare_is_saved_before_the_link_admits_the_phone: "
+                 f"sessions opened {d.opened}, ended {d.closed}")
         cmds = [c for c, _ in d.invoked]
         if cmds.count("plugin:app|identifier") != 2:
             fail(f"pair --declare: the app was not asked who it is twice: {cmds}")
@@ -1285,6 +1304,108 @@ def _element(label, x, y, w=80, h=40, kind="Button"):
     """One describe-all entry, as idb lists it."""
     return {"AXLabel": label, "type": kind, "role": "AX" + kind,
             "frame": {"x": x, "y": y, "width": w, "height": h}}
+
+
+class HitTestIdb(FakeIdb):
+    """An idb boundary whose frontmost child can occupy part of a parent's frame."""
+
+    def __init__(self, listed=(), hits=()):
+        super().__init__([(200, 240)])
+        self.listed, self.hits = list(listed), list(hits)
+
+    def __call__(self, argv, **kw):
+        if argv[:3] == ["idb", "ui", "describe-all"]:
+            self.calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, json.dumps([
+                {"frame": {"x": 0, "y": 0, **SCREEN}}, *self.listed]), "")
+        if argv[:3] == ["idb", "ui", "describe-point"]:
+            self.calls.append(list(argv))
+            x, y = int(argv[-2]), int(argv[-1])
+            # Later entries are frontmost, as a child is over its editor container.
+            for el in reversed(self.hits):
+                f = el["frame"]
+                if f["x"] <= x < f["x"] + f["width"] \
+                        and f["y"] <= y < f["y"] + f["height"]:
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(el), "")
+            return subprocess.CompletedProcess(argv, 1, "", NO_ELEMENT.format(x=x, y=y))
+        return super().__call__(argv, **kw)
+
+
+def _editor_hits():
+    # The parent is met at y=24; the nested text first occupies a later grid row, y=48.
+    return (_element("Editor", 22, 24, 88, 72, kind="TextView"),
+            _element("Nested editor text", 44, 48, 44, 12, kind="StaticText"))
+
+
+@case
+def phone_grid_keeps_nested_text_below_a_previously_met_editor():
+    parent, child = _editor_hits()
+    fake = HitTestIdb(listed=[WEB_VIEW], hits=[parent, child])
+    with fake_phone(fake) as p:
+        got = p._grid()
+    if parent not in got or child not in got:
+        fail(f"grid lost nested text after meeting its editor: {got}")
+    points = {(int(c[-2]), int(c[-1])) for c in fake.calls
+              if c[:3] == ["idb", "ui", "describe-point"]}
+    if (44, 48) not in points:
+        fail("grid skipped the nested text's later-row hit point (44, 48)")
+
+
+@case
+def phone_matches_finds_exact_nested_editor_static_text():
+    parent, child = _editor_hits()
+    fake = HitTestIdb(listed=[WEB_VIEW], hits=[parent, child])
+    with fake_phone(fake) as p:
+        got = p.matches("Nested editor text", "StaticText")
+    if got != [{**child, "source": "web"}]:
+        fail(f"matches lost exact nested editor StaticText: {got}")
+
+
+@case
+def phone_matches_keeps_a_same_label_child_with_a_different_role():
+    parent = _element("Editor text", 22, 24, 88, 72, kind="TextView")
+    child = _element("Editor text", 44, 48, 44, 12, kind="StaticText")
+    # Only the child is hit, so frame skipping cannot hide the native merge defect.
+    fake = HitTestIdb(listed=[WEB_VIEW, parent], hits=[child])
+    with fake_phone(fake) as p:
+        got = p.matches("Editor text", "StaticText")
+    if got != [{**child, "source": "web"}]:
+        fail(f"native editor swallowed a same-label child of another role: {got}")
+
+
+@case
+def phone_matches_preserves_same_frame_different_role_ambiguity():
+    parent = _element("Editor text", 44, 48, 44, 12, kind="TextView")
+    child = _element("Editor text", 44, 48, 44, 12, kind="StaticText")
+    fake = HitTestIdb(listed=[WEB_VIEW, parent], hits=[child])
+    with fake_phone(fake) as p:
+        got = p.matches("Editor text")
+    expected = [{**parent, "source": "native"}, {**child, "source": "web"}]
+    if got != expected:
+        fail(f"same-frame different-role matches lost ambiguity: {got}, wanted {expected}")
+
+
+@case
+def phone_matches_preserves_exact_roles_absence_ambiguity_and_native_dedup():
+    first = _element("Allow", 22, 24, 44, 12)
+    second = _element("Allow", 110, 96, 44, 12)
+    text = _element("Allow", 22, 144, 44, 12, kind="StaticText")
+    # A listed control met again with a smaller frame remains one native match.
+    met_first = _element("Allow", 22, 24, 22, 12)
+    fake = HitTestIdb(listed=[first, second, text], hits=[met_first, second, text])
+    with fake_phone(fake) as p:
+        for label, role, expected in (
+                ("Allow", "Button", [first, second]),
+                ("Allow", "StaticText", [text]),
+                ("Allow", "Link", []),
+                ("allow", None, []),
+                ("All", None, []),
+                ("Not There", None, []),
+                ("Allow", None, [first, second, text])):
+            got = p.matches(label, role)
+            want = [{**el, "source": "native"} for el in expected]
+            if got != want:
+                fail(f"matches conservation for {label!r}, {role!r}: {got}, wanted {want}")
 
 
 # iOS's notification prompt: two buttons side by side, neither on the centre column.

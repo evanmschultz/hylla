@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFieldDraft } from "@/lib/fieldDraft";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { HyllaClient, KanbanFreeCard } from "@/lib/hylla";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -15,7 +16,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DraftBoard, emptyBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
-import { KanbanCardDetail } from "./KanbanCardDetail";
+import { answerDraftKey, KanbanCardDetail } from "./KanbanCardDetail";
 import { openPinnedBox } from "./pinnedBox.test-support";
 import { useKanbanBoard } from "./useKanbanBoard";
 
@@ -36,8 +37,24 @@ await vi.hoisted(async () => {
  * board's copy away. The desktop and the phone run the same boxes.
  */
 
+const submitGuard = vi.hoisted(() => ({ bypassComposerHold: false }));
+
+vi.mock("./Composer", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./Composer")>();
+  return {
+    ...actual,
+    Composer: (props: Parameters<typeof actual.Composer>[0]) => (
+      <actual.Composer
+        {...props}
+        heldWhy={submitGuard.bypassComposerHold ? undefined : props.heldWhy}
+      />
+    ),
+  };
+});
+
 beforeEach(() => stubDraftStorage());
 afterEach(() => {
+  submitGuard.bypassComposerHold = false;
   cleanup();
   clearMocks();
   vi.unstubAllEnvs();
@@ -195,9 +212,14 @@ for (const build of ["desktop", "phone"] as const) {
       expect(send().getAttribute("aria-disabled")).toBe("true");
       const why = send().getAttribute("aria-describedby");
       expect(why).not.toBe(null);
-      expect(document.getElementById(why ?? "")?.textContent).toBe(
-        "This card was deleted, so nothing can be sent to it.",
+      const descriptions = (why ?? "").split(/\s+/).filter(Boolean);
+      expect(descriptions.length).toBeGreaterThan(0);
+      expect(descriptions.every((id) => document.getElementById(id))).toBe(
+        true,
       );
+      expect(
+        descriptions.map((id) => document.getElementById(id)?.textContent),
+      ).toContain("This card was deleted, so nothing can be sent to it.");
       await act(async () => {
         fireEvent.click(send());
       });
@@ -343,15 +365,76 @@ describe("an answer draft on the board", () => {
     expect(gone.closest("[data-composer-alerts]")).not.toBe(null);
     const send = within(form).getByRole("button", { name: /^Send/ });
     expect(send.getAttribute("aria-disabled")).toBe("true");
+    const descriptions = (send.getAttribute("aria-describedby") ?? "")
+      .split(/\s+/)
+      .filter(Boolean);
+    expect(descriptions.length).toBeGreaterThan(0);
+    expect(descriptions.every((id) => document.getElementById(id))).toBe(true);
     expect(
-      document.getElementById(send.getAttribute("aria-describedby") ?? "")
-        ?.textContent,
-    ).toBe("This card was deleted, so nothing can be sent to it.");
+      descriptions.map((id) => document.getElementById(id)?.textContent),
+    ).toContain("This card was deleted, so nothing can be sent to it.");
     await act(async () => {
       fireEvent.click(send);
     });
     expect(d.calls("hylla_card_answer")).toEqual([]);
     expect(box("kanban-answer-form").value).toBe("Yes, on a card now gone");
+  });
+
+  it.each([
+    false,
+    true,
+  ])("the answer submit handler guards a deleted card without Composer's hold (gone=%s)", async (gone) => {
+    // Keep the real form and handler; only the redundant button hold is absent.
+    submitGuard.bypassComposerHold = true;
+    const board = new DraftBoard();
+    board.put({ card_id: CARD, question_id: QUESTION }, "Yes", ["planner"]);
+    const { d } = panel(asked(), board);
+    const reply = (await screen.findByRole("textbox", {
+      name: /Your reply to: Ship it\?/,
+    })) as HTMLTextAreaElement;
+    await waitFor(() => expect(reply.value).toBe("Yes"));
+    const form = reply.closest("form");
+    expect(form).not.toBeNull();
+    if (form === null) throw new Error("The reply box must belong to a form");
+    expect(form.tagName).toBe("FORM");
+    if (gone) board.deleteCard();
+    const text = "Yes, keep this answer";
+    fireEvent.change(reply, {
+      target: { value: text },
+    });
+    await waitFor(() => expect(reply.value).toBe(text));
+    if (gone) {
+      await within(form).findByTestId("draft-card-gone", {}, { timeout: 3000 });
+    } else {
+      await waitFor(() =>
+        expect(board.read({ card_id: CARD, question_id: QUESTION })?.text).toBe(
+          text,
+        ),
+      );
+    }
+    expect(
+      within(form)
+        .getByRole("button", { name: /^Send/ })
+        .getAttribute("aria-disabled"),
+    ).toBe(null);
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    if (gone) {
+      expect(d.calls("hylla_card_answer")).toEqual([]);
+      expect(reply.isConnected).toBe(true);
+      expect(reply.value).toBe(text);
+      expect(readFieldDraft(answerDraftKey(CARD, QUESTION))).toBe(text);
+    } else {
+      expect(d.calls("hylla_card_answer")).toHaveLength(1);
+      await waitFor(() => {
+        expect(readFieldDraft(answerDraftKey(CARD, QUESTION))).toBe("");
+        expect(
+          board.read({ card_id: CARD, question_id: QUESTION }),
+        ).toBeUndefined();
+        expect(reply.isConnected).toBe(false);
+      });
+    }
   });
 
   it("an archived card's question is said over the reply box, the words kept", async () => {

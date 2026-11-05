@@ -49,6 +49,8 @@ pub struct Step {
     pub uses: Option<String>,
     pub id: Option<String>,
     pub if_expr: Option<String>,
+    pub working_directory: Option<String>,
+    pub continue_on_error: Option<String>,
     /// The step's `with:` inputs, as written, values unquoted.
     pub with: Vec<(String, String)>,
     /// The step's own `env:` entries, as written, values unquoted.
@@ -529,6 +531,8 @@ fn parse_steps(ls: &[Line<'_>]) -> Result<Vec<Step>> {
             "uses" => step.uses = Some(unquote(value)),
             "id" => step.id = Some(unquote(value)),
             "if" => step.if_expr = Some(unquote(value)),
+            "working-directory" => step.working_directory = Some(unquote(value)),
+            "continue-on-error" => step.continue_on_error = Some(unquote(value)),
             "with" | "env" => {
                 if !value.is_empty() {
                     bail!(
@@ -572,29 +576,62 @@ fn test_packages_env() -> String {
     format!("{TEST_PACKAGES_ENV}: ${{{{ needs.{SELECTOR_JOB}.outputs.{TEST_PACKAGES_OUTPUT} }}}}")
 }
 
-/// The env line each e2e shard's entry step reads its `<index>/<total>` through.
-fn e2e_shard_env(n: u32) -> String {
-    format!("{}: ${{{{ matrix.shard }}}}/{n}", ci_job::E2E_SHARD_ENV)
+/// A sharded job's rule: its shard count, the constant holding it, and the variable its entry
+/// step reads its `<index>/<total>` through.
+struct Shards {
+    n: u32,
+    constant: &'static str,
+    env: &'static str,
 }
 
-/// The sharded e2e jobs, each with its shard count and the constant that holds it.
-fn e2e_shards(id: &str) -> Option<(u32, &'static str)> {
-    match id {
-        ci_job::E2E => Some((ci_job::E2E_SHARDS, "E2E_SHARDS")),
-        ci_job::E2E_FULL => Some((ci_job::E2E_FULL_SHARDS, "E2E_FULL_SHARDS")),
-        _ => None,
+/// The sharded jobs.
+fn shards(id: &str) -> Option<Shards> {
+    let (n, constant, env) = match id {
+        ci_job::E2E => (ci_job::E2E_SHARDS, "E2E_SHARDS", ci_job::E2E_SHARD_ENV),
+        ci_job::E2E_FULL => (
+            ci_job::E2E_FULL_SHARDS,
+            "E2E_FULL_SHARDS",
+            ci_job::E2E_SHARD_ENV,
+        ),
+        ci_job::FRONTEND_UNIT => (
+            ci_job::FRONTEND_UNIT_SHARDS,
+            "FRONTEND_UNIT_SHARDS",
+            ci_job::FRONTEND_UNIT_SHARD_ENV,
+        ),
+        ci_job::TEST => (ci_job::TEST_SHARDS, "TEST_SHARDS", ci_job::TEST_SHARD_ENV),
+        _ => return None,
+    };
+    Some(Shards { n, constant, env })
+}
+
+/// The env line each shard's entry step reads its `<index>/<total>` through.
+fn shard_env(var: &str, n: u32) -> String {
+    format!("{var}: ${{{{ matrix.shard }}}}/{n}")
+}
+
+/// The name a sharded job carries, its total in it so a stale one is visible.
+fn shard_name(id: &str, n: u32) -> String {
+    let shard = format!("shard ${{{{ matrix.shard }}}}/{n}");
+    if id == ci_job::FRONTEND_UNIT {
+        format!("name: frontend unit (app vitest · mobile vitest · {shard})")
+    } else if id == ci_job::TEST {
+        format!("name: test (nextest · {shard})")
+    } else {
+        format!("name: {id} (Playwright · {shard})")
     }
 }
 
-/// Problems with a hosted e2e job's sharding into `n`. Its matrix is one key, `shard`, listing
+/// Problems with a hosted sharded job's sharding into `n`. Its matrix is one key, `shard`, listing
 /// exactly `1..=n`: a shard missing from the list is a part of the matrix no runner runs, and an
 /// extra key, `include` or `exclude` reshapes the shards out of this rule's sight. The total each
 /// shard is handed is the same number, or some tests run twice and others never. `fail-fast` is
 /// off so one red shard cannot cancel the others' verdicts, and the name carries the total so a
 /// stale one is visible. A roll-up needing the job covers every shard: a matrix job's result is
 /// all of its shards'.
-fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
-    let constant = e2e_shards(&job.id).map_or("its shard constant", |(_, c)| c);
+fn shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
+    let rule = shards(&job.id);
+    let constant = rule.as_ref().map_or("its shard constant", |r| r.constant);
+    let var = rule.as_ref().map_or(ci_job::E2E_SHARD_ENV, |r| r.env);
     let mut out = Vec::new();
     let mut say = |what: String| {
         out.push(format!(
@@ -628,12 +665,12 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
             }
         }
     }
-    let env = e2e_shard_env(n);
+    let env = shard_env(var, n);
     let env_lines: Vec<&str> = job
         .body
         .lines()
         .map(str::trim)
-        .filter(|l| l.starts_with(&format!("{}:", ci_job::E2E_SHARD_ENV)))
+        .filter(|l| l.starts_with(&format!("{var}:")))
         .collect();
     if env_lines != [env.as_str()] {
         say(format!(
@@ -660,10 +697,7 @@ fn e2e_shard_problems(file: &str, job: &Job, n: u32) -> Vec<String> {
             "must declare {want_capture:?} for the e2e protocol capture, found {capture_lines:?}"
         ));
     }
-    let name = format!(
-        "name: {} (Playwright · shard ${{{{ matrix.shard }}}}/{n})",
-        job.id
-    );
+    let name = shard_name(&job.id, n);
     if !job.body.lines().any(|l| l.trim() == name) {
         say(format!("must be named `{name}`"));
     }
@@ -743,6 +777,126 @@ fn path_filters(wf: &Workflow) -> Vec<String> {
     block.chain(flow).collect()
 }
 
+/// The workspace suites load Playwright from the app install, after language-server setup.
+fn playwright_prerequisite_problems(file: &str, job: &Job) -> Vec<String> {
+    if ![
+        (ci_job::CI_WORKFLOW, "test"),
+        (ci_job::COVERAGE_WORKFLOW, "coverage"),
+    ]
+    .contains(&(file, job.id.as_str()))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut say = |why: String| {
+        out.push(format!(
+            "{file}: job `{}` Playwright prerequisite: {why}",
+            job.id
+        ));
+    };
+    let servers = job.steps.iter().position(|s| {
+        s.uses
+            .as_deref()
+            .is_some_and(|u| label(u) == "./.github/actions/language-servers")
+    });
+    let pnpm = job.steps.iter().position(|s| {
+        s.uses.as_deref().is_some_and(|u| {
+            let target = label(u);
+            target == "pnpm/action-setup" || target.starts_with("pnpm/action-setup@")
+        })
+    });
+    let install = job.steps.iter().position(|s| {
+        s.run
+            .as_deref()
+            .is_some_and(|r| r.starts_with("pnpm install"))
+    });
+    let entry = format!("cargo xtask ci-job {}", job.id);
+    let checks = job
+        .steps
+        .iter()
+        .position(|s| s.run.as_deref() == Some(entry.as_str()));
+    if checks.is_none() {
+        say(format!(
+            "missing entry point; add `{entry}` after the app install"
+        ));
+    }
+    for (name, at) in [
+        ("language-servers", servers),
+        ("pnpm/action-setup", pnpm),
+        ("app install", install),
+        ("entry point", checks),
+    ] {
+        match at {
+            None => say(format!(
+                "missing {name}; add an unconditional step before `{entry}`"
+            )),
+            Some(at) if job.steps[at].if_expr.is_some() => say(format!(
+                "{name} at step {} is conditional; remove its `if:`",
+                at + 1
+            )),
+            Some(_) => {}
+        }
+        if let Some(at) = at
+            && job.steps[at]
+                .continue_on_error
+                .as_deref()
+                .is_some_and(|value| value != "false")
+        {
+            say(format!(
+                "{name} at step {} permits failure through `continue-on-error`; remove it or set it to false",
+                at + 1
+            ));
+        }
+    }
+    if let Some(at) = pnpm {
+        let step = &job.steps[at];
+        let pin = "pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413";
+        if step.uses.as_deref().map(label).as_deref() != Some(pin) {
+            say(format!(
+                "pnpm/action-setup has wrong pin {:?}; use `{pin}`",
+                step.uses
+            ));
+        }
+        if with_value(step, "package_json_file").as_deref() != Some("app/package.json") {
+            say("pnpm/action-setup has missing or wrong `package_json_file`; set `with.package_json_file: app/package.json`".into());
+        }
+    }
+    if let Some(at) = install {
+        let step = &job.steps[at];
+        if step.run.as_deref() != Some("pnpm install --frozen-lockfile") {
+            say(format!(
+                "app install has wrong command {:?}; run exactly `pnpm install --frozen-lockfile`",
+                step.run
+            ));
+        }
+        if step.working_directory.as_deref() != Some("app") {
+            say(format!(
+                "app install has missing or wrong `working-directory` {:?}; set `working-directory: app`",
+                step.working_directory
+            ));
+        }
+    }
+    // Compare all pairs so a missing intermediate step cannot hide a second ordering defect.
+    let ordered = [
+        ("language-servers", servers),
+        ("pnpm/action-setup", pnpm),
+        ("app install", install),
+        ("entry point", checks),
+    ];
+    for (i, (before, a)) in ordered.iter().enumerate() {
+        for (after, b) in &ordered[i + 1..] {
+            if let (Some(a), Some(b)) = (a, b)
+                && a >= b
+            {
+                say(format!(
+                    "{before} is after {after}; move {before} before {after}"
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Problems with `wf` (the text of workflow file `file`) against the registered jobs.
 pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
     let mut out = Vec::new();
@@ -779,6 +933,7 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
         .collect();
 
     for job in &wf.jobs {
+        out.extend(playwright_prerequisite_problems(file, job));
         if job.id == ROLLUP_JOB {
             out.extend(rollup_problems(file, wf, job));
             continue;
@@ -869,10 +1024,10 @@ pub fn problems(file: &str, wf: &Workflow) -> Vec<String> {
             }
         }
         out.extend(host_problem(file, job));
-        if let Some((n, _)) = e2e_shards(&job.id)
+        if let Some(rule) = shards(&job.id)
             && ci_job::job(&job.id).is_some_and(|j| j.workflow == file)
         {
-            out.extend(e2e_shard_problems(file, job, n));
+            out.extend(shard_problems(file, job, rule.n));
         }
         let refs_selector = job
             .if_expr
@@ -2166,6 +2321,352 @@ mod tests {
         problems_of(file, &src.replacen(from, to, 1))
     }
 
+    fn playwright_control(file: &str, id: &str) -> Workflow {
+        let wf = parse(&real(file)).unwrap();
+        assert!(wf.jobs.iter().any(|j| j.id == id));
+        let clean = problems(file, &wf);
+        assert!(clean.is_empty(), "{file}: provisioned control: {clean:?}");
+        wf
+    }
+
+    fn playwright_step(job: &Job, name: &str) -> usize {
+        let matches: Vec<usize> = job
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(at, s)| (s.name.as_deref() == Some(name)).then_some(at))
+            .collect();
+        assert_eq!(matches.len(), 1, "{}: {name}", job.id);
+        matches[0]
+    }
+
+    fn playwright_prerequisite_is_red(change: impl Fn(&mut Job)) {
+        let mut missed = Vec::new();
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            change(wf.jobs.iter_mut().find(|j| j.id == id).unwrap());
+            let p = problems(file, &wf);
+            if !p.iter().any(|m| {
+                m.contains(&format!("job `{id}`"))
+                    && m.to_ascii_lowercase().contains("playwright")
+                    && m.to_ascii_lowercase().contains("prerequisite")
+                    && ["missing", "wrong", "conditional", "after"]
+                        .iter()
+                        .any(|reason| m.contains(reason))
+                    && ["add ", "use ", "set ", "run exactly ", "remove ", "move "]
+                        .iter()
+                        .any(|action| m.contains(action))
+            }) {
+                missed.push(format!("{file}: {p:?}"));
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "missing dedicated Playwright-prerequisite diagnostic: {missed:?}"
+        );
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_working_directory_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].working_directory = None;
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_pin_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].uses = Some("pnpm/action-setup".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_input_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].with.clear();
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps.remove(playwright_step(job, "Language servers"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Language servers");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_pnpm_before_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            let setup = job.steps.remove(at);
+            let before = playwright_step(job, "Language servers");
+            job.steps.insert(before, setup);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_whole_yaml_controls_and_deletions() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            assert!(problems_of(file, &src).is_empty(), "{file}");
+            let wf = parse(&src).unwrap();
+            let job = wf.jobs.iter().find(|j| j.id == id).unwrap();
+            let install = &job.steps[playwright_step(job, "Install app dependencies")];
+            assert_eq!(install.working_directory.as_deref(), Some("app"));
+            let start = src.find(&format!("\n    {id}:\n")).unwrap();
+            for name in [
+                "Language servers",
+                "Install pnpm",
+                "Install app dependencies",
+            ] {
+                let at = start
+                    + src[start..]
+                        .find(&format!("            - name: {name}\n"))
+                        .unwrap();
+                let end = src[at + 1..]
+                    .find("\n            - ")
+                    .map_or(src.len(), |next| at + 1 + next + 1);
+                let mut deleted = src.clone();
+                deleted.replace_range(at..end, "");
+                let p = problems_of(file, &deleted);
+                assert!(
+                    p.iter().any(|m| m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("missing")),
+                    "{file}: {name}: {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_is_semantic_not_step_names() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            let job = wf.jobs.iter_mut().find(|j| j.id == id).unwrap();
+            for step in &mut job.steps {
+                step.name = Some("Install renamed setup".into());
+            }
+            assert!(problems(file, &wf).is_empty());
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_is_scoped_to_file_and_job() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let mut wf = playwright_control(file, id);
+            wf.jobs
+                .iter_mut()
+                .find(|j| j.id == id)
+                .unwrap()
+                .steps
+                .clear();
+            let other = if file == CI_WORKFLOW {
+                COVERAGE_WORKFLOW
+            } else {
+                CI_WORKFLOW
+            };
+            assert!(
+                !problems(other, &wf)
+                    .iter()
+                    .any(|m| m.contains("Playwright prerequisite"))
+            );
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_pnpm_setup_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps.remove(playwright_step(job, "Install pnpm"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_missing_app_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            job.steps
+                .remove(playwright_step(job, "Install app dependencies"));
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_nonfrozen_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].run = Some("pnpm install".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_working_directory_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            assert_eq!(job.steps[at].working_directory.as_deref(), Some("app"));
+            job.steps[at].working_directory = Some("mobile".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_setup_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_entry_is_red() {
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            let entry = format!("              run: cargo xtask ci-job {id}\n");
+            assert_eq!(src.matches(&entry).count(), 1);
+            let conditional = src.replacen(
+                &entry,
+                &format!("              if: ${{{{ false }}}}\n{entry}"),
+                1,
+            );
+            let p = problems_of(file, &conditional);
+            assert!(
+                p.iter().any(|m| {
+                    m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("entry point")
+                        && m.contains("conditional")
+                }),
+                "{file}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn playwright_prerequisite_conditional_install_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            job.steps[at].if_expr = Some("${{ !env.ACT }}".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_before_language_servers_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let before = playwright_step(job, "Language servers");
+            job.steps.insert(before, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_before_pnpm_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let before = playwright_step(job, "Install pnpm");
+            job.steps.insert(before, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_setup_after_entry_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            let setup = job.steps.remove(at);
+            let entry = playwright_step(job, "Checks");
+            job.steps.insert(entry + 1, setup);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_install_after_entry_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install app dependencies");
+            let install = job.steps.remove(at);
+            let entry = playwright_step(job, "Checks");
+            job.steps.insert(entry + 1, install);
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_pnpm_pin_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            job.steps[at].uses = Some("pnpm/action-setup@v6".into());
+        });
+    }
+
+    #[test]
+    fn playwright_prerequisite_wrong_pnpm_input_is_red() {
+        playwright_prerequisite_is_red(|job| {
+            let at = playwright_step(job, "Install pnpm");
+            assert_eq!(
+                job.steps[at].with,
+                [(
+                    "package_json_file".to_owned(),
+                    "app/package.json".to_owned()
+                )]
+            );
+            job.steps[at].with[0].1 = "mobile/package.json".into();
+        });
+    }
+
+    fn playwright_continue_on_error_is_red(value: &str) {
+        let mut missed = Vec::new();
+        for (file, id) in [(CI_WORKFLOW, "test"), (COVERAGE_WORKFLOW, "coverage")] {
+            let src = real(file);
+            assert!(problems_of(file, &src).is_empty(), "{file}: control");
+            let start = src.find(&format!("\n    {id}:\n")).unwrap();
+            for name in [
+                "Language servers",
+                "Install pnpm",
+                "Install app dependencies",
+                "Checks",
+            ] {
+                let anchor = format!("            - name: {name}\n");
+                let at = start + src[start..].find(&anchor).unwrap() + anchor.len();
+                let with_value = |value: &str| {
+                    let mut changed = src.clone();
+                    changed.insert_str(at, &format!("              continue-on-error: {value}\n"));
+                    problems_of(file, &changed)
+                };
+                let control = with_value("false");
+                assert!(
+                    control.is_empty(),
+                    "{file}: {name}: false control: {control:?}"
+                );
+                let p = with_value(value);
+                if !p.iter().any(|m| {
+                    m.contains(&format!("job `{id}`"))
+                        && m.contains("Playwright prerequisite")
+                        && m.contains("continue-on-error")
+                }) {
+                    missed.push(format!("{file}: {name}: {value}: {p:?}"));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "continue-on-error bypass: {missed:?}");
+    }
+
+    #[test]
+    fn playwright_prerequisite_continue_on_error_true_is_red() {
+        playwright_continue_on_error_is_red("true");
+    }
+
+    #[test]
+    fn playwright_prerequisite_continue_on_error_expression_is_red() {
+        playwright_continue_on_error_is_red("${{ !env.ACT }}");
+    }
+
     #[test]
     fn the_real_workflows_conform() {
         check(&crate::workspace_root().unwrap()).unwrap();
@@ -2330,14 +2831,46 @@ mod tests {
     /// Every way a shard of job `id` in `file` can drop out of the verdict is red: a shard missing
     /// from the matrix or one too many, a matrix reshaped by another key or `include`, fail-fast
     /// cancelling the other shards, the env line wrong or gone, a stale name, no strategy at all.
-    fn every_way_a_shard_drops_out_is_red(file: &str, id: &str, n: u32) {
+    /// `file`'s problems with `from` replaced by `to` once, inside job `id`'s own lines: two
+    /// sharded jobs in one workflow share lines a whole-file replace would hit in the wrong job.
+    fn mutated_in_job(file: &str, id: &str, from: &str, to: &str) -> Vec<String> {
+        let src = real(file);
+        let head = format!("\n    {id}:\n");
+        let start = src
+            .find(&head)
+            .unwrap_or_else(|| panic!("{file} has a `{id}` job"))
+            + 1;
+        let body = start + head.len() - 1;
+        let end = src[body..]
+            .match_indices('\n')
+            .map(|(at, _)| body + at + 1)
+            .find(|&at| {
+                let rest = &src[at..];
+                rest.starts_with("    ") && !rest[4..].starts_with([' ', '\n'])
+            })
+            .unwrap_or(src.len());
+        let job = &src[start..end];
+        assert!(
+            job.contains(from),
+            "mutation anchor `{from}` absent from {file}'s `{id}` job"
+        );
+        let src = format!(
+            "{}{}{}",
+            &src[..start],
+            job.replacen(from, to, 1),
+            &src[end..]
+        );
+        problems_of(file, &src)
+    }
+
+    fn every_way_a_shard_drops_out_is_red(file: &str, id: &str, n: u32, var: &str, name: &str) {
         let job = parse(&real(file))
             .unwrap()
             .jobs
             .into_iter()
             .find(|j| j.id == id)
             .unwrap_or_else(|| panic!("{file} has a `{id}` job"));
-        assert_eq!(e2e_shard_problems(file, &job, n), Vec::<String>::new());
+        assert_eq!(shard_problems(file, &job, n), Vec::<String>::new());
         let all = shard_list(1, n);
         let s = job.strategy.as_ref().expect("the job has a strategy");
         assert_eq!(
@@ -2346,8 +2879,9 @@ mod tests {
             "the parser reads the matrix"
         );
         let line = format!("                shard: {all}\n");
-        let env = format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{n}");
-        let name = format!("name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{n})");
+        let env = format!("{var}: ${{{{ matrix.shard }}}}/{n}");
+        let name = format!("name: {name} · shard ${{{{ matrix.shard }}}}/{n})");
+        let stale_name = name.replace(&format!("/{n})"), &format!("/{})", n + 1));
         let fewer = if n > 1 {
             shard_list(1, n - 1)
         } else {
@@ -2394,22 +2928,15 @@ mod tests {
             ),
             (
                 env.clone(),
-                format!("XTASK_CI_E2E_SHARD: ${{{{ matrix.shard }}}}/{}", n + 1),
-                "must pass `XTASK_CI_E2E_SHARD",
+                format!("{var}: ${{{{ matrix.shard }}}}/{}", n + 1),
+                &format!("must pass `{var}"),
             ),
             (
                 format!("              env:\n                  {env}\n"),
                 String::new(),
-                "must pass `XTASK_CI_E2E_SHARD",
+                &format!("must pass `{var}"),
             ),
-            (
-                name.clone(),
-                format!(
-                    "name: {id} (Playwright · shard ${{{{ matrix.shard }}}}/{})",
-                    n + 1
-                ),
-                "must be named",
-            ),
+            (name.clone(), stale_name, "must be named"),
             (
                 format!(
                     "        strategy:\n            fail-fast: false\n            matrix:\n{line}"
@@ -2418,7 +2945,7 @@ mod tests {
                 "must shard by a `strategy:`",
             ),
         ] {
-            let p = mutated(file, &from, &to);
+            let p = mutated_in_job(file, id, &from, &to);
             assert!(
                 p.iter()
                     .any(|m| m.contains(&format!("job `{id}`")) && m.contains(want)),
@@ -2432,7 +2959,13 @@ mod tests {
     #[test]
     fn every_e2e_shard_counts_toward_the_roll_up() {
         assert_eq!(ci_job::E2E_SHARDS, 1);
-        every_way_a_shard_drops_out_is_red(CI_WORKFLOW, ci_job::E2E, ci_job::E2E_SHARDS);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::E2E,
+            ci_job::E2E_SHARDS,
+            "XTASK_CI_E2E_SHARD",
+            "e2e (Playwright",
+        );
         let p = mutated(CI_WORKFLOW, "            - e2e\n", "");
         assert!(
             p.iter()
@@ -2449,6 +2982,48 @@ mod tests {
             ci_job::E2E_FULL_WORKFLOW,
             ci_job::E2E_FULL,
             ci_job::E2E_FULL_SHARDS,
+            "XTASK_CI_E2E_SHARD",
+            "e2e-full (Playwright",
+        );
+    }
+
+    /// The frontend unit tier runs in `FRONTEND_UNIT_SHARDS` shards, held to the same rule, and
+    /// the roll-up needs it, which is every shard's result.
+    #[test]
+    fn every_frontend_unit_shard_counts_toward_the_roll_up() {
+        assert_eq!(ci_job::FRONTEND_UNIT_SHARDS, 3);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::FRONTEND_UNIT,
+            ci_job::FRONTEND_UNIT_SHARDS,
+            "XTASK_CI_FRONTEND_UNIT_SHARD",
+            "frontend unit (app vitest · mobile vitest",
+        );
+        let p = mutated(CI_WORKFLOW, "            - frontend-unit\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: frontend-unit`")),
+            "{p:?}"
+        );
+    }
+
+    /// The test tier's nextest run is split in `TEST_SHARDS` shards, held to the same rule, and
+    /// the roll-up needs it, which is every shard's result.
+    #[test]
+    fn every_test_shard_counts_toward_the_roll_up() {
+        assert_eq!(ci_job::TEST_SHARDS, 3);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::TEST,
+            ci_job::TEST_SHARDS,
+            "XTASK_CI_TEST_SHARD",
+            "test (nextest",
+        );
+        let p = mutated(CI_WORKFLOW, "            - test\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: test`")),
+            "{p:?}"
         );
     }
 
@@ -2489,7 +3064,7 @@ mod tests {
             .into_iter()
             .find(|j| j.id == ci_job::E2E)
             .unwrap();
-        let p = e2e_shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
+        let p = shard_problems(CI_WORKFLOW, &job, ci_job::E2E_SHARDS);
         assert!(
             p.iter().any(|m| m.contains("job `e2e`")
                 && m.contains("must declare [] for the e2e protocol capture")),
@@ -3798,7 +4373,7 @@ mod tests {
         let wf = parse(
             "on:\n  push:\njobs:\n  a:\n    needs: [x, \"y\"]\n    steps:\n      - name: one\n        \
              run: |\n          echo hi\n\n          echo there\n      # comment\n      - uses: foo@v1\n        \
-             with:\n          k: v\n      - run: 'inline'\n  b:\n    needs:\n      - a\n    if: ${{ x }}\n",
+             with:\n          k: v\n      - run: 'inline'\n        working-directory: 'app'\n  b:\n    needs:\n      - a\n    if: ${{ x }}\n",
         )
         .unwrap();
         assert_eq!(wf.jobs.len(), 2);
@@ -3810,6 +4385,10 @@ mod tests {
         );
         assert_eq!(wf.jobs[0].steps[1].run, None);
         assert_eq!(wf.jobs[0].steps[2].run.as_deref(), Some("inline"));
+        assert_eq!(
+            wf.jobs[0].steps[2].working_directory.as_deref(),
+            Some("app")
+        );
         assert_eq!(wf.jobs[1].needs, ["a"]);
         assert_eq!(wf.jobs[1].if_expr.as_deref(), Some("${{ x }}"));
     }

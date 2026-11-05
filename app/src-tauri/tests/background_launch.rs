@@ -155,6 +155,10 @@ const HEADLESS: &[(&str, &str)] = &[
         "real_app_private_webkit_call.rs",
         "reads the binary's bytes to find a selector; never runs it",
     ),
+    (
+        "comment_fault_feature.rs",
+        "reads the binary's bytes to find fault event names; never runs it",
+    ),
 ];
 
 /// Every rule a suite breaks, naming the file.

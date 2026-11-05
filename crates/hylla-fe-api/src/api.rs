@@ -1858,6 +1858,13 @@ mod tests {
         ) -> Result<Node, StorageError> {
             self.inner.get_node_at(scope, id, at).await
         }
+        async fn get_node_pairs(
+            &self,
+            scope: &Scope,
+            pairs: &[(NodeId, Snapshot)],
+        ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+            self.inner.get_node_pairs(scope, pairs).await
+        }
         async fn work_recipient_removals(
             &self,
             scope: &Scope,
@@ -1866,12 +1873,13 @@ mod tests {
         ) -> Result<Vec<Vec<String>>, StorageError> {
             self.inner.work_recipient_removals(scope, card, at).await
         }
-        async fn work_card_facts(
+        async fn work_card_facts_of(
             &self,
             scope: &Scope,
+            cards: &hylla_storage::WorkCardSelection,
             at: Snapshot,
         ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-            self.inner.work_card_facts(scope, at).await
+            self.inner.work_card_facts_of(scope, cards, at).await
         }
         fn work_pending_request_ids(
             &self,
