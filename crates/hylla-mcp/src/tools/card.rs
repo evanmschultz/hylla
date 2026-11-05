@@ -292,6 +292,9 @@ pub(crate) enum CardToolError {
     /// No work graph is wired; answering would invent an empty board.
     #[error("`{tool}` unavailable: no work.db configured on this server")]
     WorkNotConfigured { tool: &'static str },
+    /// Mixed settings inputs cannot certify a pending page.
+    #[error("delivery settings changed during this read; ask again")]
+    DeliverySettingsChanged,
     /// The serve carries no card pin, so no call can prove which card it owns.
     #[error("`{tool}` refused: this serve is not pinned to a card")]
     NotPinned { tool: &'static str },
@@ -655,17 +658,34 @@ fn recipients(
     Ok(to)
 }
 
-/// Everyone who has written on `card`: its maker and each entry's writer.
-/// A card an earlier item of the same batch makes is not written yet, so
-/// no one has written on it.
-fn card_writers(head: &hylla_work::WorkHead, card: &NodeId) -> Result<Vec<String>, WorkError> {
-    let maker = match head.node(card) {
-        Ok(node) => node.author,
-        Err(WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })) => {
-            return Ok(Vec::new());
-        }
-        Err(other) => return Err(other),
+/// Everyone who has written on `card`: its maker, who wrote its first
+/// version as the board read names it, and each entry's writer. A card an
+/// earlier item of the same batch makes is not written yet, so no one has
+/// written on it.
+///
+/// Every addressed write asks this, so it reads this card's rows alone: a
+/// whole-board read would make each send slower as the board grows.
+async fn card_writers(work: &WorkGraph, card: &NodeId) -> Result<Vec<String>, WorkError> {
+    let at = work.high_water().await?;
+    let Some(fact) = work
+        .card_facts_of_at(std::slice::from_ref(card), at)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Ok(Vec::new());
     };
+    // HEAD's author is whoever last moved or archived the card.
+    let maker = work
+        .card_at(card, fact.first_start)
+        .await?
+        .ok_or_else(|| WorkError::Corrupt {
+            id: card.clone(),
+            reason: "a card at HEAD with no first version".to_owned(),
+        })?
+        .node
+        .author;
+    let head = work.card_thread_head_at(card, at).await?;
     let mut names = vec![maker.as_str().to_owned()];
     for entry in head.sources_into(card, WorkEdgeKind::On) {
         names.push(head.node(&entry)?.author.as_str().to_owned());
@@ -712,12 +732,10 @@ impl HyllaServer {
         );
         if let Some(card) = card {
             let work = self.work_for(tool)?;
-            let head = work
-                .head()
-                .await
-                .map_err(|source| CardToolError::work(tool, source))?;
             others.extend(
-                card_writers(&head, card).map_err(|source| CardToolError::work(tool, source))?,
+                card_writers(work, card)
+                    .await
+                    .map_err(|source| CardToolError::work(tool, source))?,
             );
         }
         hylla_work::address(&names, &others, author.as_str(), &to).map_err(|e| {
@@ -967,6 +985,7 @@ impl CardToolError {
     fn code(&self) -> &'static str {
         match self {
             Self::WorkNotConfigured { .. } => "work-not-configured",
+            Self::DeliverySettingsChanged => "delivery-settings-changed",
             Self::NotPinned { .. } => "card-not-pinned",
             Self::CardOutsidePin { .. } => "card-outside-pin",
             Self::AgentOutsidePin { .. } => "agent-outside-pin",
@@ -1059,6 +1078,9 @@ impl CardToolError {
             }
             _ => {
                 let mut data = serde_json::json!({ "hylla_error": self.code() });
+                if matches!(self, Self::DeliverySettingsChanged) {
+                    data["retryable"] = serde_json::json!(true);
+                }
                 if let Some((field, value)) = self.refused_value() {
                     data[field] = serde_json::Value::String(value);
                 }
@@ -3011,7 +3033,7 @@ fn entry_kind(node: &WorkNode) -> &'static str {
 /// Whether the caller may see a subject: the one access check, which no
 /// agent passes for what is on a card in the person's own columns (DL-574
 /// item 3, DL-691 item 3).
-type Shows<'a> = &'a dyn Fn(Subject<'_>) -> Result<bool, WorkError>;
+type Shows<'a> = &'a (dyn Fn(Subject<'_>) -> Result<bool, WorkError> + Sync);
 
 /// The board change `node` records, as an agent reads it. A parent the
 /// caller cannot see is left out, and `hidden` names which end it was, so no
@@ -3291,7 +3313,7 @@ fn lay_decisions(
 /// Card `id` with its whole thread, as it stands in `head`: every part of it
 /// read at the one write `head` is pinned at, so a write landing meanwhile is
 /// either all there or not there.
-fn card_view(
+async fn card_view(
     head: &WorkHead,
     names: Option<&hylla_settings::BoardNames>,
     card_key: &str,
@@ -3334,6 +3356,7 @@ fn card_view(
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
                 let asked = read.window.version_start;
+                let (title, body) = head.card_question_words(&node, &card.id).await?;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -3345,8 +3368,8 @@ fn card_view(
                         links: link_dtos(head, names, &node.links, shows)?,
                         node_id: node.id.to_string(),
                         author: node.author.as_str().to_owned(),
-                        title: node.title,
-                        body: node.body,
+                        title,
+                        body,
                         label: node.label,
                         notify: node.notify,
                         to: node.to,
@@ -3686,6 +3709,7 @@ impl HyllaServer {
             position,
             &shows_in(&head, &ahead, &sight),
         )
+        .await
         .map_err(work_err)?;
         // Decisions land first, so `counts.open_questions` is true either way.
         lay_decisions(&mut view, &card.id, &ahead, &order);
@@ -3862,6 +3886,13 @@ impl HyllaServer {
                 let work_refs =
                     targets_from(&head, &node.id, WorkEdgeKind::RefersTo).map_err(work_err)?;
                 let refs = node.refs.iter().map(CorpusRefWire::of).collect();
+                let mut node = node;
+                if is_question {
+                    (node.title, node.body) = head
+                        .card_question_words(&node, &card_id)
+                        .await
+                        .map_err(work_err)?;
+                }
                 let title = node.title.clone();
                 BoardEntryDto {
                     entry: entry(
@@ -4264,7 +4295,7 @@ impl HyllaServer {
         }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
-        let head = work.head().await.map_err(work_err)?;
+        let mut head = work.head().await.map_err(work_err)?;
         // Read after the view, so every card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
@@ -4316,6 +4347,18 @@ impl HyllaServer {
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
         let limit = params.limit.map(|l| l as usize);
+        let reached: Vec<_> = shown
+            .iter()
+            .take(
+                limit
+                    .filter(|_| params.changed_since.is_none())
+                    .unwrap_or(usize::MAX),
+            )
+            .map(|(_, card)| card.id.clone())
+            .collect();
+        head.prepare_card_question_words(&reached)
+            .await
+            .map_err(work_err)?;
         let mut cards = Vec::with_capacity(shown.len());
         let shows = shows_in(&head, &ahead, &sight);
         for (key, card) in shown {
@@ -4343,6 +4386,7 @@ impl HyllaServer {
                 position,
                 &shows,
             )
+            .await
             .map_err(work_err)?;
             // A decision ahead of the card's row changed what it reads, though
             // its seq has not moved yet.
@@ -4464,6 +4508,7 @@ impl HyllaServer {
                 position,
                 &shows_in(&head, &ahead, &sight),
             )
+            .await
             .map_err(work_err)?;
             let decided = lay_decisions(&mut view, &fact.id, &ahead, &order);
             if params
@@ -6315,16 +6360,24 @@ impl HyllaServer {
             .peekable();
         let mut items = Vec::new();
         let target = params.limit.map(|limit| limit as usize + 1);
+        let mut eligibility: std::collections::BTreeMap<NodeId, bool> = Default::default();
+        let mut eligibility_settings = None;
         while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
             let take = target.map_or(256, |target| target - items.len());
             let batch: Vec<_> = candidates.by_ref().take(take).collect();
             batches += 1;
             selected_count += batch.len();
             let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
-            let head = work
+            let mut head = work
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            let settings_before = match &self.settings {
+                Some(settings) => Some(settings.change_token().await.map_err(|source| {
+                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                })?),
+                None => None,
+            };
             let decided = match &self.settings {
                 Some(settings) => {
                     let sent = Default::default();
@@ -6335,15 +6388,48 @@ impl HyllaServer {
                 }
                 None => DecisionsAhead::default(),
             };
+            let policy = match &self.settings {
+                Some(settings) => {
+                    Some(settings.require_board_delivery().await.map_err(|source| {
+                        CardToolError::settings(TOOL, "reading board delivery exclusions", source)
+                    })?)
+                }
+                None => None,
+            };
+            if eligibility_settings != settings_before {
+                eligibility.clear();
+            }
             let events = crate::board_channel::due_events(
-                &head,
+                &mut head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
                 &decided,
             )
+            .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
+            let events = crate::board_channel::declared_due_events(
+                work,
+                &head,
+                events,
+                &decided,
+                policy.as_ref(),
+                &mut eligibility,
+            )
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+            let settings_after = match &self.settings {
+                Some(settings) => Some(settings.change_token().await.map_err(|source| {
+                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                })?),
+                None => None,
+            };
+            if settings_after == settings_before {
+                eligibility_settings = settings_before;
+            } else {
+                return Err(CardToolError::DeliverySettingsChanged);
+            }
             items.extend(
                 events
                     .into_iter()
@@ -8471,6 +8557,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
                     .into_iter()
@@ -8590,6 +8680,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -8720,6 +8814,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -9659,6 +9757,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("seed limits");
@@ -10004,6 +10106,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let bound = server(Some(work), None)
             .await
             .with_settings(settings)
@@ -10358,6 +10464,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("limits");
@@ -10498,6 +10608,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
 
         // No declared limit: nothing can size a file before reading it.
         let undeclared = server(Some(work_graph_reopen(&dir).await), None)
@@ -11007,6 +11121,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         server(Some(work_graph(dir).await), None)
             .await
             .with_settings(settings)
@@ -11054,6 +11172,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let mut notices = hylla_settings::shipped_notices().expect("shipped");
         notices.phone.question = true;
         settings.notices_set(&notices).await.expect("notices");
@@ -11499,6 +11621,139 @@ mod tests {
             said(&ghost.node_id),
             Some((named(&["orch"]), "@ghost are you there?".to_owned()))
         );
+    }
+
+    /// Every addressed write checks its recipients against its own card's
+    /// writers, so a send reads the same rows beside any number of other
+    /// cards. Each size sends on a fresh card, so the sent card's own thread
+    /// is the same at every size.
+    #[tokio::test]
+    async fn an_addressed_comment_reads_no_row_of_another_card() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        let work = orch.work_for("test").expect("work");
+        // (other cards, rows the send read)
+        let mut measured: Vec<(usize, u64)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                orch.run_card_create(CardCreateParams {
+                    card_id: Some(format!("other-{index}")),
+                    author: "planner".into(),
+                    column: "backlog".into(),
+                    title: "other".into(),
+                    body: "b".into(),
+                    ..CardCreateParams::default()
+                })
+                .await
+                .expect("other card");
+                let other = work
+                    .id_for(WorkNodeKind::Card, &format!("other-{index}"))
+                    .expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: Vec::new(),
+                        },
+                        &[(WorkEdgeKind::On, other.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let key = format!("sent-on-{unrelated}");
+            orch.run_card_create(CardCreateParams {
+                card_id: Some(key.clone()),
+                author: "planner".into(),
+                column: "backlog".into(),
+                title: "sent on".into(),
+                body: "b".into(),
+                ..CardCreateParams::default()
+            })
+            .await
+            .expect("card sent on");
+            let before = work
+                .reader_payload_row_count()
+                .expect("real adapter observer");
+            let sent = orch
+                .run_card_comment(CardCommentParams {
+                    card_key: Some(key),
+                    author: Some("orchestrator".into()),
+                    body: "over to you".into(),
+                    notify: Some(false),
+                    to: named(&["planner"]),
+                    ..CardCommentParams::default()
+                })
+                .await
+                .expect("the card's maker is a writer on it");
+            measured.push((
+                unrelated,
+                work.reader_payload_row_count().expect("observer") - before,
+            ));
+            let persisted = work
+                .node(&super::super::search::parse_node_id(sent.node_id))
+                .await
+                .expect("independent persisted read");
+            assert_eq!(persisted.to, named(&["planner"]));
+        }
+        println!("ADDRESSED_SEND_ROWS {measured:?}");
+        let (_, alone) = measured[0];
+        for &(unrelated, rows) in &measured {
+            assert_eq!(
+                rows, alone,
+                "beside {unrelated} other cards a send read {rows} rows; beside none it read \
+                 {alone}: {measured:?}"
+            );
+        }
+    }
+
+    /// A card's maker is whoever wrote its first version, as the board read
+    /// names it: a pin by someone else writes HEAD under their name, and the
+    /// maker stays a writer on the card.
+    #[tokio::test]
+    async fn a_card_pinned_by_another_writer_keeps_its_maker_addressable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let orch = board_server(&dir).await;
+        orch.run_card_create(CardCreateParams {
+            card_id: Some("plan".into()),
+            author: "planner".into(),
+            column: "backlog".into(),
+            title: "plan".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("card");
+        orch.run_card_pin(CardPinParams {
+            card_key: "plan".into(),
+            author: "reviewer".into(),
+            pinned: true,
+        })
+        .await
+        .expect("pin");
+        let work = orch.work_for("test").expect("work");
+        let card = work.id_for(WorkNodeKind::Card, "plan").expect("card id");
+        assert_eq!(
+            work.node(&card).await.expect("card").author.as_str(),
+            "reviewer",
+            "control: HEAD is the pinner's, so a maker taken from HEAD would be wrong"
+        );
+        let say = |to: &[&str]| CardCommentParams {
+            card_key: Some("plan".into()),
+            author: Some("orchestrator".into()),
+            body: "over to you".into(),
+            notify: Some(false),
+            to: named(to),
+            ..CardCommentParams::default()
+        };
+        orch.run_card_comment(say(&["planner"]))
+            .await
+            .expect("the maker is a writer on the card it made");
     }
 
     /// An agent changes who a card goes to with `hylla_card_edit`'s `to`
@@ -12555,6 +12810,87 @@ mod tests {
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
+    }
+
+    #[tokio::test]
+    async fn card_get_refreshes_only_open_automatic_question_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "edited-question", "Original choice").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "edited-question").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        orch.run_card_edit(CardEditParams {
+            card_key: "edited-question".into(),
+            author: "orchestrator".into(),
+            version: None,
+            title: Some("Current choice".into()),
+            body: Some(String::new()),
+            links: None,
+            to: None,
+            editors: None,
+        })
+        .await
+        .unwrap();
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "edited-question".into(),
+                include_threads: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.questions[0].title.as_deref(), Some("Current choice"));
+        assert_eq!(read.questions[0].body, "Current choice");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
+        assert_eq!(entry.entry.entry.body, "Current choice");
+        work.answer(&question, Author::new("orchestrator").unwrap(), "yes")
+            .await
+            .unwrap();
+        orch.run_card_edit(CardEditParams {
+            card_key: "edited-question".into(),
+            author: "orchestrator".into(),
+            version: None,
+            title: Some("Later choice".into()),
+            body: Some("Later text".into()),
+            links: None,
+            to: None,
+            editors: None,
+        })
+        .await
+        .unwrap();
+        let answered = orch
+            .run_card_get(CardGetParams {
+                card_id: "edited-question".into(),
+                include_threads: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            answered.questions[0].title.as_deref(),
+            Some("Current choice")
+        );
+        assert_eq!(answered.questions[0].body, "Current choice");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
+        assert_eq!(entry.entry.entry.body, "Current choice");
     }
 
     /// A card read lists its comments, outcomes and a question's answers in

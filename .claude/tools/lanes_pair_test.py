@@ -147,6 +147,7 @@ class PairDesktop(dt.FakeDesktop):
         # The phone was unlocked earlier this launch: once enrolled it dials and is on the link.
         self.connected = connected
         self.devices, self.requests, self.shows = [], [], 0
+        self.offering = False
         self.lock = threading.Lock()
         super().__init__(identifier, **kw)
         self.current["enabled"], self.current["listen"] = False, None
@@ -170,7 +171,9 @@ class PairDesktop(dt.FakeDesktop):
             if cmd == "remote_pairing_offering":
                 if not isinstance(args.get("shown"), bool):
                     return {"error": f"bad offering {args}"}
-                return {"view": None}
+                before = self.offering
+                self.offering = args["shown"]
+                return {"view": before}
             if cmd == "remote_pairing_decide":
                 if args != {"id": "req-1", "allow": True} or not self.requests:
                     return {"error": f"bad decide {args}"}
@@ -863,12 +866,12 @@ def steps_of(r):
 PAIRED_STEPS = [
     ("desktop", "plugin:app|identifier"),
     ("desktop", "remote_link_settings_show"),
+    ("tap", "Show more"),
+    ("tap", "No camera? Paste the pairing link"),
     ("desktop", "remote_link_settings_save"),
     ("desktop", "remote_pairing_show"),
     # The desktop listens for a pairing only while it is told a code is shown.
     ("desktop", "remote_pairing_offering", True),
-    ("tap", "Show more"),
-    ("tap", "No camera? Paste the pairing link"),
     ("text", True),
     ("tap", "Pair"),
     ("desktop", "remote_pairing_show"),
@@ -936,6 +939,20 @@ def pairs_in_order_on_the_lane_simulator_and_never_prints_the_link():
 
 
 @case
+def successful_pair_restores_inherited_and_owned_offering():
+    for inherited in (False, True):
+        with rig() as r:
+            r["desktop"].offering = inherited
+            expect(f"success prior offering {inherited}", pair(r), 0)
+            if r["desktop"].offering is not inherited:
+                fail(f"success changed prior offering {inherited}")
+            offers = [s[2] for s in steps_of(r)
+                      if s[:2] == ("desktop", "remote_pairing_offering")]
+            if offers != [True, inherited]:
+                fail(f"success offering lifecycle {inherited}: {offers}")
+
+
+@case
 def a_failing_phone_step_fails_loud_without_the_link():
     """idb echoing the link in its error: exit 1, the step named, the link redacted."""
     with rig(text_fails=True) as r:
@@ -986,16 +1003,18 @@ def declare_is_saved_before_the_link_admits_the_phone():
         steps = steps_of(r)
         last_save = max(i for i, s in enumerate(steps)
                         if s == ("desktop", "remote_link_settings_save"))
-        first_tap = min(i for i, s in enumerate(steps) if s[0] == "tap")
-        if last_save > first_tap:
-            fail("pair --declare: a save came after the phone was touched:\n  "
+        paste_form = steps.index(("tap", "No camera? Paste the pairing link"))
+        pair_tap = steps.index(("tap", "Pair"))
+        if not paste_form < last_save < pair_tap:
+            fail("pair --declare: saves must follow preflight and precede admission:\n  "
                  + "\n  ".join(map(str, steps)))
         if f"declared full-app on app.hylla.test.slot1: {len(dt.SHIPPED)} commands" not in out:
             fail(f"pair --declare did not report the declaration: {out}")
-        # The declaration proves the desktop on its own session, before pairing opens its own.
+        # Preflight owns the outer session; the declaration's nested session ends first.
         d = r["desktop"]
-        if len(d.opened) != 2 or d.opened != d.closed:
-            fail(f"pair --declare: sessions opened {d.opened}, ended {d.closed}")
+        if len(d.opened) != 2 or d.closed != list(reversed(d.opened)):
+            fail("declare_is_saved_before_the_link_admits_the_phone: "
+                 f"sessions opened {d.opened}, ended {d.closed}")
         cmds = [c for c, _ in d.invoked]
         if cmds.count("plugin:app|identifier") != 2:
             fail(f"pair --declare: the app was not asked who it is twice: {cmds}")

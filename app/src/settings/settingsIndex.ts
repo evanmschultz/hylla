@@ -20,6 +20,12 @@ export type SettingEntry = {
 };
 
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
+  {
+    tab: "board",
+    title: "Board delivery",
+    description: "Cards excluded from agent delivery.",
+    keywords: ["archived", "acknowledgement", "skip", "states", "columns"],
+  },
   // General
   {
     tab: "general",

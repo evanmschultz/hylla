@@ -70,6 +70,10 @@ pub mod tools {
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream.
     pub mod audit;
+    /// Editable board catch-up bounds, behind the settings approval gate.
+    pub mod board_catchup;
+    /// Editable delivery exclusions, behind the settings approval gate.
+    pub mod board_delivery;
     /// `hylla_board_search` — one orch-only search over the board — plus the
     /// orch-only `hylla_settings_board_search_get` /
     /// `hylla_settings_board_search_set` that turn board embeddings on or off.
@@ -1292,6 +1296,8 @@ impl HyllaServer {
             + Self::terminal_tool_router()
             + Self::card_tool_router()
             + Self::board_search_tool_router()
+            + Self::board_catchup_tool_router()
+            + Self::board_delivery_tool_router()
             + Self::workflow_run_tool_router();
         for route in router.map.values_mut() {
             let schema = input_schema::inline(&route.attr.input_schema).unwrap_or_else(|error| {
@@ -4460,6 +4466,14 @@ mod tests {
             (
                 "tools/board_search.rs",
                 include_str!("tools/board_search.rs"),
+            ),
+            (
+                "tools/board_catchup.rs",
+                include_str!("tools/board_catchup.rs"),
+            ),
+            (
+                "tools/board_delivery.rs",
+                include_str!("tools/board_delivery.rs"),
             ),
             ("tools/card.rs", include_str!("tools/card.rs")),
             (

@@ -48,6 +48,10 @@ async function installTauriMock(page: Page): Promise<void> {
         payload?: Record<string, unknown>,
       ) => {
         switch (cmd) {
+          case "hylla_board_delivery_settings_get":
+            return (await get("/board_delivery_settings")).settings;
+          case "hylla_kanban_board":
+            return get("/kanban_board");
           case "hylla_board_search_settings_get":
             return (await get("/board_search_settings")).settings;
           case "hylla_board_search_settings_set": {
@@ -128,6 +132,39 @@ async function open(page: Page) {
   await expect(meaning).toBeEnabled();
   return { rows, meaning };
 }
+
+test.describe("Settings > Board delivery (live devserver)", () => {
+  test("shows declared exclusions with named keyboard controls", async ({
+    page,
+  }, testInfo) => {
+    await installTauriMock(page);
+    await page.goto("/settings.html?tab=board");
+    const row = page.getByTestId("board-delivery");
+    const archived = row.getByRole("checkbox", {
+      name: "Archived",
+      exact: true,
+    });
+    await expect(archived).toBeEnabled();
+    await expect(archived).toBeChecked();
+    await archived.focus();
+    await archived.press("Space");
+    await expect(archived).not.toBeChecked();
+    await archived.press("Space");
+    await expect(archived).toBeChecked();
+    await expect(
+      row.getByRole("button", { name: "Save delivery" }),
+    ).toBeEnabled();
+    await row.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: testInfo.outputPath(`board-delivery-${testInfo.project.name}.png`),
+      animations: "disabled",
+    });
+    const axe = await new AxeBuilder({ page })
+      .include('[data-testid="board-delivery"]')
+      .analyze();
+    expect(axe.violations, JSON.stringify(axe.violations)).toEqual([]);
+  });
+});
 
 test.describe("Settings > Search by meaning (live devserver, 3 viewports)", () => {
   test("shows the declared row, readable and reachable", async ({
