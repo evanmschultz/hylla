@@ -301,6 +301,15 @@ impl Storage for StaleOnce {
         self.inner.snapshot_versions(r).await
     }
 
+    async fn persisted_node_rows(
+        &self,
+        scope: &hylla_model::Scope,
+        id: &hylla_model::NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<hylla_storage::PersistedNode>, StorageError> {
+        self.inner.persisted_node_rows(scope, id, at).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.inner.apply(cs).await
     }

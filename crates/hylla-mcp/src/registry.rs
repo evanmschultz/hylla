@@ -39,6 +39,10 @@ pub enum AuthorityClass {
     /// corpus-global concept-group projection, so it is snapshot-ceilinged like
     /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
     RProjection,
+    /// Complete artifact/branch history, not a point-in-time graph read.
+    /// Refuses every bound serve before storage because a snapshot ceiling
+    /// cannot grant complete history. Tool allow/deny gates still apply.
+    RHistory,
     /// OTHER authority domain — audit.db queries, skill listing, and the
     /// work.db card read. Not the corpus graph at all: pinned by
     /// workflow/agent/run id (audit), the spawn's skill set (skill_list), or the
@@ -162,6 +166,27 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_node_history",
+        summary: "Complete committed history for one exact scoped node id, oldest first. Each row \
+                  includes its persisted UUID, window and full historical payload. No implicit cap. \
+                  Refuses bound serve authority because complete history cannot honor a point pin.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::RHistory,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_snapshot_list",
+        summary: "Lists every persisted snapshot mapping for one artifact and branch, with each \
+                  row's optional release scheme, version, label, git hash and snapshot time. \
+                  Mapping-only rows remain visible without a time. Refuses a bound serve because \
+                  complete history cannot honour a single snapshot pin. No implicit limit.",
+        category: ToolCategory::Read,
+        mutating: false,
+        authority: AuthorityClass::RHistory,
         planned: false,
     },
     ToolSpec {
@@ -1668,10 +1693,12 @@ mod tests {
     /// the whole point of classifying BEFORE any enforcing handler lands.
     #[test]
     fn every_entry_has_the_expected_authority_class() {
-        use AuthorityClass::{C, O, P, R, RProjection, Sm, Wc, WgS, Wm};
+        use AuthorityClass::{C, O, P, R, RHistory, RProjection, Sm, Wc, WgS, Wm};
         let expected: &[(&str, AuthorityClass)] = &[
             ("hylla_search", R),
             ("hylla_node_full", R),
+            ("hylla_snapshot_list", RHistory),
+            ("hylla_node_history", RHistory),
             ("hylla_graph_nav", R),
             ("hylla_query", R),
             ("hylla_imports_find", R),
@@ -1843,7 +1870,10 @@ mod tests {
             }
             if matches!(
                 spec.authority,
-                AuthorityClass::R | AuthorityClass::RProjection | AuthorityClass::O
+                AuthorityClass::R
+                    | AuthorityClass::RProjection
+                    | AuthorityClass::RHistory
+                    | AuthorityClass::O
             ) {
                 assert!(
                     !spec.mutating,

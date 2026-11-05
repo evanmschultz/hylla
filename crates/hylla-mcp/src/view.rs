@@ -151,6 +151,20 @@ mod tests {
     }
 
     #[test]
+    fn generated_docs_describe_node_history_as_read_only_complete_history() {
+        let docs = generate_docs();
+        let tool = REGISTRY
+            .iter()
+            .find(|tool| tool.wire_name == "hylla_node_history")
+            .expect("history registry entry");
+        assert!(!tool.mutating);
+        assert_eq!(tool.authority, crate::registry::AuthorityClass::RHistory);
+        assert!(docs.contains(tool.summary));
+        assert!(tool.summary.contains("persisted UUID"));
+        assert!(tool.summary.contains("No implicit cap"));
+    }
+
+    #[test]
     fn generated_docs_group_skill_tools_under_their_own_heading() {
         let docs = generate_docs();
         assert!(docs.contains("## Skills"));

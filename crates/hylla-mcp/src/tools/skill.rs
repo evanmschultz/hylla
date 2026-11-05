@@ -2255,6 +2255,10 @@ mod tests {
             "node_windows",
             Inherited::Refuses("snapshot-times-unsupported"),
         ),
+        (
+            "persisted_node_rows",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
     ];
 
     /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
@@ -2650,6 +2654,13 @@ mod tests {
                     view.node_windows(&scope, &probe.core.id).await,
                 ),
                 "snapshot-times-unsupported",
+            ),
+            (
+                door(
+                    "persisted_node_rows",
+                    view.persisted_node_rows(&scope, &probe.core.id, None).await,
+                ),
+                "node-identity-read-unsupported",
             ),
         ];
 

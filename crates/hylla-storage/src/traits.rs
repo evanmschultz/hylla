@@ -28,6 +28,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{IngestDigestError, StorageError};
 
+/// One persisted node row; identity and payload share the same read snapshot.
+#[derive(Debug, Clone)]
+pub struct PersistedNode {
+    /// UUID of this stored version range, never a newly allocated identity.
+    pub uuid: String,
+    /// Payload and window of this exact row.
+    pub node: Node,
+}
+
 /// Compact stored card facts for pinned board ordering, without discussion payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkCardFacts {
@@ -1922,6 +1931,23 @@ pub trait Storage: Send + Sync {
         Err(StorageError::SnapshotTimesUnsupported)
     }
 
+    /// Exact scoped node rows with their persisted UUID and payload together.
+    /// `Some(at)` selects a temporal projection; `None` requests every committed
+    /// version in ascending opening order. Neither form has an implicit cap.
+    ///
+    /// # Errors
+    /// [`StorageError::NodeIdentityReadUnsupported`] when the adapter cannot
+    /// return persisted identity and payload atomically.
+    async fn persisted_node_rows(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Result<Vec<PersistedNode>, StorageError> {
+        let _ = (scope, id, at);
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
     /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
     /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
     /// score itself.
@@ -3403,6 +3429,26 @@ mod tests {
     /// rule; the OVERRIDE is proven against real SQLite in the adapter's
     /// contract suite.
     struct DefaultOnlyStore;
+
+    #[tokio::test]
+    async fn persisted_node_rows_default_refuses_instead_of_fabricating_identity() {
+        let artifact = ArtifactRef::new("history-default", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("target")
+            .build();
+        for at in [
+            None,
+            Some(hylla_model::SnapshotPredicate::At(
+                Snapshot::committed(1).unwrap(),
+            )),
+        ] {
+            assert!(matches!(
+                DefaultOnlyStore.persisted_node_rows(&scope, &id, at).await,
+                Err(StorageError::NodeIdentityReadUnsupported)
+            ));
+        }
+    }
 
     #[async_trait]
     impl Storage for DefaultOnlyStore {
