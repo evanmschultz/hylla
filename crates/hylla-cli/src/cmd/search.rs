@@ -132,6 +132,8 @@ async fn execute(
         scope: scope.clone(),
         snapshot,
         after: None,
+        // Every page re-runs the whole match, so a wide page keeps the drain linear.
+        page_rows: std::num::NonZeroU32::new(4096),
     };
 
     let drained = drain(storage, base).await?;
@@ -415,17 +417,25 @@ mod tests {
         );
     }
 
-    /// THE TRUNCATION ORACLE. The adapter pages at 20, so 25 matching nodes
-    /// prove BOTH rules at once: the limit-less read DRAINS past one page and
-    /// reports no truncation, and an explicit `--limit` cuts and REPORTS it —
-    /// never a silent cap.
+    /// More matches than a production page distinguish a complete drain from
+    /// a first-page-only result. Explicit limits must report only real cuts.
     #[tokio::test]
     async fn an_explicit_limit_truncates_and_reports_while_the_default_drains() {
         let storage = store().await;
         let start = Snapshot::committed(1).expect("committed 1");
-        let nodes: Vec<Node> = (0..25)
-            .map(|i| node(&format!("n{i}"), &format!("drainword item{i}"), start))
+        let nodes: Vec<Node> = (0..4099)
+            .rev()
+            .map(|i| {
+                node(
+                    &format!("group{}item{:05}", i % 7, (i * 17) % 4099),
+                    &format!("drainword item{i}"),
+                    start,
+                )
+            })
             .collect();
+        let expected: std::collections::BTreeSet<_> =
+            nodes.iter().map(|node| node.core.id.to_string()).collect();
+        assert_eq!(expected.len(), 4099, "fixture identities are unique");
         write(&storage, nodes).await;
 
         let drained = execute(&storage, &weights(), args("drainword"))
@@ -433,10 +443,16 @@ mod tests {
             .expect("drain");
         assert_eq!(
             drained.hits.len(),
-            25,
+            4099,
             "a limit-less read is cursor-drained past the adapter's page size"
         );
-        assert_eq!(drained.total_drained, 25);
+        let actual: std::collections::BTreeSet<_> =
+            drained.hits.iter().map(|hit| hit.id.clone()).collect();
+        assert_eq!(
+            actual, expected,
+            "every seeded identity is returned exactly once"
+        );
+        assert_eq!(drained.total_drained, 4099);
         assert!(
             !drained.truncated,
             "nothing was dropped, so nothing to report"
@@ -448,7 +464,7 @@ mod tests {
             .await
             .expect("limited");
         assert_eq!(cut.hits.len(), 5);
-        assert_eq!(cut.total_drained, 25, "the drain still saw every hit");
+        assert_eq!(cut.total_drained, 4099, "the drain still saw every hit");
         assert!(
             cut.truncated,
             "an explicit limit that dropped hits MUST report the truncation"
@@ -458,9 +474,9 @@ mod tests {
         // report a truncation — the flag tracks the cut, not the flag's
         // presence.
         let mut exact = args("drainword");
-        exact.limit = Some(25);
+        exact.limit = Some(4099);
         let whole = execute(&storage, &weights(), exact).await.expect("exact");
-        assert_eq!(whole.hits.len(), 25);
+        assert_eq!(whole.hits.len(), 4099);
         assert!(!whole.truncated);
     }
 

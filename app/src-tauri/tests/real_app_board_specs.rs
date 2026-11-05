@@ -28,13 +28,17 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 6] = [
+const SPECS: [(&str, Writer); 7] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
     ("tests/real-app/links.test.ts", Writer::Orchestrator),
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
+    (
+        "tests/real-app/card-edited-question.test.ts",
+        Writer::Orchestrator,
+    ),
 ];
 
 /// Specs never start on a page WebKit counts as hidden: they would fail one
@@ -165,6 +169,101 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_long_refused_retry_reason() {
+    real_app::run_case_as(
+        "real_app_long_refused_retry_reason",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a long refused-retry reason in the native safety scroll region",
+        Writer::Orchestrator,
+    ).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_comment_held_thread_recovers_on_release() {
+    real_app::run_case_as(
+        "real_app_comment_held_thread_recovers_on_release",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps an uncertain comment while its thread read is held and recovers on release",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_across_fixture_notices",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_rejects_forbidden_committed_comment",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement with a forbidden committed comment; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_with_channel() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_with_channel",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=false",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_long_definite_refusal_stays_capped() {
+    real_app::run_case_as(
+        "real_app_long_definite_refusal_stays_capped",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a long definite refusal capped with Send reachable",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_clash_stays_whole() {
+    real_app::run_case_as(
+        "real_app_draft_clash_stays_whole",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a real draft clash whole in narrow layouts",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_board_column_readiness_passes_against_the_real_desktop() {
     real_app::run_case_as(
         "real_app_board_column_readiness_passes_against_the_real_desktop",
@@ -209,9 +308,100 @@ async fn real_app_links_show_more_passes_against_the_real_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_links_draft_survives_a_relaunch() {
+    relaunch_between(
+        "real_app_links_draft_survives_a_relaunch",
+        "tests/real-app/links-relaunch-before.test.ts",
+        "tests/real-app/links-relaunch-after.test.ts",
+        "HYLLA_REALAPP_LINKS_RELAUNCH",
+        "HYLLA_REALAPP_LINKS_RELAUNCH_FILE",
+        &[],
+    )
+    .await;
+}
+
+/// What the page stored just before an answered Quit is there after a
+/// relaunch: a localStorage key written the moment before the quit
+/// (`app/tests/real-app/quit-flush.ts`).
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_what_the_page_stored() {
+    quit_flush(
+        "real_app_quit_at_once_keeps_what_the_page_stored",
+        "storage",
+        "0",
+    )
+    .await;
+}
+
+/// The control for the test above: the same key, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_what_the_page_stored() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_what_the_page_stored",
+        "storage",
+        "3000",
+    )
+    .await;
+}
+
+/// Words typed into a comment box the moment before an answered Quit reach
+/// the board's copy of the draft, read after a relaunch before the box opens.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_at_once_keeps_the_board_draft() {
+    quit_flush("real_app_quit_at_once_keeps_the_board_draft", "board", "0").await;
+}
+
+/// The control for the test above: the same words, the quit 3 s later.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_quit_after_a_wait_keeps_the_board_draft() {
+    quit_flush(
+        "real_app_quit_after_a_wait_keeps_the_board_draft",
+        "board",
+        "3000",
+    )
+    .await;
+}
+
+/// The `quit-flush` specs on `mode`, the quit `wait_ms` after the last write.
+#[cfg(target_os = "macos")]
+async fn quit_flush(test: &str, mode: &str, wait_ms: &str) {
+    relaunch_between(
+        test,
+        "tests/real-app/quit-flush-before.test.ts",
+        "tests/real-app/quit-flush-after.test.ts",
+        "HYLLA_REALAPP_QUIT_FLUSH",
+        "HYLLA_REALAPP_QUIT_FLUSH_FILE",
+        &[
+            ("HYLLA_REALAPP_QUIT_FLUSH_MODE", Path::new(mode)),
+            ("HYLLA_REALAPP_QUIT_FLUSH_WAIT_MS", Path::new(wait_ms)),
+        ],
+    )
+    .await;
+}
+
+/// Runs `before_spec` on an app that the spec quits through its own exit,
+/// then `after_spec` on the app launched again on the same data dir, home and
+/// bundle id. Each phase is told its name in `phase_env` (`before` or
+/// `after`), and both are given `file_env` naming a file the first writes for
+/// the second, and `extra` as well.
+#[cfg(target_os = "macos")]
+async fn relaunch_between(
+    test: &str,
+    before_spec: &str,
+    after_spec: &str,
+    phase_env: &str,
+    file_env: &str,
+    extra: &[(&str, &Path)],
+) {
     use std::time::{Duration, Instant};
 
-    let test = "real_app_links_draft_survives_a_relaunch";
     let bin = real_app::wdio_bin(test);
     let data = tempfile::tempdir().expect("data dir");
     // One home for both launches, kept past the first: the relaunch restores
@@ -220,10 +410,9 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let home = std::fs::canonicalize(home_dir.path()).expect("resolved home");
     let made = data.path().join("relaunch.json");
     let phase = |name: &'static str| {
-        [
-            ("HYLLA_REALAPP_LINKS_RELAUNCH_FILE", made.as_path()),
-            ("HYLLA_REALAPP_LINKS_RELAUNCH", Path::new(name)),
-        ]
+        let mut env = vec![(file_env, made.as_path()), (phase_env, Path::new(name))];
+        env.extend_from_slice(extra);
+        env
     };
 
     let first = real_app::RealApp::launch_in_home(&bin, data.path(), &home).await;
@@ -232,7 +421,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let before_env = phase("before");
     let before = real_app::Specs {
         test,
-        specs: &["tests/real-app/links-relaunch-before.test.ts"],
+        specs: &[before_spec],
         bin: &bin,
         data: data.path(),
         env: &before_env,
@@ -263,7 +452,7 @@ async fn real_app_links_draft_survives_a_relaunch() {
     let after_env = phase("after");
     let after = real_app::Specs {
         test,
-        specs: &["tests/real-app/links-relaunch-after.test.ts"],
+        specs: &[after_spec],
         bin: &bin,
         data: data.path(),
         env: &after_env,

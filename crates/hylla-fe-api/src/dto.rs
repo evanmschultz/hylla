@@ -571,6 +571,7 @@ impl SearchRequest {
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
+            page_rows: None,
         }
     }
 }
@@ -1388,6 +1389,9 @@ pub struct KanbanSettingsDecision {
 /// One question on a card with the answers that settle it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanQuestion {
+    /// A scoped read failure; absent only when the question was read successfully.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Work-graph node id, as [`CardAnswerRequest::question_id`] takes it.
     pub id: String,
     /// Who asked.
@@ -1672,6 +1676,8 @@ pub struct BoardSyncDecl {
     pub mark_poll_ms: u64,
     /// How many bytes of cards one Archived lane page carries at most.
     pub archived_page_bytes: u64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: u64,
 }
 
 /// One page of the Archived lane, most recently archived first, each card

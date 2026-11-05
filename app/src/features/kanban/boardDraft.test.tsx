@@ -14,7 +14,12 @@ import {
 } from "@testing-library/react";
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type BoardDraft, DraftConflict, useBoardDraft } from "./boardDraft";
+import {
+  type BoardDraft,
+  DraftConflict,
+  flushBoardDrafts,
+  useBoardDraft,
+} from "./boardDraft";
 import { DraftBoard } from "./boardDraft.test-support";
 import { desktop } from "./desktop.test-support";
 
@@ -544,6 +549,45 @@ describe("a comment draft on the board (DL-738)", () => {
     await waitFor(() =>
       expect(board.read(TARGET)?.text).toBe("First words, then more"),
     );
+  });
+
+  it("saves at once, for a quit, what typing has not yet rested long enough to save", async () => {
+    const { board, d } = setUp();
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "Typed just before a quit" } });
+    expect(d.calls("hylla_draft_save")).toHaveLength(0);
+    await act(() => flushBoardDrafts());
+    expect(board.read(TARGET)?.text).toBe("Typed just before a quit");
+  });
+
+  it("waits, for a quit, for a save on its way and the one it owes after", async () => {
+    const board = new DraftBoard();
+    const answers = board.answers();
+    let release: (() => void) | null = null;
+    const d = desktop({
+      ...answers,
+      hylla_draft_save: (args) =>
+        release === null && board.read(TARGET) === undefined
+          ? new Promise((r) => {
+              release = () => r(answers.hylla_draft_save(args));
+            })
+          : answers.hylla_draft_save(args),
+    });
+    render(<Box client={d.client} />);
+    await waitFor(() => expect(d.calls("hylla_draft_get")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "First words" } });
+    await waitFor(() => expect(release).not.toBeNull());
+    fireEvent.change(box(), { target: { value: "First words, then more" } });
+    let flushed = false;
+    const flushing = flushBoardDrafts().then(() => {
+      flushed = true;
+    });
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(flushed).toBe(false);
+    (release as unknown as () => void)();
+    await act(() => flushing);
+    expect(board.read(TARGET)?.text).toBe("First words, then more");
   });
 
   it("says in plain words when the card was deleted, keeps the text, and stops trying", async () => {

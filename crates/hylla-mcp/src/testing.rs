@@ -290,6 +290,32 @@ pub(crate) struct Faulty {
     /// A second writer's batch, landed on `inner` the first time `high_water`
     /// is read: the gap a real concurrent caller can hit.
     pub(crate) rival_at_high_water: std::sync::Mutex<Option<ChangeSet>>,
+    /// A second writer's call, run once when `high_water` is next read: a write
+    /// landing after what the caller read so far and before its pin.
+    pub(crate) at_high_water: OneShot,
+    /// A second writer's call, run once when `high_water` next returns: a write
+    /// landing above the pin the caller just took, before it reads anything at it.
+    pub(crate) after_high_water: OneShot,
+    /// A second writer's call, run once when a card facts read next returns: a
+    /// write landing after the caller took its pin and read its facts.
+    pub(crate) after_card_facts: OneShot,
+    /// Reads that take the whole work graph or every card's body. Their cost
+    /// grows with the whole board whatever the caller asked for.
+    pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
+}
+
+/// A call armed by a test and taken by the first read that reaches it, so the
+/// call's own reads never run it again.
+pub(crate) type OneShot = std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>;
+
+async fn run_one_shot(armed: &OneShot) {
+    let call = armed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(call) = call {
+        call.await;
+    }
 }
 
 impl Faulty {
@@ -299,6 +325,10 @@ impl Faulty {
             inner,
             nodes: None,
             rival_at_high_water: std::sync::Mutex::new(None),
+            at_high_water: std::sync::Mutex::new(None),
+            after_high_water: std::sync::Mutex::new(None),
+            after_card_facts: std::sync::Mutex::new(None),
+            bulk_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -578,6 +608,14 @@ impl Storage for Faulty {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.inner.get_node_pairs(scope, pairs).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -587,12 +625,24 @@ impl Storage for Faulty {
         self.inner.work_recipient_removals(scope, card, at).await
     }
 
-    async fn work_card_facts(
+    async fn work_card_facts_of(
         &self,
         scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, StorageError> {
-        self.inner.work_card_facts(scope, at).await
+        let facts = self.inner.work_card_facts_of(scope, cards, at).await;
+        run_one_shot(&self.after_card_facts).await;
+        facts
+    }
+
+    fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        self.inner.work_addressed_ids(scope, at, recipients)
     }
 
     fn work_pending_request_ids(
@@ -603,7 +653,196 @@ impl Storage for Faulty {
         self.inner.work_pending_request_ids(scope, at)
     }
 
+    fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.nodes_by_ids_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.work_validation_nodes_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
+    fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.inner.edges_by_ids_at(scope, ids, incoming, kinds, at)
+    }
+
+    async fn admit_work_embedding_job(
+        &self,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+    ) -> Result<hylla_storage::WorkEmbeddingJob, StorageError> {
+        self.inner
+            .admit_work_embedding_job(scope, declaration)
+            .await
+    }
+
+    async fn claim_work_embedding_job(
+        &self,
+        job_uuid: &str,
+        owner_uuid: &str,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.inner
+            .claim_work_embedding_job(job_uuid, owner_uuid, lease)
+            .await
+    }
+
+    async fn renew_work_embedding_job(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        lease: hylla_storage::WorkEmbeddingJobLease,
+    ) -> Result<hylla_storage::WorkEmbeddingJobFence, StorageError> {
+        self.inner.renew_work_embedding_job(fence, lease).await
+    }
+
+    async fn validate_work_embedding_job_fence(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.inner
+            .validate_work_embedding_job_fence(fence, now_ms)
+            .await
+    }
+
+    async fn checkpoint_work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        batch: hylla_storage::WorkEmbeddingAcceptedBatch,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.inner
+            .checkpoint_work_embedding_result(fence, batch, now_ms)
+            .await
+    }
+
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        scope: &ArtifactRef,
+        declaration: &hylla_storage::WorkEmbeddingDeclarationId,
+        now_ms: i64,
+    ) -> Result<hylla_storage::WorkEmbeddingJobResult, StorageError> {
+        self.inner
+            .publish_work_embedding_accepted_attempt(
+                fence,
+                attempt_uuid,
+                scope,
+                declaration,
+                now_ms,
+            )
+            .await
+    }
+
+    async fn work_embedding_result(
+        &self,
+        fence: &hylla_storage::WorkEmbeddingJobFence,
+        attempt_uuid: &str,
+        now_ms: i64,
+    ) -> Result<Option<hylla_storage::WorkEmbeddingJobResult>, StorageError> {
+        self.inner
+            .work_embedding_result(fence, attempt_uuid, now_ms)
+            .await
+    }
+
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        self.inner.ensure_work_receipt_schema().await
+    }
+
+    async fn work_receipt_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_receipt_projection_state(scope).await
+    }
+
+    async fn work_addressed_projection_state(
+        &self,
+        scope: &Scope,
+    ) -> Result<hylla_storage::WorkReceiptProjectionState, StorageError> {
+        self.inner.work_addressed_projection_state(scope).await
+    }
+    async fn publish_work_addressed_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_addressed_routes(scope, generation, routes)
+            .await
+    }
+    async fn apply_work_addressed_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkAddressedRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.inner
+            .apply_work_addressed_forward(cs, expect, routes)
+            .await
+    }
+
+    async fn publish_work_receipt_routes(
+        &self,
+        scope: &Scope,
+        generation: i64,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        self.inner
+            .publish_work_receipt_routes(scope, generation, routes)
+            .await
+    }
+
+    async fn apply_work_receipts_forward(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+        routes: &[hylla_storage::WorkReceiptRoute],
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.inner
+            .apply_work_receipts_forward(cs, expect, routes)
+            .await
+    }
+
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.inner.work_receipt_edges_at(scope, ids, recipients, at)
+    }
+
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        if q.kinds.is_empty() || q.kinds.iter().any(|kind| kind == "work.card") {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         faulted(self.inner.nodes(q), self.nodes.as_ref())
     }
 
@@ -621,6 +860,10 @@ impl Storage for Faulty {
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        if q.from.is_none() && q.to.is_none() {
+            self.bulk_reads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.inner.edges(q)
     }
 
@@ -650,7 +893,10 @@ impl Storage for Faulty {
         if let Some(rival) = rival {
             self.inner.apply(rival).await.expect("the rival lands");
         }
-        self.inner.high_water(scope).await
+        run_one_shot(&self.at_high_water).await;
+        let pin = self.inner.high_water(scope).await;
+        run_one_shot(&self.after_high_water).await;
+        pin
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
@@ -662,11 +908,138 @@ impl Storage for Faulty {
     }
 }
 
+/// Exercises durable job forwarding against a caller-owned real Work adapter.
+pub(crate) async fn assert_work_embedding_job_round_trip(store: &dyn Storage) {
+    let artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+    let node = Node {
+        core: hylla_model::NodeCore {
+            id: hylla_model::NodeIdBuilder::new(&artifact)
+                .segment("card")
+                .build(),
+            scope: Scope::Artifact(artifact.clone()),
+            kind: "work.Card".into(),
+            name: "card".into(),
+            content: Some("durable job forwarding control".into()),
+            ..Default::default()
+        },
+        version: hylla_model::SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        enrichment: None,
+    };
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            nodes: vec![node.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("real Work row");
+    let declaration = hylla_storage::WorkEmbeddingDeclarationId::parse("b".repeat(64)).unwrap();
+    let job = store
+        .admit_work_embedding_job(&artifact, &declaration)
+        .await
+        .expect("admit");
+    let fence = store
+        .claim_work_embedding_job(
+            &job.uuid,
+            "11111111-1111-4111-8111-111111111111",
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: 10,
+                lease_until_ms: 100,
+            },
+        )
+        .await
+        .expect("claim");
+    let fence = store
+        .renew_work_embedding_job(
+            &fence,
+            hylla_storage::WorkEmbeddingJobLease {
+                now_ms: 11,
+                lease_until_ms: 200,
+            },
+        )
+        .await
+        .expect("renew");
+    store
+        .validate_work_embedding_job_fence(&fence, 12)
+        .await
+        .expect("live fence");
+    let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
+        job_uuid: job.uuid,
+        attempt_uuid: "33333333-3333-4333-8333-333333333333".into(),
+        writes: vec![hylla_storage::EmbeddingWrite {
+            node_id: node.core.id.clone(),
+            facet: hylla_storage::EmbeddingFacet::Content,
+            expected_version_start: node.version.version_start,
+            expected_content_fingerprint: node.core.content_fingerprint(),
+            outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+        }],
+    };
+    let accepted = store
+        .checkpoint_work_embedding_result(&fence, batch.clone(), 12)
+        .await
+        .expect("checkpoint");
+    assert_eq!(
+        accepted.state,
+        hylla_storage::WorkEmbeddingResultState::Accepted
+    );
+    assert!(
+        store
+            .work_embedding_result(&fence, &batch.attempt_uuid, 12)
+            .await
+            .expect("recover")
+            .is_some_and(|result| result == accepted)
+    );
+    let published = store
+        .publish_work_embedding_accepted_attempt(
+            &fence,
+            &batch.attempt_uuid,
+            &artifact,
+            &declaration,
+            13,
+        )
+        .await
+        .expect("publish");
+    assert_eq!(
+        published.state,
+        hylla_storage::WorkEmbeddingResultState::Published
+    );
+    assert!(
+        store
+            .work_embedding_result(&fence, &batch.attempt_uuid, 13)
+            .await
+            .expect("recover published")
+            .is_some_and(|result| result == published)
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_ingest::embedding::ContentFallback;
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_fault_wrapper_forwards_durable_embedding_jobs_with_a_row_fault_armed() {
+        let storage = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .unwrap();
+        storage
+            .configure_embedding_dim(NonZeroU32::new(3).unwrap())
+            .unwrap();
+        storage.ensure_schema().await.unwrap();
+        storage.ensure_vector_schema().await.unwrap();
+        storage.ensure_work_receipt_schema().await.unwrap();
+        let mut faulty = Faulty::over(Arc::new(storage));
+        faulty.nodes = Some(RowFault::Refuse("nodes"));
+        assert_work_embedding_job_round_trip(&faulty).await;
+        let rows: Result<Vec<_>, _> =
+            futures::TryStreamExt::try_collect(faulty.nodes(NodeQuery::default())).await;
+        assert!(matches!(
+            rows,
+            Err(StorageError::ReadOnlyView { method: "nodes" })
+        ));
+    }
 
     #[tokio::test]
     async fn content_embedding_runtime_embeds_over_the_wire_at_the_declared_width() {

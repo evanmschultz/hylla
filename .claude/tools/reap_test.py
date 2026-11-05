@@ -126,6 +126,29 @@ check("REPO is the working tree holding reap.py, which holds the workspace manif
       reap.REPO)
 
 
+def mutation_build_dirs():
+    name = "hylla-gate-lane-mutfence-mutants"
+    dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+    check("mutation dirs: unowned -mutants target is enumerated and eligible",
+          why is None and name in dict(dirs) and dict(dirs)[name] is None, repr((dirs, why)))
+    sibling = os.path.join(_LANE_REPO_TMP, WT + "mutfence-mutants")
+    git(LANE_REPO, "worktree", "add", "--detach", sibling, "HEAD")
+    try:
+        dirs, why = reap.lane_build_dirs("mutfence", LANE_REPO, root=BOX)
+        reason = dict(dirs).get(name)
+        check("mutation dirs: registered sibling job owns the colliding -mutants target",
+              why is None and reason is not None and "registered lane" in reason,
+              repr((dirs, why)))
+        check("mutation dirs: sibling collision does not keep the parent's baseline",
+              "hylla-gate-lane-mutfence" in dict(dirs)
+              and dict(dirs)["hylla-gate-lane-mutfence"] is None, repr(dirs))
+    finally:
+        git(LANE_REPO, "worktree", "remove", sibling)
+
+
+mutation_build_dirs()
+
+
 def unit_world(root):
     """Scratch for U1 plus look-alikes that must survive a reap of U1."""
     c = root
@@ -393,6 +416,16 @@ def age(path, hours):
     os.utime(path, (t, t), follow_symlinks=False)
 
 
+def age_recently(path):
+    """Set every mtime under `path` to one hour ago — freshly touched, but never future."""
+    t = NOW - 3600
+    if os.path.isdir(path) and not os.path.islink(path):
+        for d, subdirs, files in os.walk(path, topdown=False):
+            for n in files + subdirs:
+                os.utime(os.path.join(d, n), (t, t), follow_symlinks=False)
+    os.utime(path, (t, t), follow_symlinks=False)
+
+
 def listing(*paths):
     return lambda: "p4242\n" + "".join(f"fcwd\nn{p}\n" for p in paths)
 
@@ -472,12 +505,12 @@ def run_sweep(root, repo, registry, p, **kw):
 
 REAPED = ("hylla-gate-lane-gone-mobile", "hylla-gate-lane-gone", "hylla-gate-lane-gone-anything",
           "hylla-gate-mut-DEAD-tauri", "mut2-DEAD", "mut2-DEAD.clippy.log", "cas-old-target",
-          "bage-gate-lane-a", "mut8-LEGACYDEAD", OLD)
+          "bage-gate-lane-a", "mut8-LEGACYDEAD")
 KEPT = ("hylla-gate-lane-qr-phone-mobile", "hylla-gate-lane-qr-phone-tauri", "hylla-gate-lane-qr-phone",
         "hylla-gate-lane-legacy-pfx", "hylla-gate-mut-LIVE1-mobile", "mut1-LIVE1", "mut1-LIVE1.log",
         "mut9-LIVE1",
         "hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", "hylla-busy", "hylla-gate-mut-HELD",
-        CUR, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
+        CUR, OLD, NEW, "other-dir", "hylla-file.log", "cas-clean-esc", "mut6-ESC\ty", *UNSAFE, *STANDING)
 
 
 def run_sweep_cases():
@@ -526,9 +559,33 @@ def run_sweep_cases():
             os.path.isdir(p[n]) for n in ("hylla-gate-mut-FRESH", "mut3-FRESH", "hylla-scratch-fresh", NEW))
         res["a dir holding a process cwd is kept"] = os.path.isdir(p["hylla-busy"])
         res["a dir holding an open file is kept"] = os.path.isdir(p["hylla-gate-mut-HELD"])
-        res["idle hylla-/cas-/bage-gate- dirs and old sessions are reaped"] = all(
-            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a", OLD))
+        res["idle hylla-/cas-/bage-gate- dirs are reaped"] = all(
+            not os.path.lexists(p[n]) for n in ("cas-old-target", "bage-gate-lane-a"))
         res["the current session is kept"] = os.path.isdir(p[CUR])
+        # A running session holds nothing open in its scratch between tool calls and may write
+        # nothing for days, so an idle dir of another session may be a live one.
+        res["a live session that wrote nothing lately keeps its dir, and the sweep says why"] = (
+            os.path.isdir(p[OLD])
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"]))
+        sized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: 3 * 1024 ** 3)
+        res["a session dir's line says its size, so a large one shows"] = any(
+            x == p[OLD] and "3.00 GiB" in why for x, why in sized["kept"])
+        unsized = run_sweep(root, repo, registry, p, dry_run=True, du=lambda _path: -1)
+        res["a size that could not be read says so, never a size"] = any(
+            x == p[OLD] and "size unknown" in why and "GiB" not in why for x, why in unsized["kept"])
+        asked, real_du = [], reap._du_bytes
+
+        def spying_du(path, timeout=None):
+            asked.append((path, timeout))
+            return 0
+        reap._du_bytes = spying_du
+        try:
+            run_sweep(root, repo, registry, p, dry_run=True)
+        finally:
+            reap._du_bytes = real_du
+        # A hung `du` on a session dir would hold an hourly sweep for ever.
+        res["a session dir's size is read under a bound"] = (
+            (p[OLD], reap.UNKNOWN_DU_TIMEOUT_S) in asked and (p[OLD], None) not in asked)
         res["names outside every pattern, and files at the root, are untouched"] = (
             os.path.isdir(p["other-dir"]) and os.path.isfile(p["hylla-file.log"]))
         res["symlinks are refused and their outside targets survive"] = (
@@ -593,7 +650,7 @@ def run_sweep_cases():
             rep = run_sweep(root, repo, registry, p, session_root=None, dry_run=True)
         planned = {x for x, _, _ in rep["deleted"]}
         res["a session-root marker file sweeps session scratch with no variable declared"] = (
-            p[OLD] in planned and p["mut8-LEGACYDEAD"] in planned and p[CUR] not in planned
+            p["mut8-LEGACYDEAD"] in planned and p[OLD] not in planned and p[CUR] not in planned
             and p[NEW] not in planned)
         with session_marker(session_root_of(root) + "\n"), \
                 declared(reap.SESSION_ROOT_VAR, os.path.join(root, "other-dir")):
@@ -658,9 +715,10 @@ def run_sweep_cases():
             reap.os.path.ismount = saved_ismount
         res["a declared root that is a mount point passes the required mount check"] = err is None
         rep = run_sweep(root, repo, registry, p, env={reap.IDLE_VAR: "6"})
-        res["no session id keeps every session dir and says so"] = (
+        res["with no session id every session dir stays, reported the same way"] = (
             all(os.path.isdir(p[s]) for s in (CUR, OLD, NEW))
-            and any("session undetermined" in n for n in rep["notes"]))
+            and any(x == p[OLD] and "reported only" in why for x, why in rep["kept"])
+            and not any("session undetermined" in n for n in rep["notes"]))
     with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-test-") as root, \
             tempfile.TemporaryDirectory() as outside:
         repo, registry, p = sweep_world(root, outside)
@@ -2250,6 +2308,219 @@ with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-held-") as held_root:
         f"p4242\nf3\nn{held_root}/a{chr(0x2028)}n{victim}\n", held_root))
     check("held paths U+2028: a name's tail is no second held path",
           got == set() and err is None, f"{got!r} {err!r}")
+
+# IDLE LANE CLEAN: the sweep cargo-cleans a REGISTERED lane's build dirs once the LANE — its
+# worktree plus every dir it exactly owns — has sat past the declared idle window. The unit is the
+# lane, not the dir, so a lane whose agent only reads for hours is judged by its newest change.
+# `cargo clean` removes a build dir WHOLE (the next build recreates it); the worktree and the
+# source are never touched, and the cost of a wrong guess is a rebuild, never work. Real cargo
+# target dirs, since a `cargo clean` that silently did nothing is the failure to catch. A dir
+# belongs to the LONGEST matching lane name, and only through `-`: a `.`-suffixed name is kept,
+# never cleaned.
+def copy_target(source, name, root):
+    shutil.copytree(source, os.path.join(root, name), symlinks=True)
+
+
+with tempfile.TemporaryDirectory(dir=BOX, prefix="reap-idle-") as root, \
+        tempfile.TemporaryDirectory() as outside:
+    repo = fresh_repo(outside)
+    # cargo clean runs with cwd=repo, so the repo holds a manifest like the real one does.
+    os.makedirs(os.path.join(repo, "src"))
+    with open(os.path.join(repo, "Cargo.toml"), "w") as fh:
+        fh.write('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+    with open(os.path.join(repo, "src", "lib.rs"), "w") as fh:
+        fh.write("pub fn f() {}\n")
+    git(repo, "add", "Cargo.toml", "src/lib.rs")
+    git(repo, "commit", "-q", "-m", "manifest")
+
+    # The build lands OUTSIDE the swept root, as a pristine source: cargo clean removes the
+    # whole target dir (as it does for land.py and the standing gate dirs), so the sweep-2
+    # prep re-copies from here instead of aging dirs the first sweep took away.
+    pristine = os.path.join(outside, "probe-target")
+    built = subprocess.run(["cargo", "build", "-q", "--offline"], cwd=repo, capture_output=True,
+                           text=True, env={**os.environ, "CARGO_TARGET_DIR": pristine})
+    if built.returncode:
+        raise RuntimeError(f"could not build a real target dir: {built.stderr}")
+    CARGO_NAMES = ("old", "old-tauri", "old-mobile", "held", "held-mobile", "dev-phone",
+                   "dev-phone-tauri", "gone", "gone-tauri", "sym", "sym-tauri", "a", "a-tauri",
+                   "a-rel", "warm", "warm-tauri", "edge", "past")
+    for n in CARGO_NAMES:
+        copy_target(pristine, f"hylla-gate-lane-{n}", root)
+    # A dir cargo did not make, and a `.`-suffixed name: both keep, whatever the lane's age.
+    mk(os.path.join(root, "hylla-gate-lane-old-docwarn"), os.path.join(root, "hylla-gate-lane-a.x"))
+    JOBS = ("old", "warm", "held", "dev-phone", "gone", "sym", "a", "a-rel", "edge", "past")
+    for job in JOBS:
+        git(repo, "worktree", "add", "-q", "-b", BR + job, os.path.join(outside, "lanes", WT + job))
+    outside_fresh = os.path.join(outside, "fresh-outside.txt")
+    with open(outside_fresh, "w") as fh:
+        fh.write("fresh\n")
+    os.symlink(outside_fresh, os.path.join(outside, "lanes", WT + "sym", "link"))
+    for job in JOBS:
+        age(os.path.join(outside, "lanes", WT + job), 48)
+    for name in os.listdir(root):
+        age(os.path.join(root, name), 48)
+    # The window's boundary: a lane 5.9 h old keeps (inside the 6 h window), a lane 6.1 h old
+    # cleans (past it). Both sides of `age < idle_s` are watched, so a threshold the suite
+    # cannot distinguish is impossible.
+    for path in (os.path.join(outside, "lanes", WT + "edge"),
+                 os.path.join(root, "hylla-gate-lane-edge")):
+        age(path, 5.9)
+    for path in (os.path.join(outside, "lanes", WT + "past"),
+                 os.path.join(root, "hylla-gate-lane-past")):
+        age(path, 6.1)
+    # Freshness markers, applied after the aging: a-rel's agent is working (its worktree), warm's
+    # agent touched one build dir, and the symlink's TARGET is fresh but the link itself is not.
+    # Each marker is set 1 h old, never "now": a marker written after `NOW` has a future mtime,
+    # and a negative age passes any threshold. The whole subtree is aged, because writing the
+    # marker freshens its dirs too.
+    with open(os.path.join(outside, "lanes", WT + "a-rel", "rel.txt"), "w") as fh:
+        fh.write("now\n")
+    age_recently(os.path.join(outside, "lanes", WT + "a-rel"))
+    with open(os.path.join(root, "hylla-gate-lane-warm-tauri", "debug", "deps", "now.rlib"),
+              "w") as fh:
+        fh.write("now\n")
+    age_recently(os.path.join(root, "hylla-gate-lane-warm-tauri"))
+    with open(outside_fresh, "w") as fh:
+        fh.write("fresh now\n")
+    os.utime(outside_fresh, (NOW - 3600, NOW - 3600))
+    # The gone lane: registered, but its worktree path provably absent (git still lists it).
+    shutil.rmtree(os.path.join(outside, "lanes", WT + "gone"))
+    registry = os.path.join(outside, "live.json")
+    # live_units refuses an unreadable registry rather than guessing, so the file is written
+    # the way the tooling writes it (sweep_world does the same).
+    reap.live_add("NOLANE", registry)
+    # Evidence: one dir cited only by a done card (swept), one by a live card (kept).
+    reap.evidence("evdone", ["carddone7"], root=root)
+    reap.evidence("evlive", ["cardlive9"], root=root)
+    reap.evidence_done("carddone7", root=root)
+    age(os.path.join(root, "hylla-evidence-evdone"), 48)
+    age(os.path.join(root, "hylla-evidence-evlive"), 48)
+    age(os.path.join(root, reap.CARDS_DONE_DIR), 48)
+
+    # A later section rebinds the file's `listing` helper, so this one carries its own builder
+    # with the same shape: lsof's `-Fn` text naming the held paths.
+    def idle_listing(*paths):
+        return lambda: "p4242\n" + "".join(f"fcwd\nn{p}\n" for p in paths)
+
+    def run_idle(**kw):
+        kw.setdefault("env", {reap.IDLE_VAR: "6"})
+        kw.setdefault("lsof", idle_listing(os.path.join(root, "hylla-gate-lane-held-mobile",
+                                                        "debug")))
+        now = kw.pop("now", NOW)
+        # The declared session root must exist (the other sections' worlds create theirs by
+        # making dirs inside it); this world puts nothing there, so create it.
+        os.makedirs(session_root_of(root), exist_ok=True)
+        with declared(reap.SESSION_ROOT_VAR, session_root_of(root)):
+            return reap.sweep(root=root, repo=repo, uid=UID, now=now, registry=registry, **kw)
+
+    # Control, before any sweep: every cargo-made dir exists and holds rlibs. The path is
+    # spelled with the prefix and asserted to EXIST, so a wrong path fails loudly here
+    # instead of reading as "no rlibs" (the bug this control was added for).
+    missing = [n for n in CARGO_NAMES
+               if not os.path.isdir(os.path.join(root, f"hylla-gate-lane-{n}"))
+               or not rlibs(os.path.join(root, f"hylla-gate-lane-{n}"))]
+    check("idle lanes: control, every cargo-made dir exists with rlibs before any sweep",
+          not missing, f"missing or bare: {missing}")
+
+    lanes_cleaned_soon = ("hylla-gate-lane-old", "hylla-gate-lane-old-tauri",
+                          "hylla-gate-lane-old-mobile", "hylla-gate-lane-held",
+                          "hylla-gate-lane-gone", "hylla-gate-lane-gone-tauri",
+                          "hylla-gate-lane-sym", "hylla-gate-lane-sym-tauri",
+                          "hylla-gate-lane-a", "hylla-gate-lane-a-tauri",
+                          "hylla-gate-lane-dev-phone", "hylla-gate-lane-past")
+    dry = run_idle(dry_run=True)
+    check("idle lanes: --dry-run names every dir it would clean, with sizes",
+          sorted(os.path.basename(x) for x, _s, _w in dry.get("cleaned", []))
+          == sorted(lanes_cleaned_soon)
+          and all(s > 0 for _x, s, _w in dry.get("cleaned", [])), str(dry.get("cleaned")))
+    check("idle lanes: --dry-run measures the idleness walk per lane, so the cost ships with a "
+          "number", any("walk" in n and "old" in n for n in dry.get("notes", [])),
+          str(dry.get("notes")))
+    bare = [n for n in CARGO_NAMES
+            if not rlibs(os.path.join(root, f"hylla-gate-lane-{n}"))]
+    check("idle lanes: --dry-run cleans nothing", not bare, f"dirs without rlibs: {bare}")
+    listed = reap.evidence_report(root=root, now=NOW)
+    check("evidence: the report lists every evidence dir with sizes and ages",
+          {os.path.basename(x) for x, _s, _a in listed} == {"hylla-evidence-evdone",
+                                                           "hylla-evidence-evlive"},
+          str(listed))
+    _, err = attempt(lambda: reap.sweep(root=root, repo=repo, uid=UID, now=NOW,
+                                        registry=registry, lsof=lambda: NOTHING_HELD, env={}))
+    check("idle lanes: an undeclared idle window refuses before anything is touched",
+          isinstance(err, reap.ReapError) and reap.IDLE_VAR in str(err), repr(err))
+
+    rep = run_idle()
+    cleaned = {os.path.basename(x) for x, _s, _w in rep.get("cleaned", [])}
+    kept = {os.path.basename(x): w for x, w in rep.get("kept", [])}
+    check("idle lanes: an idle registered lane's dirs are cargo-cleaned, sizes reported",
+          cleaned == set(lanes_cleaned_soon)
+          and all(not rlibs(os.path.join(root, n)) for n in lanes_cleaned_soon),
+          f"cleaned={sorted(cleaned)}")
+    check("idle lanes: cleaned dirs are gone whole; the worktree stays",
+          os.path.isdir(os.path.join(outside, "lanes", WT + "old"))
+          and all(not os.path.lexists(os.path.join(root, n)) for n in lanes_cleaned_soon), "")
+    check("idle lanes: a FRESH lane keeps its dirs (the agent is working)",
+          os.path.basename("hylla-gate-lane-a-rel") in kept
+          and rlibs(os.path.join(root, "hylla-gate-lane-a-rel")), str(kept.get(
+              "hylla-gate-lane-a-rel")))
+    check("idle lanes: the LANE is the unit — one fresh build dir keeps the whole lane",
+          all(f"hylla-gate-lane-warm{n}" in kept and rlibs(os.path.join(root, f"hylla-gate-lane-warm{n}"))
+              for n in ("", "-tauri")), str({k: kept[k] for k in kept if "warm" in k}))
+    check("idle lanes: a dir a process holds is kept while its lane's other dirs still clean",
+          "hylla-gate-lane-held-mobile" in kept
+          and rlibs(os.path.join(root, "hylla-gate-lane-held-mobile")), str(kept))
+    check("idle lanes: the dev app's dir is never cleaned, however idle",
+          "hylla-gate-lane-dev-phone-tauri" in kept
+          and rlibs(os.path.join(root, "hylla-gate-lane-dev-phone-tauri")), str(kept))
+    check("idle lanes: a registered worktree whose path is provably gone does not keep its dirs",
+          "hylla-gate-lane-gone" in cleaned and "hylla-gate-lane-gone-tauri" in cleaned, str(cleaned))
+    check("idle lanes: a dir cargo did not make is kept with its contents",
+          "hylla-gate-lane-old-docwarn" in kept
+          and os.path.isfile(os.path.join(root, "hylla-gate-lane-old-docwarn", "debug", "deps",
+                                          "x.rlib")), str(kept))
+    check("idle lanes: a symlink to a fresh file outside does not keep the lane fresh",
+          "hylla-gate-lane-sym" in cleaned, str(cleaned))
+    check("idle lanes: a `.`-suffixed name is kept, never cleaned",
+          "hylla-gate-lane-a.x" in kept and os.path.isdir(os.path.join(root, "hylla-gate-lane-a.x")),
+          str(kept))
+    check("idle lanes: an owned dir that survives says its ownership, whatever kept it",
+          all("owned by a registered" in kept.get(n, "") for n in
+              ("hylla-gate-lane-a-rel", "hylla-gate-lane-warm", "hylla-gate-lane-warm-tauri",
+               "hylla-gate-lane-held-mobile", "hylla-gate-lane-dev-phone-tauri",
+               "hylla-gate-lane-old-docwarn", "hylla-gate-lane-a.x")),
+          str({k: kept[k] for k in kept if k.startswith("hylla-gate-lane-")}))
+    check("evidence: a dir cited only by done cards is swept; a live card's is kept",
+          not os.path.exists(os.path.join(root, "hylla-evidence-evdone"))
+          and os.path.isdir(os.path.join(root, "hylla-evidence-evlive")), "")
+    check("idle lanes: a lane 5.9 h old sits inside the 6 h window and keeps",
+          "hylla-gate-lane-edge" in kept
+          and rlibs(os.path.join(root, "hylla-gate-lane-edge")), str(kept.get(
+              "hylla-gate-lane-edge")))
+    check("idle lanes: a lane 6.1 h old is past the window and cleans",
+          "hylla-gate-lane-past" in cleaned, str(cleaned))
+
+    # The direction reversed: a-rel idle, a fresh. The first sweep cargo-cleaned the idle
+    # lanes' dirs — cargo clean removes the whole target dir — so a dir this prep ages is
+    # re-copied from the pristine build ONLY when the sweep removed it: the control's kept
+    # dirs keep their own bytes, and a faulted sweep's removed dirs are rebuilt so the rows
+    # fail by name instead of crashing.
+    for n in ("hylla-gate-lane-a", "hylla-gate-lane-a-tauri", "hylla-gate-lane-a-rel"):
+        if not os.path.isdir(os.path.join(root, n)):
+            copy_target(pristine, n, root)
+        age(os.path.join(root, n), 48)
+    age(os.path.join(outside, "lanes", WT + "a"), 48)
+    age(os.path.join(outside, "lanes", WT + "a-rel"), 48)
+    with open(os.path.join(outside, "lanes", WT + "a", "a.txt"), "a") as fh:
+        fh.write("now\n")
+    age_recently(os.path.join(outside, "lanes", WT + "a"))
+    rep2 = run_idle()
+    cleaned2 = {os.path.basename(x) for x, _s, _w in rep2.get("cleaned", [])}
+    check("idle lanes: ownership resolves the other way round too",
+          "hylla-gate-lane-a-rel" in cleaned2
+          and "hylla-gate-lane-a" not in cleaned2
+          and rlibs(os.path.join(root, "hylla-gate-lane-a"))
+          and not rlibs(os.path.join(root, "hylla-gate-lane-a-rel")),
+          f"cleaned={sorted(cleaned2)}")
 
 for name, ok, detail in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n        {detail}"))

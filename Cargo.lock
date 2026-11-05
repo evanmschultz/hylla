@@ -2494,6 +2494,7 @@ dependencies = [
  "anyhow",
  "camino",
  "clap",
+ "gix",
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
@@ -2990,6 +2991,8 @@ dependencies = [
  "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
+ "hylla-storage",
+ "hylla-storage-sqlite",
  "lagom-core",
  "rusqlite",
  "serde",
@@ -3049,6 +3052,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures",
+ "hylla-config",
+ "hylla-llm",
  "hylla-model",
  "hylla-sqlite",
  "hylla-storage",
@@ -3099,6 +3104,7 @@ dependencies = [
  "hylla-storage-sqlite",
  "hylla-test-support",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -6413,6 +6419,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "hylla-runtime",
  "serde",
  "serde_json",
  "sha2 0.11.0",

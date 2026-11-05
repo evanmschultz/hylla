@@ -345,6 +345,17 @@ def wait(checkout, timeout=None, log=None, argv=None):
     here when it is stale and nobody is. Raises GraphError past `timeout`."""
     timeout = TIMEOUT_S if timeout is None else timeout
     cwd = os.path.realpath(checkout)
+    try:
+        registration = subprocess.run(
+            ["git", "-C", cwd, "worktree", "list", "--porcelain", "-z"],
+            capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise GraphError(f"{cwd} is not a readable registered worktree: {error}") from None
+    records = registration.stdout.split(b"\0\0")
+    if registration.returncode or not any(
+            record.split(b"\0")[0] == b"worktree " + os.fsencode(cwd)
+            and b"bare" not in record.split(b"\0") for record in records):
+        raise GraphError(f"{cwd} is not an exact registered worktree root")
     deadline = time.monotonic() + timeout
     why = "never checked"
     while time.monotonic() < deadline:

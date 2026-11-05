@@ -833,7 +833,12 @@ fn every_sm_op_refuses_before_deserialization() {
         let schema = advertised_tool.get("inputSchema").unwrap_or_else(|| {
             panic!("{wire_name}: advertised tool has no inputSchema: {advertised_tool}")
         });
-        let valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        let mut valid = synthesize_valid(schema, schema, wire_name, "$", 0);
+        if wire_name == "hylla_settings_board_catchup_set" {
+            // JSON Schema cannot express the lease/renewal relation.
+            valid["lease_ms"] = json!(60_000);
+            valid["renew_ms"] = json!(20_000);
+        }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 

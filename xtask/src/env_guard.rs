@@ -577,7 +577,14 @@ fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
         });
     }
     // `include!` (any delimiter) and a macro-built `mod $x;` load files the
-    // guard cannot name, so each is an ungated load of any file.
+    // guard cannot name, so each is an ungated load of any file — unless its
+    // whole line sits inside a `#[cfg(test)]` block, where it is compiled
+    // only into tests and so is a gated load that exempts nothing.
+    let test_lines: HashSet<usize> = classify_lines(&content)
+        .into_iter()
+        .filter(|l| l.test_at_end)
+        .map(|l| l.line)
+        .collect();
     for (i, (line, tok)) in toks.iter().enumerate() {
         let next = |k: usize| toks.get(i + k).map(|t| t.1.as_str());
         let any_file =
@@ -586,7 +593,7 @@ fn module_decls(file: &Path) -> Result<Vec<ModDecl>> {
             let text = lines[line - 1].trim().to_owned();
             out.push(ModDecl {
                 name: String::new(),
-                gated: false,
+                gated: test_lines.contains(line),
                 path: ModPath::Unresolved(text.clone()),
                 top_level: false,
                 parsed: false,
@@ -716,7 +723,27 @@ fn scan_file(path: &Path) -> Result<Vec<Violation>> {
 pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
     let content =
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(classify_lines(&content)
+        .into_iter()
+        .filter(|l| !l.test_at_start)
+        .map(|l| (l.line, l.text.to_owned()))
+        .collect())
+}
 
+/// One code line of a file and where it sits against `#[cfg(test)]` scopes.
+struct CodeLine<'a> {
+    /// 1-based line number.
+    line: usize,
+    text: &'a str,
+    /// The line starts inside a `#[cfg(test)]` item's block.
+    test_at_start: bool,
+    /// That block is still open when the line ends, so nothing on the line
+    /// sits outside it.
+    test_at_end: bool,
+}
+
+/// The lines [`code_lines`] considers, each with its `#[cfg(test)]` scope.
+fn classify_lines(content: &str) -> Vec<CodeLine<'_>> {
     let mut out = Vec::new();
     // `depth` = current `{`/`}` nesting depth. `test_scope_depth` = Some(d)
     // once a `#[cfg(test)]`-attributed item opened its block at depth `d`
@@ -734,6 +761,7 @@ pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
         // scanned for `#[cfg(test)]` or banned reads, but its braces are still
         // consumed (inertly) by the lexer below so `lex`/`depth` stay correct.
         let line_starts_in_code = matches!(lex, Lex::Code);
+        let mut kept = None;
         if line_starts_in_code {
             let trimmed = line.trim_start();
 
@@ -745,10 +773,7 @@ pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
             if trimmed.starts_with("#[cfg(test)]") {
                 pending_cfg_test = true;
             } else if !trimmed.starts_with('#') && !trimmed.is_empty() {
-                let in_test_scope = test_scope_depth.is_some_and(|d| depth > d);
-                if !in_test_scope {
-                    out.push((idx + 1, line.to_string()));
-                }
+                kept = Some(test_scope_depth.is_some_and(|d| depth > d));
             }
         }
 
@@ -774,9 +799,17 @@ pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
                 _ => {}
             }
         }
+        if let Some(test_at_start) = kept {
+            out.push(CodeLine {
+                line: idx + 1,
+                text: line,
+                test_at_start,
+                test_at_end: test_at_start && test_scope_depth.is_some_and(|d| depth > d),
+            });
+        }
     }
 
-    Ok(out)
+    out
 }
 
 /// `line` with every string, char-literal and comment character blanked to a
@@ -1506,6 +1539,42 @@ mod tests {
             assert_eq!(report.notes.len(), 1, "{lib}: {:?}", report.notes);
             assert!(report.notes[0].contains(at), "{}", report.notes[0]);
         }
+    }
+
+    /// An `include!` inside a `#[cfg(test)]` block is compiled only into
+    /// tests: it leaves a cfg(test) file exempt, notes the site, and a real
+    /// production read beside it is still flagged.
+    #[test]
+    fn an_include_inside_a_cfg_test_block_keeps_cfg_test_files_exempt() {
+        let dir = probe_tree(&[
+            (
+                "lib.rs",
+                "pub mod a;\npub mod prod;\n#[cfg(test)]\nmod tests {\n    mod m {\n        include!(\"m.rs\");\n    }\n}\n",
+            ),
+            GATED_PATH_TO_BAR,
+            ("bar.rs", READ),
+            ("prod.rs", READ),
+        ]);
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(flagged_names(&report), ["prod.rs"]);
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert!(report.notes[0].contains("lib.rs:6"), "{}", report.notes[0]);
+    }
+
+    /// An `include!` on the line that closes a `#[cfg(test)]` block sits
+    /// outside it, so it still guards any file.
+    #[test]
+    fn an_include_after_a_cfg_test_block_closes_still_guards_any_file() {
+        let dir = probe_tree(&[
+            (
+                "lib.rs",
+                "pub mod a;\n#[cfg(test)]\nmod tests {\n    fn t() {}\n} include!(\"m.rs\");\n",
+            ),
+            GATED_PATH_TO_BAR,
+            ("bar.rs", READ),
+        ]);
+        let report = scan_report(dir.path()).unwrap();
+        assert_eq!(flagged_names(&report), ["bar.rs"]);
     }
 
     /// The new guard flags every line `main`'s guard flags, on every probe

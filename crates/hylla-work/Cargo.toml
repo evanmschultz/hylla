@@ -45,6 +45,8 @@ tempfile = { workspace = true }
 hylla-test-support = { path = "../hylla-test-support" }
 # Real git repositories built through gix, for links pinned to a commit.
 hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
+# A plain connection reads the journal mode the file itself carries.
+rusqlite = { workspace = true }
 
 [lints]
 workspace = true

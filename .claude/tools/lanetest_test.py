@@ -115,10 +115,21 @@ def lsof_now():
     return reap.lsof_snapshot()
 
 
+def recorded_dead_keeper(job, root):
+    # Name-only devices are not ownership evidence for a release.
+    path, _ = lt.ensure(job, root)
+    records = lt.records(path)
+    records.append({"pid": DEAD, "start": "fixture dead keeper", "comm": "/fixture/keeper",
+                    "role": "keeper"})
+    with open(os.path.join(path, lt.PIDS), "w") as target:
+        json.dump(records, target)
+
+
 def release_stops_exactly_its_own():
     root = new_root("own")
     pid = sleeper("probe", root)
     other = sleeper("probe2", root)
+    recorded_dead_keeper("probe", root)
     sim = FakeSim([f"cas-sim-probe-{DEAD}", f"cas-sim-probe-{LIVE}", f"cas-sim-probe2-{DEAD}",
                    "Dev Phone", "Dev Phone Small"])
     rep = lt.release("probe", root, sim_runner=sim, lsof=lsof_now)
@@ -150,6 +161,7 @@ def release_stops_companions_of_deleted_sims():
 
     root = new_root("comp")
     sleeper("comp", root)
+    recorded_dead_keeper("comp", root)
     comps, sim = world()
     dry = lt.release("comp", root, dry_run=True, sim_runner=sim, lsof=lsof_now)
     time.sleep(0.2)
@@ -419,8 +431,10 @@ def release_survives_a_broken_queue():
 
 
 def hook_release_survives_a_queue_entry_it_refuses():
-    """The owner hook runs this module as a program, so the queue's errors are another copy's
-    classes: a stored entry the queue refuses still lets the release finish."""
+    """Unreadable queue ownership must preserve the hook's evidence and name the failure.
+
+    A valid empty queue is the control: the same job can then finish its release.
+    """
     root = new_root("hookcopy")
     lt.ensure("hookcopy", root)
     lanes = queued(root)
@@ -436,8 +450,22 @@ def hook_release_survives_a_queue_entry_it_refuses():
                          env=env, capture_output=True, text=True, timeout=120)
     if "Traceback" in ran.stderr:
         fail(f"the hook's release died on the queue's error: {ran.stderr[-600:]}")
-    if os.path.lexists(lt.testdir("hookcopy", root)):
-        fail(f"the hook's release kept the test dir: {ran.stdout} {ran.stderr[-300:]}")
+    if ran.returncode == 0 or "queue ownership unreadable" not in ran.stdout:
+        fail(f"the hook hid corrupt ownership: {ran.returncode} {ran.stdout} {ran.stderr}")
+    if not os.path.isdir(lt.testdir("hookcopy", root)):
+        fail("the hook discarded evidence while queue ownership was unreadable")
+    state["holders"] = []
+    with open(os.path.join(root, lanes.QUEUE_STATE), "w") as fh:
+        json.dump(state, fh)
+    bootstrap = ("import sys, runpy; sys.path.insert(0, sys.argv[1]); import devices; "
+                 "devices._run = lambda argv, runner=None: (0, '{\"devices\":{}}', ''); "
+                 "sys.argv = [sys.argv[1] + '/lanetest.py', 'release', 'hookcopy']; "
+                 "runpy.run_path(sys.argv[0], run_name='__main__')")
+    control = subprocess.run([sys.executable, "-B", "-c", bootstrap,
+                              os.path.dirname(os.path.abspath(__file__))],
+                             env=env, capture_output=True, text=True, timeout=120)
+    if control.returncode or os.path.lexists(lt.testdir("hookcopy", root)):
+        fail(f"valid ownership control did not release: {control.stdout} {control.stderr}")
 
 
 def lane_bundle(root, job, program=None, ident="app.hylla.test.slot0", suffix=reap.TAURI):
@@ -2257,6 +2285,7 @@ def sweep_releases_only_dead_lanes():
         subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
     live_pid = sleeper("alive", root)
     dead_pid = sleeper("dead", root)
+    recorded_dead_keeper("dead", root)
     os.makedirs(lt.testdir("ghost", root))
     with open(lt.testdir("flat", root), "w") as fh:
         fh.write("x\n")
@@ -3071,6 +3100,12 @@ def suite_cases_end_as_what_they_are():
         fail(f"the timeout's detail was not kept: {detail['owned_deadline']}")
     if not any("expected 2 cards" in d for d in detail["wrong_value"]):
         fail(f"the wrong value's detail was not kept: {detail['wrong_value']}")
+    if "wrong_value: expected 2 cards, saw 3" not in done.stdout:
+        fail(f"stdout omitted the failed case name: {done.stdout}")
+    for case in report["cases"]:
+        for message in case["detail"]:
+            if f"{case['case']}: {message}" not in done.stdout:
+                fail(f"stdout did not attribute {message!r} to {case['case']}")
 
 
 def suite_failure_outside_any_case_is_reported():

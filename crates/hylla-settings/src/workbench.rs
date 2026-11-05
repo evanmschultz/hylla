@@ -338,7 +338,9 @@ mod tests {
                 .await?;
             Ok(())
         }
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.setting_set(WORKBENCH_KEY, &older).await.unwrap();
         rewind(&db).await.expect("the file predates the step");
         drop(db);
@@ -353,6 +355,9 @@ mod tests {
         );
 
         db.workbench_set(&layout()).await.unwrap();
+        crate::migrate::before_command_step(db.conn())
+            .await
+            .expect("legacy schema");
         rewind(&db).await.expect("rewind");
         drop(db);
         let db = SettingsDb::open(&path).await.expect("reopen migrates");

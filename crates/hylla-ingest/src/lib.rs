@@ -27,6 +27,7 @@ pub mod lsp {
     pub mod ready;
     pub mod session;
     pub mod symbols;
+    pub mod trace;
     pub mod workspace;
 }
 pub mod parser;
@@ -37,6 +38,8 @@ pub mod report;
 pub mod retraction;
 pub mod router;
 pub mod runner;
+#[cfg(feature = "settings-translation")]
+pub mod settings_translation;
 pub mod skiplist;
 pub mod source;
 pub mod split;

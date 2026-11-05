@@ -51,6 +51,20 @@ pub struct WorkCardFacts {
     pub thread_latest: Snapshot,
 }
 
+/// The cards one compact facts read covers, so its cost follows those cards and
+/// a bad row anywhere else neither costs it nor fails it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkCardSelection {
+    /// The cards with these ids; an id with no card at the pin is left out.
+    Ids(Vec<NodeId>),
+    /// The cards whose id starts with this text.
+    IdsStarting(String),
+    /// The open cards each of these columns holds. A row that holds no such
+    /// column as text is in none of them, and an archived card has no place in
+    /// a column's order, so neither is read.
+    Columns(Vec<String>),
+}
+
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
 ///
@@ -1535,6 +1549,15 @@ pub struct IngestCheckpoint {
     pub result_receipt: Option<Vec<u8>>,
 }
 
+/// Exact retained generation whose accepted summary needs replacement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedSummaryInvalidation {
+    pub node_id: NodeId,
+    pub expected_uuid: String,
+    pub expected_version_start: Snapshot,
+    pub expected_content_fingerprint: hylla_model::HashHex,
+}
+
 /// Complete candidate payload for the atomic structural+embedding transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestCandidateApply {
@@ -1562,6 +1585,8 @@ pub struct IngestCandidateApply {
     pub write_digest: IngestDigest,
     /// Complete structural graph mutation.
     pub changes: ChangeSet,
+    /// Durable replacement obligations; accepted prose and vectors stay intact.
+    pub retained_summary_invalidations: Vec<RetainedSummaryInvalidation>,
     /// Complete terminal embedding fanout; empty is explicitly vectorless.
     pub embeddings: Vec<EmbeddingWrite>,
     /// Opaque receipt encoding version.
@@ -1614,6 +1639,39 @@ pub struct IngestFinalizeOutcome {
     pub checkpoint: IngestCheckpoint,
     /// `true` only for the call that atomically published head+receipt.
     pub newly_finalized: bool,
+}
+
+/// A receipt version validated by the Work decoder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceiptRoute {
+    /// Receipt node identity.
+    pub node_id: NodeId,
+    /// Exact stored version covered by validation.
+    pub version_start: Snapshot,
+    /// Validated receipt owner.
+    pub recipient: String,
+}
+
+/// An item version whose routing metadata was validated by the Work decoder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAddressedRoute {
+    /// Exact item identity.
+    pub node_id: NodeId,
+    /// Exact stored version covered by validation.
+    pub version_start: Snapshot,
+    /// Compact encoded Work payload with its valid body string removed.
+    pub validation_content: String,
+    /// Recipients and recipient-add provenance names, deduplicated.
+    pub recipients: Vec<String>,
+}
+
+/// Source generation and completeness of the derived receipt index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkReceiptProjectionState {
+    /// Advances transactionally on graph mutations.
+    pub generation: i64,
+    /// True only when all receipt versions in this generation were validated.
+    pub ready: bool,
 }
 
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
@@ -2709,6 +2767,18 @@ pub trait Storage: Send + Sync {
         }))
     }
 
+    /// Streams addressed identities and recipient-add provenance at a pin without bodies.
+    fn work_addressed_ids(
+        &self,
+        _scope: Scope,
+        _at: Snapshot,
+        _recipients: Vec<String>,
+    ) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
     /// Reads recipient-removal records on one card's pinned thread, without discussion bodies.
     ///
     /// # Errors
@@ -2722,13 +2792,16 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkBoardReadUnsupported)
     }
 
-    /// Reads compact card ordering facts at one pin, with activity grouped per card.
+    /// Reads compact card ordering facts of the selected cards alone, at one pin, with
+    /// activity grouped per card.
     ///
     /// # Errors
-    /// Storage failure or an adapter without the compact projection.
-    async fn work_card_facts(
+    /// A selected row that cannot be read, storage failure or an adapter without
+    /// the compact projection.
+    async fn work_card_facts_of(
         &self,
         _scope: &Scope,
+        _cards: &WorkCardSelection,
         _at: Snapshot,
     ) -> Result<Vec<WorkCardFacts>, StorageError> {
         Err(StorageError::WorkBoardReadUnsupported)
@@ -2745,6 +2818,208 @@ pub trait Storage: Send + Sync {
         _at: Snapshot,
     ) -> Result<Node, StorageError> {
         Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// Reads exactly the requested identity/pin pairs, preserving input order and duplicates.
+    /// Each pair retains its own read error; a failed batch never returns partial success.
+    async fn get_node_pairs(
+        &self,
+        _scope: &Scope,
+        _pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        Err(StorageError::NodeIdentityReadUnsupported)
+    }
+
+    /// Streams pinned identities as a set; absent identities are omitted.
+    fn nodes_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::NodeIdentityReadUnsupported)
+        }))
+    }
+
+    /// Validation-only work rows may omit valid body/title text, never other metadata.
+    /// These rows must not enter rendering views or decoded caches.
+    fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.nodes_by_ids_at(scope, ids, at)
+    }
+
+    /// Streams pinned incident edges for an identity set. `incoming` selects targets.
+    fn edges_by_ids_at(
+        &self,
+        _scope: &Scope,
+        _ids: &[NodeId],
+        _incoming: bool,
+        _kinds: &[String],
+        _at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::stream::once(async {
+            Err(StorageError::WorkBoardReadUnsupported)
+        }))
+    }
+
+    /// Atomically admits durable pending work, coalesced by artifact, branch and
+    /// resolved non-secret declaration identity within this adapter's store.
+    /// Repeated and concurrent admissions return the same persisted job UUID.
+    /// Requires Work schema initialization; never launches a worker or marks coverage ready.
+    async fn admit_work_embedding_job(
+        &self,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+    ) -> Result<crate::WorkEmbeddingJob, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Claims unowned or expired pending intent. Every claim advances the epoch,
+    /// including an expired claim by the same owner. Active owners must renew with
+    /// their current token instead of claiming again.
+    async fn claim_work_embedding_job(
+        &self,
+        _job_uuid: &str,
+        _owner_uuid: &str,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Renews a live exact token with a strictly later expiry and a new epoch.
+    /// Old tokens cease to authorize work, even for the same owner.
+    async fn renew_work_embedding_job(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _lease: crate::WorkEmbeddingJobLease,
+    ) -> Result<crate::WorkEmbeddingJobFence, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checks an exact live ownership token at the adapter's write lock.
+    /// This check alone cannot authorize a later write: a future checkpoint or
+    /// publication operation must repeat it inside its own write transaction.
+    async fn validate_work_embedding_job_fence(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _now_ms: i64,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Checkpoints accepted provider outcomes without publishing vectors. The exact live
+    /// fence is checked inside the checkpoint transaction, including on retries.
+    async fn checkpoint_work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _batch: crate::WorkEmbeddingAcceptedBatch,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Publishes a durable accepted attempt atomically with its terminal state.
+    /// The captured declaration must match admission; callers still owe a paired
+    /// settings-freshness bridge. Content anchors do not authorize summary writes.
+    async fn publish_work_embedding_accepted_attempt(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _scope: &ArtifactRef,
+        _declaration: &crate::WorkEmbeddingDeclarationId,
+        _now_ms: i64,
+    ) -> Result<crate::WorkEmbeddingJobResult, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Internal recovery only. Requires the job's current live fence, not the owner
+    /// that originally accepted the batch. Never expose payloads in public status.
+    async fn work_embedding_result(
+        &self,
+        _fence: &crate::WorkEmbeddingJobFence,
+        _attempt_uuid: &str,
+        _now_ms: i64,
+    ) -> Result<Option<crate::WorkEmbeddingJobResult>, StorageError> {
+        Err(StorageError::WorkEmbeddingJobUnsupported)
+    }
+
+    /// Initializes derived receipt storage only for a Work store.
+    async fn ensure_work_receipt_schema(&self) -> Result<(), StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads the generation guarding Work's validated receipt projection.
+    async fn work_receipt_projection_state(
+        &self,
+        _scope: &Scope,
+    ) -> Result<WorkReceiptProjectionState, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Publishes a complete validated index only if the source generation still matches.
+    /// A stale generation returns false without changing the index or readiness.
+    async fn publish_work_receipt_routes(
+        &self,
+        _scope: &Scope,
+        _generation: i64,
+        _routes: &[WorkReceiptRoute],
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Publishes complete addressed metadata against its source generation.
+    async fn publish_work_addressed_routes(
+        &self,
+        _scope: &Scope,
+        _generation: i64,
+        _routes: &[WorkAddressedRoute],
+    ) -> Result<bool, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a Work forward CAS and decoded addressed metadata atomically.
+    async fn apply_work_addressed_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkAddressedRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Reads the addressed-metadata source generation and readiness.
+    async fn work_addressed_projection_state(
+        &self,
+        _scope: &Scope,
+    ) -> Result<WorkReceiptProjectionState, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Commits a forward CAS and its validated receipt routes in one transaction.
+    /// Incomplete prior projections stay incomplete; this never blesses unrelated rows.
+    async fn apply_work_receipts_forward(
+        &self,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
+        _routes: &[WorkReceiptRoute],
+    ) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::WorkReceiptProjectionUnsupported)
+    }
+
+    /// Recipient receipt edges retain ambiguous routing for validation at the pin.
+    fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        _recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.edges_by_ids_at(scope, ids, true, &["receipt_of".into()], at)
     }
 
     /// Streams every node matching `q`, cursor-drained by the adapter
@@ -2866,7 +3141,7 @@ pub trait Storage: Send + Sync {
 }
 
 /// One terminal result from the provider-authoritative embedding guard.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum EmbeddingOutcome {
     /// Persist this exact provider-produced vector and clear a prior reject.
     Embedded(Vec<f32>),
@@ -2879,7 +3154,7 @@ pub enum EmbeddingOutcome {
 /// `expected_version_start` closes forward/ABA drift. The content fingerprint
 /// additionally catches an in-place re-apply at the same snapshot, so a vector
 /// computed from stale bytes can never be filed under a changed open row.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingWrite {
     /// Caller-known target identity within the batch's single `scope`.
     pub node_id: NodeId,
@@ -2997,6 +3272,20 @@ pub trait VectorIndex: Send + Sync {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, StorageError>;
+
+    /// Admits an atomic batch only if `deadline` has not passed after the
+    /// adapter acquires its actual write lock. `None` means no writes were
+    /// admitted. Once admitted, callers must await the authoritative outcome,
+    /// even if the commit finishes after the deadline.
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        let _ = (scope, writes, deadline); // Unsupported adapters must not publish unguarded.
+        Err(StorageError::EmbeddingDeadlineUnsupported)
+    }
 }
 
 #[cfg(test)]
@@ -3407,6 +3696,7 @@ mod tests {
                     request_digest: digest.clone(),
                     write_digest: digest.clone(),
                     changes,
+                    retained_summary_invalidations: Vec::new(),
                     embeddings: Vec::new(),
                     payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
                     receipt_seed: vec![1],

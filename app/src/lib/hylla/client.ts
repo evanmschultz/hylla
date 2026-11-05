@@ -190,10 +190,15 @@ function parseBoardSearchAnswer(raw: unknown): BoardSearchAnswer {
 function parseBoardSyncDecl(raw: unknown): BoardSyncDecl {
   const decl = raw as Partial<BoardSyncDecl> | null;
   const count = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
-  if (!count(decl?.mark_poll_ms) || !count(decl?.archived_page_bytes)) {
+  if (
+    !count(decl?.mark_poll_ms) ||
+    !count(decl?.archived_page_bytes) ||
+    !count(decl?.comment_timeout_ms) ||
+    (decl?.comment_timeout_ms as number) > 2_147_483_647
+  ) {
     throw new HyllaClientError(
       "decode",
-      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not {mark_poll_ms, archived_page_bytes} above 0`,
+      `board.sync came back as ${JSON.stringify(raw) ?? String(raw)}, not positive {mark_poll_ms, archived_page_bytes, comment_timeout_ms} with comment_timeout_ms in the timer range`,
     );
   }
   return raw as BoardSyncDecl;
@@ -268,6 +273,19 @@ export function asciiJson(value: unknown): string {
  */
 export function changedElsewhere(e: unknown): boolean {
   return e instanceof HyllaClientError && e.body?.changed_elsewhere === true;
+}
+
+/**
+ * The node a write's key already holds, when `e` refuses the write for that
+ * reason; otherwise `null`. A refusal that names no node is not this one: a
+ * caller cannot treat what it cannot point at as saved. Branches on the
+ * backend's fields, never its words.
+ */
+export function alreadySavedAs(e: unknown): string | null {
+  if (!(e instanceof HyllaClientError)) return null;
+  if (e.body?.already_saved !== true) return null;
+  const nodeId = e.body.node_id;
+  return typeof nodeId === "string" ? nodeId : null;
 }
 
 /**
@@ -2355,6 +2373,20 @@ class HyllaTransportClient implements HyllaClient {
     markups: MarkupCopySend[] = [],
     links: LinkRequest[] = [],
   ): Promise<CardWriteOutcome> {
+    let timeoutMs: number;
+    try {
+      timeoutMs = (await this.boardSyncSettings()).comment_timeout_ms;
+    } catch (error) {
+      if (error instanceof HyllaClientError) {
+        throw new HyllaClientError(error.kind, error.message, {
+          status: error.status,
+          cause: error,
+          body: error.body,
+          beforeSend: true,
+        });
+      }
+      throw error;
+    }
     const t = this.transport;
     // Each list absent rather than empty, as the backend writes it.
     const request = {
@@ -2368,9 +2400,14 @@ class HyllaTransportClient implements HyllaClient {
     };
     return refusedInWords(() =>
       t.kind === "tauri"
-        ? tauriInvoke<CardWriteOutcome>("hylla_card_comment", { request })
+        ? tauriInvoke<CardWriteOutcome>(
+            "hylla_card_comment",
+            { request },
+            timeoutMs,
+          )
         : httpRequest<CardWriteOutcome>(t.baseUrl, "/card_comment", {
             body: request,
+            timeoutMs,
           }),
     );
   }
