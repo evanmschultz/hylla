@@ -24,7 +24,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use real_app::clipboard::SystemClipboard;
-use real_app::{wdio_bin, RealApp};
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -72,6 +72,8 @@ async fn wait_for_file(path: &Path, what: &str, within: Duration, has: impl Fn(&
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_the_clipboard_into_a_terminal() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_pastes_the_clipboard_into_a_terminal");
     let bin = wdio_bin("real_app_pastes_the_clipboard_into_a_terminal");
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()
@@ -282,6 +284,9 @@ const PICTURE_PNG: &[u8] = &[
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty",
+    );
     const TEST: &str = "real_app_pastes_a_copied_file_by_name_and_a_copied_picture_empty";
     let bin = wdio_bin(TEST);
     let shots = std::env::var(SHOT_DIR_ENV)

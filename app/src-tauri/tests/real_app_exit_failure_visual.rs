@@ -471,6 +471,9 @@ async fn quit_focus_stays_inside(app: &RealApp, report: &Path) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
 async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works",
+    );
     let (app, data, shots) = launch("quit_layout_ipc_failure_visual").await;
     let report = data.path().join("key.json");
     let control = keyboard_focus_control(&app, &report, &shots).await;
@@ -548,6 +551,9 @@ async fn real_app_quit_layout_ipc_failure_stays_open_and_keyboard_cancel_works()
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "native visual diagnostic: needs wdio binary and existing HYLLA_REALAPP_SHOT_DIR"]
 async fn real_app_update_layout_ipc_pending_and_failure_allow_keyboard_not_now() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_update_layout_ipc_pending_and_failure_allow_keyboard_not_now",
+    );
     let (app, data, shots) = launch("update_layout_ipc_failure_visual").await;
     let report = data.path().join("key.json");
     let control = keyboard_focus_control(&app, &report, &shots).await;

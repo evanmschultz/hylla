@@ -11,12 +11,14 @@
 #[path = "../background/mod.rs"]
 pub mod background;
 pub mod clipboard;
+mod workspace;
+pub use workspace::WorkspaceGuard;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use background::free_port;
 pub use background::Reaped;
+use background::free_port;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -1001,9 +1003,9 @@ impl Ran {
         );
         for spec in &specs {
             assert!(
-                summary["testResults"].as_array().is_some_and(|files| files
-                    .iter()
-                    .any(|f| f["name"]
+                summary["testResults"]
+                    .as_array()
+                    .is_some_and(|files| files.iter().any(|f| f["name"]
                         .as_str()
                         .is_some_and(|n| n.ends_with(spec.as_str())))),
                 "{spec} did not run"

@@ -22,8 +22,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hylla_sessions::{identify, list, Listed};
-use real_app::{background, RealApp};
+use hylla_sessions::{Listed, identify, list};
+use real_app::{RealApp, background};
 
 /// A binary built with `--features wdio,tauri/custom-protocol`, as the
 /// real-app tier builds it.
@@ -559,6 +559,9 @@ async fn update(bin: &Path, kill_daemon: bool) -> Result<String, Failed> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_an_update_quits_without_asking_and_every_shell_lives_on() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_an_update_quits_without_asking_and_every_shell_lives_on",
+    );
     let bin = bin("real_app_an_update_quits_without_asking_and_every_shell_lives_on");
     let moved = update(&bin, false)
         .await
@@ -569,6 +572,9 @@ async fn real_app_an_update_quits_without_asking_and_every_shell_lives_on() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_the_update_check_fails_when_the_daemon_is_killed_in_between",
+    );
     let bin = bin("real_app_the_update_check_fails_when_the_daemon_is_killed_in_between");
     match update(&bin, true).await {
         Err(why) => println!("refused as it must be: {}", why.verdict),
@@ -583,6 +589,9 @@ async fn real_app_the_update_check_fails_when_the_daemon_is_killed_in_between() 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_the_update_notice_says_what_happens_and_is_announced",
+    );
     let bin = bin("real_app_the_update_notice_says_what_happens_and_is_announced");
     let data = short_dir("un");
     let app = RealApp::launch(&bin.display().to_string(), data.path()).await;
@@ -633,6 +642,9 @@ async fn real_app_the_update_notice_says_what_happens_and_is_announced() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_an_update_waits_for_unsaved_files_and_names_who_asked() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
+    );
     real_app::run_specs_quitting(
         "real_app_an_update_waits_for_unsaved_files_and_names_who_asked",
         &["tests/real-app/update-waits.test.ts"],
@@ -679,6 +691,9 @@ fn old_daemon(
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program() {
+    let _workspace = real_app::WorkspaceGuard::begin(
+        "real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program",
+    );
     let bin = bin("real_app_a_daemon_an_older_build_ran_as_the_app_moves_to_its_own_program");
     let data = short_dir("ul");
     let socket = data.path().join(hylla_config::TERMINAL_SESSIONS_SOCKET);

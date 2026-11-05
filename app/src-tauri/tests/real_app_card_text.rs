@@ -27,7 +27,7 @@ use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML};
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph, WorkLimits};
 use real_app::clipboard::SystemClipboard;
-use real_app::{wdio_bin, RealApp};
+use real_app::{RealApp, wdio_bin};
 
 /// Directory the screenshots land in.
 const SHOT_DIR_ENV: &str = "HYLLA_REALAPP_SHOT_DIR";
@@ -68,6 +68,7 @@ try {{ {body} }} catch (e) {{ done({{ ok: false, error: String(e) }}); }}"
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens the real app: set HYLLA_REALAPP_BIN, run with --run-ignored only"]
 async fn real_app_copies_a_cards_text() {
+    let _workspace = real_app::WorkspaceGuard::begin("real_app_copies_a_cards_text");
     let bin = wdio_bin(TEST);
     let shots = std::env::var(SHOT_DIR_ENV)
         .ok()

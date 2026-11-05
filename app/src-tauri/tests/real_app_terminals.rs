@@ -16,6 +16,8 @@ mod real_app;
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_terminals_spec_passes_against_the_real_desktop() {
+    let _workspace =
+        real_app::WorkspaceGuard::begin("real_app_terminals_spec_passes_against_the_real_desktop");
     real_app::run_specs(
         "real_app_terminals_spec_passes_against_the_real_desktop",
         &["tests/real-app/terminals.test.ts"],
