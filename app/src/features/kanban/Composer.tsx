@@ -260,7 +260,7 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
  * the line under it: the room the line has is counted from where the row
  * stops, not from where it is drawn.
  */
-function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+export function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
   const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
   let foot = areaTop;
