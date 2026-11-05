@@ -177,6 +177,8 @@ class FakeDesktop:
                 if not m or m.group(1) not in fake.opened or m.group(1) in fake.closed:
                     return self._reply({"error": "invalid session id"}, 404)
                 cmd, args = json.loads(raw)["args"]
+                if cmd == "__lane_window_label":
+                    return self._reply("main")
                 fake.invoked.append((cmd, args))
                 return self._reply(fake.answer(cmd, args))
 
@@ -238,6 +240,9 @@ def scratch_root():
     """A fresh scratch root under BOX, declared for the case and restored after. Yields it."""
     root = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="root-"))
     reap.init_root(root, repo=reap.REPO)
+    # A real launch goes through the guards, and the host's memory is not what these cases test.
+    lanes.write_run_guards(root, {"load1_limit": 1000000.0, "pressure_max": 4,
+                                  "free_memory_min_pct": 1, "app_memory_limit_bytes": 2 ** 60})
     saved = os.environ.get(reap.SCRATCH_VAR)
     os.environ[reap.SCRATCH_VAR] = root
     try:

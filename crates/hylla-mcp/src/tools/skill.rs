@@ -1801,6 +1801,7 @@ mod tests {
                                 request_digest: digest.clone(),
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
+                                retained_summary_invalidations: Vec::new(),
                                 embeddings: Vec::new(),
                                 payload_version: 1,
                                 receipt_seed: Vec::new(),
@@ -2061,6 +2062,7 @@ mod tests {
             StorageError::SnapshotTimesUnsupported => "snapshot-times-unsupported",
             StorageError::NodeIdentityReadUnsupported => "node-identity-read-unsupported",
             StorageError::WorkBoardReadUnsupported => "work-board-read-unsupported",
+            StorageError::WorkEmbeddingJobUnsupported => "work-embedding-job-unsupported",
             StorageError::WorkReceiptProjectionUnsupported => {
                 "validated work receipt projection is not supported"
             }
@@ -2173,6 +2175,35 @@ mod tests {
             "apply_forward_at_epoch",
             Inherited::Refuses("forward-write-unsupported"),
         ),
+        // Durable jobs mutate live Work state; recovery payloads carry no corpus pin.
+        (
+            "admit_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "claim_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "renew_work_embedding_job",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "validate_work_embedding_job_fence",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "checkpoint_work_embedding_result",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "publish_work_embedding_accepted_attempt",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
+        (
+            "work_embedding_result",
+            Inherited::Refuses("work-embedding-job-unsupported"),
+        ),
         ("node_ids", Inherited::PinnedByProjection),
         (
             "work_recipient_removals",
@@ -2185,7 +2216,11 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
-            "work_card_facts",
+            "get_node_pairs",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
+            "work_card_facts_of",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
         (
@@ -2338,7 +2373,155 @@ mod tests {
                 band,
             ))
             .await;
+        let work = SqliteStorage::open_in_memory().await.expect("work store");
+        work.configure_embedding_dim(std::num::NonZeroU32::new(3).unwrap())
+            .expect("declared width");
+        work.ensure_schema().await.expect("schema");
+        work.ensure_vector_schema().await.expect("vectors");
+        work.ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let work_artifact = ArtifactRef::new("hylla.work", "main").unwrap();
+        let work_scope = Scope::Artifact(work_artifact.clone());
+        let mut work_node = node_at(&work_artifact, "embedding.md", 1);
+        work_node.core.kind = "work.Card".into();
+        work_node.core.content = Some("pinned durable job control".into());
+        work.apply(ChangeSet {
+            scope: work_scope.clone(),
+            nodes: vec![work_node.clone()],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("real work node");
+        let declaration = hylla_storage::WorkEmbeddingDeclarationId::parse("a".repeat(64)).unwrap();
+        let job = work
+            .admit_work_embedding_job(&work_artifact, &declaration)
+            .await
+            .expect("raw admission control");
+        let fence = work
+            .claim_work_embedding_job(
+                &job.uuid,
+                "11111111-1111-4111-8111-111111111111",
+                hylla_storage::WorkEmbeddingJobLease {
+                    now_ms: 10,
+                    lease_until_ms: 100,
+                },
+            )
+            .await
+            .expect("raw claim control");
+        let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
+            job_uuid: job.uuid.clone(),
+            attempt_uuid: "33333333-3333-4333-8333-333333333333".into(),
+            writes: vec![hylla_storage::EmbeddingWrite {
+                node_id: work_node.core.id.clone(),
+                facet: hylla_storage::EmbeddingFacet::Content,
+                expected_version_start: work_node.version.version_start,
+                expected_content_fingerprint: work_node.core.content_fingerprint(),
+                outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
+            }],
+        };
+        let accepted = work
+            .checkpoint_work_embedding_result(&fence, batch.clone(), 11)
+            .await
+            .expect("raw checkpoint control");
+        let work_view = CommittedOnlyReads(&work, pin);
+        let mut refused_batch = batch.clone();
+        refused_batch.attempt_uuid = "44444444-4444-4444-8444-444444444444".into();
         let inherited = vec![
+            (
+                door(
+                    "get_node_pairs",
+                    view.get_node_pairs(
+                        &scope,
+                        &[(probe.core.id.clone(), Snapshot::committed(9).unwrap())],
+                    )
+                    .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
+            (
+                door(
+                    "admit_work_embedding_job",
+                    work_view
+                        .admit_work_embedding_job(&work_artifact, &declaration)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "claim_work_embedding_job",
+                    work_view
+                        .claim_work_embedding_job(
+                            &job.uuid,
+                            "22222222-2222-4222-8222-222222222222",
+                            hylla_storage::WorkEmbeddingJobLease {
+                                now_ms: 101,
+                                lease_until_ms: 200,
+                            },
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "renew_work_embedding_job",
+                    work_view
+                        .renew_work_embedding_job(
+                            &fence,
+                            hylla_storage::WorkEmbeddingJobLease {
+                                now_ms: 12,
+                                lease_until_ms: 200,
+                            },
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "validate_work_embedding_job_fence",
+                    work_view
+                        .validate_work_embedding_job_fence(&fence, 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "checkpoint_work_embedding_result",
+                    work_view
+                        .checkpoint_work_embedding_result(&fence, refused_batch.clone(), 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "publish_work_embedding_accepted_attempt",
+                    work_view
+                        .publish_work_embedding_accepted_attempt(
+                            &fence,
+                            &batch.attempt_uuid,
+                            &work_artifact,
+                            &declaration,
+                            12,
+                        )
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
+            (
+                door(
+                    "work_embedding_result",
+                    work_view
+                        .work_embedding_result(&fence, &batch.attempt_uuid, 12)
+                        .await,
+                ),
+                "work-embedding-job-unsupported",
+            ),
             (
                 door(
                     "work_addressed_projection_state",
@@ -2457,7 +2640,15 @@ mod tests {
                 "work-board-read-unsupported",
             ),
             (
-                door("work_card_facts", view.work_card_facts(&scope, band).await),
+                door(
+                    "work_card_facts_of",
+                    view.work_card_facts_of(
+                        &scope,
+                        &hylla_storage::WorkCardSelection::Ids(Vec::new()),
+                        band,
+                    )
+                    .await,
+                ),
                 "work-board-read-unsupported",
             ),
             (
@@ -2680,6 +2871,54 @@ mod tests {
                 "`{name}` refused with the wrong variant: {err:?}"
             );
         }
+
+        assert!(
+            work.work_embedding_result(&fence, &batch.attempt_uuid, 12)
+                .await
+                .expect("raw recovery control")
+                .is_some_and(|result| result == accepted),
+            "the pinned calls must not change the accepted attempt",
+        );
+        assert!(
+            work.work_embedding_result(&fence, &refused_batch.attempt_uuid, 12)
+                .await
+                .expect("refused checkpoint leaves no recovery payload")
+                .is_none(),
+        );
+        work.validate_work_embedding_job_fence(&fence, 12)
+            .await
+            .expect("pinned claim and renewal leave ownership unchanged");
+        let renewed = work
+            .renew_work_embedding_job(
+                &fence,
+                hylla_storage::WorkEmbeddingJobLease {
+                    now_ms: 12,
+                    lease_until_ms: 200,
+                },
+            )
+            .await
+            .expect("raw renewal control");
+        let published = work
+            .publish_work_embedding_accepted_attempt(
+                &renewed,
+                &batch.attempt_uuid,
+                &work_artifact,
+                &declaration,
+                13,
+            )
+            .await
+            .expect("raw publication control");
+        assert_eq!(
+            published.state,
+            hylla_storage::WorkEmbeddingResultState::Published
+        );
+        assert_eq!(
+            work.admit_work_embedding_job(&work_artifact, &declaration)
+                .await
+                .expect("admission still coalesces")
+                .uuid,
+            job.uuid,
+        );
 
         // `node_ids` is the inherited default classified PinnedByProjection: it
         // maps `self.nodes`, which IS this view's pin-forcing override, so the

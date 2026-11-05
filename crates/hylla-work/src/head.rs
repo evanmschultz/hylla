@@ -5,17 +5,21 @@
 //! shows it half a change. [`WorkGraph::head`] reads every open row and edge at
 //! one pinned snapshot instead, and the walk then runs in memory.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use futures::TryStreamExt;
-use hylla_model::{Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate};
-use hylla_storage::StorageError;
+use hylla_model::{
+    Edge, EdgeQuery, Node, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+};
+use hylla_storage::{StorageError, WorkCardSelection};
 
 use super::{
     Receipt, WorkEdge, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind, WorkNodeVersion,
     decode, receipt_from,
 };
+
+type QuestionWordResult = Result<(Option<String>, String), Arc<WorkError>>;
 
 /// Every work node and edge open at one snapshot.
 ///
@@ -30,7 +34,14 @@ pub struct WorkHead {
     into: HashMap<NodeId, Vec<Arc<Edge>>>,
     decode_calls: Arc<std::sync::atomic::AtomicU64>,
     decoded: HashMap<NodeId, Arc<std::sync::OnceLock<WorkNode>>>,
+    storage: Arc<dyn hylla_storage::Storage>,
+    question_words: HashMap<(NodeId, NodeId), QuestionWordResult>,
     delivery_candidates: Option<std::collections::HashSet<NodeId>>,
+}
+
+enum QuestionWords {
+    Ready((Option<String>, String)),
+    Historical(Snapshot),
 }
 
 impl WorkHead {
@@ -135,6 +146,7 @@ impl WorkHead {
                 .push(Arc::clone(&edge));
             self.from.entry(edge.from.clone()).or_default().push(edge);
         }
+        self.question_words.clear();
         self.at = at;
         Ok(read)
     }
@@ -295,6 +307,156 @@ impl WorkHead {
             .collect()
     }
 
+    /// Automatic questions use current card words while open and answer-time words once answered.
+    ///
+    /// Explicit questions preserve their own words.
+    ///
+    /// # Errors
+    /// A missing or malformed question, card or edge.
+    pub async fn card_question_words(
+        &self,
+        question: &WorkNode,
+        card: &NodeId,
+    ) -> Result<(Option<String>, String), WorkError> {
+        if let Some(words) = self
+            .question_words
+            .get(&(question.id.clone(), card.clone()))
+        {
+            return words.clone().map_err(|source| WorkError::QuestionRead {
+                question: question.id.clone(),
+                source,
+            });
+        }
+        match self.question_word_source(&question.id, card)? {
+            QuestionWords::Ready(words) => Ok(words),
+            QuestionWords::Historical(at) => {
+                let shown = decode(&self.storage.get_node_at(&self.scope, card, at).await?)?;
+                let (title, body) = super::card_question_text(shown.title.as_deref(), &shown.body)?;
+                Ok((Some(title), body))
+            }
+        }
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        let node = self.node(question)?;
+        let edges = self.edges_from(question)?;
+        let causes: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge.kind == WorkEdgeKind::CausedBy)
+            .collect();
+        if causes.len() > 1 {
+            return Err(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "question has more than one cause".into(),
+            });
+        }
+        if !causes.first().is_some_and(|cause| cause.to == *card) {
+            return Ok(QuestionWords::Ready((node.title, node.body)));
+        }
+        if !edges
+            .iter()
+            .any(|edge| edge.kind == WorkEdgeKind::On && edge.to == *card)
+        {
+            return Err(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "automatic question is not on its causing card".into(),
+            });
+        }
+        let current = self.version(card)?;
+        let mut answered = None;
+        for answer in self.sources_into(question, WorkEdgeKind::Answers) {
+            let at = self.version(&answer)?.window.version_start;
+            answered = Some(answered.map_or(at, |prior: Snapshot| prior.min(at)));
+        }
+        if let Some(at) = answered.filter(|at| current.window.version_start >= *at) {
+            // Integer half-open windows make S - 1 the exact state before all rows in write S.
+            let before = at
+                .value()
+                .checked_sub(1)
+                .filter(|value| *value >= 0)
+                .ok_or_else(|| WorkError::Corrupt {
+                    id: question.clone(),
+                    reason: "answer has no preceding snapshot".into(),
+                })?;
+            return Ok(QuestionWords::Historical(Snapshot::new(before)));
+        }
+        let (title, body) =
+            super::card_question_text(current.node.title.as_deref(), &current.node.body)?;
+        Ok(QuestionWords::Ready((Some(title), body)))
+    }
+
+    /// Prepares the discussions on only the cards this reader reaches.
+    pub async fn prepare_card_question_words(&mut self, cards: &[NodeId]) -> Result<(), WorkError> {
+        let mut pairs = Vec::new();
+        for card in cards {
+            for question in self.sources_into(card, WorkEdgeKind::On) {
+                if WorkNodeKind::of_id(&question) == Some(WorkNodeKind::Question) {
+                    pairs.push((question, card.clone()));
+                }
+            }
+        }
+        self.prepare_question_words(&pairs).await
+    }
+
+    /// Prepares only the question/card pairs this reader will show, retaining each failure on its pair.
+    pub async fn prepare_question_words(
+        &mut self,
+        pairs: &[(NodeId, NodeId)],
+    ) -> Result<(), WorkError> {
+        let mut pending = Vec::new();
+        let mut pins = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (question, card) in pairs {
+            let key = (question.clone(), card.clone());
+            if self.question_words.contains_key(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            match self.question_word_source(question, card) {
+                Ok(QuestionWords::Historical(at)) => {
+                    pins.push((card.clone(), at));
+                    pending.push(key);
+                }
+                Ok(QuestionWords::Ready(words)) => {
+                    self.question_words.insert(key, Ok(words));
+                }
+                Err(error) => {
+                    self.question_words.insert(key, Err(Arc::new(error)));
+                }
+            }
+        }
+        if !pins.is_empty() {
+            let rows = match self.storage.get_node_pairs(&self.scope, &pins).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    let error = Arc::new(WorkError::from(error));
+                    for key in pending {
+                        self.question_words.insert(key, Err(Arc::clone(&error)));
+                    }
+                    return Ok(());
+                }
+            };
+            if rows.len() != pending.len() {
+                return Err(WorkError::Corrupt {
+                    id: pending[0].0.clone(),
+                    reason: "historical batch omitted requested pairs".into(),
+                });
+            }
+            for (key, row) in pending.into_iter().zip(rows) {
+                let words = row
+                    .map_err(WorkError::from)
+                    .and_then(|row| decode(&row))
+                    .and_then(|card| super::card_question_text(card.title.as_deref(), &card.body))
+                    .map(|(title, body)| (Some(title), body));
+                self.question_words.insert(key, words.map_err(Arc::new));
+            }
+        }
+        Ok(())
+    }
+
     /// The sources of `kind` edges into `to`, in the order they were added.
     #[must_use]
     pub fn sources_into(&self, to: &NodeId, kind: WorkEdgeKind) -> Vec<NodeId> {
@@ -390,11 +552,11 @@ impl WorkHead {
     /// # Errors
     /// A thread row missing or malformed.
     pub fn active_at(&self, id: &NodeId, created: Snapshot) -> Result<Snapshot, WorkError> {
-        let mut active = created.max(self.version(id)?.window.version_start);
+        let mut active = created.max(self.row(id)?.version.version_start);
         for from in self.sources_into(id, WorkEdgeKind::On) {
-            active = active.max(self.version(&from)?.window.version_start);
+            active = active.max(self.row(&from)?.version.version_start);
             for answer in self.sources_into(&from, WorkEdgeKind::Answers) {
-                active = active.max(self.version(&answer)?.window.version_start);
+                active = active.max(self.row(&answer)?.version.version_start);
             }
         }
         Ok(active)
@@ -586,6 +748,17 @@ impl WorkHead {
     }
 }
 
+/// One card's own row at a pin, for a check made before reading anything else.
+#[derive(Debug, Clone)]
+pub struct CardAt {
+    /// The row.
+    pub node: WorkNode,
+    /// Its key.
+    pub key: String,
+    /// The column it sits in: its own, or for a run's card the one its body holds.
+    pub column: Option<String>,
+}
+
 /// "Your order" across the board.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoardOrder {
@@ -615,6 +788,14 @@ pub fn added_order<'a>(edges: impl Iterator<Item = &'a Edge>) -> Vec<NodeId> {
         (a.version.version_start, a.from.as_str()).cmp(&(b.version.version_start, b.from.as_str()))
     });
     from.into_iter().map(|e| e.from.clone()).collect()
+}
+
+/// A bad row a facts read names is a row failure, whichever read met it.
+fn facts_error(error: StorageError) -> WorkError {
+    match error {
+        StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
+        error => WorkError::Storage(error),
+    }
 }
 
 impl WorkGraph {
@@ -685,21 +866,70 @@ impl WorkGraph {
         self.head_at(self.high_water().await?).await
     }
 
-    /// Compact board identities and ordering facts at the caller's pin.
+    /// Facts of the cards with these ids at the caller's pin, in id order; an id
+    /// with no card there is left out.
     ///
     /// # Errors
-    /// Invalid stored facts or storage failure.
-    pub async fn card_facts_at(
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_of_at(
         &self,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Ids(ids.to_vec()), at)
+            .await
+    }
+
+    /// Facts of the cards whose key starts with `start`, at the caller's pin.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_starting_at(
+        &self,
+        start: &str,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(
+            WorkCardSelection::IdsStarting(self.card_id_named(start).to_string()),
+            at,
+        )
+        .await
+    }
+
+    /// Facts of the open cards these columns hold at the caller's pin: every card a
+    /// column's order is made of, and no archived one, which takes no place in it.
+    ///
+    /// # Errors
+    /// Invalid stored facts of one of them or storage failure.
+    pub async fn card_facts_in_columns_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+        self.selected_card_facts(WorkCardSelection::Columns(columns.to_vec()), at)
+            .await
+    }
+
+    async fn selected_card_facts(
+        &self,
+        cards: WorkCardSelection,
         at: Snapshot,
     ) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
         self.storage
-            .work_card_facts(&self.scope, at)
+            .work_card_facts_of(&self.scope, &cards, at)
             .await
-            .map_err(|error| match error {
-                StorageError::WorkNodeCorrupt { id, reason } => WorkError::Corrupt { id, reason },
-                error => WorkError::Storage(error),
-            })
+            .map_err(facts_error)
+    }
+
+    /// The id a card with the key `named` has, or the start of the ids of every card
+    /// whose key starts with it. A name [`id_for`](Self::id_for) refuses, which no
+    /// card can hold, is still a name to look for: it finds nothing.
+    #[must_use]
+    pub fn card_id_named(&self, named: &str) -> NodeId {
+        NodeIdBuilder::new(&self.artifact)
+            .segment(WorkNodeKind::Card.segment())
+            .segment(named)
+            .build()
     }
 
     /// Recipient removal history at the caller's pin without discussion bodies.
@@ -720,15 +950,6 @@ impl WorkGraph {
             })
     }
 
-    /// Board order at a pin, using only card facts and manual order payloads.
-    ///
-    /// # Errors
-    /// Invalid order rows or storage failure.
-    pub async fn board_order_at(&self, at: Snapshot) -> Result<BoardOrder, WorkError> {
-        let facts = self.card_facts_at(at).await?;
-        self.board_order_from_facts_at(&facts, at).await
-    }
-
     /// Orders already-read card facts at their shared pin without reading them again.
     ///
     /// # Errors
@@ -738,6 +959,17 @@ impl WorkGraph {
         facts: &[hylla_storage::WorkCardFacts],
         at: Snapshot,
     ) -> Result<BoardOrder, WorkError> {
+        self.board_orders_head_at(at)
+            .await?
+            .board_order_from_facts(facts)
+    }
+
+    /// Only the manual order rows at a pin: what a move anchors each new list
+    /// on, and with compact card facts all it needs to order the board.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn board_orders_head_at(&self, at: Snapshot) -> Result<WorkHead, WorkError> {
         let nodes: Vec<Node> = self
             .storage
             .nodes(NodeQuery {
@@ -748,11 +980,76 @@ impl WorkGraph {
             })
             .try_collect()
             .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// The manual order rows of these columns alone, at a pin. A column name that
+    /// makes no order key has no order row: the write that makes one refuses it.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn column_orders_head_at(
+        &self,
+        columns: &[String],
+        at: Snapshot,
+    ) -> Result<WorkHead, WorkError> {
+        let ids: Vec<NodeId> = columns
+            .iter()
+            .filter_map(|column| {
+                self.id_for(WorkNodeKind::Order, &crate::order_key(column))
+                    .ok()
+            })
+            .collect();
+        let nodes: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, &ids, at)
+            .try_collect()
+            .await?;
+        Ok(self.orders_head(nodes, at))
+    }
+
+    /// "Your order" as far as `cards` need it, with `ahead` laid over it: the columns
+    /// they sit in, the column a decision ahead sends a card to, and the cards it
+    /// sends. No other column is read, so the answer names only these columns and
+    /// says nothing of the rest.
+    ///
+    /// # Errors
+    /// Invalid stored facts of a card read, a malformed order row, a card a decision
+    /// names with no row at the pin, or storage failure.
+    pub async fn board_order_around_at(
+        &self,
+        cards: &[hylla_storage::WorkCardFacts],
+        ahead: &crate::settings_request::DecisionsAhead,
+        at: Snapshot,
+    ) -> Result<BoardOrder, WorkError> {
+        let mut columns: BTreeSet<String> = cards
+            .iter()
+            .filter(|fact| !fact.archived)
+            .filter_map(|fact| fact.column.as_ref().or(fact.step_column.as_ref()))
+            .cloned()
+            .collect();
+        columns.extend(ahead.column.iter().cloned());
+        let columns: Vec<String> = columns.into_iter().collect();
+        let mut facts = self.card_facts_in_columns_at(&columns, at).await?;
+        let moved: Vec<NodeId> = ahead.cards().into_iter().collect();
+        facts.extend(self.card_facts_of_at(&moved, at).await?);
+        // A card a decision sends can sit in a column read above.
+        facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        facts.dedup_by(|a, b| a.id == b.id);
+        let mut order = self
+            .column_orders_head_at(&columns, at)
+            .await?
+            .board_order_from_facts(&facts)?;
+        ahead.reorder_from_facts(&facts, &mut order)?;
+        Ok(order)
+    }
+
+    fn orders_head(&self, nodes: Vec<Node>, at: Snapshot) -> WorkHead {
         let decoded = nodes
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        let orders = WorkHead {
+        WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -761,11 +1058,110 @@ impl WorkGraph {
                 .collect(),
             from: HashMap::new(),
             into: HashMap::new(),
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
             decoded,
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    /// The cards under `card` at one pin, in the order they came under it. Only
+    /// the edges are read, so a caller can check each child before its content.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn card_children_at(
+        &self,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(card),
+                true,
+                &[WorkEdgeKind::ChildOf.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(added_order(edges.iter()))
+    }
+
+    /// The one card row `id` names at a pin, and nothing that hangs off it: what
+    /// an access check needs, read before any other row can fail the read.
+    /// `None` when no card holds that id at the pin: the row is missing, or it
+    /// is not a card.
+    ///
+    /// # Errors
+    /// A malformed card row or storage failure.
+    pub async fn card_at(&self, id: &NodeId, at: Snapshot) -> Result<Option<CardAt>, WorkError> {
+        let rows: Vec<Node> = self
+            .storage
+            .nodes_by_ids_at(&self.scope, std::slice::from_ref(id), at)
+            .try_collect()
+            .await?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(None);
         };
-        orders.board_order_from_facts(facts)
+        let node = decode(&row)?;
+        if node.kind != WorkNodeKind::Card {
+            return Ok(None);
+        }
+        let column = match &node.column {
+            Some(column) => Some(column.clone()),
+            None => self
+                .edge_target_at(id, WorkEdgeKind::StepOf, at)
+                .await?
+                .map(|_| node.body.clone()),
+        };
+        Ok(Some(CardAt {
+            key: row.core.name.to_string(),
+            node,
+            column,
+        }))
+    }
+
+    /// The card a thread entry hangs on at a pin, from edges alone: by its `on`
+    /// edge, or for an answer through its question's. `None` for an id with no
+    /// such edge.
+    ///
+    /// # Errors
+    /// Storage failure.
+    pub async fn entry_card_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        if WorkNodeKind::of_id(id) != Some(WorkNodeKind::Answer) {
+            return self.edge_target_at(id, WorkEdgeKind::On, at).await;
+        }
+        match self.edge_target_at(id, WorkEdgeKind::Answers, at).await? {
+            Some(question) => self.edge_target_at(&question, WorkEdgeKind::On, at).await,
+            None => Ok(None),
+        }
+    }
+
+    async fn edge_target_at(
+        &self,
+        from: &NodeId,
+        kind: WorkEdgeKind,
+        at: Snapshot,
+    ) -> Result<Option<NodeId>, WorkError> {
+        let edges: Vec<Edge> = self
+            .storage
+            .edges_by_ids_at(
+                &self.scope,
+                std::slice::from_ref(from),
+                false,
+                &[kind.as_str().to_owned()],
+                at,
+            )
+            .try_collect()
+            .await?;
+        Ok(edges.into_iter().next().map(|edge| edge.to))
     }
 
     /// A card's own thread at one pin, without other cards' discussions.
@@ -1256,6 +1652,8 @@ impl WorkGraph {
             decoded,
             decode_calls: support_decodes,
             delivery_candidates,
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
         })
     }
 
@@ -1296,7 +1694,7 @@ impl WorkGraph {
             .iter()
             .map(|row| (row.core.id.clone(), Arc::new(std::sync::OnceLock::new())))
             .collect();
-        Ok(WorkHead {
+        let head = WorkHead {
             at,
             scope: self.scope.clone(),
             rows: nodes
@@ -1308,6 +1706,9 @@ impl WorkGraph {
             delivery_candidates: None,
             decode_calls: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             decoded,
-        })
+            storage: Arc::clone(&self.storage),
+            question_words: HashMap::new(),
+        };
+        Ok(head)
     }
 }

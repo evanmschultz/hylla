@@ -1,4 +1,8 @@
-"""Keep heavy Bash work in the machine queue, without granting any tool permission."""
+"""Keep heavy Bash work in the machine queue, without granting any tool permission.
+
+A convenience against honest mistakes, not a boundary. A line that means to get past it can: a
+script path built from a variable or a glob, `-execdir`, zsh's `chdir`, `hash`, `PATH=` and more.
+Card queue-guard-bypass-forms-2026-11-01 lists them."""
 import json
 import os
 import re
@@ -34,8 +38,8 @@ _CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(RUNNER)))
 def trusted_runners():
     """This checkout's runner and the main checkout's, main as git records it
     (`worktrees.primary_checkout`): main is the queue entrypoint while a lane is under repair.
-    Asked only for a `run`, so no other command pays for the git read; unreadable, only this
-    checkout's runner is trusted."""
+    Asked only for a `run` or a `seed refresh` help, so no other command pays for the git read;
+    unreadable, only this checkout's runner is trusted."""
     try:
         main = worktrees.primary_checkout(_CHECKOUT)
     except (OSError, worktrees.WorktreeError):
@@ -48,6 +52,19 @@ HEAVY['lane_actions'] = {'cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair
                          'reseed', 'after-merge', 'graph', 'shared-e2e'}
 # `new` is left out: `lanes.py run <job>` refuses a job whose lane does not exist yet, so a
 # queued mint could never start. `new` keeps its own disk and seed checks.
+# Only a flag alone: any other word might be a job or a program the flag belongs to.
+HELP_ONLY = (['--help'], ['-h'])
+
+
+def runner_file(path, cwd):
+    """The file a runner path names for the shell that will run it, which starts in the payload's
+    `cwd`, never in this hook's directory. None when that cwd cannot say, which no trusted runner
+    equals."""
+    if os.path.isabs(path):
+        return os.path.realpath(path)
+    if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+        return os.path.realpath(os.path.join(cwd, path))
+    return None
 
 
 def boots_simulator(argv):
@@ -97,7 +114,8 @@ def from_main(cwd):
 
 def reason(command, background, subagent=False, cwd=None):
     out = shell.Analysis()
-    heavy, queued, lane_runs, visited = [], [], [], []
+    # `verified`: every call whose verdict rests on the runner's path naming the file that runs.
+    heavy, queued, verified, lane_runs, visited = [], [], [], [], []
 
     def visit(argv):
         visited.append(argv)
@@ -113,20 +131,34 @@ def reason(command, background, subagent=False, cwd=None):
                 option, equals, _ = rest[0].partition('=')
                 if '--repo'.startswith(option) and len(option) > 2:
                     rest = rest[1:] if equals else rest[2:]
+            # argparse drops one `--` before the verb, so the line still runs that verb.
+            if rest[:1] == ['--']:
+                rest = rest[1:]
             if rest[:1] == ['run']:
-                lane_runs.append(argv)
                 # `--main` changes only where the command starts; the queue admits it the same.
                 words = rest[2:] if rest[1:2] == ['--main'] else rest[1:]
-                if os.path.realpath(path) not in trusted_runners():
+                trusted = runner_file(path, cwd) in trusted_runners()
+                # A verb asked only for its help prints and exits. Only this tool's own runner is
+                # known to, so any other `lanes.py` stays heavy.
+                if trusted and words in HELP_ONLY:
+                    verified.append(argv)
+                    return True
+                lane_runs.append(argv)
+                if not trusted:
                     heavy.append(argv)
                 elif len(words) >= 2 and re.fullmatch('[a-z0-9][a-z0-9-]*', words[0]):
                     queued.append(argv)
+                    verified.append(argv)
                 else:
                     heavy.append(argv)
                 return True
-            # A verb asked only for its help prints and exits.
-            if rest and (rest[0] in HEAVY['lane_actions'] or rest[:2] == ['seed', 'refresh']) \
-                    and rest[1:] not in (['--help'], ['-h']):
+            if rest[:2] == ['seed', 'refresh']:
+                if rest[2:] in HELP_ONLY and runner_file(path, cwd) in trusted_runners():
+                    verified.append(argv)
+                else:
+                    heavy.append(argv)
+                return True
+            if rest and rest[0] in HEAVY['lane_actions'] and rest[1:] not in HELP_ONLY:
                 heavy.append(argv)
                 return True
         if (base == 'cargo' or base.startswith('cargo-')) and shell.info_only(base, args):
@@ -162,7 +194,7 @@ def reason(command, background, subagent=False, cwd=None):
         return f'Cannot inspect command for queued heavy work: {error}'
     if out.undecidable:
         return 'Cannot inspect command for queued heavy work: ' + '; '.join(out.undecidable)
-    if queued and (out.defines or out.relocates):
+    if verified and (out.defines or out.relocates):
         return 'Cannot verify queue runner after shell definitions or directory changes; use an absolute runner in a separate call.'
     if out.stdin_shell:
         return 'Cannot inspect shell input for heavy work; put the entire shell inside the queue. ' + GUIDANCE

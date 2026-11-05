@@ -169,9 +169,10 @@ function panel(
   defaults: readonly string[] = ["lead"],
 ) {
   const onAnswered = vi.fn();
-  const shown = (on: KanbanFreeCard) => (
+  const shown = (on: KanbanFreeCard, reads = 0) => (
     <KanbanCardDetail
       card={on}
+      reads={reads}
       client={d.client}
       person="developer"
       recipientsDefault={defaults}
@@ -187,7 +188,7 @@ function panel(
   return {
     form: screen.getByTestId("kanban-comment-form"),
     onAnswered,
-    redraw: (on: KanbanFreeCard) => view.rerender(shown(on)),
+    redraw: (on: KanbanFreeCard, reads = 0) => view.rerender(shown(on, reads)),
   };
 }
 
@@ -284,6 +285,93 @@ describe.each([
 ] as const)("a comment sent again after no reply (%s)", (_build, mode) => {
   beforeEach(() => {
     if (mode !== undefined) vi.stubEnv("MODE", mode);
+  });
+
+  it("shows a failed re-check read without losing the original send error", async () => {
+    const read = vi.fn(() => {
+      throw "The re-check read failed.";
+    });
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(boardCard(), 1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    const opener = within(form).queryByRole("button", { name: /more/i });
+    if (opener !== null) fireEvent.click(opener);
+    await waitFor(() =>
+      expect(form.textContent).toContain("The re-check read failed."),
+    );
+    expect(form.textContent).toContain("Can't reach the computer");
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it("rechecks an uncertain comment by exact identity after a board read", async () => {
+    const read = vi.fn(() => ({
+      card: null,
+      free_card: boardCard({
+        comments: d.sent().map((s) => ({
+          id: `hylla.work@main/comment/${s.key}`,
+          author: "developer",
+          body: s.text,
+          to: s.to,
+        })),
+      }),
+    }));
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(boardCard(), 1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await savedClean(form);
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it("does not reconcile different comment identities with the same words", async () => {
+    const read = vi.fn(() => ({
+      card: null,
+      free_card: boardCard({
+        comments: [
+          { id: ELSEWHERE, author: "developer", body: FIRST, to: ["lead"] },
+        ],
+      }),
+    }));
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    redraw(boardCard(), 1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(boxOf(form).value).toBe(FIRST);
+    expect(within(form).getByText(NO_REPLY)).toBeTruthy();
+    expect(d.sent()).toHaveLength(1);
+  });
+
+  it("keeps newer words when an older uncertain comment is found saved", async () => {
+    const read = vi.fn(() => ({
+      card: null,
+      free_card: boardCard({
+        comments: d.sent().map((s) => ({
+          id: `hylla.work@main/comment/${s.key}`,
+          author: "developer",
+          body: s.text,
+          to: s.to,
+        })),
+      }),
+    }));
+    const d = commentDesk({ more: { hylla_kanban_card: read } });
+    const { form, redraw } = panel(d);
+    await sendUnanswered(form, d, FIRST);
+    write(form, SECOND);
+    redraw(boardCard(), 1);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId("kanban-answer-status").textContent).toBe(
+        "Comment saved.",
+      ),
+    );
+    expect(boxOf(form).value).toBe(SECOND);
+    expect(d.sent()).toHaveLength(1);
   });
 
   // Wrong fix: a new key after every failure, which saves the same words twice.

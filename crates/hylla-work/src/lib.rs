@@ -20,6 +20,7 @@ mod search;
 /// Settings changes an agent asks for, decided by the person.
 pub mod settings_request;
 mod sight;
+pub mod write_counter;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -42,7 +43,7 @@ pub use draft::{
     DraftVersion, draft_version,
 };
 pub use embed::{BoardEmbedder, BoardVectors};
-pub use head::{BoardOrder, WorkHead, added_order};
+pub use head::{BoardOrder, CardAt, WorkHead, added_order};
 pub use link::{
     Changed, FilePlace, ItemLinks, LINK_KEY_MAX_CHARS, LineRange, Link, LinkError, LinkPin,
     LinkTarget, NewLink, NewLinkTarget, PinnedFile, PinnedRead, RevisionReason, UnknownReason,
@@ -503,6 +504,38 @@ impl WorkError {
                 source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
                 Some(hylla_storage_sqlite::SqliteError::WriteContention { .. })
             ),
+            _ => false,
+        }
+    }
+
+    /// A failure about one row of board data, whichever layer found it: a row
+    /// in `work.db` or `settings.db` that cannot be read, a record on its way
+    /// into one, or an id with no row where it was looked up. Such an error
+    /// holds the row's id or text, which can belong to a card its reader has no
+    /// access to. A missing row is usually damage and can be a delete that
+    /// landed first; this does not tell them apart. A lock, a driver failure or
+    /// a refused write is not one: a caller can act on those.
+    #[must_use]
+    pub fn is_row_failure(&self) -> bool {
+        match self {
+            Self::Corrupt { .. }
+            | Self::Storage(
+                StorageError::WorkNodeCorrupt { .. } | StorageError::NodeNotFound { .. },
+            ) => true,
+            Self::Storage(StorageError::Backend(source)) => matches!(
+                source.downcast_ref::<hylla_storage_sqlite::SqliteError>(),
+                Some(
+                    hylla_storage_sqlite::SqliteError::CorruptRow(_)
+                        | hylla_storage_sqlite::SqliteError::Json(_)
+                )
+            ),
+            Self::SettingsDecision(source) => {
+                matches!(**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::AuthorId { source, .. } => {
+                matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
+            }
+            Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
             _ => false,
         }
     }
@@ -1366,6 +1399,23 @@ fn decided_words(approved: bool) -> &'static str {
 /// Work-graph failures.
 #[derive(Debug, thiserror::Error)]
 pub enum WorkError {
+    /// The whole-search budget expired before publication was admitted.
+    #[error(
+        "board search exceeded search_deadline_ms: budget {budget_ms}ms, elapsed {elapsed_ms}ms"
+    )]
+    SearchDeadlineExceeded {
+        /// Declared whole-search budget.
+        budget_ms: u64,
+        /// Boxed so the wide elapsed-time integer does not enlarge every work error.
+        elapsed_ms: Box<u128>,
+    },
+    /// The declared duration cannot be represented by the host clock.
+    #[error("search_deadline_ms budget {budget_ms}ms exceeds the host clock range")]
+    SearchDeadlineOutOfRange {
+        /// The refused declaration.
+        budget_ms: u64,
+    },
+
     /// Recipient selection must be rebuilt at the requested pin.
     #[error(
         "recipient-scoped views cannot refresh; rebuild with recipient_head_at or recipient_head_cached_at"
@@ -1626,6 +1676,15 @@ pub enum WorkError {
         from: WorkNodeKind,
         /// Target kind.
         to: WorkNodeKind,
+    },
+    /// A reached question's prepared historical read failed.
+    #[error("cannot read question {question}: {source}")]
+    QuestionRead {
+        /// The question whose words cannot be shown.
+        question: NodeId,
+        /// The original typed read failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
     },
     /// A stored row is not a well-formed work node or edge.
     #[error("row {id} is not a well-formed work row: {reason}")]
@@ -2617,6 +2676,17 @@ impl WorkGraph {
         Ok(width
             .and_then(|w| u32::try_from(w).ok())
             .and_then(NonZeroU32::new))
+    }
+
+    /// The embedding rows `work.db`'s open left open because their history
+    /// is corrupt, `None` when there were none or when the storage was handed
+    /// in whole. The board opened anyway; a write that closes such a row's
+    /// node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<hylla_storage_sqlite::EmbeddingSweepWarning> {
+        self.file
+            .as_ref()
+            .and_then(|store| store.embedding_sweep_warning())
     }
 
     /// The lock policy this graph's `work.db` was opened under, `None` when
@@ -4064,7 +4134,13 @@ impl WorkGraph {
         }
         let notify = Some(!to.is_empty());
         let key = row.core.name.to_string();
-        let id = self.id_for(WorkNodeKind::Answer, &key)?;
+        // No caller chose this name, so its refusal is damage on the row.
+        let id = self
+            .id_for(WorkNodeKind::Answer, &key)
+            .map_err(|error| WorkError::Corrupt {
+                id: question.id.clone(),
+                reason: format!("the stored name makes no answer id: {error}"),
+            })?;
         let resolved = self
             .resolve_links(&id, &author, on_card.as_ref().map(|c| &c.id), &to, links)
             .await?;

@@ -1198,6 +1198,7 @@ fn parts_of(t: Tier) -> Vec<String> {
         | Tier::Doctests
         | Tier::Coverage
         | Tier::Size
+        | Tier::FeatureChecks
         | Tier::Foundation
         | Tier::TauriClippy
         | Tier::TauriTest

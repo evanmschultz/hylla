@@ -446,7 +446,7 @@ pub fn inside_open_folders(
     is_open: impl Fn(&Path) -> bool,
     path: &str,
     what: OpenFolderUse,
-) -> Result<(), AttachmentSaveRefusal> {
+) -> Result<(), Box<AttachmentSaveRefusal>> {
     let given = Path::new(path);
     let plain = given.is_absolute()
         && !given
@@ -462,14 +462,14 @@ pub fn inside_open_folders(
     };
     match real {
         Some(real) if plain && is_open(&real) => Ok(()),
-        _ => Err(AttachmentSaveRefusal {
+        _ => Err(Box::new(AttachmentSaveRefusal {
             error: format!("That {word} is outside the folders open in Hylla."),
             detail: Some(format!("{label}: {path}")),
             choose_folder_for: None,
             open_folder: Some(path.to_owned()),
             choose_project: false,
             ..Default::default()
-        }),
+        })),
     }
 }
 
@@ -483,7 +483,7 @@ pub fn inside_open_folders(
 pub fn files_inside_open_folders(
     is_open: impl Fn(&Path) -> bool,
     paths: &[String],
-) -> Result<(), AttachmentSaveRefusal> {
+) -> Result<(), Box<AttachmentSaveRefusal>> {
     paths
         .iter()
         .try_for_each(|path| inside_open_folders(&is_open, path, OpenFolderUse::File))
@@ -1289,6 +1289,25 @@ mod tests {
     use hylla_storage_sqlite::SqliteStorage;
 
     use super::*;
+
+    #[test]
+    fn boxed_open_folder_refusal_keeps_wire_fields_and_small_error() {
+        let path = "relative-file.txt";
+        let refusal = inside_open_folders(|_| false, path, OpenFolderUse::File).unwrap_err();
+        let expected = serde_json::json!({
+            "error": "That file is outside the folders open in Hylla.",
+            "detail": "File: relative-file.txt",
+            "open_folder": path
+        });
+        assert_eq!(serde_json::to_value(&refusal).unwrap(), expected);
+        let decoded: Box<AttachmentSaveRefusal> = serde_json::from_value(expected).unwrap();
+        assert_eq!(decoded, refusal);
+        assert_eq!(
+            std::mem::size_of_val(&refusal),
+            std::mem::size_of::<usize>()
+        );
+        assert!(inside_open_folders(|_| true, "/", OpenFolderUse::Folder).is_ok());
+    }
 
     async fn work() -> WorkGraph {
         let storage = SqliteStorage::open_in_memory().await.expect("open");

@@ -503,9 +503,10 @@ mod tests {
 
     /// A sandbox data root whose `storage` row places the corpus at `db_path`:
     /// the row moves the corpus only, so `settings.db` stays in the sandbox.
-    async fn config_for(db_path: &std::path::Path) -> common::HostEnv {
+    /// The caller holds the root for as long as the test runs: nothing removes
+    /// it at process exit.
+    async fn config_for(db_path: &std::path::Path) -> (tempfile::TempDir, common::HostEnv) {
         let dir = tempfile::tempdir().unwrap();
-        let dir = Box::leak(Box::new(dir));
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         hylla_settings::SettingsDb::open(&root.join("settings.db"))
             .await
@@ -516,7 +517,27 @@ mod tests {
             )
             .await
             .expect("write the storage row");
-        common::HostEnv::with_data_dir(&root)
+        (dir, common::HostEnv::with_data_dir(&root))
+    }
+
+    #[test]
+    fn a_sandbox_data_root_leaves_nothing_behind() {
+        for test in [
+            "rw_csv_run_applies_veracity_and_reports_real_counts",
+            "conflicts_and_unmatched_are_surfaced_in_the_report",
+            "no_source_selected_is_fail_loud",
+            "query_doi_without_live_is_fail_loud",
+        ] {
+            let left = hylla_test_support::tmp_leak::left_in_tmp(
+                &format!("cmd::retraction::tests::{test}"),
+                false,
+            );
+            assert_eq!(
+                left,
+                Vec::<String>::new(),
+                "{test}: a data root outlived it"
+            );
+        }
     }
 
     fn args(artifact_id: &str, rw_csv: Option<Utf8PathBuf>) -> RetractionArgs {
@@ -543,7 +564,7 @@ mod tests {
             dir.path(),
             "1,5/1/2020 0:00,10.1234/retract.a,10.1234/synthetic.a,Retraction,Fabrication",
         );
-        let cfg = config_for(&db).await;
+        let (_data, cfg) = config_for(&db).await;
 
         let report = run(&cfg, args("github.com/hylla-io/retraction-cli", Some(csv)))
             .await
@@ -597,7 +618,7 @@ mod tests {
              2,2/1/2021 0:00,10.1/r2,10.1234/synthetic.a,Retraction,y\n\
              3,3/1/2020 0:00,10.1/r3,10.9999/unbound.z,Retraction,z",
         );
-        let cfg = config_for(&db).await;
+        let (_data, cfg) = config_for(&db).await;
 
         let report = run(&cfg, args("github.com/hylla-io/retraction-cli", Some(csv)))
             .await
@@ -621,7 +642,7 @@ mod tests {
     #[tokio::test]
     async fn no_source_selected_is_fail_loud() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = config_for(&dir.path().join("db.sqlite3")).await;
+        let (_data, cfg) = config_for(&dir.path().join("db.sqlite3")).await;
         let err = run(&cfg, args("github.com/hylla-io/x", None))
             .await
             .expect_err("no source must be rejected");
@@ -636,7 +657,7 @@ mod tests {
     #[tokio::test]
     async fn query_doi_without_live_is_fail_loud() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = config_for(&dir.path().join("db.sqlite3")).await;
+        let (_data, cfg) = config_for(&dir.path().join("db.sqlite3")).await;
         let mut a = args("github.com/hylla-io/x", None);
         a.query_dois = vec!["10.1/x".to_string()];
         let err = run(&cfg, a)

@@ -187,7 +187,10 @@ export default async function controlsSetup(): Promise<void> {
         };
       }
       let requested = false;
-      let disconnected = false;
+      let disconnect!: () => void;
+      const disconnected = new Promise<true>((resolve) => {
+        disconnect = () => resolve(true);
+      });
       const port = await withinBound(
         freePort(),
         5_000,
@@ -210,9 +213,7 @@ export default async function controlsSetup(): Promise<void> {
                 )
                   return next();
                 requested = true;
-                res.on("close", () => {
-                  disconnected = true;
-                });
+                res.on("close", disconnect);
                 if (control === "success without signal") {
                   next();
                 } else if (control === "page error without shell") {
@@ -348,8 +349,18 @@ export default async function controlsSetup(): Promise<void> {
           requested,
           "the actual entry request reached the lifecycle control",
         );
-        assert(
+        // The browser drops the held socket as its context closes, but the server
+        // reads that close on its own socket, unordered against the CDP reply.
+        const closed = await withinBound(
           disconnected,
+          5_000,
+          "lifecycle control entry disconnect",
+        ).catch((error: unknown) => {
+          if (isFixtureBoundExpiry(error)) return false;
+          throw error;
+        });
+        assert(
+          closed,
           "the owned browser closed the controlled entry connection",
         );
         if (signal) {

@@ -112,11 +112,8 @@ pub(crate) mod test_support {
     /// test process, with the shipped bounds.
     pub(crate) fn in_process() -> Link {
         let bounds = hylla_settings::shipped_terminal_sessions().expect("the shipped bounds");
-        let dir = tempfile::Builder::new()
-            .prefix("hl")
-            .tempdir()
-            .expect("a socket dir")
-            .keep();
+        // Short: the socket's whole path must fit a Unix socket address.
+        let dir = crate::test_dirs::for_process("hl");
         let link = Link::new(&dir, Ok(Some(bounds))).expect("a test link");
         serve(&link.socket, bounds);
         link
@@ -197,6 +194,33 @@ pub(crate) mod test_support {
         program: PathBuf,
     ) -> Link {
         Link::at(dir, Ok(Some(bounds)), exe, program).expect("a test link")
+    }
+}
+
+#[cfg(test)]
+mod process_dir_tests {
+    use super::*;
+
+    /// Run alone by the test below, in a child process: reaches the shared
+    /// test daemon, so its socket dir exists while the child runs.
+    #[test]
+    #[ignore = "run by the_test_daemons_socket_dir_is_gone_once_its_process_exits"]
+    fn uses_the_test_daemon() {
+        let link = link().expect("the test daemon");
+        assert!(link.socket.exists(), "{}", link.socket.display());
+    }
+
+    #[test]
+    fn the_test_daemons_socket_dir_is_gone_once_its_process_exits() {
+        let left = hylla_test_support::tmp_leak::left_in_tmp(
+            "modules::pty::daemon::process_dir_tests::uses_the_test_daemon",
+            true,
+        );
+        assert_eq!(
+            left,
+            Vec::<String>::new(),
+            "the socket dir outlived its process"
+        );
     }
 }
 

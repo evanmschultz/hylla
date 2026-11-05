@@ -111,24 +111,144 @@ fn declaration(root: &Path, wire: &Value) -> PathBuf {
     path
 }
 
-const HARNESS_FIXTURE: &str = "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture";
+const HARNESS_FIXTURE: &str = "hylla-rules-harness-1-fixture";
+
+fn declared_harness_scratch() -> PathBuf {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let output = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(checkout.join(".claude/tools/reap.py"))
+        .arg("root")
+        .current_dir(checkout)
+        .output()
+        .expect("resolve declared harness scratch with reap.py root");
+    assert!(
+        output.status.success(),
+        "reap.py root refused: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let root = PathBuf::from(
+        std::str::from_utf8(&output.stdout)
+            .expect("scratch root must be UTF-8")
+            .trim(),
+    );
+    validate_harness_scratch(&root).unwrap_or_else(|error| panic!("{error}"));
+    root
+}
+
+fn validate_harness_scratch(root: &Path) -> Result<(), &'static str> {
+    if !root.is_absolute() || root.parent().is_none() {
+        return Err("harness scratch must be an existing absolute non-root directory");
+    }
+    let canonical = root
+        .canonicalize()
+        .map_err(|_| "unusable harness scratch")?;
+    if root.as_os_str() != canonical.as_os_str() {
+        return Err("harness scratch aliases are not permitted");
+    }
+    for ancestor in root.ancestors() {
+        let metadata = fs::symlink_metadata(ancestor).map_err(|_| "inspect harness scratch")?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err("harness scratch ancestors must be real directories");
+        }
+    }
+    Ok(())
+}
+
+fn fixture_destination(
+    value: Option<std::ffi::OsString>,
+    scratch: &Path,
+    name: &str,
+) -> Result<PathBuf, &'static str> {
+    validate_harness_scratch(scratch)?;
+    let expected = scratch.join(name);
+    match value {
+        Some(value) if value == expected.as_os_str() => Ok(expected),
+        _ => Err(
+            "HYLLA_RULES_HARNESS_FIXTURE must exactly name the permitted fixture under declared scratch",
+        ),
+    }
+}
+
+fn check_fixture_destinations(scratch: &Path, name: &str) {
+    let expected = scratch.join(name);
+    assert!(fixture_destination(None, scratch, name).is_err());
+    assert_eq!(
+        fixture_destination(Some(expected.clone().into_os_string()), scratch, name).unwrap(),
+        expected
+    );
+    for value in [
+        std::ffi::OsString::new(),
+        " ".into(),
+        name.into(),
+        scratch.as_os_str().to_owned(),
+        scratch.join(format!("{name}-other")).into_os_string(),
+        scratch.parent().unwrap().join(name).into_os_string(),
+        expected.join("../live").into_os_string(),
+        scratch.join(".").join(name).into_os_string(),
+        {
+            let mut trailing = expected.as_os_str().to_owned();
+            trailing.push(std::path::MAIN_SEPARATOR_STR);
+            trailing
+        },
+    ] {
+        assert!(
+            fixture_destination(Some(value.clone()), scratch, name).is_err(),
+            "{value:?}"
+        );
+    }
+    for root in [
+        PathBuf::new(),
+        PathBuf::from(" "),
+        PathBuf::from("relative"),
+        scratch.join("missing"),
+        scratch.join("."),
+    ] {
+        assert!(fixture_destination(Some(expected.as_os_str().to_owned()), &root, name).is_err());
+    }
+    let file = scratch.join("not-a-directory");
+    fs::write(&file, "owned invalid scratch control").unwrap();
+    assert!(fixture_destination(Some(expected.into_os_string()), &file, name).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn harness_fixture_refuses_symlink_scratch_and_ancestors() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let real = root.join("real");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(real.join("child")).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    for scratch in [&alias, &alias.join("child")] {
+        assert!(
+            fixture_destination(
+                Some(scratch.join(HARNESS_FIXTURE).into_os_string()),
+                scratch,
+                HARNESS_FIXTURE
+            )
+            .is_err()
+        );
+    }
+    check_fixture_destinations(&real, HARNESS_FIXTURE);
+}
+
 const HARNESS_RULE: &str = "Harness fixture rule: Report the exact phrase copper heron checks the full rule on cold start and resume.";
 
-fn harness_destination(value: Option<std::ffi::OsString>) -> Result<PathBuf, &'static str> {
-    let value =
-        value.ok_or("HYLLA_RULES_HARNESS_FIXTURE must name the explicit fixture destination")?;
-    let path = PathBuf::from(value);
-    if !path.is_absolute() || path.as_os_str() != std::ffi::OsStr::new(HARNESS_FIXTURE) {
-        return Err("only /Volumes/HyllaBuild/hylla-rules-harness-1-fixture is permitted");
-    }
-    Ok(path)
+fn harness_destination(
+    value: Option<std::ffi::OsString>,
+    scratch: &Path,
+) -> Result<PathBuf, &'static str> {
+    fixture_destination(value, scratch, HARNESS_FIXTURE)
 }
 
 /// Persistence lets the real harness read the same synthetic source on startup and resume.
 #[test]
 #[ignore = "explicit persistent fixture preparation; orch invokes this helper only"]
 fn prepare_harness_fixture() {
-    let root = harness_destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"))
+    let scratch = declared_harness_scratch();
+    let root = harness_destination(std::env::var_os("HYLLA_RULES_HARNESS_FIXTURE"), &scratch)
         .unwrap_or_else(|error| panic!("{error}"));
     // Check each ancestor itself so a symlink cannot redirect fixture writes into live state.
     for ancestor in root.parent().unwrap().ancestors() {
@@ -162,20 +282,16 @@ fn prepare_harness_fixture() {
 
 #[test]
 fn harness_fixture_requires_the_exact_explicit_destination() {
-    assert!(harness_destination(None).is_err());
-    for path in [
-        "",
-        "hylla-rules-harness-1-fixture",
-        "/Volumes/HyllaBuild",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture-other",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/../live",
-        "/Volumes/HyllaBuild/hylla-rules-harness-1-fixture/",
-    ] {
-        assert!(harness_destination(Some(path.into())).is_err(), "{path}");
-    }
+    let temporary = tempfile::tempdir().unwrap();
+    let scratch = temporary.path().canonicalize().unwrap();
+    check_fixture_destinations(&scratch, HARNESS_FIXTURE);
     assert_eq!(
-        harness_destination(Some(HARNESS_FIXTURE.into())).unwrap(),
-        PathBuf::from(HARNESS_FIXTURE)
+        harness_destination(
+            Some(scratch.join(HARNESS_FIXTURE).into_os_string()),
+            &scratch
+        )
+        .unwrap(),
+        scratch.join(HARNESS_FIXTURE)
     );
     let wire = board_wire_with_shared(&format!("{SHARED_BODY}\n{HARNESS_RULE}"));
     assert!(wire.get("postwrite_control").is_none());
@@ -260,6 +376,32 @@ fn mcp_fixture_process() {
                         }
                     }
                 }
+                if source_reads >= 3 {
+                    match wire["export_drift"].as_str() {
+                        Some("version") => {
+                            wire["cards"]["shared-leaf"]["version"] = json!("export-drift")
+                        }
+                        Some("body") => {
+                            wire["cards"]["shared-leaf"]["body"] = json!("changed rule body")
+                        }
+                        Some("approval") => wire["approval"]["entry"]["body"] = json!("revoked"),
+                        _ => {}
+                    }
+                    if wire["export_drift"].is_string()
+                        && ((q["params"]["name"] == "hylla_card_get"
+                            && args["card_id"] == "shared-leaf")
+                            || q["params"]["name"] == "hylla_board_entry_get")
+                    {
+                        fs::write(
+                            "export-drift-observed.json",
+                            json!({"source_reads":source_reads,
+                            "kind":wire["export_drift"],"tool":q["params"]["name"],
+                            "card":wire["cards"]["shared-leaf"],"approval":wire["approval"]})
+                            .to_string(),
+                        )
+                        .unwrap();
+                    }
+                }
                 let value = match q["params"]["name"].as_str().unwrap() {
                     "hylla_card_get" => {
                         let key = args["card_id"].as_str().unwrap();
@@ -288,6 +430,156 @@ fn mcp_fixture_process() {
         .unwrap();
         output.flush().unwrap();
     }
+}
+
+fn export(root: &Path, declaration: &Path) -> std::process::Output {
+    xtask(
+        root,
+        &[
+            "board-export",
+            "--mcp",
+            declaration.to_str().unwrap(),
+            "--source",
+            "selection",
+            "--approval",
+            APPROVAL,
+        ],
+        "",
+        &[],
+    )
+}
+
+#[test]
+fn board_export_writes_the_approved_document_and_matches_board_install() {
+    let (_direct_dir, direct) = checkout();
+    let direct_transport = declaration(&direct, &board_wire());
+    accepted(&direct, &direct_transport);
+    let (_dir, root) = checkout();
+    let transport = declaration(&root, &board_wire());
+    super::write_doc(&root, &super::document());
+    let sealed = xtask(&root, &["seal"], "", &[]);
+    assert!(
+        sealed.status.success(),
+        "prior valid document: {}",
+        text(&sealed)
+    );
+    let prior_settings = b"{\"test_sentinel\":true}";
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(root.join(".claude/settings.json"), prior_settings).unwrap();
+    let out = export(&root, &transport);
+    assert!(out.status.success(), "approved export: {}", text(&out));
+    assert!(!root.join(".claude/constitution").exists());
+    assert!(!root.join(".claude/skills").exists());
+    assert_eq!(
+        fs::read(root.join(".claude/settings.json")).unwrap(),
+        prior_settings
+    );
+    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+    let doc: Value =
+        serde_json::from_slice(&fs::read(root.join("constitutions/hylla.json")).unwrap()).unwrap();
+    assert_eq!(doc["constitutions"][0]["rules"][0]["body"], SHARED_BODY);
+    assert_eq!(doc["constitutions"][1]["rules"][0]["body"], ROLE_BODY);
+    assert_eq!(doc["skills"][0]["rules"][0]["body"], SKILL_BODY);
+    let check = xtask(&root, &["check"], "", &[]);
+    assert!(
+        check.status.success(),
+        "exported document: {}",
+        text(&check)
+    );
+    let installed = xtask(&root, &["install"], "yes\n", &[]);
+    assert!(
+        installed.status.success(),
+        "export install: {}",
+        text(&installed)
+    );
+    for path in [
+        ".claude/constitution/shared.md",
+        ".claude/constitution/roles/orch.md",
+        ".claude/skills/test/SKILL.md",
+    ] {
+        assert_eq!(
+            fs::read(root.join(path)).unwrap(),
+            fs::read(direct.join(path)).unwrap(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn board_export_drift_refuses_before_publishing_or_replacing_document() {
+    for (existing, drift) in [
+        (false, "version"),
+        (true, "version"),
+        (true, "body"),
+        (true, "approval"),
+    ] {
+        let (_dir, root) = checkout();
+        let target = root.join("constitutions/hylla.json");
+        if existing {
+            fs::write(&target, b"existing document must survive").unwrap();
+        }
+        let mut wire = board_wire();
+        wire["export_drift"] = json!(drift);
+        let transport = declaration(&root, &wire);
+        let out = export(&root, &transport);
+        let offender = if drift == "approval" {
+            APPROVAL
+        } else {
+            "shared-leaf"
+        };
+        refused(&out, &format!("Drift(\"{offender}\")"));
+        let witness: Value = serde_json::from_slice(
+            &fs::read(root.join("synthetic-board/export-drift-observed.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(witness["source_reads"], 3);
+        assert_eq!(witness["kind"], drift);
+        match drift {
+            "version" => assert_eq!(witness["card"]["version"], "export-drift"),
+            "body" => assert_eq!(witness["card"]["body"], "changed rule body"),
+            "approval" => assert_eq!(witness["approval"]["entry"]["body"], "revoked"),
+            _ => unreachable!(),
+        }
+        assert!(!root.join("constitutions/hylla.tmp-export").exists());
+        if existing {
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                b"existing document must survive"
+            );
+        } else {
+            assert!(!target.exists());
+        }
+        assert!(!root.join(".claude/constitution/stamp.json").exists());
+    }
+}
+
+#[test]
+fn board_export_malformed_approval_preserves_existing_document() {
+    let (_dir, root) = checkout();
+    let target = root.join("constitutions/hylla.json");
+    fs::write(&target, b"original document").unwrap();
+    let mut wire = board_wire();
+    wire["approval"]["entry"]["body"] = json!("not an approval");
+    let transport = declaration(&root, &wire);
+    let out = export(&root, &transport);
+    refused(&out, "Approval(");
+    assert_eq!(fs::read(target).unwrap(), b"original document");
+    assert!(!root.join("constitutions/hylla.tmp-export").exists());
+}
+
+#[test]
+fn board_export_staging_failure_preserves_existing_document_and_staging_bytes() {
+    let (_dir, root) = checkout();
+    let target = root.join("constitutions/hylla.json");
+    let staging = root.join("constitutions/hylla.tmp-export");
+    fs::write(&target, b"original document").unwrap();
+    fs::write(&staging, b"another writer owns this").unwrap();
+    let transport = declaration(&root, &board_wire());
+    let out = export(&root, &transport);
+    refused(&out, "creating");
+    assert_eq!(fs::read(target).unwrap(), b"original document");
+    assert_eq!(fs::read(staging).unwrap(), b"another writer owns this");
+    assert!(!root.join(".claude/constitution").exists());
 }
 
 fn install(root: &Path, declaration: &Path, answer: &str) -> std::process::Output {

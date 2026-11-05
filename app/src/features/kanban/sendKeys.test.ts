@@ -7,6 +7,72 @@ import { useSendKeys } from "./sendKeys";
 
 const TARGET = "hylla.work@main/card/target";
 
+describe("confirmation requires our uncertain attempt", () => {
+  it("refuses an absent entry without throwing", () => {
+    const { result } = renderHook(() => useSendKeys());
+    expect(
+      result.current.confirm(
+        { text: "Never sent", to: ["lead"], files: [], links: [] },
+        "absent",
+      ),
+    ).toBe(false);
+  });
+
+  it("a wrong key cannot forget the matching uncertain content", async () => {
+    const { result } = renderHook(() => useSendKeys());
+    const content = {
+      text: "Pending words",
+      to: ["lead"],
+      files: [],
+      links: [],
+    };
+    let key = "";
+    await act(async () => {
+      await expect(
+        result.current.send(content, async (sentKey) => {
+          key = sentKey;
+          throw new HyllaClientError("network", "reply lost");
+        }),
+      ).rejects.toBeInstanceOf(HyllaClientError);
+    });
+    expect(result.current.confirm(content, `${key}-wrong`)).toBe(false);
+    expect(result.current.confirm(content, key)).toBe(true);
+    expect(result.current.confirm(content, key)).toBe(false);
+  });
+  it("does not confirm a key refused as belonging to something else", async () => {
+    const { result } = renderHook(() => useSendKeys());
+    const content = {
+      text: "Exact words.",
+      to: ["lead"],
+      files: [],
+      links: [],
+    };
+    let key = "";
+    const collision = {
+      error: "Already saved",
+      already_saved: true,
+      node_id: "hylla.work@main/comment/collision",
+    };
+    await act(async () => {
+      await expect(
+        result.current.send(content, async (sentKey) => {
+          key = sentKey;
+          throw collision;
+        }),
+      ).rejects.toBe(collision);
+    });
+    expect(key).not.toBe("");
+    expect(result.current.confirm(content, key)).toBe(false);
+    await act(async () => {
+      await expect(
+        result.current.send(content, async () => {
+          throw collision;
+        }),
+      ).rejects.toBe(collision);
+    });
+  });
+});
+
 describe("what makes two sends the same content", () => {
   // A draft read back from the desktop lists a link's fields in the desktop's
   // order. Wrong fix: the links compared as written, so the same send takes a

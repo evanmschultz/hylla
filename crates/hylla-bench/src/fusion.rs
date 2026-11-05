@@ -473,6 +473,8 @@ impl Fusion {
                 allow_dirty: false,
                 doi: None,
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
                 artifact_type: ingest.artifact_type.clone(),
                 prompt_profile: ingest.prompt_set.clone(),
                 ignore: ingest.ignore.clone(),
