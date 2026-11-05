@@ -2736,6 +2736,207 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ensure_vector_schema_repairs_an_orphan_and_records_a_corrupt_row() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-schema-sweep", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let orphan = located_eligible_node(&artifact, "orphan", s1(), "src/orphan.rs");
+        let corrupt = located_eligible_node(&artifact, "corrupt", s1(), "src/corrupt.rs");
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![orphan.clone(), corrupt.clone()],
+        )
+        .await;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&orphan, 0), embedded_write(&corrupt, 1)],
+            )
+            .await
+            .expect("seed vectors");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, orphan_id, corrupt_id) = (
+                scope.clone(),
+                orphan.core.id.clone(),
+                corrupt.core.id.clone(),
+            );
+            move |tx| {
+                close_node_raw(tx, &scope, &orphan_id, close.value());
+                close_node_raw(tx, &scope, &corrupt_id, -1);
+            }
+        })
+        .await;
+
+        storage.ensure_vector_schema().await.expect("schema opens");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))],
+            "the public vector-schema route repairs the bounded orphan"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &corrupt.core.id).await,
+            vec![(s1().value(), None)],
+            "a refused corrupt row stays unchanged"
+        );
+        let warning = storage.embedding_sweep_warning().expect("typed warning");
+        assert!(warning.failure.is_none(), "{warning:?}");
+        assert_eq!(warning.refused.len(), 1, "{warning:?}");
+        assert_eq!(warning.refused[0].node_id, corrupt.core.id.as_str());
+        assert!(
+            warning.refused[0].reason.contains("corrupt close -1"),
+            "{warning:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_open_time_sweep_returns_a_real_writer_lock_instead_of_a_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sweep-lock.sqlite3");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+            .expect("configure");
+        storage.ensure_schema().await.expect("schema");
+        let rival = Connection::open(&path).expect("rival connection");
+        rival
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("hold writer lock");
+        let result = storage
+            .conn
+            .with_conn(|conn| {
+                conn.busy_timeout(std::time::Duration::ZERO)?;
+                embedding_sweep_at_open(conn)
+            })
+            .await;
+        rival
+            .execute_batch("ROLLBACK")
+            .expect("release writer lock");
+        let error = result.expect_err("a held writer must reach the open's retry route");
+        assert!(
+            matches!(error, SqliteError::WriteContentionUndeclared { .. }),
+            "the connection reports the undeclared lock policy, not a data warning: {error:?}"
+        );
+        let restored = storage
+            .conn
+            .with_conn(embedding_sweep_at_open)
+            .await
+            .expect("the same sweep succeeds after the rival releases");
+        assert_eq!(restored, None);
+    }
+
+    #[tokio::test]
+    async fn the_open_time_sweep_repairs_only_after_the_schema_stamp() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/sweep-stamp-order", "main").expect("artifact");
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let orphan = located_eligible_node(&artifact, "orphan", s1(), "src/orphan.rs");
+        apply_nodes(&storage, scope.clone(), vec![orphan.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&orphan, 0)])
+            .await
+            .expect("seed vector");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, id) = (scope.clone(), orphan.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &id, close.value())
+        })
+        .await;
+        storage
+            .conn
+            .execute_batch(
+                "PRAGMA user_version = 0;
+             CREATE TRIGGER observe_sweep_stamp BEFORE UPDATE OF version_end ON node_embeddings
+             WHEN (SELECT user_version FROM pragma_user_version) = 0
+             BEGIN SELECT RAISE(ABORT, 'embedding repair preceded schema stamp'); END;",
+            )
+            .await
+            .expect("observe the schema stamp at the repair write");
+
+        storage.ensure_schema().await.expect("schema upgrade");
+        assert!(storage.schema_version().await.expect("stamp") > 0);
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "repair must not run against an unstamped schema"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn promotion_checks_vectors_of_promoted_opens_and_deleted_residue() {
+        for residue in [false, true] {
+            let artifact = ArtifactRef::new("github.com/hylla-io/promote-changed-ids", "main")
+                .expect("artifact");
+            let scope = Scope::Artifact(artifact.clone());
+            let storage = store().await;
+            let working = Snapshot::working(1, 1).expect("working");
+            let node = located_eligible_node(&artifact, "changed", working, "src/changed.rs");
+            storage
+                .seed_raw(hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    nodes: vec![node.clone()],
+                    edges: vec![],
+                    evict_file_paths: vec![],
+                })
+                .await
+                .expect("seed working node");
+            if residue {
+                in_write_tx(&storage, Staged::Keep, {
+                    let (scope, id) = (scope.clone(), node.core.id.clone());
+                    move |tx| {
+                        close_node_raw(
+                            tx,
+                            &scope,
+                            &id,
+                            Snapshot::working(1, 2).expect("working close").value(),
+                        )
+                    }
+                })
+                .await;
+            }
+            insert_raw_vector_head(&storage, &scope, &node.core.id, s1().value()).await;
+            let request = hylla_storage::PromoteWorking {
+                artifact: artifact.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: Some("deadbeef".into()),
+            };
+            let error = storage
+                .promote_working(request.clone())
+                .await
+                .expect_err("every changed identity must reject an unbounded vector");
+            assert!(
+                matches!(error, SqliteError::CasDrift { .. }),
+                "residue={residue}: {error:?}"
+            );
+            assert_eq!(
+                embedding_windows(&storage, &scope, &node.core.id).await,
+                vec![(s1().value(), None)],
+                "refusal preserves the vector"
+            );
+            let (sk, aid, br) = scope_columns(&scope);
+            storage.conn.execute(
+                "DELETE FROM node_embeddings WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4",
+                (sk, aid, br, node.core.id.as_str()),
+            ).await.expect("remove only the fixture's corrupt vector");
+            let report = storage
+                .promote_working(request)
+                .await
+                .expect("sound promotion control");
+            assert_eq!(report.rows_promoted, u64::from(!residue));
+            assert_eq!(report.residue_deleted, u64::from(residue));
+        }
+    }
+
+    #[tokio::test]
     async fn top_k_on_an_empty_index_returns_no_neighbors_without_erroring() {
         let storage = store().await;
         let k = NonZeroU32::new(3).unwrap();
@@ -6324,11 +6525,33 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("no-window").build();
         let storage = store().await;
         insert_raw_vector_head(&storage, &scope, &id, s1().value()).await;
+        let orphan = located_eligible_node(&artifact, "repairable", s1(), "src/repairable.rs");
+        apply_nodes(&storage, scope.clone(), vec![orphan.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&orphan, 0)])
+            .await
+            .expect("seed the repairable orphan's vector");
+        let close = Snapshot::committed(2).expect("close");
+        in_write_tx(&storage, Staged::Keep, {
+            let (scope, orphan_id) = (scope.clone(), orphan.core.id.clone());
+            move |tx| close_node_raw(tx, &scope, &orphan_id, close.value())
+        })
+        .await;
 
         storage
             .ensure_schema()
             .await
             .expect("an unbounded vector does not stop the store opening");
+        assert_eq!(
+            storage.embedding_sweep_warning(),
+            None,
+            "an unbounded vector is not a failed repair"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &orphan.core.id).await,
+            vec![(s1().value(), Some(close.value()))],
+            "the same open repairs a bounded orphan beside the unbounded vector"
+        );
         assert_eq!(
             embedding_windows(&storage, &scope, &id).await,
             vec![(s1().value(), None)],
