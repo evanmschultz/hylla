@@ -2083,6 +2083,11 @@ impl IntoResponse for SettingsHttpError {
                     // A board search setting no search could honour, such as
                     // embeddings on with no model named: the caller's to fix.
                     | SettingsError::InvalidBoardSearch { .. }
+                    // A saved workflow command or command policy the caller
+                    // declared badly: the caller's to fix. The reason names
+                    // fields and positions, never a declared value.
+                    | SettingsError::InvalidCommandDefinition { .. }
+                    | SettingsError::InvalidCommandPolicy { .. }
                     // A board column, colour, kind or label the caller named
                     // badly, or one the board does not declare: the refusal
                     // lists what it does declare, and the caller picks again.

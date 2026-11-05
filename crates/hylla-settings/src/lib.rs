@@ -46,6 +46,10 @@ mod board_sessions;
 mod board_sync;
 mod change_set;
 mod command;
+mod command_def;
+pub use command_def::{
+    COMMAND_POLICY_KEY, CommandDefinition, CommandPolicy, shipped_command_policy,
+};
 mod composite;
 mod concept_analogy;
 mod db;

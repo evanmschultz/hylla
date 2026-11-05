@@ -17,6 +17,7 @@
 //! injects an already-resolved `env` map rather than asking this crate to resolve one.
 
 pub mod adapters;
+pub mod command_run;
 pub mod deny;
 pub mod gate;
 pub mod lagom_gate;
@@ -33,6 +34,9 @@ pub mod workflow;
 pub use adapters::{
     AdapterError, ArgOrigin, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
     PreparedSpawn, SeedFile, adapter_for,
+};
+pub use command_run::{
+    COMMAND_RUN_KIND, CommandRun, CommandRunMeta, CommandStepRunner, ResolvedCommand,
 };
 pub use deny::{
     BuiltinDenySet, DenySetDocument, FLOOR_ENV_SWITCH_ON, FLOOR_ENV_SWITCHES, FloorEnvError,
@@ -62,5 +66,8 @@ pub use rundir::{
 };
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
-pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};
+pub use spawn::{
+    CountingLineParser, LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest,
+    StreamCounts,
+};
 pub use workflow::{AgentRoute, WorkflowAgentSpawner, WorkflowSpawnError};

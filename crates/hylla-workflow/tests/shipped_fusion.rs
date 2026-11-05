@@ -128,7 +128,7 @@ fn node_kinds(graph: &Graph, out: &mut BTreeSet<String>) {
             .to_string();
         out.insert(kind);
         match node {
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::Command { .. } => {}
             Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
                 node_kinds(body, out)
             }

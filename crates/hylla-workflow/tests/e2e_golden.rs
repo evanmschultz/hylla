@@ -615,13 +615,20 @@ async fn hc1_declared_composite_spawn_trace() {
     // construction — never a hand-listed vocabulary, never a source-text scan a
     // rename or a macro would evade.
     let kinds = executable_node_kinds().expect("generated schema shape");
-    let five: BTreeSet<String> = ["agent", "parallel", "pipeline", "conditional", "loop"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let six: BTreeSet<String> = [
+        "agent",
+        "command",
+        "parallel",
+        "pipeline",
+        "conditional",
+        "loop",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
     assert_eq!(
-        kinds, five,
-        "the executable Node vocabulary must be exactly the five primitives"
+        kinds, six,
+        "the executable Node vocabulary must be exactly the six step kinds"
     );
 
     let dir = TmpDir::new();

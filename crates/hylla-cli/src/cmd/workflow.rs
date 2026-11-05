@@ -142,7 +142,7 @@ pub struct WorkflowRunReport {
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
 /// a declaration whose envelope and content disagree. Composite references
-/// (`judge`, `fusion`, a user's own) lower to the five primitives there, so a
+/// (`judge`, `fusion`, a user's own) lower to the six step kinds there, so a
 /// stored declaration naming an undeclared composite fails loud with nothing
 /// spawned. The typed
 /// [`hylla_workflow::WorkflowPersistError`] survives the `anyhow` context, so a
@@ -290,6 +290,19 @@ pub async fn run(env: &common::HostEnv, args: WorkflowArgs) -> anyhow::Result<Wo
     )
     .await
     .context("resolve the declared steps, routes and credentials into a spawner")?;
+    let spawner = match hylla_runtime::command_step::resolve_commands(
+        &db,
+        admitted.definition(),
+        audit.clone(),
+        dirs.command_output().path.into_string(),
+        bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
+    )
+    .await
+    .context("resolve the saved commands the definition's command steps name")?
+    {
+        Some(commands) => spawner.with_commands(commands),
+        None => spawner,
+    };
 
     // Opened before anything is driven: a run the board cannot follow is refused up front
     // rather than executed unseen.

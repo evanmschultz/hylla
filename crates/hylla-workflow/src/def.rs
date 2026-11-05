@@ -299,9 +299,21 @@ impl ForEach {
     }
 }
 
-/// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
-/// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
-/// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
+/// The fields of a [`Node::Command`] step's result, which a selector may narrow
+/// to. One list, read by validation and matching the engine's
+/// `CommandOutcome`, so the two cannot disagree.
+pub const COMMAND_RESULT_FIELDS: [&str; 6] = [
+    "exit_code",
+    "passed",
+    "timed_out",
+    "duration_ms",
+    "stdout",
+    "stderr",
+];
+
+/// The SIX executable step kinds, internally tagged by `kind` (INV-209).
+/// The leaf kinds (`agent`, `command`) carry `inputs` [`Selector`]s; container
+/// kinds carry a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error
 /// rather than serde silently defaulting an unbounded loop.
 ///
@@ -334,6 +346,33 @@ pub enum Node {
         /// steps declare none, and inline it would size every node for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         for_each: Option<Box<ForEach>>,
+    },
+    /// A saved command run as a leaf step (DL-725 item 1): an exact argv, never
+    /// a shell and never a model. A non-zero exit or a timeout COMPLETES the
+    /// step with `passed: false`; only a refusal or a failure to start fails it.
+    ///
+    /// Its result carries [`COMMAND_RESULT_FIELDS`]. The whole of stdout and
+    /// stderr goes to files; the result and memory hold only their sizes and
+    /// hashes, so "bounded output" (DL-725 item 1) bounds what is held, not what
+    /// is kept on disk.
+    Command {
+        /// Node id.
+        id: String,
+        /// The id of the saved command in `settings.db`. Only a saved command
+        /// runs; the argv, working directory and env names live there.
+        command: String,
+        /// Named inputs resolved from upstream steps. They order the step and
+        /// key its cache entry; none is substituted into the argv.
+        #[serde(default)]
+        inputs: Inputs,
+        /// Deadline in milliseconds (≥ 1). `Option` only so validation refuses
+        /// its absence by name, as a gate's is.
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        /// Attempts for a run that does not pass. Absent declares one attempt.
+        /// A refusal or a failure to start is never retried.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<ItemRetry>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -382,6 +421,7 @@ impl Node {
     pub fn id(&self) -> &str {
         match self {
             Node::Agent { id, .. }
+            | Node::Command { id, .. }
             | Node::Parallel { id, .. }
             | Node::Pipeline { id, .. }
             | Node::Conditional { id, .. }
@@ -403,7 +443,9 @@ impl Node {
     /// edge-backed selector validation leaves get (W9-D AC2).
     pub fn inputs(&self) -> Option<&Inputs> {
         match self {
-            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
+            Node::Agent { inputs, .. }
+            | Node::Command { inputs, .. }
+            | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -412,7 +454,9 @@ impl Node {
     /// lowering rewrites through, so binding cannot drift from the read side.
     pub fn inputs_mut(&mut self) -> Option<&mut Inputs> {
         match self {
-            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
+            Node::Agent { inputs, .. }
+            | Node::Command { inputs, .. }
+            | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -483,7 +527,7 @@ pub struct SchemaShapeError(
 /// arm of `Node`'s `oneOf`.
 ///
 /// A variant added to [`Node`] enters this set by construction, so a caller can
-/// assert the vocabulary is exactly the five primitives and have that assertion
+/// assert the vocabulary is exactly the six step kinds and have that assertion
 /// survive a rename or a macro — which a source-text scan cannot.
 ///
 /// # Errors
@@ -507,19 +551,19 @@ pub fn executable_node_kinds() -> Result<BTreeSet<String>, SchemaShapeError> {
 }
 
 // ---------------------------------------------------------------------------
-// Composites: the declaration layer above the five executable primitives.
+// Composites: the declaration layer above the six executable step kinds.
 // ---------------------------------------------------------------------------
 
 /// Wire `kind` a DECLARATION node uses to reference a [`CompositeDef`]. A
 /// declaration-layer word only — [`CompositeLibrary::resolve`] lowers it away, so
-/// it never reaches [`Node`] and the executable vocabulary stays the five.
+/// it never reaches [`Node`] and the executable vocabulary stays the six.
 pub const COMPOSITE_KIND: &str = "composite";
 
 /// A named, user-editable composition — the definition asset `judge`/`fusion`
 /// ship as instead of compiled `Node` variants (DL-196).
 ///
-/// `body` is typed [`Graph`], so a composite is expressed in the five primitives
-/// BY CONSTRUCTION: there is no variant for it to smuggle a sixth kind through.
+/// `body` is typed [`Graph`], so a composite is expressed in the six step kinds
+/// BY CONSTRUCTION: there is no variant for it to smuggle a seventh kind through.
 /// A body selector naming a body-local node id is intra-body wiring; every OTHER
 /// body selector names a PARAMETER the reference site must bind, and an unbound
 /// one is a typed refusal rather than a lexical reach into the caller's scope.
@@ -818,7 +862,7 @@ impl CompositeLibrary {
     }
 
     /// Lowers every `{"kind":"composite",…}` node in a raw DECLARATION into the
-    /// five primitives, then parses the result as an executable definition.
+    /// six step kinds, then parses the result as an executable definition.
     ///
     /// A reference becomes a [`Node::Parallel`] scope wrapping the composite's
     /// body: readiness over the body's OWN declared edges, so lowering imposes no
@@ -1066,7 +1110,7 @@ fn locate_node(n: &Value, path: &str) -> String {
             .get("body")
             .and_then(|b| locate_graph(b, &format!("{path}/body"))),
         Some("conditional") => locate_arms(map.get("arms"), path),
-        Some("agent") => None,
+        Some("agent" | "command") => None,
         _ => return format!("{path}/kind"),
     };
     nested.unwrap_or_else(|| path.to_string())
@@ -1119,7 +1163,7 @@ fn collect_ids(g: &Graph, out: &mut BTreeSet<String>) {
                     collect_ids(&a.body, out);
                 }
             }
-            Node::Agent { .. } => {}
+            Node::Agent { .. } | Node::Command { .. } => {}
         }
     }
 }
@@ -1169,7 +1213,7 @@ fn bind_node(
                 }
             }
         }
-        Node::Agent { .. } => {}
+        Node::Agent { .. } | Node::Command { .. } => {}
     }
     Ok(())
 }
@@ -1557,15 +1601,56 @@ mod tests {
 
     /// W1b-2 AC2: the internally-tagged `Node` (`tag = "kind"`, snake_case) expands
     /// to a `oneOf` whose `kind` const on each subschema enumerates EXACTLY the
-    /// five primitives — no drift from the serde variant set.
+    /// six step kinds — no drift from the serde variant set.
     #[test]
-    fn schema_node_kind_enumerates_five_primitives() {
+    fn schema_node_kind_enumerates_six_kinds() {
         let kinds = executable_node_kinds().expect("schema shape");
-        let expected: BTreeSet<String> = ["agent", "parallel", "pipeline", "conditional", "loop"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        assert_eq!(kinds, expected, "Node kind consts must be exactly the five");
+        let expected: BTreeSet<String> = [
+            "agent",
+            "command",
+            "parallel",
+            "pipeline",
+            "conditional",
+            "loop",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(kinds, expected, "Node kind consts must be exactly the six");
+    }
+
+    /// A command step reads from its declared wire shape and writes the same
+    /// bytes back; an absent `retry` stays off the wire.
+    #[test]
+    fn command_step_wire_round_trips() {
+        let wire = r#"{"kind":"command","id":"build","command":"cargo-check","inputs":{},"timeout_ms":60000}"#;
+        let node: Node = serde_json::from_str(wire).expect("command node");
+        assert_eq!(
+            node,
+            Node::Command {
+                id: "build".into(),
+                command: "cargo-check".into(),
+                inputs: Inputs::new(),
+                timeout_ms: Some(60_000),
+                retry: None,
+            }
+        );
+        assert_eq!(serde_json::to_string(&node).expect("ser"), wire);
+        assert_eq!(node.id(), "build");
+        assert_eq!(node.inputs(), Some(&Inputs::new()));
+
+        let retried = r#"{"kind":"command","id":"b","command":"c","inputs":{},"timeout_ms":5,"retry":{"max_retries":2,"on_exhausted":"release"}}"#;
+        let node: Node = serde_json::from_str(retried).expect("retried command");
+        assert_eq!(serde_json::to_string(&node).expect("ser"), retried);
+    }
+
+    /// A typo'd key on a command step is refused, never ignored.
+    #[test]
+    fn command_step_refuses_an_unknown_key() {
+        let bad =
+            r#"{"kind":"command","id":"b","command":"c","timeout_ms":5,"argv":["/bin/echo"]}"#;
+        let err = serde_json::from_str::<Node>(bad).unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 
     /// W1b-2 AC3: the top-level definition object requires `id/name/schema_version/
