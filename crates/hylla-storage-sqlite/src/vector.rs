@@ -5421,6 +5421,83 @@ mod tests {
         assert!(scoped_hits(&storage, &scope).await.is_empty());
     }
 
+    #[tokio::test]
+    async fn batch_refuses_bookkeeping_kind_even_with_content() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-bookkeeping", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "eligible", s1());
+        let mut target = eligible_node(&artifact, "anchor", s1());
+        target.core.kind = hylla_model::SLOT_ANCHOR_KIND.into();
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+
+        let error = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&sibling, 0), embedded_write(&target, 1)],
+            )
+            .await
+            .expect_err("bookkeeping kind refuses despite nonempty content");
+        assert!(
+            matches!(&error, SqliteError::CasDrift {
+                id, cause: CasDriftCause::MalformedIntent, detail
+            } if id == &target.core.id && detail == "embedding target is structurally ineligible"),
+            "{error:?}"
+        );
+        for node in [&sibling, &target] {
+            assert!(
+                embedding_windows(&storage, &scope, &node.core.id)
+                    .await
+                    .is_empty()
+            );
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+        }
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0)])
+            .await
+            .expect("content-bearing sibling remains eligible");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &sibling.core.id).await,
+            vec![(s1().value(), None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_accepts_locator_only_content_embedding() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-locator-only", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "content-control", s1());
+        let mut target = located_eligible_node(&artifact, "located", s1(), "src/located.rs");
+        target.core.content = None;
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0)])
+            .await
+            .expect("content-bearing control is accepted");
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&target, 1)])
+            .await
+            .expect("nonempty locator qualifies without stored content");
+        for node in [&sibling, &target] {
+            assert_eq!(
+                embedding_windows(&storage, &scope, &node.core.id).await,
+                vec![(s1().value(), None)]
+            );
+            assert!(!raw_rejected_flag(&storage, &scope, &node.core.id).await);
+        }
+    }
+
     /// Dimension validation precedes the transaction, so a bad sibling cannot
     /// leave an earlier target complete.
     #[tokio::test]
