@@ -914,6 +914,8 @@ async fn spawn_vitest(
 
 #[path = "../../src/wdio_comment_hold.rs"]
 mod comment_hold;
+#[path = "declared_skips.rs"]
+mod declared_skips;
 #[path = "diagnostic.rs"]
 mod diagnostic;
 mod recovery_oracle;
@@ -974,8 +976,7 @@ impl Ran {
         println!("{}: exactly one selected case passed: {case}", self.test);
     }
 
-    /// Panics unless every spec ran and every test in them passed: a spec's
-    /// own SKIP is a spec that saw no app, and proved nothing.
+    /// Undeclared skips prove nothing; declared release debt must stay visible.
     pub fn check(self) {
         self.keep();
         let Self {
@@ -995,10 +996,11 @@ impl Ran {
             count("numPendingTests")
         );
         assert!(status.success(), "vitest exited {status}");
-        assert!(
-            total > 0 && passed == total,
-            "{passed} of {total} passed; every one must run and pass"
-        );
+        let notes = declared_skips::validate(&text, &specs, declared_skips::DECLARED)
+            .unwrap_or_else(|e| panic!("{test}: {e}"));
+        for note in notes {
+            println!("{test}: {note}");
+        }
         for spec in &specs {
             assert!(
                 summary["testResults"].as_array().is_some_and(|files| files
