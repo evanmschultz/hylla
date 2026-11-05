@@ -21692,8 +21692,13 @@ piece waits for a big batch; an edge case is turned off with no card or no code 
    board writes, corpus ingest and each GDD write, a large ingest and a small piecemeal edit alike.
    Until its vector exists, an item is found by keyword search only, is never a vector match, and
    shows a loud "embedding pending" status. Every search reply reports how many items in its scope
-   are not yet embedded. A failed job is loud. Amends DL-161 and the EMBEDDINGS ALWAYS rule ("an
-   ingest never publishes vector-less") and DL-727 (a board write embeds before it answers).
+   are not yet embedded. An edited item's previous vector closes in the same write, so vector search
+   never returns its old text. A failed job is loud and stops further work on that artifact; it is
+   never dropped or retried without end. Amends DL-161 and the EMBEDDINGS ALWAYS rule ("an ingest
+   never publishes vector-less"), DL-727 (a board write embeds before it answers) and DL-640 item 6
+   (a new version is current only once embedded): a new version is now current at once, marked
+   embedding pending, and a version with all its rows written but its vector pending is not
+   "half-made" under DL-640's Broken-if line.
 2. **A seed remake starts from an empty build folder.** Lanes still start warm from the seed; only
    remaking the seed after a lock or toolchain move starts empty, so a seed never grows.
 3. **The graph-change count rises once per finished ingest and once per completed GDD write,
@@ -21706,6 +21711,7 @@ piece waits for a big batch; an edge case is turned off with no card or no code 
    migration and a version.
 
 Broken if: a save waits on the embedding service; an unembedded item shows as a vector match or a
-search reply hides how many are unembedded; a seed remake is cloned from the old seed; a per-row
+search reply hides how many are unembedded; an edited item's old vector stays open; a failed
+embedding job is silently dropped or retried without end; a seed remake is cloned from the old seed; a per-row
 trigger counts graph changes; e2e-full runs more than weekly by schedule; migration code is added
 before release.
