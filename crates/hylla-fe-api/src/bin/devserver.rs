@@ -818,6 +818,10 @@ async fn main() -> Result<(), BoxError> {
                 gate.clone(),
             );
             let sessions = dirs.board_sessions().path.into_std_path_buf();
+            let recovery = hylla_recovery::Store::open(
+                dirs.root.path.as_std_path().join("drafts"),
+                hylla_recovery::unprotected,
+            )?;
             let runner = CardAnswerRunner::open(
                 settings,
                 audit,
@@ -831,6 +835,7 @@ async fn main() -> Result<(), BoxError> {
                 .with_card_answer(runner)
                 .with_workflow_start(starter)
                 .with_board_sessions(sessions)
+                .with_recovery(recovery)
         }
         None => {
             let why = format!(

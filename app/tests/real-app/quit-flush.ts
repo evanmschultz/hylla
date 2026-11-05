@@ -52,7 +52,36 @@ const SHOTS = process.env.HYLLA_REALAPP_SHOTS;
 /** The modes whose last words the board cannot take before the quit. */
 export const REFUSED = ["offline", "lost", "newer", "readonly"] as const;
 export type Refused = (typeof REFUSED)[number];
-const MODES = ["storage", "burst", "board", ...REFUSED];
+/**
+ * Modes that type into draft boxes while the board cannot take their words,
+ * so only this device's own copy can hold them:
+ *
+ *   drafts-burst  then 400 keys of the page's own written at once, and
+ *                 `app_quit` at once
+ *   drafts-quiet  the same with no burst: its control
+ *   drafts-kill   then the harness kills the app (SIGKILL), once each box
+ *                 says its words are kept, where the page says so
+ *   drafts-last   then, in one script, the busy keys written three times
+ *                 over, the open box's last words typed, and `app_quit`: the
+ *                 shape of the raw burst that lost keys, with a box's own
+ *                 write the last before the quit
+ *   drafts-last-1, drafts-last-0
+ *                 the same with the busy keys written once, or not at all
+ *   drafts-last-kill
+ *                 the same as drafts-last, but the script does not quit: the
+ *                 harness kills the app (SIGKILL) at once after it
+ */
+export const DRAFT_MODES = [
+  "drafts-burst",
+  "drafts-quiet",
+  "drafts-kill",
+  "drafts-last",
+  "drafts-last-1",
+  "drafts-last-0",
+  "drafts-last-kill",
+] as const;
+export type DraftMode = (typeof DRAFT_MODES)[number];
+const MODES = ["storage", "burst", "board", ...REFUSED, ...DRAFT_MODES];
 
 export function declaredFor(phase: "before" | "after"): boolean {
   return (
@@ -69,6 +98,17 @@ export function declaredFor(phase: "before" | "after"): boolean {
 export type Made =
   | { mode: "storage"; key: string; value: string; quitAt: number }
   | { mode: "burst"; prefix: string; count: number; quitAt: number }
+  | {
+      mode: DraftMode;
+      /** Each box: its card, the words it shows, the link it shows. */
+      boxes: { host: string; text: string; link: string }[];
+      /** Whether the page said each box was kept before the app ended. */
+      waitedForKept: boolean;
+      /** When the last box was done, in ms since the epoch. */
+      typedAt: number;
+      /** The page's own busy keys, when the mode wrote them. */
+      busy?: { prefix: string; count: number; rounds: number };
+    }
   | {
       mode: "board" | Refused;
       host: string;

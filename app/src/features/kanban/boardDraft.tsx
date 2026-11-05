@@ -14,7 +14,7 @@
 
 import { Button } from "@/components/ui/button";
 import { onBoardRead } from "@/lib/boardReader";
-import { warnNotKept } from "@/lib/fieldDraft";
+import { placeOf, readPart, warnNotKept, writeParts } from "@/lib/fieldDraft";
 import type {
   DraftTarget,
   HyllaClient,
@@ -112,23 +112,14 @@ export async function flushBoardDrafts(): Promise<UnsavedDraft[]> {
 }
 
 /**
- * Where this device keeps a box's place with the board: apart from the
- * typed text's own store, since it is no text the person typed, and any
- * reader of what is typed must never count it as such.
+ * Where this device keeps a box's place with the board: the `place` part of
+ * the box's own record (`fieldDraft.placeOf`), apart from the typed text, so
+ * no reader of what is typed counts it as text; in the same record, so the
+ * place is never on disk at another generation than the words.
  */
-const META_PREFIX = "hylla:board-draft:";
-
-function store(): Storage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
 function readMeta(key: string): Meta {
   try {
-    const raw: unknown = JSON.parse(store()?.getItem(META_PREFIX + key) ?? "");
+    const raw: unknown = JSON.parse(readPart(placeOf(key)) || "null");
     if (typeof raw !== "object" || raw === null) return NO_META;
     const m = raw as Record<string, unknown>;
     const str = (v: unknown) => (typeof v === "string" ? v : null);
@@ -153,24 +144,23 @@ function writeMeta(key: string, meta: Meta): void {
     meta.sent === null &&
     pending === null &&
     !posted;
+  const { box, part } = placeOf(key);
   try {
-    const s = store();
-    if (empty) {
-      s?.removeItem(META_PREFIX + key);
-      return;
-    }
-    if (s === null) throw new Error("this device has no local storage");
     // Kept as small as it can be: what is not set is left out.
-    s.setItem(
-      META_PREFIX + key,
-      JSON.stringify({
-        base: meta.base,
-        synced: meta.synced,
-        sent: meta.sent,
-        ...(pending === null ? {} : { pending }),
-        ...(posted ? { posted } : {}),
-      }),
-    );
+    writeParts(box, [
+      [
+        part,
+        empty
+          ? ""
+          : JSON.stringify({
+              base: meta.base,
+              synced: meta.synced,
+              sent: meta.sent,
+              ...(pending === null ? {} : { pending }),
+              ...(posted ? { posted } : {}),
+            }),
+      ],
+    ]);
   } catch (e) {
     warnNotKept(e);
   }

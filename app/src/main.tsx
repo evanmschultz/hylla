@@ -1,6 +1,8 @@
 import "@xterm/xterm/css/xterm.css";
 import "./styles/globals.css";
 
+import { startDeviceDrafts } from "@/lib/fieldDraft";
+import { createHyllaClient } from "@/lib/hylla";
 import { installPageMenuGuard } from "@/lib/pageMenuGuard";
 import { hearOpenedElsewhere } from "@/modules/terminal/lib/openedElsewhere";
 import {
@@ -28,6 +30,10 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_SCAN === "true") {
 }
 
 installPageMenuGuard(document);
+
+// Every box's kept words, loaded from the recovery store while the page
+// starts; no box takes typing until its own load has answered.
+startDeviceDrafts(createHyllaClient());
 
 // Before the shells are counted below: a terminal a phone starts after this
 // is heard and given a tab, one started before it is counted with the rest.

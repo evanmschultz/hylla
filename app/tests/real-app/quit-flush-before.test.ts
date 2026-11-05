@@ -1,9 +1,19 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { workWrite } from "../e2e/work-writes";
-import { BOX, DATA, ORCH, openComment, openDriver } from "./links-relaunch";
+import {
+  BOX,
+  DATA,
+  FORM,
+  ORCH,
+  openComment,
+  openDriver,
+  pickCard,
+} from "./links-relaunch";
 import {
   answerQuit,
+  DRAFT_MODES,
+  type DraftMode,
   answerQuitAfterAnotherDevice,
   appendToBox,
   askToQuit,
@@ -24,6 +34,18 @@ import type { WebDriver } from "./webdriver";
 
 /** How many keys `burst` writes, as a busy page writes on every key. */
 const BURST = 400;
+/** How many boxes the `drafts-*` modes type into. */
+const DRAFT_BOXES = 3;
+/** How many times each `drafts-*` mode writes the page's own busy keys. */
+const BUSY_ROUNDS: Record<DraftMode, number> = {
+  "drafts-burst": 1,
+  "drafts-quiet": 0,
+  "drafts-kill": 0,
+  "drafts-last": 3,
+  "drafts-last-1": 1,
+  "drafts-last-0": 0,
+  "drafts-last-kill": 3,
+};
 
 // The first half of the quit proof; `quit-flush.ts` says how both run.
 describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
@@ -86,6 +108,10 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
           WAIT_MS,
         )
         .catch(() => null);
+      return;
+    }
+    if ((DRAFT_MODES as readonly string[]).includes(MODE ?? "")) {
+      await draftBoxes(MODE as DraftMode, stamp);
       return;
     }
     const mode = MODE as "board" | Refused;
@@ -156,6 +182,107 @@ describe.skipIf(!declaredFor("before"))("before an answered quit", () => {
     writeFileSync(FILE as string, JSON.stringify({ ...made, said }));
     await quitAnyway(wd);
   }, 240_000);
+
+  /**
+   * Types into `DRAFT_BOXES` comment boxes, each with words and a picked link
+   * that share one tag, while every draft save to the board fails, so only
+   * this device's copy can hold them. Then the app ends as `mode` says.
+   */
+  async function draftBoxes(mode: DraftMode, stamp: string): Promise<void> {
+    const boxes: { host: string; text: string; link: string }[] = [];
+    await breakDraftSaves(wd, "offline");
+    let waitedForKept = false;
+    for (let i = 0; i < DRAFT_BOXES; i++) {
+      const link = `Draft link ${stamp} ${i}`;
+      workWrite("hylla_card_create", {
+        card_id: `realapp-draft-link-${stamp}-${i}`,
+        author: ORCH,
+        column: "backlog",
+        title: link,
+        body: "Picked into a draft box.",
+      });
+      const host = workWrite("hylla_card_create", {
+        card_id: `realapp-draft-box-${stamp}-${i}`,
+        author: ORCH,
+        column: "backlog",
+        title: `Draft box ${stamp} ${i}`,
+        body: "Its comment draft is typed into, then the app ends.",
+      }) as { node_id: string };
+      const words = `Box ${i} ${stamp}: `;
+      await openComment(wd, host.node_id);
+      await wd.type(await wd.until("the box", () => wd.find(BOX)), words);
+      await pickCard(wd, link);
+      const text = `${words}${link}`;
+      await wd.until("the box's words and link", async () =>
+        (await wd.run<string>(
+          "return document.querySelector(arguments[0]).value;",
+          BOX,
+        )) === text
+          ? true
+          : null,
+      );
+      // Where the page says a box's words are kept on this device, the app
+      // ends only after it says so; where it says nothing, at once.
+      const kept = await wd.run<string | null>(
+        "return document.querySelector(arguments[0])?.dataset.deviceKept ?? null;",
+        FORM,
+      );
+      if (kept !== null) {
+        waitedForKept = true;
+        await wd.until("the box's words kept on this device", async () =>
+          (await wd.run<string | null>(
+            "return document.querySelector(arguments[0])?.dataset.deviceKept ?? null;",
+            FORM,
+          )) === "true"
+            ? true
+            : null,
+        );
+      }
+      boxes.push({ host: host.node_id, text, link });
+    }
+    const rounds = BUSY_ROUNDS[mode];
+    const busy =
+      rounds === 0
+        ? undefined
+        : { prefix: `hylla:quit-flush-busy:${stamp}:`, count: BURST, rounds };
+    // The open box is the last one; in the `drafts-last*` modes its last
+    // words are typed in the same script that ends the app, or just before
+    // the harness kills it.
+    const typeLast = mode.startsWith("drafts-last");
+    const quits = mode !== "drafts-kill" && mode !== "drafts-last-kill";
+    const last = ` and the last ones ${stamp}`;
+    if (typeLast) boxes[boxes.length - 1].text += last;
+    const report = (typedAt: number) => {
+      const made: Made = { mode, boxes, waitedForKept, typedAt, busy };
+      writeFileSync(FILE as string, JSON.stringify(made));
+    };
+    report(Date.now());
+    console.log(
+      `QUIT_FLUSH_DRAFTS mode=${mode} boxes=${boxes.length} waited_for_kept=${waitedForKept} busy_rounds=${rounds} quits=${quits}`,
+    );
+    if (mode === "drafts-kill") return; // the harness kills the app
+    await wd
+      .runAsync(
+        `const done = arguments[arguments.length - 1];
+         const [prefix, count, rounds, typeLast, quits] = arguments;
+         for (let round = 0; round < rounds; round++) {
+           for (let i = 0; i < count; i++) {
+             localStorage.setItem(prefix + i, prefix + i + ":" + round + ":" + "x".repeat(200));
+           }
+         }
+         if (typeLast) { ${appendToBox(BOX, last)} }
+         if (quits) window.__TAURI_INTERNALS__.invoke("app_quit");
+         done(true);`,
+        busy?.prefix ?? "",
+        BURST,
+        rounds,
+        typeLast,
+        quits,
+      )
+      .catch(() => null);
+    // The kill's gap is counted from the last write, not from the boxes.
+    if (!quits) report(Date.now());
+  }
 
   /** What "Quit Hylla?" says it did not save, checked against `mode`. */
   async function refusedQuit(mode: Refused, stamp: string): Promise<string> {

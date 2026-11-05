@@ -98,7 +98,14 @@ pub struct RouterState {
     /// Where each live session holds its name, or `None` when the host
     /// declares no data root: taking a session off the board then refuses.
     board_sessions: Option<Arc<std::path::PathBuf>>,
+    /// The recovery store the page keeps unsent words in, or `None` when the
+    /// host declares no data root: its routes then refuse.
+    recovery: Option<Arc<hylla_recovery::Store>>,
 }
+
+/// The refusal of a host with no recovery store.
+const NO_RECOVERY: &str =
+    "this host declares no data root, so it keeps no unsent words on this device";
 
 /// Who serves `POST /card_answer` on this host.
 #[derive(Clone)]
@@ -170,7 +177,16 @@ impl RouterState {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
         })
+    }
+
+    /// Keeps the page's unsent words in `store` (`/recovery*`). Without it
+    /// those routes answer 501.
+    #[must_use]
+    pub fn with_recovery(mut self, store: hylla_recovery::Store) -> Self {
+        self.recovery = Some(Arc::new(store));
+        self
     }
 
     /// Takes a session off the board only after checking, in `dir`, that it
@@ -373,6 +389,9 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_archived_lane", post(board_archived_lane_route))
         .route("/board_sub_cards", post(board_sub_cards_route))
         .route("/board_session_remove", post(board_session_remove_route))
+        .route("/recovery", get(recovery_load))
+        .route("/recovery_write", post(recovery_write))
+        .route("/recovery_delete", post(recovery_delete))
         .route("/board_sessions", get(board_sessions_get))
         .route("/board_sessions_set", post(board_sessions_set))
         .route("/board_tag", post(board_tag_route))
@@ -3182,6 +3201,70 @@ async fn ui_layout_get(
     Ok(Json(state.settings.workbench().await?))
 }
 
+/// The recovery store, or the 501 a host without one answers.
+fn recovery_store(state: &RouterState) -> Result<Arc<hylla_recovery::Store>, SettingsHttpError> {
+    state
+        .recovery
+        .clone()
+        .ok_or_else(|| SettingsHttpError::NotHosted(NO_RECOVERY.to_owned()))
+}
+
+/// Runs one store call off the async threads: it waits on the disk.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, hylla_recovery::StoreError> + Send + 'static,
+) -> Result<T, SettingsHttpError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| {
+            SettingsHttpError::Internal(format!("the recovery store's thread ended: {e}"))
+        })?
+        .map_err(|e| SettingsHttpError::Internal(e.to_string()))
+}
+
+/// `GET /recovery`: every kept box, and the asking page's epoch.
+async fn recovery_load(
+    State(state): State<RouterState>,
+) -> Result<Json<hylla_recovery::Loaded>, SettingsHttpError> {
+    let store = recovery_store(&state)?;
+    Ok(Json(on_disk(move || store.load()).await?))
+}
+
+/// `POST /recovery_write`: keeps one box whole; answered once it is on disk.
+async fn recovery_write(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<RecoveryWrite>,
+) -> Result<Json<hylla_recovery::WriteAnswer>, SettingsHttpError> {
+    let store = recovery_store(&state)?;
+    Ok(Json(
+        on_disk(move || hylla_recovery::answer_write(&store, &body.record)).await?,
+    ))
+}
+
+/// `POST /recovery_delete`: removes a box's record if it still holds the
+/// words that were sent.
+async fn recovery_delete(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<RecoveryDelete>,
+) -> Result<Json<hylla_recovery::DeleteAnswer>, SettingsHttpError> {
+    let store = recovery_store(&state)?;
+    Ok(Json(
+        on_disk(move || hylla_recovery::answer_delete(&store, &body.key, body.sent)).await?,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryWrite {
+    record: hylla_recovery::Record,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveryDelete {
+    key: String,
+    sent: hylla_recovery::Generation,
+}
+
 /// `POST /ui_layout`: saves the layout whole. Invalid = 400 with nothing written.
 async fn ui_layout_set(
     State(state): State<RouterState>,
@@ -4232,6 +4315,93 @@ mod tests {
             Some(4),
             "the row the linker reads"
         );
+    }
+
+    /// The page's unsent words go through the devserver to the same store the
+    /// desktop keeps: a write is kept, a reloaded page's late write is refused
+    /// as stale, a send removes only what it sent, and a host with no data
+    /// root refuses (501) rather than say a box is kept.
+    #[tokio::test]
+    async fn recovery_routes_keep_a_box_and_refuse_a_late_older_write() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let dir = tempfile::tempdir().expect("drafts");
+        let state = RouterState::new(api, settings, empty_work().await)
+            .await
+            .expect("state");
+        let rootless = router(state.clone());
+        let store =
+            hylla_recovery::Store::open(dir.path(), hylla_recovery::unprotected).expect("store");
+        let app = router(state.with_recovery(store));
+        let call = |app: &Router, req: axum::http::Request<Body>| {
+            let app = app.clone();
+            async move {
+                let r = oneshot(app, req).await.expect("infallible");
+                let status = r.status();
+                let bytes = axum::body::to_bytes(r.into_body(), 64 * 1024)
+                    .await
+                    .expect("body");
+                let json: serde_json::Value =
+                    serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                (status, json)
+            }
+        };
+        let load = || {
+            axum::http::Request::get("/recovery")
+                .body(Body::empty())
+                .expect("req")
+        };
+        let post = |path: &str, json: serde_json::Value| {
+            axum::http::Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json.to_string()))
+                .expect("req")
+        };
+        let write = |epoch: u64, text: &str| {
+            post(
+                "/recovery_write",
+                serde_json::json!({ "record": {
+                    "key": "comment/c1",
+                    "generation": { "epoch": epoch, "seq": 1 },
+                    "body": { "text": text },
+                }}),
+            )
+        };
+
+        let (status, _) = call(&rootless, load()).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+
+        let (_, first) = call(&app, load()).await;
+        let (_, second) = call(&app, load()).await;
+        let (old, new) = (
+            first["epoch"].as_u64().unwrap(),
+            second["epoch"].as_u64().unwrap(),
+        );
+        assert!(new > old);
+        assert_eq!(call(&app, write(new, "newer")).await.1["kind"], "written");
+        let late = call(&app, write(old, "older")).await.1;
+        assert_eq!(late["kind"], "stale", "{late}");
+
+        let (_, kept) = call(&app, load()).await;
+        assert_eq!(kept["records"][0]["body"]["text"], "newer");
+
+        let sent_old = post(
+            "/recovery_delete",
+            serde_json::json!({ "key": "comment/c1", "sent": { "epoch": old, "seq": 1 } }),
+        );
+        assert_eq!(call(&app, sent_old).await.1["kind"], "newer");
+        let sent = post(
+            "/recovery_delete",
+            serde_json::json!({ "key": "comment/c1", "sent": { "epoch": new, "seq": 1 } }),
+        );
+        assert_eq!(call(&app, sent).await.1["kind"], "removed");
+        assert_eq!(call(&app, load()).await.1["records"], serde_json::json!([]));
     }
 
     /// The devserver reads and sets how long a session stays in the picker,
@@ -6687,6 +6857,7 @@ mod tests {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
         };
         let delete_claude = || {
             harness_delete(
@@ -6777,6 +6948,7 @@ mod tests {
             board_person: None,
             board_cascade: None,
             board_sessions: None,
+            recovery: None,
         };
         let delete_profile = || {
             harness_delete(

@@ -140,6 +140,45 @@ impl Reaped {
         }
     }
 
+    /// Ends the app at once with SIGKILL, as a crash or a force quit does: no
+    /// handler of its own runs. Only the app this launch found is signalled,
+    /// and only while that pid still runs this launch's wrapper, so a pid the
+    /// system gave to another process since is never touched.
+    ///
+    /// # Panics
+    /// The launch had no wrapper, the app was never found, it runs another
+    /// program now, or it outlives the signal by 10 s.
+    pub fn kill_now(&mut self) {
+        let exe = self
+            .wrapper_path()
+            .expect("only a background launch is killed this way")
+            .join("Contents/MacOS/hylla-app");
+        let exe = exe.as_path();
+        let pid = self
+            .pid
+            .expect("the app was never found, so it cannot be killed");
+        assert!(
+            pids_running(exe).contains(&pid),
+            "pid {pid} no longer runs {}; it is not this test's to kill",
+            exe.display()
+        );
+        assert!(
+            signal("-KILL", pid),
+            "SIGKILL to the app ({pid}) was refused"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while signal("-0", pid) {
+            assert!(
+                Instant::now() < deadline,
+                "the app ({pid}) outlived SIGKILL"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // Gone: a later stop must not signal a pid the system may reuse.
+        self.pid = None;
+        self.stop();
+    }
+
     pub fn alive(&mut self) -> bool {
         match (&mut self.child, self.pid) {
             (Some(child), _) => matches!(child.try_wait(), Ok(None)),

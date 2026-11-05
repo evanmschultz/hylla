@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BOX, openComment, openDriver } from "./links-relaunch";
+import { BOX, openComment, openDriver, shownLinks } from "./links-relaunch";
 import {
   boardDraft,
   declaredFor,
@@ -56,6 +56,61 @@ describe.skipIf(!declaredFor("after"))("after the app relaunched", () => {
       );
       // Every key, each as its last write left it.
       expect(kept).toEqual({ found: made.count, last: [2] });
+      return;
+    }
+    if ("boxes" in made) {
+      // The board never took these words, so only this device's copy can
+      // bring them back: checked before any box opens and saves its own.
+      for (const box of made.boxes) {
+        expect(await boardDraft(wd, box.host)).toBeNull();
+      }
+      // How much of the page's own burst came back, read before any box opens:
+      // a loss there with every box whole says where the loss falls.
+      const busy =
+        made.busy === undefined
+          ? null
+          : await wd.run<{ found: number; last: number[] }>(
+              `const [prefix, count] = arguments;
+               let found = 0; const last = [];
+               for (let i = 0; i < count; i++) {
+                 const v = localStorage.getItem(prefix + i);
+                 if (v === null) continue;
+                 found++;
+                 last.push(Number(v.slice(prefix.length).split(":")[1]));
+               }
+               return { found, last: [...new Set(last)] };`,
+              made.busy.prefix,
+              made.busy.count,
+            );
+      console.log(
+        `QUIT_FLUSH_BUSY mode=${made.mode} count=${made.busy?.count ?? 0} found=${busy?.found ?? "-"} rounds_kept=${JSON.stringify(busy?.last ?? null)}`,
+      );
+      const found: { text: string; links: string[] }[] = [];
+      for (const box of made.boxes) {
+        await openComment(wd, box.host);
+        // A box with no words kept opens empty: given a moment, never more.
+        await new Promise((r) => setTimeout(r, 1000));
+        found.push({
+          text: await wd.run<string>(
+            "return document.querySelector(arguments[0])?.value ?? '';",
+            BOX,
+          ),
+          links: await shownLinks(wd),
+        });
+      }
+      const whole = made.boxes.filter(
+        (b, i) =>
+          found[i].text === b.text &&
+          found[i].links.length === 1 &&
+          found[i].links[0] === b.link,
+      ).length;
+      console.log(
+        `QUIT_FLUSH_RESULT mode=${made.mode} boxes=${made.boxes.length} whole=${whole} waited_for_kept=${made.waitedForKept} found=${JSON.stringify(found)}`,
+      );
+      await quitShot(wd, "reopened");
+      expect(found).toEqual(
+        made.boxes.map((b) => ({ text: b.text, links: [b.link] })),
+      );
       return;
     }
     // Read before the box opens: an open box saves its own copy to the board.

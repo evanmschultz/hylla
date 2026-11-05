@@ -2650,6 +2650,7 @@ dependencies = [
  "hylla-log",
  "hylla-model",
  "hylla-prompt",
+ "hylla-recovery",
  "hylla-runtime",
  "hylla-search",
  "hylla-settings",
@@ -2902,6 +2903,17 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "hylla-recovery"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

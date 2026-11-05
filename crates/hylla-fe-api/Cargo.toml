@@ -42,6 +42,7 @@ hylla-search = { path = "../hylla-search" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-config = { path = "../hylla-config" }
+hylla-recovery = { path = "../hylla-recovery" }
 hylla-log = { path = "../hylla-log" }
 axum = { workspace = true }
 camino = { workspace = true }

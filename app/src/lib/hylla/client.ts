@@ -22,6 +22,13 @@ import {
   tauriInvokeRaw,
 } from "./transport";
 import type {
+  DeleteAnswer,
+  Generation,
+  RecoveryLoaded,
+  StoreRecord,
+  WriteAnswer,
+} from "../deviceDrafts";
+import type {
   ArtifactRef,
   ArtifactSummary,
   AttachmentPlace,
@@ -865,6 +872,15 @@ export interface HyllaClient {
   providerSettingsUpsert(setting: ProviderSettingWire): Promise<void>;
   /** Deletes the endpoint for `providerId` (idempotent from the FE's view). */
   providerSettingsDelete(providerId: string): Promise<void>;
+  /**
+   * Every box kept in this device's recovery store, and the asking page's
+   * epoch (`hylla-recovery`). Rejects when the store cannot be read at all.
+   */
+  recoveryLoad(): Promise<RecoveryLoaded>;
+  /** Keeps one box whole; answered once its words are on disk. */
+  recoveryWrite(record: StoreRecord): Promise<WriteAnswer>;
+  /** Removes a box's record if it still holds the words that were sent. */
+  recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer>;
   /** The saved desktop layout; `null` when none is saved. A corrupt row rejects. */
   uiLayoutGet(): Promise<WorkbenchLayout | null>;
   /** Saves the layout whole; an invalid one rejects with nothing written. */
@@ -1721,6 +1737,31 @@ class HyllaTransportClient implements HyllaClient {
       method: "DELETE",
       query: { provider_id: providerId },
     });
+  }
+
+  async recoveryLoad(): Promise<RecoveryLoaded> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<RecoveryLoaded>("hylla_recovery_load")
+      : httpRequest<RecoveryLoaded>(t.baseUrl, "/recovery");
+  }
+
+  async recoveryWrite(record: StoreRecord): Promise<WriteAnswer> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<WriteAnswer>("hylla_recovery_write", { record })
+      : httpRequest<WriteAnswer>(t.baseUrl, "/recovery_write", {
+          body: { record },
+        });
+  }
+
+  async recoveryDelete(key: string, sent: Generation): Promise<DeleteAnswer> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke<DeleteAnswer>("hylla_recovery_delete", { key, sent })
+      : httpRequest<DeleteAnswer>(t.baseUrl, "/recovery_delete", {
+          body: { key, sent },
+        });
   }
 
   async uiLayoutGet(): Promise<WorkbenchLayout | null> {
