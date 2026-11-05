@@ -11,13 +11,12 @@
 #[path = "../background/mod.rs"]
 pub mod background;
 pub mod clipboard;
-pub mod recovery_oracle;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub use background::Reaped;
 use background::free_port;
+pub use background::Reaped;
 
 /// This package's dir as the test runner names it (`background::manifest_dir`).
 pub fn manifest_dir() -> std::path::PathBuf {
@@ -136,17 +135,38 @@ impl RealApp {
             .build()
             .expect("client");
         wait_for_status(&client, &base, &mut app).await;
-        let session = post_json(
-            &client,
-            format!("{base}/session"),
-            serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } }),
-        )
-        .await;
+        let url = format!("{base}/session");
+        let response = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({ "capabilities": { "alwaysMatch": {}, "firstMatch": [{}] } })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = app.pid;
+                let alive = app.alive();
+                eprintln!(
+                    "session-create failed: pid={pid:?} bundle={:?} alive={alive} error={error:?}\napp output:\n{}",
+                    app.bundle_id(),
+                    app.output()
+                );
+                request_failed(&format!("POST {url}"), &error)
+            });
+        let text = response
+            .text()
+            .await
+            .unwrap_or_else(|error| request_failed(&format!("POST {url} body"), &error));
+        let session: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("POST {url} -> {text}: {error}"));
         let session = session["value"]["sessionId"]
             .as_str()
             .unwrap_or_else(|| panic!("no sessionId in {session}"))
             .to_owned();
-        let real = Self {
+        let mut real = Self {
             app,
             client,
             base,
@@ -154,15 +174,36 @@ impl RealApp {
         };
         // WebDriver answers before the window has loaded the app's page, and a
         // page with no IPC bridge yet fails a test's first `invoke`.
-        real.until_ok(
-            "the app's page and its IPC bridge",
-            Duration::from_secs(60),
-            "const done = arguments[arguments.length - 1];
-             done({ ok: document.readyState === 'complete'
-                 && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
-               url: location.href, state: document.readyState });",
-        )
-        .await;
+        let within = Duration::from_secs(60);
+        let deadline = Instant::now() + within;
+        loop {
+            let value = real
+                .run_async(
+                    "const done = arguments[arguments.length - 1];
+                     done({ ok: document.readyState === 'complete'
+                         && typeof window.__TAURI_INTERNALS__?.invoke === 'function',
+                       url: location.href, state: document.readyState });",
+                )
+                .await;
+            if value["ok"] == serde_json::Value::Bool(true) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                // Capture before Reaped drops the owned app and its default log.
+                let pid = real.app.pid;
+                let alive = real.app.alive();
+                eprintln!(
+                    "page-readiness failed: pid={pid:?} bundle={:?} alive={alive}\napp output:\n{}",
+                    real.app.bundle_id(),
+                    real.app.output()
+                );
+                until_ok_expired(
+                    &format!("the app's page and its IPC bridge: not within {within:?}"),
+                    &value,
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         real
     }
 
@@ -628,6 +669,7 @@ async fn run_specs_in(
     case: Option<&str>,
 ) {
     let bin = wdio_bin(test);
+    println!("{test}: fresh spec launch starting: {specs:?}");
     let app = RealApp::launch(&bin, data).await;
     require_visible(&app, test).await;
     // The specs open a session of their own.
@@ -655,6 +697,12 @@ async fn run_specs_in(
         !(still && ending == Ending::Quits),
         "{test}: the specs were to end the app, and it still ran"
     );
+    // Browser/setup failures cannot satisfy the negative observer control.
+    if let Some(case) = case {
+        ran.check_case(specs[0], case);
+    } else {
+        ran.check();
+    }
     if case.is_some_and(|name| name.contains("isolated=true")) {
         let mut declaration = hylla_config::Cascade::new();
         declaration.push(
@@ -675,12 +723,56 @@ async fn run_specs_in(
                 .expect("isolated observation evidence"),
         )
         .expect("typed evidence JSON");
-        recovery_oracle::check_recovery(&graph, &evidence).await;
-    }
-    if let Some(case) = case {
-        ran.check_case(specs[0], case);
-    } else {
-        ran.check();
+        if case.is_some_and(|name| name.contains("across fixture notice")) {
+            assert_eq!(
+                evidence.get("hold_error"),
+                Some(&serde_json::Value::Null),
+                "native hold evidence overflow or collection failure"
+            );
+            let hold: Vec<comment_hold::Evidence> =
+                serde_json::from_value(evidence["hold"].clone()).expect("native hold evidence");
+            println!("native recovery hold evidence: {}", evidence["hold"]);
+            comment_hold::require_explicit_release(
+                &hold,
+                evidence["card"].as_str().expect("fixture card"),
+                evidence["hold_id"].as_str().expect("fixture hold"),
+            )
+            .expect("native explicit release cause");
+        }
+        let forbidden =
+            case.is_some_and(|name| name.contains("with a forbidden committed comment"));
+        if forbidden {
+            recovery_oracle::require_committed_offender(&graph, &evidence).await;
+        }
+        let offender = evidence["offender"]["id"].as_str().map(str::to_owned);
+        // Keep the actual observer call shared: omitting it must make the negative fail.
+        let observed = tokio::spawn(async move {
+            recovery_oracle::check_recovery(&graph, &evidence).await;
+        })
+        .await;
+        if forbidden {
+            let rejected = observed.expect_err("observer accepted forbidden committed change");
+            assert!(
+                rejected.is_panic(),
+                "observer task did not panic: {rejected}"
+            );
+            let payload = rejected.into_panic();
+            let text = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .expect("observer assertion text");
+            assert!(
+                text.contains("non-Notice added during recovery")
+                    && text.contains(offender.as_deref().expect("offender identity")),
+                "unexpected observer rejection: {text}"
+            );
+        } else if let Err(error) = observed {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("observer task failed: {error}");
+        }
     }
 }
 
@@ -820,8 +912,11 @@ async fn spawn_vitest(
     }
 }
 
+#[path = "../../src/wdio_comment_hold.rs"]
+mod comment_hold;
 #[path = "diagnostic.rs"]
 mod diagnostic;
+mod recovery_oracle;
 
 /// Where, when set, each test keeps the vitest report it is judged on, as
 /// `<test>.json`, replaced by each later check. The gate's load-flake step
@@ -906,9 +1001,9 @@ impl Ran {
         );
         for spec in &specs {
             assert!(
-                summary["testResults"]
-                    .as_array()
-                    .is_some_and(|files| files.iter().any(|f| f["name"]
+                summary["testResults"].as_array().is_some_and(|files| files
+                    .iter()
+                    .any(|f| f["name"]
                         .as_str()
                         .is_some_and(|n| n.ends_with(spec.as_str())))),
                 "{spec} did not run"

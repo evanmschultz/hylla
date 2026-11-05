@@ -581,6 +581,20 @@ CREATE TABLE IF NOT EXISTS activation "#,
 CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
     ingest_checkpoints_columns!(),
     r#";
+
+CREATE TABLE IF NOT EXISTS summary_replacements_due (
+    scope_kind TEXT NOT NULL CHECK (scope_kind = 'artifact'),
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    version_start INTEGER NOT NULL,
+    generation_uuid TEXT NOT NULL,
+    invalidated_at INTEGER NOT NULL CHECK (invalidated_at > version_start),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at)
+);
 "#
 );
 
@@ -657,6 +671,17 @@ CREATE INDEX IF NOT EXISTS idx_edges_closed
     ON edges (scope_kind, artifact_id, branch, version_end) WHERE version_end IS NOT NULL;
 "#;
 
+/// One entry per open node window, so a read of an identity's open row seeks
+/// that row alone. The primary key's index holds every version of the
+/// identity and not `version_end`, so the same read through it walks the whole
+/// history; a board column that has taken thousands of cards holds thousands.
+/// A read is allowed this index only when its own WHERE holds the term
+/// `version_end IS NULL` as written here.
+const OPEN_NODE_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_nodes_open
+    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL;
+"#;
+
 impl SqliteStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
     /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
@@ -711,6 +736,7 @@ impl SqliteStorage {
                 ensure_external_facts_time(conn)?;
                 // Rebuilds replace the graph tables, so create their seek indexes after them.
                 conn.execute_batch(HIGH_WATER_INDEX_SQL)?;
+                conn.execute_batch(OPEN_NODE_INDEX_SQL)?;
                 conn.execute_batch(ENRICHMENT_INDEX_SQL)?;
                 Self::ensure_search_schema_ungated(conn)?;
                 this.ensure_vector_schema_ungated(conn)?;
@@ -718,6 +744,12 @@ impl SqliteStorage {
                     conn.execute_batch(&snapshot_trigger_sql(table))?;
                 }
                 stamp_schema_version(conn)?;
+                // A write sweeps only what it closed, so an orphan an older
+                // build left is retired here, once per open. After the stamp,
+                // so its closes never take an upgrade's backfill time. A row it
+                // cannot repair, or any error that stops it, does not stop the
+                // open; it is held as a warning.
+                this.record_embedding_sweep_warning(crate::vector::embedding_sweep_at_open(conn)?);
                 Ok(())
             })
             .await
@@ -1610,6 +1642,105 @@ mod tests {
             .expect("retained window survives upgrade");
         reopened.ensure_schema().await.expect("idempotent upgrade");
         assert_high_water_indexes(&reopened).await;
+    }
+
+    /// The open-window index as `ensure_schema` declares it, and each read of
+    /// an identity's open row seeks through it, never the primary key's walk
+    /// of every version.
+    async fn assert_open_node_index(storage: &SqliteStorage) {
+        storage
+            .conn
+            .with_read(|conn| {
+                let ddl: String = conn.query_row(
+                    "SELECT sql FROM sqlite_master
+                     WHERE type = 'index' AND name = 'idx_nodes_open' AND tbl_name = 'nodes'",
+                    (),
+                    |row| row.get(0),
+                )?;
+                assert_eq!(
+                    ddl,
+                    "CREATE INDEX idx_nodes_open\n    ON nodes (scope_kind, artifact_id, branch, node_id) WHERE version_end IS NULL"
+                );
+                let get_node = crate::reads::get_node_sql();
+                for (name, sql) in [
+                    ("open_cas_row", crate::apply::OPEN_CAS_ROW_SQL),
+                    ("graft_open_carryforward", crate::apply::GRAFT_CARRYFORWARD_SQL),
+                    ("close_open_node_window", crate::apply::OPEN_NODE_WINDOW_SQL),
+                    ("get_node", get_node.as_str()),
+                ] {
+                    let plan = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(("artifact", "history", "main", "n"), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    assert!(
+                        plan.iter().any(|step| step.starts_with("SEARCH nodes")
+                            && step.contains("idx_nodes_open (")
+                            && step.contains("node_id=?")),
+                        "{name} must seek the open window alone: {plan:?}"
+                    );
+                }
+                Ok(())
+            })
+            .await
+            .expect("open-window index");
+    }
+
+    /// A file written before the open-window index gains it on open, and the
+    /// reads it serves still answer the one open row of a long history.
+    #[tokio::test]
+    async fn ensure_schema_adds_the_open_node_index_to_an_existing_database() {
+        const CLOSED: i64 = 40;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("hylla.db");
+        let storage = SqliteStorage::open_local(&path).await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let mut seed = String::from("DROP INDEX idx_nodes_open;\n");
+        for start in 1..=CLOSED {
+            seed.push_str(&format!(
+                "INSERT INTO nodes
+                     (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {start}, {});\n",
+                start + 1
+            ));
+        }
+        seed.push_str(&format!(
+            "INSERT INTO nodes
+                 (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+             VALUES ('artifact', 'history', 'main', 'n', 'work.column', 'n', {}, NULL);",
+            CLOSED + 1
+        ));
+        storage
+            .conn
+            .execute_batch(&seed)
+            .await
+            .expect("a database without the open-window index");
+        drop(storage);
+
+        let reopened = SqliteStorage::open_local(&path).await.expect("reopen");
+        reopened.ensure_schema().await.expect("upgrade");
+        assert_open_node_index(&reopened).await;
+        reopened
+            .conn
+            .with_read(|conn| {
+                let mut statement = conn.prepare(crate::apply::OPEN_NODE_WINDOW_SQL)?;
+                let starts = statement
+                    .query_map(("artifact", "history", "main", "n"), |row| {
+                        row.get::<_, i64>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(
+                    starts,
+                    [CLOSED + 1],
+                    "the one open window, through the index"
+                );
+                Ok(())
+            })
+            .await
+            .expect("the open row survives the upgrade");
+        reopened.ensure_schema().await.expect("idempotent upgrade");
+        assert_open_node_index(&reopened).await;
     }
 
     #[tokio::test]

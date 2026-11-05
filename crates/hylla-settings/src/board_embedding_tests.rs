@@ -301,7 +301,17 @@ async fn changed_disabled_and_malformed_settings_leave_attempt_accepted() {
 async fn independent_settings_writer_is_excluded_until_work_publication_releases() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-    let db = SettingsDb::open(&settings_path).await.unwrap();
+    let db = SettingsDb::open_with_lock_budget(
+        &settings_path,
+        crate::OpenLockBudget::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .with_busy_timeout(std::time::Duration::from_secs(2)),
+    )
+    .await
+    .unwrap();
     let writer = SettingsDb::open(&settings_path).await.unwrap();
     declare(&db).await;
     let captured = db.board_embedding_identity().await.unwrap();
@@ -362,7 +372,17 @@ async fn independent_settings_writer_is_excluded_until_work_publication_releases
 async fn cancellation_after_turn_start_keeps_owned_publication_authoritative() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).unwrap();
-    let db = SettingsDb::open(&settings_path).await.unwrap();
+    let db = SettingsDb::open_with_lock_budget(
+        &settings_path,
+        crate::OpenLockBudget::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .with_busy_timeout(std::time::Duration::from_secs(2)),
+    )
+    .await
+    .unwrap();
     declare(&db).await;
     let captured = db.board_embedding_identity().await.unwrap();
     let path = dir.path().join("work.db");
@@ -392,7 +412,13 @@ async fn cancellation_after_turn_start_keeps_owned_publication_authoritative() {
         }
     };
     tokio::select! {
-        _ = &mut pending => panic!("work lock must hold publication"),
+        result = &mut pending => match result {
+            Ok(outcome) => panic!(
+                "work lock must hold publication; completed early: state={:?}, cleanup={:?}",
+                outcome.value.state, outcome.cleanup
+            ),
+            Err(error) => panic!("work lock must hold publication; completed early: {error:?}"),
+        },
         result = tokio::time::timeout(std::time::Duration::from_secs(2), started) => {
             result.expect("settings lock proves blocking turn started");
         }

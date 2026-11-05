@@ -1801,6 +1801,7 @@ mod tests {
                                 request_digest: digest.clone(),
                                 write_digest: digest.clone(),
                                 changes: batch.clone(),
+                                retained_summary_invalidations: Vec::new(),
                                 embeddings: Vec::new(),
                                 payload_version: 1,
                                 receipt_seed: Vec::new(),
@@ -2215,6 +2216,10 @@ mod tests {
             Inherited::Refuses("node-identity-read-unsupported"),
         ),
         (
+            "get_node_pairs",
+            Inherited::Refuses("node-identity-read-unsupported"),
+        ),
+        (
             "work_card_facts_of",
             Inherited::Refuses("work-board-read-unsupported"),
         ),
@@ -2424,6 +2429,17 @@ mod tests {
         let mut refused_batch = batch.clone();
         refused_batch.attempt_uuid = "44444444-4444-4444-8444-444444444444".into();
         let inherited = vec![
+            (
+                door(
+                    "get_node_pairs",
+                    view.get_node_pairs(
+                        &scope,
+                        &[(probe.core.id.clone(), Snapshot::committed(9).unwrap())],
+                    )
+                    .await,
+                ),
+                "node-identity-read-unsupported",
+            ),
             (
                 door(
                     "admit_work_embedding_job",

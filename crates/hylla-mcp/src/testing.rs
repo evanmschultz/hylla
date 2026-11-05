@@ -302,6 +302,11 @@ pub(crate) struct Faulty {
     /// Reads that take the whole work graph or every card's body. Their cost
     /// grows with the whole board whatever the caller asked for.
     pub(crate) bulk_reads: std::sync::atomic::AtomicUsize,
+    /// Requests for one selected payload row expose repeated hydration without unrelated reads.
+    pub(crate) tracked_node_reads: std::sync::Mutex<Option<(NodeId, usize)>>,
+    /// A writer at one selected payload read can change settings between pending batches.
+    pub(crate) before_selected_node:
+        std::sync::Mutex<Option<(NodeId, futures::future::BoxFuture<'static, ()>)>>,
 }
 
 /// A call armed by a test and taken by the first read that reaches it, so the
@@ -329,6 +334,8 @@ impl Faulty {
             after_high_water: std::sync::Mutex::new(None),
             after_card_facts: std::sync::Mutex::new(None),
             bulk_reads: std::sync::atomic::AtomicUsize::new(0),
+            tracked_node_reads: std::sync::Mutex::new(None),
+            before_selected_node: std::sync::Mutex::new(None),
         }
     }
 }
@@ -608,6 +615,14 @@ impl Storage for Faulty {
         self.inner.get_node_at(scope, id, at).await
     }
 
+    async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, StorageError>>, StorageError> {
+        self.inner.get_node_pairs(scope, pairs).await
+    }
+
     async fn work_recipient_removals(
         &self,
         scope: &Scope,
@@ -651,10 +666,37 @@ impl Storage for Faulty {
         ids: &[NodeId],
         at: Snapshot,
     ) -> BoxStream<'_, Result<Node, StorageError>> {
-        faulted(
+        if let Some((tracked, reads)) = self
+            .tracked_node_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            *reads += ids.iter().filter(|id| *id == &*tracked).count();
+        }
+        let call = {
+            let mut armed = self
+                .before_selected_node
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if armed.as_ref().is_some_and(|(id, _)| ids.contains(id)) {
+                armed.take().map(|(_, call)| call)
+            } else {
+                None
+            }
+        };
+        let rows = faulted(
             self.inner.nodes_by_ids_at(scope, ids, at),
             self.nodes.as_ref(),
-        )
+        );
+        Box::pin(futures::StreamExt::flatten(futures::stream::once(
+            async move {
+                if let Some(call) = call {
+                    call.await;
+                }
+                rows
+            },
+        )))
     }
 
     fn work_validation_nodes_at(

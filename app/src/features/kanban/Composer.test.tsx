@@ -3,7 +3,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { desktop } from "./desktop.test-support";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Composer,
@@ -16,6 +15,7 @@ import {
   SendRefused,
   saidLeastOf,
 } from "./Composer";
+import { desktop } from "./desktop.test-support";
 
 afterEach(() => {
   cleanup();
@@ -351,6 +351,26 @@ describe("bringing a refusal into view", () => {
     expect(words).toBeGreaterThanOrEqual(182 + 4 + 44 + 6);
   });
 
+  it("clears a revealed one-line refusal editor below the actual held row when Send has room", () => {
+    const a = area({ said: 200, box: 220, send: 270 });
+    a.box.style.lineHeight = "18px";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.border = "1px solid transparent";
+    a.el.scrollTop = 40;
+    a.said.getBoundingClientRect = () =>
+      ({ top: 280 - a.el.scrollTop, bottom: 290 - a.el.scrollTop }) as DOMRect;
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 260 - a.el.scrollTop,
+        bottom: 304 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(30);
+    expect(a.box.getBoundingClientRect().top).toBe(230);
+  });
+
   it("brings words scrolled under the held row back out, as after the window is resized", () => {
     // Scrolled 12 px too far: the words begin under the row.
     const a = area({ said: 286, box: 421, send: 545 });
@@ -443,8 +463,62 @@ describe("keeping the line being typed and Send in view", () => {
         return { top: at[0] - by, bottom: at[1] - by } as DOMRect;
       },
     );
-    return { el, box, send };
+    return { el, held, box, send };
   }
+
+  it("keeps a short capped editor's whole target below the held row", () => {
+    const a = typing();
+    a.el.scrollTop = 40;
+    a.box.style.border = "1px solid transparent";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.lineHeight = "18px";
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 260 - a.el.scrollTop,
+        bottom: 304 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    a.send.getBoundingClientRect = () =>
+      ({
+        top: 310 - a.el.scrollTop,
+        bottom: 346 - a.el.scrollTop,
+        height: 36,
+      }) as DOMRect;
+    revealTyping(a.box, a.send, a.el);
+    const heldFoot = a.held.getBoundingClientRect().bottom;
+    expect(a.el.scrollTop).toBeGreaterThanOrEqual(0);
+    expect(a.box.getBoundingClientRect().top).toBeGreaterThanOrEqual(heldFoot);
+    expect(
+      a.box.getBoundingClientRect().bottom - heldFoot,
+    ).toBeGreaterThanOrEqual(44);
+  });
+
+  it("does not scroll a short editor under the held row to reveal a lower Send", () => {
+    const a = typing();
+    a.el.scrollTop = 40;
+    a.box.style.border = "1px solid transparent";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.lineHeight = "18px";
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 280 - a.el.scrollTop,
+        bottom: 324 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    a.send.getBoundingClientRect = () =>
+      ({
+        top: 550 - a.el.scrollTop,
+        bottom: 586 - a.el.scrollTop,
+        height: 36,
+      }) as DOMRect;
+    revealTyping(a.box, a.send, a.el);
+    expect(a.box.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      a.held.getBoundingClientRect().bottom,
+    );
+    expect(a.el.scrollTop).toBe(50);
+  });
 
   it("scrolls Send's foot to the area's foot, with no tab bar over it", () => {
     const a = typing();

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback } from "react";
+import { createContext, type ReactNode, useCallback, useContext } from "react";
 import { createPortal } from "react-dom";
 
 /**
@@ -11,6 +11,10 @@ import { createPortal } from "react-dom";
  * whose container changes.
  */
 const hosts = new Map<string, HTMLDivElement>();
+const displacedFocus = new WeakMap<HTMLDivElement, HTMLElement>();
+
+/** A temporary full-width slot owns this view instead of its docked slot. */
+export const DisplacedView = createContext<string | null>(null);
 
 function hostFor(id: string): HTMLDivElement {
   let host = hosts.get(id);
@@ -42,16 +46,32 @@ export function ViewSlot({
   id: string;
   className?: string;
 }) {
+  const displaced = useContext(DisplacedView) === id;
   const adopt = useCallback(
     (el: HTMLDivElement | null) => {
-      if (!el) return;
+      if (!el || displaced) return;
       const host = hostFor(id);
+      const active = document.activeElement;
+      const restoreFocus =
+        active instanceof HTMLElement && host.contains(active)
+          ? active
+          : active === null || active === document.body
+            ? displacedFocus.get(host)
+            : undefined;
       el.appendChild(host);
+      if (restoreFocus !== undefined && host.contains(restoreFocus))
+        restoreFocus.focus({ preventScroll: true });
+      displacedFocus.delete(host);
       return () => {
-        if (host.parentElement === el) el.removeChild(host);
+        if (host.parentElement === el) {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && host.contains(focused))
+            displacedFocus.set(host, focused);
+          el.removeChild(host);
+        }
       };
     },
-    [id],
+    [id, displaced],
   );
   return (
     <div

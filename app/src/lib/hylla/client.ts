@@ -27,6 +27,7 @@ import type {
   AttachmentPlace,
   AttachmentTrust,
   BoardColumnRequest,
+  BoardDeliverySettings,
   BoardSearchAnswer,
   BoardSearchRequest,
   BoardSearchSettings,
@@ -942,6 +943,10 @@ export interface HyllaClient {
   boardSearchRetry(): Promise<void>;
   /** The declared `board.search` setting; `null` when none is declared. */
   boardSearchSettingsGet(): Promise<BoardSearchSettings | null>;
+  boardDeliverySettingsGet(): Promise<BoardDeliverySettings | null>;
+  boardDeliverySettingsSet(
+    settings: BoardDeliverySettings,
+  ): Promise<BoardDeliverySettings>;
   /**
    * Declares the `board.search` setting, resolving to the row read back.
    * Turning embeddings on checks the named model first; a refusal names the
@@ -1863,6 +1868,40 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest<unknown>(t.baseUrl, "/board_search_retry", {
           method: "POST",
         }));
+  }
+
+  async boardDeliverySettingsGet(): Promise<BoardDeliverySettings | null> {
+    const t = this.transport;
+    return refusedInWords(async () =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardDeliverySettings | null>(
+            "hylla_board_delivery_settings_get",
+          )
+        : (
+            await httpRequest<{ settings: BoardDeliverySettings | null }>(
+              t.baseUrl,
+              "/board_delivery_settings",
+            )
+          ).settings,
+    );
+  }
+
+  async boardDeliverySettingsSet(
+    settings: BoardDeliverySettings,
+  ): Promise<BoardDeliverySettings> {
+    const t = this.transport;
+    return refusedInWords(() =>
+      t.kind === "tauri"
+        ? tauriInvoke<BoardDeliverySettings>(
+            "hylla_board_delivery_settings_set",
+            { settings },
+          )
+        : httpRequest<BoardDeliverySettings>(
+            t.baseUrl,
+            "/board_delivery_settings",
+            { body: settings },
+          ),
+    );
   }
 
   async boardSearchSettingsGet(): Promise<BoardSearchSettings | null> {

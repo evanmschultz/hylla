@@ -1360,6 +1360,8 @@ export interface FileTrustRow {
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {
+  /** A scoped read failure; no question words may stand in for it. */
+  error?: string;
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
@@ -1740,6 +1742,14 @@ export interface BoardSearchSettings {
   keyword_weight: number;
   /** How much the meaning ranking counts in a mixed search, 0 to 1. */
   vector_weight: number;
+  /** How long one board search may run, in milliseconds, before it is cut off. */
+  search_deadline_ms: number;
+}
+
+/** Card eligibility controls delivery, not durable acknowledgement receipts. */
+export interface BoardDeliverySettings {
+  skip_states: ("active" | "archived" | "waiting")[];
+  skip_columns: string[];
 }
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */

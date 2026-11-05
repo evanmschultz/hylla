@@ -260,7 +260,7 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
  * the line under it: the room the line has is counted from where the row
  * stops, not from where it is drawn.
  */
-function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+export function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
   const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
   let foot = areaTop;
@@ -292,10 +292,13 @@ export function revealTyping(
   if (box.closest("[data-phone-send-warning]") !== null) return;
   const style = getComputedStyle(box);
   const r = box.getBoundingClientRect();
-  const lineTop =
-    r.bottom -
-    (Number.parseFloat(style.paddingBottom) || 0) -
-    (Number.parseFloat(style.lineHeight) || 0);
+  const lineHeight = Number.parseFloat(style.lineHeight) || 0;
+  const oneLine = lineHeight + edgeAt(box, "Top") + edgeAt(box, "Bottom");
+  // A one-line editor needs its whole target, not only its painted caret line.
+  const wholeTarget = r.bottom - r.top <= oneLine + 1;
+  const lineTop = wholeTarget
+    ? r.top
+    : r.bottom - (Number.parseFloat(style.paddingBottom) || 0) - lineHeight;
   const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
   const top = heldFoot(box, area);
   const bottom =
@@ -308,7 +311,10 @@ export function revealTyping(
   if (foot > bottom)
     area.scrollTop += Math.min(
       foot - bottom,
-      lineTop - stuckHeldFoot(box, area),
+      lineTop -
+        (wholeTarget
+          ? Math.max(top, stuckHeldFoot(box, area))
+          : stuckHeldFoot(box, area)),
     );
   else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
@@ -360,6 +366,26 @@ export function revealRefusal(
         : top - saidTop;
   else if (foot > bottom)
     area.scrollTop += Math.min(foot - bottom, saidTop - top);
+  // A revealed editor keeps its whole target clear when Send leaves room.
+  const boxRect = box.getBoundingClientRect();
+  const clearance = heldFoot(box, area) - boxRect.top;
+  const shownFoot = Math.max(
+    boxRect.bottom,
+    send !== null && send.offsetHeight > 0
+      ? send.getBoundingClientRect().bottom
+      : 0,
+  );
+  const oneLine =
+    px(getComputedStyle(box).lineHeight) +
+    edgeAt(box, "Top") +
+    edgeAt(box, "Bottom");
+  if (
+    boxRect.height <= oneLine + 1 &&
+    boxRect.bottom > heldFoot(box, area) &&
+    clearance > 0 &&
+    bottom > shownFoot
+  )
+    area.scrollTop -= Math.min(clearance, bottom - shownFoot);
 }
 
 /**
@@ -3134,7 +3160,12 @@ export function Composer({
                 // press acts on nothing then (`onSend` waits on `sendable`).
                 aria-disabled={!sendable || undefined}
                 aria-describedby={
-                  heldWhy === undefined ? undefined : `${boxId}-held`
+                  [
+                    heldWhy !== undefined && `${boxId}-held`,
+                    shortcutHint && `${boxId}-hint`,
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
                 }
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
@@ -3168,12 +3199,20 @@ export function Composer({
             )}
             {shortcutHint &&
               detailHelp !== null &&
-              createPortal(<p>{shortcutLine}</p>, detailHelp)}
+              createPortal(
+                <p
+                  id={`${boxId}-hint`}
+                  className={squeezed ? "sr-only" : undefined}
+                >
+                  {shortcutLine}
+                </p>,
+                detailHelp,
+              )}
             {shortcutHint && detailHelp === null && (
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only"
+                className={`min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only ${squeezed ? "sr-only" : ""}`}
               >
                 {shortcutLine}
               </p>

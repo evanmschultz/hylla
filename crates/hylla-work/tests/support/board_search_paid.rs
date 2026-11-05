@@ -24,7 +24,7 @@ const TOKENIZER: &str = "cl100k_base";
 const MODEL: &str = "openai/text-embedding-3-small";
 const OWNER: &str = "hylla-board-paid-15000-v1";
 const FIXTURE_ENV: &str = "HYLLA_BOARD_PAID_FIXTURE";
-const SCRATCH: &str = "/Volumes/HyllaBuild";
+const SCRATCH_ENV: &str = "CASCADE_SCRATCH_ROOT";
 
 type Inputs = BTreeMap<String, String>;
 
@@ -213,8 +213,12 @@ fn fixture_path() -> PathBuf {
 }
 
 fn validate_path(path: &Path) {
+    let scratch = PathBuf::from(
+        std::env::var_os(SCRATCH_ENV).expect("declare CASCADE_SCRATCH_ROOT explicitly"),
+    );
+    assert!(scratch.is_absolute(), "scratch root must be absolute");
     assert!(
-        path.is_absolute() && path.starts_with(SCRATCH) && path != Path::new(SCRATCH),
+        path.is_absolute() && path.starts_with(&scratch) && path != scratch,
         "fixture must be a child of the declared scratch root"
     );
     assert!(
@@ -233,11 +237,11 @@ fn validate_path(path: &Path) {
         }
     }
     assert_eq!(
-        std::fs::canonicalize(SCRATCH).expect("scratch exists"),
-        Path::new(SCRATCH)
+        std::fs::canonicalize(&scratch).expect("scratch exists"),
+        scratch
     );
     assert!(
-        Path::new(SCRATCH).join(".hylla-scratch-root").is_file(),
+        scratch.join(".hylla-scratch-root").is_file(),
         "declared scratch marker"
     );
 }

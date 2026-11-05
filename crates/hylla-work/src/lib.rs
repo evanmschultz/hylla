@@ -1677,6 +1677,15 @@ pub enum WorkError {
         /// Target kind.
         to: WorkNodeKind,
     },
+    /// A reached question's prepared historical read failed.
+    #[error("cannot read question {question}: {source}")]
+    QuestionRead {
+        /// The question whose words cannot be shown.
+        question: NodeId,
+        /// The original typed read failure.
+        #[source]
+        source: std::sync::Arc<WorkError>,
+    },
     /// A stored row is not a well-formed work node or edge.
     #[error("row {id} is not a well-formed work row: {reason}")]
     Corrupt {
@@ -2667,6 +2676,17 @@ impl WorkGraph {
         Ok(width
             .and_then(|w| u32::try_from(w).ok())
             .and_then(NonZeroU32::new))
+    }
+
+    /// The embedding rows `work.db`'s open left open because their history
+    /// is corrupt, `None` when there were none or when the storage was handed
+    /// in whole. The board opened anyway; a write that closes such a row's
+    /// node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<hylla_storage_sqlite::EmbeddingSweepWarning> {
+        self.file
+            .as_ref()
+            .and_then(|store| store.embedding_sweep_warning())
     }
 
     /// The lock policy this graph's `work.db` was opened under, `None` when
