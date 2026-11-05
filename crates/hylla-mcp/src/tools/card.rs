@@ -292,6 +292,9 @@ pub(crate) enum CardToolError {
     /// No work graph is wired; answering would invent an empty board.
     #[error("`{tool}` unavailable: no work.db configured on this server")]
     WorkNotConfigured { tool: &'static str },
+    /// Mixed settings inputs cannot certify a pending page.
+    #[error("delivery settings changed during this read; ask again")]
+    DeliverySettingsChanged,
     /// The serve carries no card pin, so no call can prove which card it owns.
     #[error("`{tool}` refused: this serve is not pinned to a card")]
     NotPinned { tool: &'static str },
@@ -932,6 +935,7 @@ impl CardToolError {
     fn code(&self) -> &'static str {
         match self {
             Self::WorkNotConfigured { .. } => "work-not-configured",
+            Self::DeliverySettingsChanged => "delivery-settings-changed",
             Self::NotPinned { .. } => "card-not-pinned",
             Self::CardOutsidePin { .. } => "card-outside-pin",
             Self::AgentOutsidePin { .. } => "agent-outside-pin",
@@ -1024,6 +1028,9 @@ impl CardToolError {
             }
             _ => {
                 let mut data = serde_json::json!({ "hylla_error": self.code() });
+                if matches!(self, Self::DeliverySettingsChanged) {
+                    data["retryable"] = serde_json::json!(true);
+                }
                 if let Some((field, value)) = self.refused_value() {
                     data[field] = serde_json::Value::String(value);
                 }
@@ -6157,6 +6164,8 @@ impl HyllaServer {
             .peekable();
         let mut items = Vec::new();
         let target = params.limit.map(|limit| limit as usize + 1);
+        let mut eligibility: std::collections::BTreeMap<NodeId, bool> = Default::default();
+        let mut eligibility_settings = None;
         while candidates.peek().is_some() && target.is_none_or(|target| items.len() < target) {
             let take = target.map_or(256, |target| target - items.len());
             let batch: Vec<_> = candidates.by_ref().take(take).collect();
@@ -6167,6 +6176,12 @@ impl HyllaServer {
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
+            let settings_before = match &self.settings {
+                Some(settings) => Some(settings.change_token().await.map_err(|source| {
+                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                })?),
+                None => None,
+            };
             let decided = match &self.settings {
                 Some(settings) => {
                     let sent = Default::default();
@@ -6177,6 +6192,17 @@ impl HyllaServer {
                 }
                 None => DecisionsAhead::default(),
             };
+            let policy = match &self.settings {
+                Some(settings) => {
+                    Some(settings.require_board_delivery().await.map_err(|source| {
+                        CardToolError::settings(TOOL, "reading board delivery exclusions", source)
+                    })?)
+                }
+                None => None,
+            };
+            if eligibility_settings != settings_before {
+                eligibility.clear();
+            }
             let events = crate::board_channel::due_events(
                 &mut head,
                 channel,
@@ -6187,6 +6213,27 @@ impl HyllaServer {
             )
             .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
+            let events = crate::board_channel::declared_due_events(
+                work,
+                &head,
+                events,
+                &decided,
+                policy.as_ref(),
+                &mut eligibility,
+            )
+            .await
+            .map_err(|source| CardToolError::work(TOOL, source))?;
+            let settings_after = match &self.settings {
+                Some(settings) => Some(settings.change_token().await.map_err(|source| {
+                    CardToolError::settings(TOOL, "reading delivery settings revision", source)
+                })?),
+                None => None,
+            };
+            if settings_after == settings_before {
+                eligibility_settings = settings_before;
+            } else {
+                return Err(CardToolError::DeliverySettingsChanged);
+            }
             items.extend(
                 events
                     .into_iter()
@@ -8307,6 +8354,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
                     .into_iter()
@@ -8426,6 +8477,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -8556,6 +8611,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         settings
             .board_aliases_set(&hylla_settings::BoardAliases {
                 aliases: [("old-reader".into(), "reader".into())]
@@ -9495,6 +9554,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("seed limits");
@@ -9840,6 +9903,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let bound = server(Some(work), None)
             .await
             .with_settings(settings)
@@ -10194,6 +10261,10 @@ mod tests {
             .await
             .expect("settings");
         settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
+        settings
             .seed_default_attachment_limits()
             .await
             .expect("limits");
@@ -10334,6 +10405,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
 
         // No declared limit: nothing can size a file before reading it.
         let undeclared = server(Some(work_graph_reopen(&dir).await), None)
@@ -10680,6 +10755,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         server(Some(work_graph(dir).await), None)
             .await
             .with_settings(settings)
@@ -10727,6 +10806,10 @@ mod tests {
         let settings = hylla_settings::SettingsDb::open_in_memory()
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         let mut notices = hylla_settings::shipped_notices().expect("shipped");
         notices.phone.question = true;
         settings.notices_set(&notices).await.expect("notices");

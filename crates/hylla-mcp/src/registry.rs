@@ -853,6 +853,22 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_settings_board_delivery_get",
+        summary: "Orch-only: reads declared board delivery exclusions. Items on matching card states or columns are not delivered and need no acknowledgement. Reports absence without defaults.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_delivery_set",
+        summary: "Orch-only: declares board delivery exclusions through settings approval. Either a matching state or declared column suppresses delivery without receipts; moving out restores unreceived items. Empty lists exclude nothing.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
     // the author is a free argument rather than a pin.
     ToolSpec {
@@ -1581,6 +1597,8 @@ mod tests {
             "hylla_settings_board_search_set",
             "hylla_settings_board_catchup_get",
             "hylla_settings_board_catchup_set",
+            "hylla_settings_board_delivery_get",
+            "hylla_settings_board_delivery_set",
             "hylla_card_create",
             "hylla_card_move",
             "hylla_card_pin",
@@ -1763,6 +1781,8 @@ mod tests {
             ("hylla_settings_board_search_set", Sm),
             ("hylla_settings_board_catchup_get", Sm),
             ("hylla_settings_board_catchup_set", Sm),
+            ("hylla_settings_board_delivery_get", Sm),
+            ("hylla_settings_board_delivery_set", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),
             ("hylla_card_pin", Sm),

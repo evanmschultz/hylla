@@ -1406,6 +1406,10 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
                    "shutdown_ms": 10_001}),
         ),
         Call::acting(
+            "hylla_settings_board_delivery_set",
+            json!({"skip_states": ["waiting"], "skip_columns": []}),
+        ),
+        Call::acting(
             "hylla_settings_board_sync_set",
             json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536,
                    "comment_timeout_ms": 60_001}),
