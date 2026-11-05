@@ -57,6 +57,36 @@ fn refused(data_dir: &Path, key: &str, value: &str) -> String {
     stderr
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_link_reset_removes_only_the_whole_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path();
+    let key = hylla_settings::PHONE_LINK_KEY;
+    let link = hylla_settings::shipped_phone_link().expect("shipped declaration");
+    let value = serde_json::to_string(&link).expect("json");
+    settings_set(data, key, &value);
+    let before = stored(data, key).await.expect("stored phone link");
+    let reset = json_out(data, &["reset", key]);
+    assert_eq!(reset["removed"], json!(true), "{reset}");
+    assert_eq!(stored(data, key).await, None);
+    settings_set(data, key, &value);
+    for field in ["enabled", "not_a_field"] {
+        let out = hylla(data)
+            .args(["settings", "reset", key, field])
+            .output()
+            .expect("run field reset");
+        assert!(!out.status.success(), "field reset must refuse");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("whole"), "{error}");
+        assert_eq!(stored(data, key).await, Some(before.clone()));
+    }
+    let reset = json_out(data, &["reset", key]);
+    assert_eq!(reset["removed"], json!(true), "{reset}");
+    assert_eq!(stored(data, key).await, None);
+    let again = json_out(data, &["reset", key]);
+    assert_eq!(again["removed"], json!(false), "{again}");
+}
+
 #[test]
 fn list_on_a_fresh_root_reads_shipped_and_mints_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");

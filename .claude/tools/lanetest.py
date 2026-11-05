@@ -169,8 +169,10 @@ def finish_cases(suite, cases_var, ended, failures):
             json.dump({"suite": suite, "cases_var": cases_var, "cases": cases,
                        "outside": outside, "complete": True}, f)
         os.replace(out + ".part", out)
-    for f in failures:
-        print(f)
+    for index, failure in enumerate(failures):
+        owner = next((case["case"] for case in ended
+                      if case["span"][0] <= index < case["span"][1]), "outside")
+        print(f"{owner}: {failure}")
     print(f"{suite}: {len(ended)} case(s), {len(failures)} failure(s)")
     return 1 if failures or not ended else 0
 
@@ -1097,6 +1099,31 @@ def _external_guard(job, lock, root, pid, now, exe, binding=None):
         raise LaneTestError(f"external child binding refused: {error}") from None
 
 
+def _own_witness(job, lock, root):
+    """(pid, identity) of the session witness of the run this process holds the slot for, or None
+    when this process holds no such slot or no record names one. Only the run's own wrapper can
+    vouch for it: it started that witness, which holds the lease until the run is over. A slow `ps`
+    raises, since it says nothing either way."""
+    import lanes
+    match = re.fullmatch(r'\.hylla-run-slot-([0-9]+)\.lock', os.path.basename(lock))
+    if match is None:
+        return None
+    try:
+        with open(os.path.join(root, lanes.QUEUE_STATE)) as fh:
+            state = json.load(fh)
+        holders = [h for h in state['holders'] if h['job'] == job and h['slot'] == int(match[1])]
+        if len(holders) != 1 or holders[0]['pid'] != os.getpid():
+            return None
+        command = read_bound_command(root, holders[0])
+        witness = command['witness']
+        ours = identity(os.getpid()) == tuple(holders[0]['identity'])
+        return (witness['pid'], tuple(witness['identity'])) if ours else None
+    except PsTimeout:
+        raise
+    except (LaneTestError, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def lease_leftovers(job, lock, root, report, bound=None):
     """Targets holding the job's lease: its build binaries, or explicitly bound external children.
 
@@ -1107,6 +1134,7 @@ def lease_leftovers(job, lock, root, report, bound=None):
     builds = _lane_build_dirs(job, root)
     targets = []
     holders = lease_holders(lock)
+    own_witness = _own_witness(job, lock, root) if holders else None
     for i, pid in enumerate(holders):
         if bound is not None and bound.past(f"{len(holders) - i} holder(s) of "
                                             f"{os.path.basename(lock)} not judged"):
@@ -1115,6 +1143,8 @@ def lease_leftovers(job, lock, root, report, bound=None):
             continue
         now = identity(pid)
         if now is None:
+            continue
+        if own_witness == (pid, now):
             continue
         label = f"pid {pid} (left holding {os.path.basename(lock)}, {os.path.basename(now[1])})"
         exe = _readable_exe(pid, label, report)
@@ -1178,9 +1208,15 @@ def witnessed_leftovers(job, lock, root, report, bound, skip=()):
     if not own:
         report['kept'].append((lock, 'session adoption is own-session only; no historical signals'))
         return []
-    if not lanes._gone(command['pid'], command['identity']):
-        return []
     witness = command.get('witness', {})
+    if not lanes._gone(command['pid'], command['identity']):
+        # The sidecar still names the witness, which outlives its command, so the command's end can
+        # never be read here, and a quick command reaches this as well as a failed write. Without
+        # this line, a leftover in that session would pass with no scan and no word.
+        if command['pid'] == witness.get('pid'):
+            report['kept'].append((lock, 'session scan not done: the command pid was never '
+                                         'recorded, so its end cannot be proven'))
+        return []
     session = command.get('session')
     failure = None
     try:
@@ -1732,6 +1768,9 @@ GUARD_FLAGS = {"load1_limit": "--load1-limit", "pressure_max": "--pressure-max",
                "free_memory_min_pct": "--free-memory-min-pct",
                "app_memory_limit_bytes": "--app-memory-limit-bytes"}
 GUARDS_COMMAND = "lanes.py queue " + " ".join(f"{flag} N" for flag in GUARD_FLAGS.values())
+SIM_BOOT_FILE = ".hylla-sim-boot-guard.json"
+SIM_BOOT_KEY = "sim_boot_load1_limit"
+SIM_BOOT_FLAG = "--sim-boot-load1-limit"
 # One file per stop, so a stop needs no lock: a machine out of memory must not wait on one to record
 # or end an app. Outside every test dir, since a release deletes the dir and the record is still
 # what a person reads hours later.
@@ -1768,6 +1807,30 @@ def read_guards(root):
         if problem:
             raise LaneTestError(f"{path}: {problem}")
     return guards
+
+
+def read_sim_boot_limit(root):
+    """The load1 a simulator boot holds at, declared at `root`; a LaneTestError says why not.
+
+    WHY A FILE OF ITS OWN: `read_guards` refuses a file with a key it does not know, and every lane
+    and running watch reads that file with its own copy of this code, so one more key there would
+    stop them all until each had merged. And a boot's limit stands apart from `load1_limit`: two
+    boots at once took load1 to about 700, so a boot holds far lower than a run is admitted."""
+    path = os.path.join(root, SIM_BOOT_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+    except FileNotFoundError:
+        raise LaneTestError(f"{path} is missing, so no boot limit is declared; declare it with: "
+                            f"lanes.py queue {SIM_BOOT_FLAG} N") from None
+    except (OSError, ValueError) as e:
+        raise LaneTestError(f"{path} cannot be read: {e}") from None
+    if not isinstance(value, dict) or set(value) != {SIM_BOOT_KEY}:
+        raise LaneTestError(f"{path} must declare exactly {SIM_BOOT_KEY}")
+    problem = guard_problem(SIM_BOOT_KEY, value[SIM_BOOT_KEY])
+    if problem:
+        raise LaneTestError(f"{path}: {problem}")
+    return value[SIM_BOOT_KEY]
 
 
 def run_guards(root=None):

@@ -60,6 +60,8 @@ pub enum CardWriteError {
         what: &'static str,
         /// The key as given.
         key: String,
+        /// The node saved under the key.
+        node_id: String,
     },
     /// A file was refused, before anything was written.
     #[error(transparent)]
@@ -158,6 +160,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -253,6 +256,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
@@ -270,10 +274,14 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "This card is no longer on the board, so nothing was saved.",
             Some(e.to_string()),
         ),
-        CardWriteError::AlreadySaved { .. } => words(
-            "This was already saved. Check the board before sending it again.",
-            None,
-        ),
+        CardWriteError::AlreadySaved { node_id, .. } => AttachmentSaveRefusal {
+            already_saved: true,
+            node_id: Some(node_id.clone()),
+            ..words(
+                "This was already saved. Check the board before sending it again.",
+                None,
+            )
+        },
         CardWriteError::Attachment(inner) => attachment_save_refusal(inner),
         CardWriteError::Recipients(inner) => recipient_refusal(inner),
         CardWriteError::Work(WorkError::EmptyTitle) => words("Give the card a title.", None),
@@ -338,6 +346,7 @@ fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentS
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -724,6 +733,14 @@ pub(crate) async fn card_comment_at(
         label: request.label,
         notify: Some(!to.is_empty()),
     };
+    let key = request.key;
+    // Never this send, wherever the sweep runs: a refused write is tried again
+    // from the open sheet with the copy it already uploaded, so that copy must
+    // outlive the refusal, and the skip is what keeps it. Before the files are
+    // checked, because a file saved for another send can be one this send names:
+    // gone, it refuses here with the words still in the box, and never becomes a
+    // comment pointing at a file that cannot open.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
         .await?
         .into_iter()
@@ -736,11 +753,6 @@ pub(crate) async fn card_comment_at(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let (links, copies) = item_links(work, settings, Some(&card.id), request.links).await?;
-    let key = request.key;
-    // Never this send, wherever the sweep runs: a refused write is tried again
-    // from the open sheet with the copy it already uploaded, so that copy must
-    // outlive the refusal, and the skip is what keeps it.
-    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
         .entry_with_links(
             NewWorkNode {
@@ -808,9 +820,10 @@ async fn markup_files(
 
 fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError {
     match e {
-        WorkError::AlreadyExists { .. } => CardWriteError::AlreadySaved {
+        WorkError::AlreadyExists { id } => CardWriteError::AlreadySaved {
             what,
             key: key.to_owned(),
+            node_id: id.as_str().to_owned(),
         },
         WorkError::ColumnGoing { column } => CardWriteError::ColumnGoing { column },
         other => other.into(),
@@ -911,6 +924,163 @@ mod tests {
             markups: Vec::new(),
             label: None,
             links: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_comment_retry_can_fail_attachment_validation_before_saved_key_check() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("work limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("retry-validation", "Retry", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let uploads = tempfile::tempdir().expect("owned external attachment folder");
+        let attachment = file(uploads.path(), "retry.png", b"\x89PNG\r\n\x1a\ncomment");
+        let mut request = comment_to(&card.card_id, "same-attempt", &[DEFAULT]);
+        request.attachments = vec![attachment];
+        let saved = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect("first write commits");
+        let id = crate::parse_node_id(&saved.node_id).expect("comment id");
+        let original = work.node(&id).await.expect("persisted first write");
+        let limits = settings
+            .attachment_limits()
+            .await
+            .expect("limits read")
+            .expect("declared limits");
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(1).expect("positive"),
+            })
+            .await
+            .expect("edit limit");
+        let refused = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect_err("retry validation refuses");
+        assert!(
+            matches!(refused, CardWriteError::Attachment(_)),
+            "{refused:?}"
+        );
+        assert_eq!(
+            work.node(&id).await.expect("first write remains").body,
+            original.body
+        );
+        settings
+            .attachment_limits_set(&limits)
+            .await
+            .expect("restore declared limit");
+        let duplicate = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect_err("saved key refuses after validation passes");
+        assert!(
+            matches!(duplicate, CardWriteError::AlreadySaved { .. }),
+            "{duplicate:?}"
+        );
+    }
+
+    /// A comment send reads its own card's rows and never another card's, so a
+    /// send costs the same on a board of any size. Each size sends on a fresh
+    /// card, so the sent card's own thread is the same at every size, and both
+    /// a picked and an unpicked send are measured.
+    #[tokio::test]
+    async fn a_comment_send_reads_no_row_of_another_card() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned work database");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        // (other cards, picked send rows, unpicked send rows, both sends' time)
+        let mut measured: Vec<(usize, u64, u64, std::time::Duration)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = card_create(
+                    &work,
+                    &settings,
+                    &person(),
+                    create(&format!("other-{index}"), "Other", &column, vec![]),
+                )
+                .await
+                .expect("other card");
+                let other_id = crate::parse_node_id(&other.card_id).expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: vec![DEFAULT.to_owned()],
+                        },
+                        &[(WorkEdgeKind::On, other_id.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let made = card_create(
+                &work,
+                &settings,
+                &person(),
+                create(&format!("sent-on-{unrelated}"), "Sent on", &column, vec![]),
+            )
+            .await
+            .expect("card sent on");
+            let started = std::time::Instant::now();
+            let mut rows = Vec::new();
+            for (send, picked) in [("picked", Some(to(&[DEFAULT]))), ("unpicked", None)] {
+                let key = format!("send-{unrelated}-{send}");
+                let mut request = comment_to(&made.card_id, &key, &[]);
+                request.to = picked;
+                let before = work
+                    .reader_payload_row_count()
+                    .expect("real adapter observer");
+                let outcome = card_comment(&work, &settings, &person(), request)
+                    .await
+                    .expect("comment committed");
+                rows.push(work.reader_payload_row_count().expect("rows") - before);
+                let persisted = work
+                    .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                    .await
+                    .expect("independent persisted read");
+                assert_eq!(persisted.body, format!("comment {key}"));
+                assert_eq!(persisted.to, to(&[DEFAULT]), "{send} send");
+            }
+            measured.push((unrelated, rows[0], rows[1], started.elapsed()));
+        }
+        let (_, picked, unpicked, _) = measured[0];
+        for &(unrelated, p, u, _) in &measured {
+            assert_eq!(
+                (p, u),
+                (picked, unpicked),
+                "beside {unrelated} other cards a send read (picked, unpicked) = ({p}, {u}) \
+                 rows; beside none it read ({picked}, {unpicked}): {measured:?}"
+            );
         }
     }
 
@@ -1917,6 +2087,7 @@ mod tests {
                 CardWriteError::AlreadySaved {
                     what: "card",
                     key: "k".to_owned(),
+                    node_id: "hylla.work@main/card/k".to_owned(),
                 },
                 "This was already saved. Check the board before sending it again.",
             ),

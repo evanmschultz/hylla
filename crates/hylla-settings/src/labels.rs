@@ -111,6 +111,25 @@ pub const SETTING_LABELS: &[SettingLabel] = &[
         }],
     },
     SettingLabel {
+        key: crate::BOARD_DELIVERY_KEY,
+        name: "Board delivery",
+        tab: BOARD,
+        fields: &[
+            FieldLabel {
+                id: "boardDeliveryStates",
+                field: "value.skip_states",
+                name: "Skip card states",
+                value: ValueWords::Plain,
+            },
+            FieldLabel {
+                id: "boardDeliveryColumns",
+                field: "value.skip_columns",
+                name: "Skip columns",
+                value: ValueWords::Plain,
+            },
+        ],
+    },
+    SettingLabel {
         key: crate::BOARD_SESSIONS_KEY,
         name: "Sessions listed for",
         tab: BOARD,

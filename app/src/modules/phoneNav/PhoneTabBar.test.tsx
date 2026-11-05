@@ -3,7 +3,7 @@ import { Note01Icon } from "@hugeicons/core-free-icons";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_BARS, type PhoneBarItem } from "./bar";
-import { PhoneTabBar } from "./PhoneTabBar";
+import { PHONE_TAB_BAR, PhoneTabBar } from "./PhoneTabBar";
 import { barStateOf, type DrawerShowing } from "./route";
 
 afterEach(cleanup);
@@ -48,6 +48,43 @@ describe("the phone's tab bar", () => {
     expect(names()).toEqual(["Sidebar", "Terminals", "Graph", "Board"]);
   });
 
+  it("has no update description or dot when news is not supplied", () => {
+    drawBar(WORKSPACE, undefined, null);
+    for (const item of WORKSPACE) {
+      const button = screen.getByRole("button", {
+        name: item.label,
+        description: "",
+      });
+      expect(button.getAttribute("aria-describedby")).toBeNull();
+      expect(button.querySelector("[data-new-dot]")).toBeNull();
+    }
+    expect(document.querySelector(PHONE_TAB_BAR)).toBe(
+      screen.getByRole("navigation", { name: "Main" }),
+    );
+  });
+
+  it.each([
+    { current: false, expanded: undefined, lit: false },
+    { current: false, expanded: false, lit: false },
+    { current: false, expanded: true, lit: true },
+    { current: true, expanded: undefined, lit: true },
+    { current: true, expanded: false, lit: true },
+    { current: true, expanded: true, lit: true },
+  ])("shows current=$current expanded=$expanded with lit=$lit", (state) => {
+    render(
+      <PhoneTabBar
+        items={[{ item: byId("terminals"), state }]}
+        onTap={vi.fn()}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Terminals" });
+    expect(button.classList.contains("text-primary")).toBe(state.lit);
+    expect(button.classList.contains("text-muted-foreground")).toBe(!state.lit);
+    expect(button.querySelector("svg")?.getAttribute("stroke-width")).toBe(
+      state.lit ? "2" : "1.75",
+    );
+  });
+
   it("draws the list it is given, not a fixed four", () => {
     const notes: PhoneBarItem = {
       id: "notes",
@@ -74,6 +111,72 @@ describe("the phone's tab bar", () => {
     expect(attr("Sidebar", "aria-current")).toBeNull();
     // A screen is not a panel: nothing says Board is open or shut.
     expect(attr("Board", "aria-expanded")).toBeNull();
+  });
+
+  it.each([
+    false,
+    true,
+  ])("keeps Board's exact name and navigation with news=%s", (news) => {
+    const item = byId("board");
+    const onTap = vi.fn();
+    render(
+      <PhoneTabBar
+        items={[
+          {
+            item,
+            state: barStateOf(item, { id: 1, kind: "kanban" }, null),
+            news,
+          },
+        ]}
+        onTap={onTap}
+      />,
+    );
+    const board = screen.getByRole("button", {
+      name: "Board",
+      description: news ? "New updates" : "",
+    });
+    expect(board.getAttribute("aria-current")).toBe("page");
+    expect(board.getAttribute("aria-expanded")).toBeNull();
+    expect(board.tabIndex).toBe(0);
+    board.focus();
+    expect(document.activeElement).toBe(board);
+    expect(board.className).toContain("focus-visible:ring-2");
+    expect(board.querySelector("[data-new-dot]") !== null).toBe(news);
+    fireEvent.click(board);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith(item);
+  });
+
+  it.each([
+    false,
+    true,
+  ])("keeps Terminals' exact name and drawer controls with news=%s", (news) => {
+    const item = byId("terminals");
+    const onTap = vi.fn();
+    render(
+      <PhoneTabBar
+        items={[
+          {
+            item,
+            state: barStateOf(item, { id: 1, kind: "terminal" }, "terminals"),
+            news,
+          },
+        ]}
+        onTap={onTap}
+      />,
+    );
+    const terminals = screen.getByRole("button", {
+      name: "Terminals",
+      description: news ? "New updates" : "",
+    });
+    expect(terminals.getAttribute("aria-current")).toBe("page");
+    expect(terminals.getAttribute("aria-expanded")).toBe("true");
+    expect(terminals.tabIndex).toBe(0);
+    terminals.focus();
+    expect(document.activeElement).toBe(terminals);
+    expect(terminals.className).toContain("focus-visible:ring-2");
+    expect(terminals.querySelector("[data-new-dot]") !== null).toBe(news);
+    fireEvent.click(terminals);
+    expect(onTap).toHaveBeenCalledExactlyOnceWith(item);
   });
 
   // What is drawn along the bottom edge stands above the bar by this

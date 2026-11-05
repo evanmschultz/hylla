@@ -593,6 +593,30 @@ pub struct DecidedAhead {
     pub outcome: String,
 }
 
+/// The card the settings request `id` is on in `head`, if its edge is open there.
+async fn request_card(
+    work: &WorkGraph,
+    head: &WorkHead,
+    id: &NodeId,
+) -> Result<Option<NodeId>, WorkError> {
+    use futures::TryStreamExt;
+
+    let edges: Vec<hylla_model::Edge> = work
+        .storage
+        .edges(hylla_model::EdgeQuery {
+            scope: Some(work.scope.clone()),
+            from: Some(id.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
+            ..hylla_model::EdgeQuery::default()
+        })
+        .try_collect()
+        .await?;
+    Ok(edges
+        .into_iter()
+        .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
+        .map(|e| e.to))
+}
+
 /// Every [`DecidedAhead`] on one view of the board.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionsAhead {
@@ -616,6 +640,32 @@ impl DecisionsAhead {
         head: &WorkHead,
         settings: &SettingsDb,
     ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, None).await
+    }
+
+    /// [`Self::read`] of the decisions on `cards` alone. A decision's row is keyed by
+    /// its request and the request's own edge names its card, so a call touching one
+    /// card never reads, and never fails on, a decision about another. A declared
+    /// column is read only when one of `cards` holds a decision.
+    ///
+    /// # Errors
+    /// As [`Self::read`], for a decision on one of `cards`; a request's edge row that
+    /// cannot be read, which no card can be blamed for.
+    pub async fn read_on_cards(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        cards: &BTreeSet<NodeId>,
+    ) -> Result<Self, WorkError> {
+        Self::read_where(work, head, settings, Some(cards)).await
+    }
+
+    async fn read_where(
+        work: &WorkGraph,
+        head: &WorkHead,
+        settings: &SettingsDb,
+        only: Option<&BTreeSet<NodeId>>,
+    ) -> Result<Self, WorkError> {
         use futures::TryStreamExt;
 
         let mut ahead = Self::default();
@@ -625,6 +675,13 @@ impl DecisionsAhead {
             .try_collect()
             .await?;
         for id in ids {
+            if let Some(cards) = only
+                && !request_card(work, head, &id)
+                    .await?
+                    .is_some_and(|card| cards.contains(&card))
+            {
+                continue;
+            }
             let Some(decision) = settings
                 .settings_request_decision(id.as_str())
                 .await
@@ -643,21 +700,7 @@ impl DecisionsAhead {
             if !head.sources_into(&id, WorkEdgeKind::Answers).is_empty() {
                 continue;
             }
-            let question_edges: Vec<hylla_model::Edge> = work
-                .storage
-                .edges(hylla_model::EdgeQuery {
-                    scope: Some(work.scope.clone()),
-                    from: Some(id.clone()),
-                    snapshot: Some(hylla_model::SnapshotPredicate::At(head.at())),
-                    ..hylla_model::EdgeQuery::default()
-                })
-                .try_collect()
-                .await?;
-            let Some(card) = question_edges
-                .into_iter()
-                .find(|e| e.relation_kind.as_deref() == Some(WorkEdgeKind::On.as_str()))
-                .map(|e| e.to)
-            else {
+            let Some(card) = request_card(work, head, &id).await? else {
                 continue;
             };
             if ahead.column.is_none() {

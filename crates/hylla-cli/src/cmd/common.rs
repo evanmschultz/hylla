@@ -408,6 +408,12 @@ pub async fn open_settings_db(env: &HostEnv) -> anyhow::Result<SettingsDb> {
     db.seed_default_board_search()
         .await
         .with_context(|| format!("seed the board search setting into {path}"))?;
+    db.seed_default_board_catchup()
+        .await
+        .with_context(|| format!("seed the board catch-up bounds into {path}"))?;
+    db.seed_default_board_delivery()
+        .await
+        .with_context(|| format!("seed the board delivery exclusions into {path}"))?;
     // Insert-if-absent: older board names that still reach their session.
     db.seed_default_board_aliases()
         .await
