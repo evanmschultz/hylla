@@ -1062,6 +1062,105 @@ def argv_overrides(words, assigned):
     return out
 
 
+def _mutation_run(name, args):
+    """Whether this invocation can replace test binaries with mutated ones."""
+    return not _read_only(name, args) and (name == "cargo-mutants"
+                                         or name == "cargo" and _subcommand(args)[0] == "mutants")
+
+
+def _mutation_cargo_overrides(words, assigned, cwd):
+    """Forwarded config files can override destinations even when their names look inline."""
+    for value in _config_values("cargo-mutants", words):
+        why = _config_file_problem(value, cwd, False)
+        if why:
+            return [("--config", None, why)]
+    return argv_overrides(words, assigned)
+
+
+def _mutation_overrides(args, assigned, cwd):
+    """Read forwarded cargo words with the same destination checks as direct cargo words."""
+    words, i = [], 0
+    while i < len(args):
+        if args[i] == "--":
+            words += args[i + 1:]
+            break
+        for flag in ("--cargo-arg", "--cargo-test-arg"):
+            hit, value, took = _flag_value(args[i], flag,
+                                          args[i + 1] if i + 1 < len(args) else None)
+            if hit:
+                if value is None or UNKNOWN in value:
+                    return [(flag, None, "mutation cargo arguments cannot be read")]
+                words.append(value)
+                break
+        i += 2 if hit and took else 1
+    return _mutation_cargo_overrides(words, assigned, cwd)
+
+
+def _mutation_config(cwd, assigned):
+    """Read mutation destinations so a tool config cannot redirect builds into the baseline."""
+    merged, why = merged_config(cwd)
+    if why:
+        return [], why
+    # Cargo takes the target dir from `--target-dir`, then CARGO_TARGET_DIR, then the config's
+    # `build.target-dir`, where CARGO_BUILD_TARGET_DIR outranks every file (`target_dir()` in
+    # cargo's src/context/mod.rs). A file's `build.target-dir` under either variable is never where
+    # this run builds; the variable itself is judged as a destination like any other.
+    overridden = any((name in assigned and assigned[name] is not None) or name in os.environ
+                     for name in (VAR, "CARGO_BUILD_TARGET_DIR"))
+    named = [(f"{path} build.{key}", target, None)
+             for key, (target, path) in merged.items()
+             if key in FILE_KEYS and not (key == "target-dir" and overridden)]
+    directory = os.path.realpath(cwd)
+    while not os.path.lexists(os.path.join(directory, ".git")):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            directory = cwd
+            break
+        directory = parent
+    path = os.path.join(directory, ".cargo", "mutants.toml")
+    if os.path.lexists(path):
+        try:
+            with open(path, "rb") as fh:
+                config = tomllib.load(fh)
+        except (OSError, ValueError) as e:
+            return [], f"mutation config {path} cannot be read ({e})"
+        for key in ("additional_cargo_args", "additional_cargo_test_args"):
+            words = config.get(key, [])
+            if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+                return [], f"mutation config {path} {key} is not an array of cargo words"
+            named += _mutation_cargo_overrides(words, assigned, cwd)
+    return named, None
+
+
+def _mutation_target_problem(source, target, root, expected_baseline=None):
+    """Mutation artefacts need a separate, reapable lane target, not a baseline cache."""
+    real = os.path.realpath(target)
+    if os.path.dirname(real) != root or not re.fullmatch(
+            r"hylla-gate-lane-[a-z0-9][a-z0-9-]*-mutants", os.path.basename(real)):
+        return (f"mutation destination {source}={target!r} must be an isolated target at "
+                f"{root}/hylla-gate-lane-<job>-mutants, never the baseline.")
+    if expected_baseline is not None:
+        if not os.path.isabs(expected_baseline):
+            return "the expected mutation baseline must be an absolute lane target"
+        baseline = os.path.realpath(expected_baseline)
+        if os.path.dirname(baseline) != root or not re.fullmatch(
+                r"hylla-gate-lane-[a-z0-9][a-z0-9-]*", os.path.basename(baseline)):
+            return f"the expected mutation baseline {expected_baseline!r} is not a lane target under {root}"
+        if real != baseline + "-mutants":
+            return (f"mutation destination {source}={target!r} must match the requested lane "
+                    f"baseline: use {baseline}-mutants, not another lane's target.")
+        return None
+    baseline = os.environ.get(VAR)
+    if baseline and os.path.isabs(baseline):
+        baseline = os.path.realpath(baseline)
+        if os.path.dirname(baseline) == root and re.fullmatch(
+                r"hylla-gate-lane-[a-z0-9][a-z0-9-]*", os.path.basename(baseline)) \
+                and not baseline.endswith("-mutants") and real != baseline + "-mutants":
+            return (f"mutation destination {source}={target!r} must match the inherited lane "
+                    f"baseline: use {baseline}-mutants, not another lane's target.")
+    return None
+
+
 def _cargo_words(name, args):
     """The words of this invocation that cargo, or a compiler it starts, reads as flags.
 
@@ -1656,7 +1755,7 @@ def refusal(command, cwd):
     return jobs_refusal(invocations, found, assigned)
 
 
-def _target_refusal(command, cwd):
+def _target_refusal(command, cwd, expected_baseline=None):
     """(why the build lands outside the root or None, the cargo invocations, the analysis, the
     command's assignments)."""
     try:
@@ -1667,7 +1766,7 @@ def _target_refusal(command, cwd):
         return (f"this command names cargo and cannot be read ({e}), so whether it builds is "
                 f"undecidable. Rewrite it plainly with {VAR}=<root>/hylla-gate-lane-<lane>."), \
             [], None, {}
-    why = _target_verdict(command, cwd, found)
+    why = _target_verdict(command, cwd, found, expected_baseline=expected_baseline)
     return why, found.expanded, found, found.assigned
 
 
@@ -1745,7 +1844,7 @@ def _clean_problem(source, target, root):
             f"{root}.")
 
 
-def _target_verdict(command, cwd, found):
+def _target_verdict(command, cwd, found, expected_baseline=None):
     if found.undecidable:
         return (f"whether this command runs cargo cannot be read: {found.undecidable[0]}. Name the "
                 f"program literally, with {VAR}=<root>/hylla-gate-lane-<lane>.")
@@ -1782,6 +1881,24 @@ def _target_verdict(command, cwd, found):
     if unseen:
         named += flag_overrides(command, assigned)
     found.expanded = invocations
+    mutation = any(_mutation_run(name, args) for name, args in invocations)
+    if mutation:
+        jobs_why = jobs_refusal(invocations, found, assigned)
+        if jobs_why:
+            return jobs_why
+        if found.relocates:
+            return "mutation cargo config cannot be checked after a working directory move"
+        config_named, why = _mutation_config(cwd, assigned)
+        if why:
+            return why
+        named += config_named
+        for name, args in invocations:
+            if _mutation_run(name, args):
+                if any(a in ("-d", "--dir", "--manifest-path")
+                       or a.startswith(("--dir=", "--manifest-path="))
+                       or a.startswith("-d") and len(a) > 2 for a in args):
+                    return "mutation source relocation hides the config; run from its source root"
+                named += _mutation_overrides(args, assigned, cwd)
     for source, target, why in named:
         if why:
             return (f"{source} could not be resolved: {why}. A target location must be a literal "
@@ -1798,6 +1915,10 @@ def _target_verdict(command, cwd, found):
             if why:
                 return why
             continue
+        if mutation:
+            why = _mutation_target_problem(source, target, root, expected_baseline=expected_baseline)
+            if why:
+                return why
         if not _inside(target, root):
             return (f"{source}={target!r} is outside the declared scratch root {root}. Build "
                     "scratch goes on the declared volume and nowhere else — a target dir "

@@ -34,14 +34,19 @@ mod artifact_root;
 mod artifact_type;
 mod attachment_folders;
 mod attachment_limits;
+mod board_catchup;
 mod board_claim;
 mod board_control;
+mod board_delivery;
+mod board_embedding;
 mod board_names;
 mod board_recipients;
 mod board_search;
+pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
 mod board_sync;
 mod change_set;
+mod command;
 mod composite;
 mod concept_analogy;
 mod db;
@@ -103,6 +108,7 @@ pub use attachment_folders::{
     OPEN_PROJECT_KEY, attachment_folder_key, shipped_attachment_folder_default,
 };
 pub use attachment_limits::{ATTACHMENT_LIMITS_KEY, AttachmentLimits, shipped_attachment_limits};
+pub use board_catchup::{BOARD_CATCHUP_KEY, BoardCatchupSettings, shipped_board_catchup};
 pub use board_claim::{
     BoardNameClaim, BoardNameClaimError, BoardNameHold, BoardNameHolder, claim_board_name,
     hold_free_board_name,
@@ -111,6 +117,9 @@ pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl,
     BoardColumnColourSeedReport, BoardTagDecl, BoardTags, ESCALATION_ENTRY_LABEL, SubCards,
     shown_column,
+};
+pub use board_delivery::{
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, shipped_board_delivery,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
@@ -123,6 +132,12 @@ pub use board_sync::{BOARD_SYNC_KEY, BoardSync, shipped_board_sync};
 pub use change_set::{
     DecidedRequest, RowChange, ScratchCopy, SettingsChangeSet, SettingsDecision, ShownChange,
     SqlRow, SqlValue,
+};
+pub use command::{
+    CommandAction, CommandAttemptId, CommandBinding, CommandContinuation, CommandControllerId,
+    CommandError, CommandEventId, CommandFingerprint, CommandOutboxEntry, CommandPrincipal,
+    CommandRequestId, CommandRunId, CommandState, CommandStepId, CommandTerminalEvidence,
+    CommandTerminalOutcome,
 };
 pub use composite::{COMPOSITE_SEED_SET, CompositeRow, CompositeSeedReport};
 pub use enrich_claim::{
@@ -418,6 +433,21 @@ impl SettingsDb {
         })
     }
 
+    /// Legacy fixtures need the pre-command schema before they rewind older fields.
+    #[cfg(test)]
+    pub(crate) async fn open_before_command_step(path: &Utf8Path) -> Result<Self, SettingsError> {
+        let conn = Connection::open(path.as_std_path()).await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn memory_before_command_step() -> Result<Self, SettingsError> {
+        let conn = Connection::open_in_memory().await.seal()?;
+        migrate::before_command_step(&conn).await?;
+        Ok(Self::over(conn))
+    }
+
     /// A handle over `conn`, which is already at [`SCHEMA_VERSION`].
     pub(crate) fn over(conn: Connection) -> Self {
         Self {
@@ -529,7 +559,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 62);
+        assert_eq!(v, 65);
 
         for table in [
             "settings",

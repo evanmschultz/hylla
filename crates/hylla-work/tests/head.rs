@@ -23,6 +23,24 @@ async fn open(dir: &tempfile::TempDir) -> WorkGraph {
         .expect("open work graph")
 }
 
+/// Every card's facts, for a test comparing them with the whole head. No tool reads
+/// the board this way: each names its cards or their column.
+async fn every_card(
+    work: &WorkGraph,
+    at: hylla_model::Snapshot,
+) -> Result<Vec<hylla_storage::WorkCardFacts>, WorkError> {
+    work.card_facts_starting_at("", at).await
+}
+
+/// The order those facts make with the board's order rows.
+async fn whole_order(
+    work: &WorkGraph,
+    at: hylla_model::Snapshot,
+) -> Result<hylla_work::BoardOrder, WorkError> {
+    let facts = every_card(work, at).await?;
+    work.board_order_from_facts_at(&facts, at).await
+}
+
 fn columns() -> DeclaredColumns {
     DeclaredColumns::new(["todo", "doing"]).expect("declared columns")
 }
@@ -39,6 +57,295 @@ fn card(key: &str) -> NewCard {
         column: "todo".to_owned(),
         body: "body".to_owned(),
         to: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("question-words"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+    let edited = hylla_work::Board::new(&work, &settings)
+        .edit(
+            &original,
+            &who("orch"),
+            Some("Changed choice".into()),
+            Some(String::new()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let open = work.head().await.unwrap();
+    let mut retained = open.clone();
+    retained
+        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        open.card_question_words(&question, &edited.id)
+            .await
+            .unwrap(),
+        (Some("Changed choice".into()), "Changed choice".into())
+    );
+    work.answer(&question, who("orch"), "yes").await.unwrap();
+    let after_answer = hylla_work::Board::new(&work, &settings)
+        .edit(
+            &edited,
+            &who("orch"),
+            Some("A later choice".into()),
+            Some("Later body".into()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    let answered = work.head().await.unwrap();
+    assert_eq!(answered.node(&after_answer.id).unwrap().body, "Later body");
+    let targeted = work
+        .card_thread_head_at(&edited.id, answered.at())
+        .await
+        .unwrap();
+    retained.refresh(&work, answered.at()).await.unwrap();
+    let mut prepared = answered.clone();
+    prepared
+        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .await
+        .unwrap();
+    for view in [&answered, &targeted, &retained, &prepared] {
+        assert_eq!(
+            view.card_question_words(&question, &edited.id)
+                .await
+                .unwrap(),
+            (Some("Changed choice".into()), "Changed choice".into())
+        );
+    }
+    assert_eq!(
+        open.card_question_words(&question, &edited.id)
+            .await
+            .unwrap(),
+        (Some("Changed choice".into()), "Changed choice".into())
+    );
+}
+
+#[tokio::test]
+async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let good = work
+        .create_card(card("unrelated-good"), &columns())
+        .await
+        .unwrap();
+    let bad = work
+        .create_card(card("malformed-answer"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&bad, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let answer = work.answer(&question, who("orch"), "yes").await.unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut row = work.storage().get_node(&scope, &answer.id).await.unwrap();
+    let at = Snapshot::new(work.high_water().await.unwrap().value() + Snapshot::SCALE);
+    row.core.content = Some("not valid work payload".into());
+    row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    let head = work
+        .head_at(at)
+        .await
+        .expect("unrelated readers can obtain a head");
+    assert_eq!(head.node(&good.id).unwrap().body, "body");
+    let targeted = work
+        .card_thread_head_at(&good.id, at)
+        .await
+        .expect("unrelated card loads");
+    assert_eq!(targeted.node(&good.id).unwrap().body, "body");
+    assert!(matches!(
+        head.node(&answer.id),
+        Err(WorkError::Corrupt { .. })
+    ));
+    let mut prepared = head.clone();
+    prepared
+        .prepare_card_question_words(&[good.id.clone(), bad.id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(prepared.node(&good.id).unwrap().body, "body");
+    assert!(matches!(
+        prepared.card_question_words(&question, &bad.id).await,
+        Err(WorkError::QuestionRead { .. })
+    ));
+}
+
+#[tokio::test]
+async fn automatic_question_uses_the_earliest_of_two_answer_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("two-answers"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    work.answer(&question, who("orch"), "first").await.unwrap();
+    let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+    hylla_work::Board::new(&work, &settings)
+        .edit(
+            &original,
+            &who("orch"),
+            Some("Later card".into()),
+            Some("Later body".into()),
+            &limits,
+        )
+        .await
+        .unwrap();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Answer,
+            key: "earlier-row-later-edge".into(),
+            author: who("orch"),
+            body: "second".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::Answers, question.id.clone())],
+    )
+    .await
+    .unwrap();
+    let head = work.head().await.unwrap();
+    assert_eq!(
+        head.card_question_words(&question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+}
+
+#[tokio::test]
+async fn automatic_question_keeps_card_words_before_the_answer_write() {
+    use hylla_model::{ArtifactRef, ChangeSet, Scope, Snapshot, SnapshotWindow};
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let original = work
+        .create_card(card("atomic-answer-edit"), &columns())
+        .await
+        .unwrap();
+    let limits = hylla_work::WorkLimits::resolve(&cascade()).unwrap();
+    let question = work
+        .ask_about_card(&original, who("orch"), &limits, None)
+        .await
+        .unwrap();
+    let answer = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Answer,
+                key: "atomic-answer".into(),
+                author: who("orch"),
+                body: "yes".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::Answers, question.id.clone())],
+        )
+        .await
+        .unwrap();
+    let scope = Scope::Artifact(ArtifactRef::new("hylla.work", "main").unwrap());
+    let mut answer_row = work.storage().get_node(&scope, &answer.id).await.unwrap();
+    let mut card_row = work.storage().get_node(&scope, &original.id).await.unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(card_row.core.content.as_deref().unwrap()).unwrap();
+    payload["body"] = serde_json::json!("Outcome words");
+    card_row.core.content = Some(serde_json::to_string(&payload).unwrap());
+    let at = Snapshot::new(work.high_water().await.unwrap().value() + Snapshot::SCALE);
+    answer_row.version = SnapshotWindow::open(at);
+    card_row.version = SnapshotWindow::open(at);
+    work.storage()
+        .apply(ChangeSet {
+            scope,
+            nodes: vec![answer_row, card_row],
+            edges: Vec::new(),
+            evict_file_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let mut head = work.head_at(at).await.unwrap();
+    assert_eq!(head.node(&original.id).unwrap().body, "Outcome words");
+    assert_eq!(
+        head.card_question_words(&question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+    head.prepare_card_question_words(std::slice::from_ref(&original.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        head.card_question_words(&question, &original.id)
+            .await
+            .unwrap(),
+        (original.title.clone(), original.body.clone())
+    );
+}
+
+#[tokio::test]
+async fn automatic_question_requires_ownership_and_one_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let a = work.create_card(card("cause-a"), &columns()).await.unwrap();
+    let b = work.create_card(card("cause-b"), &columns()).await.unwrap();
+    for (key, edges) in [
+        ("missing-on", vec![(WorkEdgeKind::CausedBy, a.id.clone())]),
+        (
+            "two-causes",
+            vec![
+                (WorkEdgeKind::On, a.id.clone()),
+                (WorkEdgeKind::CausedBy, a.id.clone()),
+                (WorkEdgeKind::CausedBy, b.id.clone()),
+            ],
+        ),
+    ] {
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: key.into(),
+                    author: who("orch"),
+                    body: "Independent words".into(),
+                    to: Vec::new(),
+                },
+                &edges,
+            )
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        assert!(
+            matches!(
+                head.card_question_words(&question, &a.id).await,
+                Err(WorkError::Corrupt { .. })
+            ),
+            "{key}"
+        );
+        assert_eq!(head.node(&b.id).unwrap().body, "body");
     }
 }
 
@@ -385,10 +692,10 @@ async fn malformed_json_reaches_work_decoding_with_ready_and_incomplete_projecti
                     .expect("validation SQL preserves malformed content");
                 assert_eq!(rows[0].core.content.as_deref(), Some("not a payload"));
                 assert!(
-                    matches!(work.card_facts_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                    matches!(every_card(&work, pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
                 );
                 assert!(
-                    matches!(work.board_order_at(pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
+                    matches!(whole_order(&work, pin).await, Err(WorkError::Corrupt { id: actual, .. }) if actual == id)
                 );
             } else if ready {
                 let state = work
@@ -2205,6 +2512,485 @@ async fn recipient_ids_validate_foreign_receipts_before_filtering() {
     }
 }
 
+fn work_scope() -> hylla_model::Scope {
+    hylla_model::Scope::Artifact(
+        hylla_model::ArtifactRef::new("hylla.work", "main").expect("scope"),
+    )
+}
+
+/// Stores `content` as the row's next version, as a writer other than `WorkGraph`
+/// would leave it, and returns the pin that version opened at.
+async fn overwrite_row(
+    work: &WorkGraph,
+    id: &hylla_model::NodeId,
+    content: String,
+) -> hylla_model::Snapshot {
+    use hylla_model::{ChangeSet, Snapshot, SnapshotWindow};
+
+    let mut row = work
+        .storage()
+        .get_node(&work_scope(), id)
+        .await
+        .expect("row");
+    let pin =
+        Snapshot::committed(work.high_water().await.expect("mark").value() / Snapshot::SCALE + 1)
+            .expect("pin");
+    row.version = SnapshotWindow::open(pin);
+    row.core.content = Some(content);
+    work.storage()
+        .apply(ChangeSet {
+            scope: work_scope(),
+            nodes: vec![row],
+            edges: vec![],
+            evict_file_paths: vec![],
+        })
+        .await
+        .expect("stored corruption");
+    pin
+}
+
+/// The row's stored JSON with `change` applied.
+async fn edited_payload(
+    work: &WorkGraph,
+    id: &hylla_model::NodeId,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> String {
+    let row = work
+        .storage()
+        .get_node(&work_scope(), id)
+        .await
+        .expect("row");
+    let mut payload: serde_json::Value =
+        serde_json::from_str(row.core.content.as_deref().expect("content")).expect("json");
+    change(&mut payload);
+    payload.to_string()
+}
+
+/// Declares the addressed projection valid over exactly `routes`, so selection reads
+/// the routes as a settled projection would and never falls back to the row bodies.
+async fn force_addressed_ready(work: &WorkGraph, routes: &[hylla_storage::WorkAddressedRoute]) {
+    let state = work
+        .storage()
+        .work_addressed_projection_state(&work_scope())
+        .await
+        .expect("state");
+    assert!(
+        work.storage()
+            .publish_work_addressed_routes(&work_scope(), state.generation, routes)
+            .await
+            .expect("force addressed ready")
+    );
+}
+
+/// As [`force_addressed_ready`], for the receipt projection.
+async fn force_receipt_ready(work: &WorkGraph, routes: &[hylla_storage::WorkReceiptRoute]) {
+    let state = work
+        .storage()
+        .work_receipt_projection_state(&work_scope())
+        .await
+        .expect("state");
+    assert!(
+        work.storage()
+            .publish_work_receipt_routes(&work_scope(), state.generation, routes)
+            .await
+            .expect("force receipt ready")
+    );
+}
+
+/// A route for the row's stored version, carrying the row's stored content.
+async fn addressed_route(
+    work: &WorkGraph,
+    id: &hylla_model::NodeId,
+) -> hylla_storage::WorkAddressedRoute {
+    let row = work
+        .storage()
+        .get_node(&work_scope(), id)
+        .await
+        .expect("row");
+    hylla_storage::WorkAddressedRoute {
+        node_id: id.clone(),
+        version_start: row.version.version_start,
+        validation_content: row.core.content.expect("content"),
+        recipients: vec!["reader".into()],
+    }
+}
+
+async fn receipt_route(
+    work: &WorkGraph,
+    id: &hylla_model::NodeId,
+    recipient: &str,
+) -> hylla_storage::WorkReceiptRoute {
+    let row = work
+        .storage()
+        .get_node(&work_scope(), id)
+        .await
+        .expect("row");
+    hylla_storage::WorkReceiptRoute {
+        node_id: id.clone(),
+        version_start: row.version.version_start,
+        recipient: recipient.into(),
+    }
+}
+
+#[track_caller]
+fn assert_corrupt<T>(result: Result<T, WorkError>, expected: &hylla_model::NodeId, case: &str) {
+    match result {
+        Err(WorkError::Corrupt { id, .. }) if id == *expected => {}
+        Err(other) => panic!("{case}: expected Corrupt naming {expected}, got {other:?}"),
+        Ok(_) => panic!("{case}: expected Corrupt naming {expected}, the read succeeded"),
+    }
+}
+
+/// Being already Received takes an item out of the result, but only after its row
+/// has been read: a filter that ran first would hide the corruption for good.
+#[tokio::test]
+async fn corrupt_item_already_received_by_the_reader_fails_loud() {
+    use hylla_work::ReceiptStage;
+
+    for ready in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mut input = card("received-corrupt");
+        input.to = vec!["reader".into()];
+        let item = work.create_card(input, &columns()).await.expect("card");
+        let receipt = work
+            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+            .await
+            .expect("received");
+        assert!(
+            work.recipient_ids_at(
+                &["reader".into()],
+                work.high_water().await.expect("before corruption")
+            )
+            .await
+            .expect("valid selection")
+            .is_empty(),
+            "the item must be Received before its row breaks"
+        );
+        let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
+        if ready {
+            force_addressed_ready(&work, &[]).await;
+            let route = receipt_route(&work, &receipt.node.id, "reader").await;
+            force_receipt_ready(&work, &[route]).await;
+        }
+        assert_corrupt(
+            work.recipient_ids_at(&["reader".into()], pin).await,
+            &item.id,
+            &format!("ready={ready}"),
+        );
+    }
+}
+
+/// Valid JSON is served from the settled route, so only the decoder can refuse it,
+/// and a Received filter that ran first would hide the row for good. The accepted
+/// arm proves this fixture really is a Received item under ready projections: there
+/// the receipt takes the item out, and the rejected arm differs in its edit: it
+/// writes a value the decoder refuses.
+#[tokio::test]
+async fn item_the_decoder_rejects_already_received_by_the_reader_fails_loud() {
+    use hylla_work::ReceiptStage;
+
+    for rejected in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mut input = card("received-settled");
+        input.to = vec!["reader".into()];
+        let item = work.create_card(input, &columns()).await.expect("card");
+        let receipt = work
+            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+            .await
+            .expect("received");
+        let content = edited_payload(&work, &item.id, |payload| {
+            if rejected {
+                payload["sent_at"] = serde_json::json!("not a time");
+            } else {
+                payload["body"] = serde_json::json!("edited, still valid");
+            }
+        })
+        .await;
+        let pin = overwrite_row(&work, &item.id, content).await;
+        let route = addressed_route(&work, &item.id).await;
+        force_addressed_ready(&work, &[route]).await;
+        let route = receipt_route(&work, &receipt.node.id, "reader").await;
+        force_receipt_ready(&work, &[route]).await;
+
+        let selected = work.recipient_ids_at(&["reader".into()], pin).await;
+        if rejected {
+            assert_corrupt(selected, &item.id, "routed, received, send time invalid");
+        } else {
+            assert!(
+                selected.expect("the row decodes").is_empty(),
+                "the reader's own receipt must take the item out"
+            );
+        }
+    }
+}
+
+/// The reader's own valid Received decides the item, but another reader's broken
+/// receipt on it must still be read. `recipient_ids_validate_foreign_receipts_before_filtering`
+/// holds the same for an item the reader has not received.
+#[tokio::test]
+async fn corrupt_sibling_receipt_on_a_received_item_fails_loud() {
+    use hylla_work::ReceiptStage;
+
+    for (case, ready, malformed) in [
+        ("structural, not ready", false, false),
+        ("malformed, not ready", false, true),
+        ("malformed, ready", true, true),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mut input = card("sibling-corrupt");
+        input.to = vec!["reader".into()];
+        let item = work.create_card(input, &columns()).await.expect("card");
+        let own = work
+            .record_receipt(&item.id, &who("reader"), ReceiptStage::Received)
+            .await
+            .expect("own receipt");
+        let sibling = work
+            .record_receipt(&item.id, &who("foreign"), ReceiptStage::Received)
+            .await
+            .expect("sibling receipt");
+        let content = if malformed {
+            "not a payload".to_owned()
+        } else {
+            edited_payload(&work, &sibling.node.id, |payload| {
+                payload["receipt"]["stage"] = serde_json::json!("invalid");
+            })
+            .await
+        };
+        let pin = overwrite_row(&work, &sibling.node.id, content).await;
+        if ready {
+            let route = addressed_route(&work, &item.id).await;
+            force_addressed_ready(&work, &[route]).await;
+            let route = receipt_route(&work, &own.node.id, "reader").await;
+            force_receipt_ready(&work, &[route]).await;
+        }
+        assert_corrupt(
+            work.recipient_ids_at(&["reader".into()], pin).await,
+            &sibling.node.id,
+            case,
+        );
+    }
+}
+
+/// `notify: false` keeps an item from being sent, which a later delivery stage
+/// decides. Selection must still read the row, or a broken one would never surface.
+#[tokio::test]
+async fn corrupt_item_that_does_not_notify_fails_loud() {
+    use hylla_work::EntryMeta;
+
+    for (case, ready, malformed) in [
+        ("structural, not ready", false, false),
+        ("malformed, not ready", false, true),
+        ("malformed, ready", true, true),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = work
+            .create_card(card("silent-corrupt"), &columns())
+            .await
+            .expect("card");
+        let item = work
+            .create_entry(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "silent-row".into(),
+                    author: who("developer"),
+                    body: "recorded, not sent".into(),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on.id.clone())],
+                EntryMeta {
+                    label: None,
+                    notify: Some(false),
+                },
+            )
+            .await
+            .expect("silent comment");
+        let stored = edited_payload(&work, &item.id, |payload| {
+            assert_eq!(
+                payload["notify"],
+                serde_json::json!(false),
+                "the fixture must really be a silent item"
+            );
+            payload["sent_at"] = serde_json::json!("not a time");
+        })
+        .await;
+        let content = if malformed {
+            // Still carries the flag; only the closing brace is gone.
+            stored[..stored.len() - 1].to_owned()
+        } else {
+            stored
+        };
+        let pin = overwrite_row(&work, &item.id, content).await;
+        if ready {
+            force_addressed_ready(&work, &[]).await;
+            force_receipt_ready(&work, &[]).await;
+        }
+        assert_corrupt(
+            work.recipient_ids_at(&["reader".into()], pin).await,
+            &item.id,
+            case,
+        );
+    }
+}
+
+/// Selection never reads columns, so a card's column cannot hide a broken row from
+/// it. This column is only declared, never marked private: which columns are private
+/// lives in settings and applies at delivery, and
+/// `corrupt_comment_on_a_private_card_ends_the_poll_naming_the_row` holds that half.
+#[tokio::test]
+async fn corrupt_comment_on_a_card_in_a_named_column_fails_loud() {
+    for ready in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let mut input = card("named-column-corrupt");
+        input.column = "named".into();
+        let on = work
+            .create_card(input, &DeclaredColumns::new(["named"]).expect("columns"))
+            .await
+            .expect("card");
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "named-column-row".into(),
+                    author: who("developer"),
+                    body: "comment".into(),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let pin = overwrite_row(&work, &item.id, "not a payload".into()).await;
+        if ready {
+            force_addressed_ready(&work, &[]).await;
+            force_receipt_ready(&work, &[]).await;
+        }
+        assert_corrupt(
+            work.recipient_ids_at(&["reader".into()], pin).await,
+            &item.id,
+            &format!("ready={ready}"),
+        );
+    }
+}
+
+/// A valid pending comment selects cleanly while its parent card is not addressed to
+/// the reader, so the broken parent only shows when the head reads its context. A
+/// head built without that row would render the comment against nothing.
+#[tokio::test]
+async fn corrupt_parent_card_of_a_pending_comment_fails_loud() {
+    for (case, ready, malformed) in [
+        ("structural, not ready", false, false),
+        ("structural, ready", true, false),
+        ("malformed, not ready", false, true),
+        ("malformed, ready", true, true),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let on = work
+            .create_card(card("parent-corrupt"), &columns())
+            .await
+            .expect("card");
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "pending-row".into(),
+                    author: who("developer"),
+                    body: "comment".into(),
+                    to: vec!["reader".into()],
+                },
+                &[(WorkEdgeKind::On, on.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let content = if malformed {
+            "not a payload".to_owned()
+        } else {
+            edited_payload(&work, &on.id, |payload| {
+                payload["sent_at"] = serde_json::json!("not a time");
+            })
+            .await
+        };
+        let pin = overwrite_row(&work, &on.id, content).await;
+        if ready {
+            let route = addressed_route(&work, &item.id).await;
+            force_addressed_ready(&work, &[route]).await;
+            force_receipt_ready(&work, &[]).await;
+        }
+        let selected = work.recipient_ids_at(&["reader".into()], pin).await;
+        if malformed {
+            // A row that is not JSON cannot say who it is for, so routing keeps it.
+            assert_corrupt(selected, &on.id, case);
+        } else {
+            assert_eq!(
+                selected.expect("the parent is not routed to the reader"),
+                vec![item.id.clone()],
+                "{case}"
+            );
+        }
+        assert_corrupt(
+            work.recipient_head_at(&["reader".into()], pin).await,
+            &on.id,
+            case,
+        );
+    }
+}
+
+/// A ready projection says a row was validated once. These rows parse as JSON and
+/// are routed to the reader, so only the decoder can refuse them; a read that trusted
+/// the projection would act on a receipt or item the decoder rejects.
+#[tokio::test]
+async fn settled_rows_the_decoder_rejects_fail_loud_under_a_ready_projection() {
+    use hylla_work::ReceiptStage;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("settled-receipt");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let receipt = work
+        .record_receipt(&item.id, &who("other"), ReceiptStage::Received)
+        .await
+        .expect("receipt");
+    let content = edited_payload(&work, &receipt.node.id, |payload| {
+        payload["receipt"]["to"] = serde_json::json!("reader");
+    })
+    .await;
+    let pin = overwrite_row(&work, &receipt.node.id, content).await;
+    let route = addressed_route(&work, &item.id).await;
+    force_addressed_ready(&work, &[route]).await;
+    let route = receipt_route(&work, &receipt.node.id, "reader").await;
+    force_receipt_ready(&work, &[route]).await;
+    assert_corrupt(
+        work.recipient_ids_at(&["reader".into()], pin).await,
+        &receipt.node.id,
+        "receipt whose to differs from its author",
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let mut input = card("settled-item");
+    input.to = vec!["reader".into()];
+    let item = work.create_card(input, &columns()).await.expect("card");
+    let content = edited_payload(&work, &item.id, |payload| {
+        payload["sent_at"] = serde_json::json!("not a time");
+    })
+    .await;
+    let pin = overwrite_row(&work, &item.id, content).await;
+    let route = addressed_route(&work, &item.id).await;
+    force_addressed_ready(&work, &[route]).await;
+    force_receipt_ready(&work, &[]).await;
+    assert_corrupt(
+        work.recipient_ids_at(&["reader".into()], pin).await,
+        &item.id,
+        "routed item with an invalid send time",
+    );
+}
+
 #[tokio::test]
 async fn closed_since_selects_only_the_requested_scope_kind_and_close_interval() {
     use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotWindow};
@@ -2287,7 +3073,7 @@ async fn compact_order_does_not_decode_foreign_order_rows() {
         .await
         .expect("foreign order");
     assert_eq!(
-        work.board_order_at(pin).await.expect("local order").columns["todo"],
+        whole_order(&work, pin).await.expect("local order").columns["todo"],
         vec![card.id.clone()]
     );
     let head = work.head_at(pin).await.expect("local head");
@@ -3032,7 +3818,11 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
     let before = work.reader_payload_row_count().expect("observer");
     let facts = work
         .storage()
-        .work_card_facts(&scope, pin)
+        .work_card_facts_of(
+            &scope,
+            &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+            pin,
+        )
         .await
         .expect("compact facts");
     assert_eq!(
@@ -3042,7 +3832,7 @@ async fn compact_card_facts_match_pinned_activity_without_mapping_thread_payload
     );
     assert_eq!(facts.len(), 2);
     let before_order = work.reader_payload_row_count().expect("observer");
-    let compact_order = work.board_order_at(pin).await.expect("compact board order");
+    let compact_order = whole_order(&work, pin).await.expect("compact board order");
     assert_eq!(
         work.board_order_from_facts_at(&facts, pin)
             .await
@@ -3127,8 +3917,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .await
     .expect("manual placement");
     let placed = work.high_water().await.expect("placed pin");
-    let order = work
-        .board_order_at(placed)
+    let order = whole_order(&work, placed)
         .await
         .expect("compact placed order");
     assert_eq!(order.columns["todo"], vec![a.id.clone(), b.id.clone()]);
@@ -3146,8 +3935,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .expect("comment");
     let active = work.high_water().await.expect("active pin");
     let before = work.reader_payload_row_count().expect("observer");
-    let order = work
-        .board_order_at(active)
+    let order = whole_order(&work, active)
         .await
         .expect("compact active order");
     assert_eq!(
@@ -3157,7 +3945,7 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     );
     assert_eq!(order.columns["todo"], vec![b.id.clone(), a.id.clone()]);
     assert_eq!(
-        work.board_order_at(placed).await.expect("old pin").columns["todo"],
+        whole_order(&work, placed).await.expect("old pin").columns["todo"],
         vec![a.id.clone(), b.id.clone()]
     );
     let head = work.head_at(active).await.expect("reference");
@@ -3188,8 +3976,76 @@ async fn compact_order_preserves_manual_placement_and_later_activity() {
     .await
     .expect("later placement");
     assert_eq!(
-        work.board_order_at(active).await.expect("historical order"),
+        whole_order(&work, active).await.expect("historical order"),
         order
+    );
+}
+
+/// A run's card holds its column in its body. Read here and not through a tool,
+/// because `hylla_board_get` and `hylla_card_get` give a run's card no position.
+#[tokio::test]
+async fn the_order_around_a_run_card_is_the_column_its_body_names() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = open(&dir).await;
+    let older = work
+        .create_card(card("older"), &columns())
+        .await
+        .expect("older");
+    let run = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Run,
+                key: "a-run".into(),
+                author: who("orch"),
+                body: "wf".into(),
+                to: Vec::new(),
+            },
+            &[],
+        )
+        .await
+        .expect("run");
+    let step = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Card,
+                key: "a-step".into(),
+                author: who("orch"),
+                body: "todo".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::StepOf, run.id)],
+        )
+        .await
+        .expect("step card");
+    let newer = work
+        .create_card(card("newer"), &columns())
+        .await
+        .expect("newer");
+    let at = work.high_water().await.expect("pin");
+    let named = work
+        .card_facts_of_at(std::slice::from_ref(&step.id), at)
+        .await
+        .expect("the run card's facts");
+    assert_eq!(named.len(), 1);
+    assert_eq!(named[0].column, None);
+    assert_eq!(named[0].step_column.as_deref(), Some("todo"));
+
+    let order = work
+        .board_order_around_at(
+            &named,
+            &hylla_work::settings_request::DecisionsAhead::default(),
+            at,
+        )
+        .await
+        .expect("the order around the card");
+    assert_eq!(order.position("todo", &step.id), Some(1), "{order:?}");
+    assert_eq!(
+        order.columns["todo"],
+        vec![newer.id.clone(), step.id.clone(), older.id.clone()]
+    );
+    assert_eq!(
+        order,
+        whole_order(&work, at).await.expect("the whole board")
     );
 }
 

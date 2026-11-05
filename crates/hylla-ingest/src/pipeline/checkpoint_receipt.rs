@@ -204,6 +204,7 @@ pub(crate) fn assemble_report(
         ..embedding_applied
     };
     Ok(IngestReport {
+        request_trace_path: None,
         files_walked: seed.files_walked,
         files_ingested: seed.files_ingested,
         files_skipped: seed.files_skipped,

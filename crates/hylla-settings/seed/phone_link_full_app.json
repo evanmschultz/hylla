@@ -42,6 +42,7 @@
   "hylla_workflow_events", "hylla_kanban_board", "hylla_kanban_board_mark",
   "hylla_kanban_card", "hylla_kanban_board_since", "hylla_kanban_archived",
   "hylla_board_sync_settings", "hylla_board_search", "hylla_board_search_retry",
+  "hylla_board_delivery_settings_get", "hylla_board_delivery_settings_set",
   "hylla_attachment_read", "hylla_link_read", "hylla_link_probe",
   "hylla_link_candidates", "hylla_link_status",
   "hylla_attachment_trust", "hylla_attachment_trust_set",

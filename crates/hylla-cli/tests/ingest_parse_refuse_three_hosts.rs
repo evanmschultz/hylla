@@ -103,8 +103,16 @@ async fn settings(data_dir: &Utf8Path) -> SettingsDb {
 
 /// The CLI binary: exit status, stdout, stderr.
 fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
+    cli_with_options(w, call, true, &[])
+}
+
+fn cli_with_options(
+    w: &World,
+    call: &Call<'_>,
+    json: bool,
+    options: &[&str],
+) -> (bool, String, String) {
     let mut args = vec![
-        "--json",
         "ingest",
         "repo",
         w.repo.as_str(),
@@ -117,6 +125,10 @@ fn cli(w: &World, call: &Call<'_>) -> (bool, String, String) {
         "--prompt-profile",
         call.prompt_set,
     ];
+    if json {
+        args.insert(0, "--json");
+    }
+    args.extend_from_slice(options);
     for pattern in call.ignore {
         args.extend(["--ignore", pattern]);
     }
@@ -305,6 +317,338 @@ async fn assert_nothing_written(w: &World, artifact: &str, host: &str) {
     }
 }
 
+struct TraceHost {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    responses: std::sync::mpsc::Receiver<Result<Value, String>>,
+    stdout: Option<std::thread::JoinHandle<()>>,
+    stderr: Option<std::thread::JoinHandle<std::io::Result<u64>>>,
+    next_id: u64,
+}
+
+impl TraceHost {
+    fn open(w: &World) -> Self {
+        let stderr_file =
+            std::fs::File::create(w.data_dir.join("host.stderr")).expect("owned host stderr");
+        let mut child = settings_rows::hylla(w.data_dir.as_std_path())
+            .arg("serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("persistent MCP host");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut stderr = child.stderr.take().expect("stderr");
+        let (sender, responses) = std::sync::mpsc::sync_channel(16);
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let value = line
+                    .map_err(|e| e.to_string())
+                    .and_then(|line| serde_json::from_str(&line).map_err(|e| e.to_string()));
+                if sender.send(value).is_err() {
+                    break;
+                }
+            }
+        });
+        let stderr = std::thread::spawn(move || std::io::copy(&mut stderr, &mut &stderr_file));
+        let mut host = Self {
+            stdin: child.stdin.take(),
+            child,
+            responses,
+            stdout: Some(reader),
+            stderr: Some(stderr),
+            next_id: 1,
+        };
+        let initialized = host.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "trace-measurement", "version": "0.0.1"},
+            }),
+        );
+        assert!(initialized.get("result").is_some(), "{initialized}");
+        host.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        host
+    }
+
+    fn send(&mut self, value: Value) {
+        let stdin = self.stdin.as_mut().expect("open host");
+        writeln!(stdin, "{value}")
+            .and_then(|()| stdin.flush())
+            .expect("MCP request");
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let message = self
+                .responses
+                .recv_timeout(remaining)
+                .expect("MCP response exceeded declared 60-second fixture bound")
+                .expect("valid MCP response");
+            if message.get("id") == Some(&json!(id)) {
+                return message;
+            }
+        }
+    }
+}
+
+impl Drop for TraceHost {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        // This child is created and owned by this fixture, never a shared host.
+        if self.child.try_wait().expect("host status").is_none() {
+            self.child.kill().expect("stop owned fixture host");
+        }
+        self.child.wait().expect("reap fixture host");
+        // Release a reader blocked by notifications before joining it.
+        let (_, empty) = std::sync::mpsc::sync_channel(1);
+        drop(std::mem::replace(&mut self.responses, empty));
+        self.stdout
+            .take()
+            .expect("stdout reader")
+            .join()
+            .expect("stdout joined");
+        self.stderr
+            .take()
+            .expect("stderr reader")
+            .join()
+            .expect("stderr joined")
+            .expect("stderr persisted");
+    }
+}
+
+#[tokio::test]
+async fn request_trace_persistent_mcp_cold_then_warm_measurement() {
+    let w = world(&[]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn answer() -> i32 { 42 }\npub fn caller() -> i32 { answer() }\n",
+    );
+    let repo = gix::init(w.repo.as_std_path()).expect("isolated fixture repository");
+    std::fs::write(w.repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("fixture branch");
+    let mut tree = gix::objs::Tree::empty();
+    for name in ["Cargo.toml", "lib.rs"] {
+        let bytes = std::fs::read(w.repo.join(name)).expect("fixture bytes");
+        tree.entries.push(gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryKind::Blob.into(),
+            filename: name.into(),
+            oid: repo.write_blob(bytes).expect("fixture blob").detach(),
+        });
+    }
+    let tree = repo.write_object(&tree).expect("fixture tree").detach();
+    let signature = gix::actor::SignatureRef {
+        name: "Trace fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: "1700000000 +0000",
+    };
+    repo.commit_as(
+        signature,
+        signature,
+        "HEAD",
+        "fixture",
+        tree,
+        None::<gix::ObjectId>,
+    )
+    .expect("isolated fixture commit");
+    repo.index_from_tree(&tree)
+        .expect("fixture index matches committed tree")
+        .write(Default::default())
+        .expect("persist clean fixture index");
+    let mut policy = hylla_settings::shipped_lsp_session_pool().expect("declared policy");
+    policy.idle_timeout_ms = 60_000;
+    policy.max_idle_sessions = 1;
+    settings(&w.data_dir)
+        .await
+        .lsp_session_pool_set(&policy)
+        .await
+        .expect("warm policy");
+    let mut host = TraceHost::open(&w);
+    let pid = host.child.id();
+    let mut session_labels = Vec::new();
+    for (run, version) in [("cold", "0.0.1"), ("warm", "0.0.2")] {
+        let path = w.data_dir.join(format!("{run}.jsonl"));
+        let started = std::time::Instant::now();
+        let response = host.request("tools/call", json!({
+            "name": "hylla_ingest", "arguments": {
+                "repo": w.repo.as_str(), "artifact_id": "trace-persistent-host", "branch": "main",
+                "version": version, "mode": "structural", "artifact_type": "code",
+                "prompt_profile": "default", "request_trace_path": path.as_str(),
+                "request_trace_capacity": 4096,
+            },
+        }));
+        assert!(response.get("error").is_none(), "{response}");
+        assert_ne!(
+            response.pointer("/result/isError"),
+            Some(&json!(true)),
+            "{response}"
+        );
+        assert_eq!(host.child.id(), pid);
+        let events: Vec<Value> = std::fs::read_to_string(&path)
+            .expect("durable run trace")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSONL event"))
+            .collect();
+        let initialize = events
+            .iter()
+            .filter(|event| event["method"] == "initialize")
+            .count();
+        assert_eq!(initialize, if run == "cold" { 2 } else { 0 });
+        let label = events
+            .iter()
+            .find(|event| event["hop"] == "send")
+            .expect("run made real requests")["session"]
+            .clone();
+        session_labels.push(label);
+        println!(
+            "{}",
+            json!({
+                "run": run, "host_pid": pid, "elapsed_ms": started.elapsed().as_millis(),
+                "server_start_ms": null, "server_start_status": "not measured by request events",
+                "events": events,
+            })
+        );
+    }
+    assert_eq!(
+        session_labels[0], session_labels[1],
+        "same warm server session"
+    );
+}
+
+#[tokio::test]
+async fn request_trace_cli_binary_writes_only_the_declared_file() {
+    let w = world(&[("notes.md", "# Trace fixture\n\nA short document.\n")]).await;
+    for enabled in [false, true] {
+        let artifact = if enabled {
+            "trace-cli-enabled"
+        } else {
+            "trace-cli-disabled"
+        };
+        let path = w.data_dir.join("requests.jsonl");
+        let mut command = settings_rows::hylla(w.data_dir.as_std_path());
+        command.args([
+            "--json",
+            "ingest",
+            "repo",
+            w.repo.as_str(),
+            "--artifact-id",
+            artifact,
+            "--mode",
+            "structural",
+            "--type",
+            "docs",
+            "--prompt-profile",
+            "default",
+        ]);
+        if enabled {
+            command.args([
+                "--request-trace-path",
+                path.as_str(),
+                "--request-trace-capacity",
+                "64",
+            ]);
+        }
+        let output = command.output().expect("real CLI ingest");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON report");
+        if enabled {
+            assert!(path.is_file());
+            assert!(String::from_utf8_lossy(&output.stdout).contains(path.as_str()));
+        } else {
+            assert!(!path.exists(), "no destination was declared");
+            assert!(report.to_string().contains("request_trace_path"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn request_trace_invalid_capacity_refuses_in_cli_and_mcp_without_evidence() {
+    let w = world(&[("notes.md", "# Trace fixture\n")]).await;
+    let capacity = usize::MAX;
+    let path = w.data_dir.join("invalid-capacity.jsonl");
+    let artifact = "trace-cli-invalid-capacity";
+    let output = settings_rows::hylla(w.data_dir.as_std_path())
+        .args([
+            "--json",
+            "ingest",
+            "repo",
+            w.repo.as_str(),
+            "--artifact-id",
+            artifact,
+            "--mode",
+            "structural",
+            "--type",
+            "docs",
+            "--prompt-profile",
+            "default",
+            "--request-trace-path",
+            path.as_str(),
+            "--request-trace-capacity",
+            &capacity.to_string(),
+        ])
+        .output()
+        .expect("real CLI refusal");
+    assert!(!output.status.success());
+    let failure: Value = serde_json::from_slice(&output.stdout).expect("structured CLI refusal");
+    assert!(
+        failure.to_string().contains("exceeds supported maximum"),
+        "{failure}"
+    );
+    assert!(!path.exists());
+    assert_nothing_written(&w, artifact, "CLI capacity refusal").await;
+
+    let artifact = "trace-mcp-invalid-capacity";
+    let response = mcp_raw(
+        &w,
+        json!({
+            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
+            "prompt_profile": "default", "request_trace_path": path.as_str(),
+            "request_trace_capacity": capacity,
+        }),
+    );
+    assert_eq!(
+        response.pointer("/error/code"),
+        Some(&json!(-32602)),
+        "{response}"
+    );
+    assert!(
+        response.to_string().contains("exceeds supported maximum"),
+        "{response}"
+    );
+    assert!(!path.exists());
+    assert_nothing_written(&w, artifact, "MCP capacity refusal").await;
+}
+
+#[tokio::test]
+async fn request_trace_mcp_binary_refuses_existing_evidence_without_publication() {
+    let w = world(&[("notes.md", "# Trace fixture\n")]).await;
+    let path = w.data_dir.join("retained.jsonl");
+    std::fs::write(&path, b"retained evidence").expect("evidence");
+    let artifact = "trace-mcp-refused";
+    let response = mcp_raw(
+        &w,
+        json!({
+            "repo": w.repo.as_str(), "artifact_id": artifact, "branch": "main",
+            "version": "0.0.1", "mode": "structural", "artifact_type": "docs",
+            "prompt_profile": "default", "request_trace_path": path.as_str(),
+            "request_trace_capacity": 64,
+        }),
+    );
+    assert!(response.get("error").is_some(), "{response}");
+    assert!(response.to_string().contains(path.as_str()), "{response}");
+    assert_eq!(std::fs::read(path).expect("retained"), b"retained evidence");
+    assert_nothing_written(&w, artifact, "MCP trace refusal").await;
+}
+
 /// Every open node's file of `artifact`, read from the corpus file.
 fn node_files(w: &World, artifact: &str) -> Vec<String> {
     let mut out: Vec<String> = rusqlite::Connection::open(w.corpus.as_std_path())
@@ -320,6 +664,247 @@ fn node_files(w: &World, artifact: &str) -> Vec<String> {
         .expect("row");
     out.sort();
     out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_requires_opt_in_before_any_corpus_write() {
+    let w = world(&[("notes.txt", "These notes need an explicit text route.\n")]).await;
+    let artifact = "github.com/hylla-io/plain-control";
+    let (ok, stdout, stderr) = cli(&w, &Call::code(artifact));
+    assert!(!ok, "the default ingested plain text: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed refusal");
+    assert_eq!(refusal["error"]["type"], "unparseable", "{refusal}");
+    assert!(stderr.contains("notes.txt"), "{stderr}");
+    assert_nothing_written(&w, artifact, "cli default").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_publishes_real_chunks_and_reports_every_path() {
+    let mut paths: Vec<String> = (0..70).map(|i| format!("notes/note-{i:03}.txt")).collect();
+    paths.extend([
+        "notes/new\n  forged-entry.txt".into(),
+        "notes/escape-\u{1b}[2J-control-\r\t\u{7}\u{7f}.txt".into(),
+        "notes/literal-\\n-\"quoted\".txt".into(),
+    ]);
+    paths.sort();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .map(|path| (path.as_str(), "A complete plain text note.\n"))
+        .chain(std::iter::once((
+            "README.md",
+            "# Notes\n\nStructured control.\n",
+        )))
+        .collect();
+    let w = world(&files).await;
+    for (json, artifact) in [
+        (true, "github.com/hylla-io/plain-json"),
+        (false, "github.com/hylla-io/plain-human"),
+    ] {
+        let (ok, stdout, stderr) =
+            cli_with_options(&w, &Call::code(artifact), json, &["--plain-text"]);
+        assert!(
+            ok,
+            "explicit opt-in refused: stdout={stdout} stderr={stderr}"
+        );
+        if json {
+            let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+            let plain = &report["plain_text"];
+            assert_eq!(plain["files"], json!(paths), "{report}");
+            assert_eq!(plain["label"], "plain-text", "{report}");
+            assert_eq!(plain["size_chars"], 4000, "{report}");
+            assert!(plain["splitter_version"].as_u64().is_some(), "{report}");
+            assert!(
+                plain["warning"]
+                    .as_str()
+                    .expect("warning")
+                    .starts_with("WEAKER RESULT")
+            );
+        } else {
+            assert!(stdout.contains("WEAKER RESULT"), "{stdout}");
+            let named: Vec<&str> = stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("  "))
+                .collect();
+            let escaped: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
+            assert_eq!(named, escaped, "one quoted, escaped entry per file");
+            assert!(
+                stdout.chars().all(|ch| ch == '\n' || !ch.is_control()),
+                "filename controls must not reach the terminal: {stdout:?}"
+            );
+        }
+        let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
+        let chunks: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT file_path, content FROM nodes WHERE artifact_id = ?1 \
+                 AND version_end IS NULL AND kind = 'plain-text.Chunk' ORDER BY file_path",
+            )
+            .expect("prepare chunks")
+            .query_map([artifact], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("read chunks")
+            .collect::<Result<_, _>>()
+            .expect("chunk rows");
+        assert_eq!(chunks.len(), paths.len(), "every file has one real chunk");
+        for ((path, content), expected) in chunks.iter().zip(&paths) {
+            assert_eq!(path, expected);
+            assert_eq!(content, "A complete plain text note.\n");
+        }
+        let mut expected_files = paths.clone();
+        expected_files.push("README.md".into());
+        expected_files.sort();
+        assert_eq!(node_files(&w, artifact), expected_files);
+        assert_eq!(
+            settings(&w.data_dir)
+                .await
+                .artifact_prompt_profile_get(artifact, "main")
+                .await
+                .expect("prompt pin")
+                .expect("the prompt declaration was enforced")
+                .as_str(),
+            "default"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_refuses_code_without_its_declared_server() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    settings(&w.data_dir)
+        .await
+        .lsp_set(&LspServer {
+            language: "rust".to_owned(),
+            command: ABSENT_SERVER.to_owned(),
+            args: vec![],
+            root_markers: None,
+            install_hint: Some(INSTALL_HINT.to_owned()),
+        })
+        .await
+        .expect("declare an absent rust server");
+    let artifact = "github.com/hylla-io/plain-code-missing-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed the code server: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed server refusal");
+    assert_eq!(
+        refusal["error"]["type"], "language_server_missing",
+        "{refusal}"
+    );
+    for part in [ABSENT_SERVER, INSTALL_HINT, "again"] {
+        assert!(stderr.contains(part), "{part:?} missing: {stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain code server").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_real_server_code_as_code() {
+    let w = world(&[("notes.txt", "A plain text control.\n")]).await;
+    hylla_test_support::fixtures::write_rust_crate(
+        w.repo.as_std_path(),
+        "pub fn f() -> u32 {\n    1\n}\n",
+    );
+    let artifact = "github.com/hylla-io/plain-code-real-server";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(ok, "real-server code refused: {stdout} {stderr}");
+    let report: Value = serde_json::from_str(&stdout).expect("JSON report");
+    assert_eq!(
+        report["plain_text"]["files"],
+        json!(["notes.txt"]),
+        "{report}"
+    );
+    let conn = rusqlite::Connection::open(w.corpus.as_std_path()).expect("corpus");
+    let kinds: Vec<String> = conn
+        .prepare(
+            "SELECT kind FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND file_path = 'lib.rs'",
+        )
+        .expect("prepare code rows")
+        .query_map([artifact], |row| row.get(0))
+        .expect("read code rows")
+        .collect::<Result<_, _>>()
+        .expect("code kinds");
+    assert!(
+        kinds.iter().any(|kind| kind == "code.function_item"),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().all(|kind| matches!(
+            kind.as_str(),
+            "file.Source" | "code.function_item" | "code.interstitial"
+        )),
+        "lib.rs must keep its declared Rust kinds, never plain-text routing: {kinds:?}"
+    );
+    assert_eq!(
+        count(
+            &w,
+            "nodes",
+            "SELECT count(node_id) FROM nodes WHERE artifact_id = ?1 \
+             AND version_end IS NULL AND kind = 'plain-text.Chunk' AND file_path = 'notes.txt'",
+            artifact,
+        ),
+        1,
+        "the non-code control still takes the declared plain-text route"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_the_declared_split_guard() {
+    let w = world(&[("notes.txt", "A plain text note.\n")]).await;
+    declare_code_split(&w, hylla_model::Splitter::Paragraphs, 1200).await;
+    let artifact = "github.com/hylla-io/plain-split";
+    let (ok, stdout, stderr) = cli_with_options(&w, &Call::code(artifact), true, &["--plain-text"]);
+    assert!(!ok, "a mismatched split published: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed split refusal");
+    assert_eq!(refusal["error"]["type"], "type_split_mismatch", "{refusal}");
+    for part in ["1200", "4000", "split_max_chars"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain split").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_coverage_for_structured_files() {
+    let w = world(&[
+        ("notes.txt", "A note.\n"),
+        ("README.md", "# Notes\n\nIntro.\n"),
+    ])
+    .await;
+    let artifact = "github.com/hylla-io/plain-cover";
+    let call = Call {
+        artifact_type: "paper",
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli_with_options(&w, &call, true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed structured coverage: {stdout}");
+    let refusal: Value = serde_json::from_str(&stdout).expect("typed coverage refusal");
+    assert_eq!(refusal["error"]["type"], "type_does_not_cover", "{refusal}");
+    for part in ["paper", "markdown", "README.md"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain coverage").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_plain_text_opt_in_keeps_prompt_profile_enforcement() {
+    let w = world(&[("notes.txt", "A plain text note.\n")]).await;
+    let db = settings(&w.data_dir).await;
+    let books = ProfileName::parse("books").expect("name");
+    db.group_create(&books).await.expect("books");
+    db.prompt_group_types_set(&books, &[ProfileName::parse("ebook").expect("type")])
+        .await
+        .expect("books serves ebook");
+    let artifact = "github.com/hylla-io/plain-prompt";
+    let call = Call {
+        prompt_set: "books",
+        ..Call::code(artifact)
+    };
+    let (ok, stdout, stderr) = cli_with_options(&w, &call, true, &["--plain-text"]);
+    assert!(!ok, "plain text bypassed prompt enforcement: {stdout}");
+    for part in ["books", "code", "It serves: ebook"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+    assert_nothing_written(&w, artifact, "cli plain prompt").await;
 }
 
 const JULIA_REPO: &[(&str, &str)] = &[

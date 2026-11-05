@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  Composer,
+  detailRoom,
   fitPinned,
   type PinnedFit,
   type PinnedParts,
@@ -12,10 +16,13 @@ import {
   SendRefused,
   saidLeastOf,
 } from "./Composer";
+import { desktop } from "./desktop.test-support";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  clearMocks();
 });
 
 /**
@@ -48,6 +55,50 @@ function laidOut(p: PinnedParts, fit: PinnedFit) {
     foot: p.row + said + p.gap + box + p.send,
   };
 }
+
+describe("optional send detail allocation", () => {
+  it("reserves recipients, the editor and every send control before detail", () => {
+    expect(
+      detailRoom({
+        room: 480,
+        reserved: 200,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(40);
+    expect(
+      detailRoom({
+        room: 480,
+        reserved: 230,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(18);
+  });
+
+  it("does not grow short detail, and retains a scrollable line in the smallest fallback", () => {
+    expect(
+      detailRoom({
+        room: 600,
+        reserved: 200,
+        essential: 240,
+        detail: 30,
+        least: 18,
+      }),
+    ).toBe(30);
+    expect(
+      detailRoom({
+        room: 120,
+        reserved: 200,
+        essential: 240,
+        detail: 500,
+        least: 18,
+      }),
+    ).toBe(18);
+  });
+});
 
 describe("what is said over a pinned box that must show whole", () => {
   // The draft clash holds two texts the person chooses between: each is
@@ -333,6 +384,26 @@ describe("bringing a refusal into view", () => {
     expect(words).toBeGreaterThanOrEqual(182 + 4 + 44 + 6);
   });
 
+  it("clears a revealed one-line refusal editor below the actual held row when Send has room", () => {
+    const a = area({ said: 200, box: 220, send: 270 });
+    a.box.style.lineHeight = "18px";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.border = "1px solid transparent";
+    a.el.scrollTop = 40;
+    a.said.getBoundingClientRect = () =>
+      ({ top: 280 - a.el.scrollTop, bottom: 290 - a.el.scrollTop }) as DOMRect;
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 260 - a.el.scrollTop,
+        bottom: 304 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    revealRefusal(a.box, a.said, a.el, a.send);
+    expect(a.el.scrollTop).toBe(30);
+    expect(a.box.getBoundingClientRect().top).toBe(230);
+  });
+
   it("brings words scrolled under the held row back out, as after the window is resized", () => {
     // Scrolled 12 px too far: the words begin under the row.
     const a = area({ said: 286, box: 421, send: 545 });
@@ -425,8 +496,62 @@ describe("keeping the line being typed and Send in view", () => {
         return { top: at[0] - by, bottom: at[1] - by } as DOMRect;
       },
     );
-    return { el, box, send };
+    return { el, held, box, send };
   }
+
+  it("keeps a short capped editor's whole target below the held row", () => {
+    const a = typing();
+    a.el.scrollTop = 40;
+    a.box.style.border = "1px solid transparent";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.lineHeight = "18px";
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 260 - a.el.scrollTop,
+        bottom: 304 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    a.send.getBoundingClientRect = () =>
+      ({
+        top: 310 - a.el.scrollTop,
+        bottom: 346 - a.el.scrollTop,
+        height: 36,
+      }) as DOMRect;
+    revealTyping(a.box, a.send, a.el);
+    const heldFoot = a.held.getBoundingClientRect().bottom;
+    expect(a.el.scrollTop).toBeGreaterThanOrEqual(0);
+    expect(a.box.getBoundingClientRect().top).toBeGreaterThanOrEqual(heldFoot);
+    expect(
+      a.box.getBoundingClientRect().bottom - heldFoot,
+    ).toBeGreaterThanOrEqual(44);
+  });
+
+  it("does not scroll a short editor under the held row to reveal a lower Send", () => {
+    const a = typing();
+    a.el.scrollTop = 40;
+    a.box.style.border = "1px solid transparent";
+    a.box.style.paddingTop = "12px";
+    a.box.style.paddingBottom = "12px";
+    a.box.style.lineHeight = "18px";
+    a.box.getBoundingClientRect = () =>
+      ({
+        top: 280 - a.el.scrollTop,
+        bottom: 324 - a.el.scrollTop,
+        height: 44,
+      }) as DOMRect;
+    a.send.getBoundingClientRect = () =>
+      ({
+        top: 550 - a.el.scrollTop,
+        bottom: 586 - a.el.scrollTop,
+        height: 36,
+      }) as DOMRect;
+    revealTyping(a.box, a.send, a.el);
+    expect(a.box.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      a.held.getBoundingClientRect().bottom,
+    );
+    expect(a.el.scrollTop).toBe(50);
+  });
 
   it("scrolls Send's foot to the area's foot, with no tab bar over it", () => {
     const a = typing();
@@ -499,7 +624,276 @@ describe("keeping the line being typed and Send in view", () => {
   });
 });
 
+describe("a pinned composer's active picker", () => {
+  function openedPicker() {
+    const observers: {
+      targets: Element[];
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        targets: Element[] = [];
+        disconnect = vi.fn();
+        constructor() {
+          observers.push(this);
+        }
+        observe(target: Element) {
+          this.targets.push(target);
+        }
+      },
+    );
+    let area: HTMLElement | undefined;
+    const rect = (top: number, height: number) =>
+      DOMRect.fromRect({ y: top, height, width: 300 });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === area) return rect(0, 300);
+        if (this.hasAttribute("data-composer-held"))
+          return rect(0, 80 - Math.min(area?.scrollTop ?? 0, 20));
+        if (this.hasAttribute("data-mention-picker")) return rect(100, 120);
+        if (this.getAttribute("role") === "listbox") return rect(110, 100);
+        return rect(0, 0);
+      });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this === area ? 300 : 0;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.getAttribute("role") === "listbox" ||
+          this.hasAttribute("data-composer-held")
+          ? 40
+          : 0;
+      },
+    );
+    const { client } = desktop({});
+    function Writer() {
+      const [text, setText] = useState("");
+      return (
+        <div
+          ref={(el) => {
+            area = el ?? undefined;
+          }}
+        >
+          <Composer
+            client={client}
+            testId="picker-composer"
+            label="Comment"
+            text={text}
+            setText={setText}
+            files={[]}
+            setFiles={() => {}}
+            filesLabel="Files"
+            filesTestId="picker-files"
+            sending={false}
+            sendable={false}
+            sendLabel="Send"
+            onSend={() => {}}
+            withoutFiles
+            previewOf="comment"
+            previewUnder={2}
+            maxLines={6}
+            fold={{ folded: false, onToggle: () => {}, what: "comment box" }}
+            recipients={{
+              picked: [],
+              choices: ["planner"],
+              onChange: () => {},
+            }}
+            linking={{ links: [], setLinks: () => {} }}
+          />
+        </div>
+      );
+    }
+    const view = render(<Writer />);
+    if (area === undefined) throw new Error("no pinned area");
+    const add = vi.spyOn(area, "addEventListener");
+    const remove = vi.spyOn(area, "removeEventListener");
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
+    const list = screen.getByRole("listbox", { name: "Who to mention" });
+    const picker = list.parentElement;
+    if (picker === null) throw new Error("no mention picker");
+    const pinnedArea = area;
+    const observer = [...observers]
+      .reverse()
+      .find(
+        (o) => o.targets.includes(picker) && o.targets.includes(pinnedArea),
+      );
+    if (observer === undefined)
+      throw new Error("picker has no resize observer");
+    expect(list.style.maxHeight).toBe("min(18rem, 200px)");
+    return { ...view, area, box, list, picker, observer, bounds, add, remove };
+  }
+
+  it("refits the open list on an area scroll without a resize", () => {
+    const { area, list } = openedPicker();
+    area.scrollTop = 20;
+    fireEvent.scroll(area);
+    expect(list.style.maxHeight).toBe("min(18rem, 220px)");
+  });
+
+  it.each([
+    "close",
+    "unmount",
+  ])("%s releases the picker listener and observer", (end) => {
+    const a = openedPicker();
+    const registered = a.add.mock.calls.filter(([kind]) => kind === "scroll");
+    expect(registered).toHaveLength(1);
+    const callback = registered[0][1];
+    expect(a.observer.disconnect).not.toHaveBeenCalled();
+    if (end === "close") fireEvent.keyDown(a.box, { key: "Escape" });
+    else a.unmount();
+    expect(
+      screen.queryByRole("listbox", { name: "Who to mention" }),
+    ).toBeNull();
+    expect(a.remove).toHaveBeenCalledWith("scroll", callback);
+    expect(a.observer.disconnect).toHaveBeenCalledTimes(1);
+    a.bounds.mockClear();
+    fireEvent.scroll(a.area);
+    expect(a.bounds.mock.contexts).not.toContain(a.picker);
+  });
+});
+
+describe("safety region arrow scrolling", () => {
+  const region = () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{ message: "transport failed", unsure: true }}
+        onDismiss={() => {}}
+      />,
+    );
+    const el = screen.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    el.style.lineHeight = "18px";
+    Object.defineProperties(el, {
+      clientHeight: { configurable: true, value: 66 },
+      scrollHeight: { configurable: true, value: 116 },
+    });
+    return el;
+  };
+  it("scrolls one line down and up, and bounds the ends", () => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "ArrowDown" })).toBe(false);
+    expect(el.scrollTop).toBe(18);
+    fireEvent.keyDown(el, { key: "ArrowUp" });
+    expect(el.scrollTop).toBe(0);
+    el.scrollTop = 48;
+    fireEvent.keyDown(el, { key: "ArrowDown" });
+    expect(el.scrollTop).toBe(50);
+    el.scrollTop = 2;
+    fireEvent.keyDown(el, { key: "ArrowUp" });
+    expect(el.scrollTop).toBe(0);
+  });
+  it.each([
+    "ctrlKey",
+    "altKey",
+    "metaKey",
+    "shiftKey",
+  ])("leaves %s combinations alone", (modifier) => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "ArrowDown", [modifier]: true })).toBe(
+      true,
+    );
+    expect(el.scrollTop).toBe(0);
+  });
+  it("leaves non-overflow, other keys and descendant controls alone", () => {
+    const el = region();
+    expect(fireEvent.keyDown(el, { key: "End" })).toBe(true);
+    const button = document.createElement("button");
+    el.append(button);
+    expect(fireEvent.keyDown(button, { key: "ArrowDown" })).toBe(true);
+    Object.defineProperty(el, "scrollHeight", { value: 66 });
+    expect(fireEvent.keyDown(el, { key: "ArrowDown" })).toBe(true);
+    expect(el.scrollTop).toBe(0);
+  });
+});
+
 describe("a refused send", () => {
+  it("keeps a realistic long refused-retry reason first and complete in the focusable safety region", () => {
+    const reason = `Missing recipients: ${Array.from({ length: 80 }, (_, i) => `fixture-person-${i}`).join(", ")}`;
+    const detail = "Read failure: retained diagnostic line.\n".repeat(200);
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Original timeout",
+          detail,
+          unsure: true,
+          retryRefused: reason,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    const safety = screen.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    expect(safety.getAttribute("tabindex")).toBe("0");
+    expect(
+      safety.querySelector("[data-composer-first-safety]")?.textContent,
+    ).toBe(`Retry refused: ${reason}`);
+    expect(safety.textContent).toContain(
+      "Earlier try may be saved. Check before editing.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    expect(
+      screen.getByRole("region", { name: "Send confirmation details" })
+        .textContent,
+    ).toContain(detail);
+    expect(
+      screen.getByText("No reply yet").closest("[data-composer-safety]"),
+    ).toBeNull();
+  });
+  it.each([
+    true,
+    false,
+  ])("keeps whole treatment only for uncertainty: %s", (unsure) => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Refused",
+          detail: "Long detail. ".repeat(200),
+          unsure,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    expect(screen.getByRole("alert").hasAttribute("data-composer-whole")).toBe(
+      unsure,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    const details = screen.queryByRole("region", {
+      name: "Send confirmation details",
+    });
+    if (unsure) {
+      expect(details?.className).toContain("overflow-y-auto");
+      expect(details?.className).toContain("max-h-24");
+      expect(details?.getAttribute("tabindex")).toBe("0");
+    } else expect(details).toBeNull();
+  });
+  it("keeps distinct refusal message and detail separated in More", () => {
+    render(
+      <SendRefused
+        what="Comment"
+        failure={{
+          message: "Original refusal.",
+          detail: "Read detail.",
+          unsure: true,
+        }}
+        onDismiss={() => {}}
+      />,
+    );
+    const more = screen.getByRole("button", { name: "Show more" });
+    fireEvent.click(more);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Original refusal.\nRead detail.",
+    );
+  });
   it("gives its words the alert's whole width: Dismiss sits on the title's line only", () => {
     render(
       <SendRefused
