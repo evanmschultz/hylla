@@ -89,8 +89,8 @@ pub enum BoardControlError {
         /// The column it stays in, as the board shows it.
         column: String,
     },
-    /// A card's title and text are its maker's words, and the words of an
-    /// editor the card names; no one else rewrites them.
+    /// The caller is neither the card's maker nor an allowed named editor,
+    /// and has no canonical orch permission to change its title or text.
     #[error(
         "Only {maker}, who made this card, {}can change its title or text. Add a comment instead. Nothing was changed",
         named_editors(editors)
@@ -422,8 +422,9 @@ impl<'a> Board<'a> {
     }
 
     /// Refuses `by` unless they may change `card`'s title and text: its
-    /// maker, or an editor it names. The person's own cards name no editor,
-    /// so only the person changes them.
+    /// maker, an editor it names, or the canonical orch on another session's
+    /// card. The person's own cards stay theirs alone; a reused orch name
+    /// does not inherit its former session's cards.
     async fn check_writer(&self, card: &WorkNode, by: &Author) -> Result<(), BoardControlError> {
         let names = self.settings.board_names().await?;
         let (maker, is_maker) = self.maker_of(card, by, &names).await?;
@@ -438,7 +439,10 @@ impl<'a> Board<'a> {
         let named = !maker.is_developer()
             && !by.is_developer()
             && editors.iter().any(|e| e == names.current(by.as_str()));
-        if named {
+        let orch = !maker.is_developer()
+            && names.current(by.as_str()) == "orch"
+            && names.current(maker.as_str()) != "orch";
+        if named || orch {
             return Ok(());
         }
         Err(BoardControlError::NotTheAuthor {
@@ -786,12 +790,17 @@ impl<'a> Board<'a> {
         Ok(self.work.reparent_card(card, parent, line).await?)
     }
 
-    /// Changes `card`'s title, its text, or both. Only who made the card may.
+    /// Changes `card`'s title, its text, or both. The maker or a named editor
+    /// may edit it; canonical `orch` may also edit cards whose maker is neither
+    /// the developer nor canonical `orch`. Developer-owned cards stay exclusive
+    /// to their maker. Maker names must match after alias resolution, and ids
+    /// must match when both are known.
+    ///
     /// The card's earlier text stays in its history, and the thread line says
     /// what changed. Giving what the card already holds writes nothing.
     ///
     /// # Errors
-    /// [`BoardControlError::NotTheAuthor`] for anyone but the card's maker,
+    /// [`BoardControlError::NotTheAuthor`] for a caller without edit permission,
     /// [`WorkError::EmptyTitle`], [`WorkError::BadTitle`] or
     /// [`WorkError::TooLong`] under `limits`, [`WorkError::NotABoardCard`],
     /// [`WorkError::Drift`], or storage failure.
@@ -810,6 +819,8 @@ impl<'a> Board<'a> {
     /// [`edit`](Self::edit), with the links the card's new text makes, which
     /// replace the ones it had, in the same write: a linked file not already
     /// on the card is attached to it. `None` leaves the links as they are.
+    /// The same edit permissions and maker identity rules apply as for
+    /// [`edit`](Self::edit).
     ///
     /// # Errors
     /// As [`edit`](Self::edit), plus every refusal of
