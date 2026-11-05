@@ -4108,9 +4108,13 @@ mod tests {
         );
     }
 
-    // Cargo's lane cleanup owns this fixture; evidence is saved separately.
-    const BOARD_TIMING_FIXTURE: &str =
-        "/Volumes/HyllaBuild/hylla-gate-lane-ingestmcptiming/board-timing-fixture";
+    /// The prepared fixture outlives one test run, since its chunks are built
+    /// by separate runs, so whoever runs the probe declares where it lives.
+    fn board_timing_fixture() -> std::path::PathBuf {
+        std::env::var_os("HYLLA_MEASURE_FIXTURE_DIR")
+            .expect("HYLLA_MEASURE_FIXTURE_DIR names the fixture directory")
+            .into()
+    }
 
     #[tokio::test]
     #[ignore = "explicit bounded fixture preparation"]
@@ -4120,8 +4124,12 @@ mod tests {
             .parse()
             .expect("chunk start number");
         let end = (start + 300).min(2700);
-        assert!(start < 2700 && start % 300 == 0, "declared 300-card chunk");
-        let root = std::path::Path::new(BOARD_TIMING_FIXTURE);
+        assert!(
+            start < 2700 && start.is_multiple_of(300),
+            "declared 300-card chunk"
+        );
+        let root = board_timing_fixture();
+        let root = root.as_path();
         std::fs::create_dir_all(root).expect("owned fixture directory");
         let progress = root.join("completed-cards");
         let completed: usize = match std::fs::read_to_string(&progress) {
@@ -4166,7 +4174,6 @@ mod tests {
             "BOARD_FIXTURE_CHUNK start={start} end={end} elapsed_us={}",
             started.elapsed().as_micros()
         );
-        drop(control);
         drop(settings);
         drop(writer);
         std::fs::write(progress, end.to_string()).expect("completed fixture chunk");
@@ -4191,7 +4198,8 @@ mod tests {
             let prepared = std::env::var_os("HYLLA_MEASURE_PREPARED").is_some();
             if prepared {
                 assert_eq!(size, 2700);
-                let root = std::path::Path::new(BOARD_TIMING_FIXTURE);
+                let root = board_timing_fixture();
+                let root = root.as_path();
                 assert_eq!(
                     std::fs::read_to_string(root.join("completed-cards"))
                         .expect("prepared progress"),
@@ -4332,7 +4340,7 @@ mod tests {
                     } {
                         let before = reader.reader_payload_row_count().expect("observer");
                         let started = std::time::Instant::now();
-                        let head = if broad {
+                        let mut head = if broad {
                             reader.head_at(pin).await.expect("broad channel head")
                         } else {
                             let mut next = retained.clone();
@@ -4340,12 +4348,14 @@ mod tests {
                             next
                         };
                         let events = due_events(
-                            &head,
+                            &mut head,
                             &channel(None),
                             &["orchestrator".into()],
                             &HashSet::new(),
                             &BTreeSet::new(),
+                            &DecisionsAhead::default(),
                         )
+                        .await
                         .expect("channel events");
                         let elapsed = started.elapsed().as_micros();
                         let mapped = reader.reader_payload_row_count().expect("observer") - before;

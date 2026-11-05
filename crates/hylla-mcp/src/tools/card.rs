@@ -3471,10 +3471,16 @@ impl HyllaServer {
         const TOOL: &str = "hylla_card_get";
         let work_err = |source| CardToolError::work(TOOL, source);
         let work = self.work_for(TOOL)?;
-        let keys = card_keys(work).await.map_err(work_err)?;
+        // The broad path reads the whole head first, so the key lookup is read from it too.
+        let head = work.head().await.map_err(work_err)?;
+        let keys = head
+            .ids_of(WorkNodeKind::Card)
+            .iter()
+            .map(|id| head.key(id).map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(work_err)?;
         let key = resolve_key(TOOL, keys.iter().map(String::as_str), key)?;
         let card = self.existing_card(work, TOOL, &key).await?;
-        let head = work.head().await.map_err(work_err)?;
         let created = work
             .first_versions(WorkNodeKind::Card)
             .await
@@ -3507,6 +3513,7 @@ impl HyllaServer {
             position,
             &shows_in(&head, &ahead, &sight),
         )
+        .await
         .map_err(work_err)?;
         lay_decisions(&mut view, &card.id, &ahead, &order);
         Ok(view)
