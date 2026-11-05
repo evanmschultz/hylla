@@ -434,6 +434,21 @@ fn classify(key: &str) -> anyhow::Result<RowKey<'_>> {
     if let Some(provider) = key.strip_prefix(PROVIDER_SETTING_PREFIX) {
         return Ok(RowKey::Provider(provider));
     }
+    if [
+        ATTACHMENT_LIMITS_KEY,
+        BOARD_RECIPIENTS_KEY,
+        BOARD_ALIASES_KEY,
+        BOARD_SESSIONS_KEY,
+        LSP_SESSION_BOUNDS_KEY,
+        LSP_SESSION_POOL_KEY,
+        PHONE_LINK_KEY,
+        CONCEPT_ANALOGY_POLICY_KEY,
+    ]
+    .contains(&key)
+        || lagom_key(key).is_some()
+    {
+        bail!("`{key}` is a settings row, but this settings operation does not support it");
+    }
     let components: Vec<&str> = hylla_config::COMPONENTS.iter().map(|c| c.key).collect();
     bail!(
         "`{key}` is not a settings row; use one of {}, {ATTACHMENT_LIMITS_KEY}, \
@@ -875,6 +890,21 @@ pub async fn run(env: &common::HostEnv, args: SettingsArgs) -> anyhow::Result<Se
                     LagomAsset::DenySet => db.deny_set_reset(name).await,
                 }
                 .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
+                return Ok(SettingsReport::Reset {
+                    key,
+                    field: None,
+                    removed,
+                });
+            }
+            if key == PHONE_LINK_KEY {
+                if let Some(field) = field {
+                    bail!("`{key}` is reset whole; reset takes no field, not `{field}`");
+                }
+                let db = common::open_settings_db(env).await?;
+                let removed = db
+                    .setting_delete(PHONE_LINK_KEY)
+                    .await
+                    .with_context(|| format!("refused to reset `{key}`; nothing was written"))?;
                 return Ok(SettingsReport::Reset {
                     key,
                     field: None,
@@ -1623,6 +1653,20 @@ async fn list_assets(db: &SettingsDb) -> anyhow::Result<Vec<RowEntry>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn classification_distinguishes_unknown_and_special_rows() {
+        let unknown = classify("notfy").err().expect("unknown row").to_string();
+        assert!(unknown.contains("not a settings row"), "{unknown}");
+        assert!(unknown.contains("notify"), "{unknown}");
+        let special = classify(PHONE_LINK_KEY)
+            .err()
+            .expect("special row needs its operation handler")
+            .to_string();
+        assert!(special.contains("is a settings row"), "{special}");
+        assert!(special.contains("does not support"), "{special}");
+        assert!(!special.contains("use one of"), "{special}");
+    }
 
     /// The review names only what changed, one field per line, so the reader never scans an
     /// unchanged declaration for the difference.

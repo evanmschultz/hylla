@@ -1400,8 +1400,19 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
             json!({"max_bytes": 7_340_032}),
         ),
         Call::acting(
+            "hylla_settings_board_catchup_set",
+            json!({"lease_ms": 60_001, "renew_ms": 20_001, "rescan_ms": 30_001,
+                   "recovery_page_items": 257, "recovery_page_bytes": 4_194_305,
+                   "shutdown_ms": 10_001}),
+        ),
+        Call::acting(
+            "hylla_settings_board_delivery_set",
+            json!({"skip_states": ["waiting"], "skip_columns": []}),
+        ),
+        Call::acting(
             "hylla_settings_board_sync_set",
-            json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536}),
+            json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536,
+                   "comment_timeout_ms": 60_001}),
         ),
         Call::acting(
             "hylla_settings_board_sessions_set",
@@ -1419,7 +1430,8 @@ fn acting_witnesses(phone_link: Value) -> Vec<Call> {
         Call::acting(
             "hylla_settings_board_search_set",
             json!({"embeddings": true, "embedding_model": "embed_content",
-                   "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+                   "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+                   "search_deadline_ms": 30_000}),
         ),
         Call::acting(
             "hylla_admin_prompt_upsert",

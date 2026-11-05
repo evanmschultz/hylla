@@ -319,6 +319,10 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_search", post(board_search_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
+            "/board_delivery_settings",
+            get(board_delivery_settings_get).post(board_delivery_settings_set),
+        )
+        .route(
             "/board_search_settings",
             get(board_search_settings_get).post(board_search_settings_set),
         )
@@ -1066,6 +1070,23 @@ async fn concept_analogy_policy_set(
     ))
 }
 
+async fn board_delivery_settings_get(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    let settings = crate::board_delivery::board_delivery_settings(&state.settings).await?;
+    Ok(Json(serde_json::json!({ "settings": settings })))
+}
+
+async fn board_delivery_settings_set(
+    State(state): State<RouterState>,
+    WireJson(settings): WireJson<hylla_settings::BoardDeliverySettings>,
+) -> Result<Json<hylla_settings::BoardDeliverySettings>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_delivery::board_delivery_settings_set(&state.settings, &settings).await?,
+    ))
+}
+
 /// `GET /board_sessions`: how many days a session stays in the recipient
 /// picker, `{"sessions": null}` when none is declared.
 async fn board_sessions_get(
@@ -1366,7 +1387,7 @@ fn outside_open_folder(state: &RouterState, path: &str) -> Option<Response> {
 
 /// A place outside the folders open on this host: refused before anything is
 /// read or written, in the words every host uses.
-fn outside_open_folders(refusal: crate::attachment_save::AttachmentSaveRefusal) -> Response {
+fn outside_open_folders(refusal: Box<crate::attachment_save::AttachmentSaveRefusal>) -> Response {
     (StatusCode::FORBIDDEN, Json(refusal)).into_response()
 }
 
@@ -4459,6 +4480,59 @@ mod tests {
     /// naming the setting while embeddings are off, a misspelt filter is a 400
     /// rather than dropped, and the setting reads and refuses as declared.
     #[tokio::test]
+    async fn delivery_policy_http_preserves_refused_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let valid = r#"{"skip_states":["waiting"],"skip_columns":[]}"#;
+        for (payload, expected) in [
+            (valid, StatusCode::OK),
+            (
+                r#"{"skip_states":["invalid"],"skip_columns":[]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"skip_states":[],"skip_columns":["unknown-column"]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let request = axum::http::Request::post("/board_delivery_settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .expect("request");
+            let response = oneshot(app.clone(), request).await.expect("response");
+            assert_eq!(response.status(), expected);
+        }
+        let request = axum::http::Request::get("/board_delivery_settings")
+            .body(Body::empty())
+            .expect("get");
+        let response = oneshot(app, request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let read: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            read["settings"],
+            serde_json::from_str::<serde_json::Value>(valid).expect("valid")
+        );
+    }
+
+    #[tokio::test]
     async fn board_search_routes_search_and_hold_the_setting() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         settings
@@ -4542,14 +4616,14 @@ mod tests {
         let (status, _) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0}"#,
+            r#"{"embeddings":false,"keyword_weight":0,"vector_weight":0,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, unnamed) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1}"#,
+            r#"{"embeddings":true,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "on with no model named");
@@ -4558,7 +4632,7 @@ mod tests {
         let (status, set) = call(
             "POST",
             "/board_search_settings",
-            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1}"#,
+            r#"{"embeddings":false,"keyword_weight":0.5,"vector_weight":1,"search_deadline_ms":30000}"#,
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{set}");
@@ -4621,7 +4695,7 @@ mod tests {
             axum::http::Request::post("/board_search_settings")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1}"#,
+                    r#"{"embeddings":true,"embedding_model":"embed_board","similarity_threshold":0.3,"keyword_weight":1,"vector_weight":1,"search_deadline_ms":30000}"#,
                 ))
                 .expect("request"),
         )
@@ -6065,6 +6139,203 @@ mod tests {
             comments[0]["attachments"][0].get("copy_of").is_none(),
             "a file that is not a copy says nothing of one"
         );
+    }
+
+    /// A host writing cards and comments as its person on a real work graph,
+    /// with a folder open, and a second handle reading what the routes wrote.
+    async fn hosted_card_routes() -> (
+        Router,
+        SettingsDb,
+        WorkGraph,
+        tempfile::TempDir,
+        std::path::PathBuf,
+        Vec<String>,
+    ) {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_attachment_limits()
+            .await
+            .expect("limits");
+        settings
+            .seed_default_unsent_upload_keep()
+            .await
+            .expect("keep");
+        settings.vocab_column_declare("todo", 1000).await.unwrap();
+        settings
+            .seed_default_board_recipients()
+            .await
+            .expect("recipients");
+        let to = hylla_settings::shipped_board_recipients()
+            .expect("shipped recipients")
+            .default;
+        let root = tempfile::tempdir().expect("root");
+        let open = std::fs::canonicalize(root.path()).expect("real");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let store = Arc::new(SqliteStorage::open_in_memory().await.expect("work"));
+        let work = WorkGraph::from_storage(store.clone())
+            .await
+            .expect("work schema");
+        let hosted = router(
+            RouterState::new(
+                api,
+                settings.clone(),
+                WorkGraph::from_storage(store).await.expect("work schema"),
+            )
+            .await
+            .expect("state")
+            .with_open_folders(
+                crate::attachment_save::OpenFolders::new([open.clone()]).expect("open folders"),
+            )
+            .with_board_person(hylla_work::Author::new("evan").expect("person")),
+        );
+        (hosted, settings, work, root, open, to)
+    }
+
+    async fn post_json(
+        app: &Router,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = oneshot(app.clone(), request).await.expect("infallible");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// A key used again is refused with the node it saved, so a composer that
+    /// sent the same words can treat them as saved. The refusal says so in a
+    /// field, never only in words, and nothing new is written.
+    #[tokio::test]
+    async fn a_key_used_again_is_refused_naming_the_node_it_saved() {
+        let (hosted, _settings, work, _root, _open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+
+        let comment = |key: &str, text: &str| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to,
+            })
+        };
+        let (status, said) =
+            post_json(&hosted, "/card_comment", comment("c-1", "First words.")).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        let (status, again) =
+            post_json(&hosted, "/card_comment", comment("c-1", "New words.")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], said["node_id"], "{again}");
+        assert_eq!(
+            again["error"].as_str(),
+            Some("This was already saved. Check the board before sending it again.")
+        );
+
+        let (status, again) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "A new title", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+        assert_eq!(again["already_saved"], serde_json::json!(true), "{again}");
+        assert_eq!(again["node_id"], made["card_id"], "{again}");
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        assert_eq!(read.title, "From the app");
+        assert_eq!(read.comments.len(), 1);
+        assert_eq!(read.comments[0].body, "First words.");
+    }
+
+    /// New words under a new key are written, and a file saved under the
+    /// earlier key links under the new one: the composer keeps that file in
+    /// its box when its key changes, so the file must survive the change.
+    #[tokio::test]
+    async fn a_new_key_is_written_and_links_a_file_saved_under_the_earlier_one() {
+        let (hosted, settings, work, _root, open, to) = hosted_card_routes().await;
+        let (status, made) = post_json(
+            &hosted,
+            "/card_create",
+            serde_json::json!({
+                "key": "k-1", "title": "From the app", "column": "todo", "to": to,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        let card_id = made["card_id"].as_str().expect("card id").to_owned();
+        let comment = |key: &str, text: &str, files: &[String]| {
+            serde_json::json!({
+                "card_id": card_id, "key": key, "text": text, "to": to, "attachments": files,
+            })
+        };
+        let (status, said) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-1", "First words.", &[]),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+
+        // Added after the first send, while its key was still the box's.
+        let later = open.join("later.png");
+        std::fs::write(&later, b"\x89PNG\r\n\x1a\nlater").expect("png");
+        let later = later.display().to_string();
+        settings
+            .unsent_upload_record("c-1", &later)
+            .await
+            .expect("saved for the first send");
+
+        let (status, second) = post_json(
+            &hosted,
+            "/card_comment",
+            comment("c-2", "New words.", std::slice::from_ref(&later)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{second}");
+        assert_eq!(second["attached"], 1, "{second}");
+        assert_ne!(second["node_id"], said["node_id"]);
+        assert!(
+            std::path::Path::new(&later).exists(),
+            "the linked file stays"
+        );
+
+        let read = crate::work_board::kanban_card(&work, &card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("a board card");
+        let bodies: Vec<&str> = read.comments.iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(bodies, ["First words.", "New words."]);
+        assert_eq!(read.comments[1].attachments.len(), 1);
+        assert_eq!(read.comments[1].attachments[0].file_name, "later.png");
     }
 
     /// `/ui_layout` round-trips the one layout row, refuses an invalid layout

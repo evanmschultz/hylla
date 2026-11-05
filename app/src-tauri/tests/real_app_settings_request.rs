@@ -561,7 +561,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         &bin,
         data.path(),
         "hylla_settings_board_sync_set",
-        json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536}),
+        json!({"mark_poll_ms": 1_234, "archived_page_bytes": 65_536, "comment_timeout_ms": 60_000}),
     );
     let race = app
         .run_async(&format!(
@@ -603,7 +603,7 @@ async fn real_app_settings_request_approved_after_a_relaunch_applies_once() {
         &bin,
         data.path(),
         "hylla_settings_board_sync_set",
-        json!({"mark_poll_ms": 1_500, "archived_page_bytes": 65_536}),
+        json!({"mark_poll_ms": 1_500, "archived_page_bytes": 65_536, "comment_timeout_ms": 60_000}),
     );
     card_on_board(&app, &held_request.card).await;
     let words = app

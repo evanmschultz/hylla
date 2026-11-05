@@ -5,6 +5,7 @@
  */
 
 export {
+  alreadySavedAs,
   attachmentTrustOf,
   type BoardArchiveChange,
   type BoardArchiveSettings,
