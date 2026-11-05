@@ -633,6 +633,99 @@ mod tests {
         assert_eq!(s.names(), ["shot-markup.png", "shot.png"]);
     }
 
+    /// A second send names a file saved for an earlier send, as a composer
+    /// does when new words follow a send that got no reply, its key changing
+    /// while its file stays in the box.
+    fn second_send_naming(s: &Scene, path: &str) -> CardCommentRequest {
+        CardCommentRequest {
+            card_id: s.card_id.clone(),
+            key: "a0b1c2d3-e4f5-4a6b-8c7d-8e9f0a1b2c3d".to_owned(),
+            text: "The words the person wrote".to_owned(),
+            to: Some(vec![DEFAULT.to_owned()]),
+            attachments: vec![path.to_owned()],
+            markups: Vec::new(),
+            label: None,
+            links: Vec::new(),
+        }
+    }
+
+    /// The earlier send's keep has passed, so the sweep beside this send
+    /// removes its file. The refusal comes before anything is written, so the
+    /// person keeps their words: a comment pointing at a removed file reads as
+    /// sent while its file can never open.
+    #[tokio::test]
+    async fn a_file_swept_beside_the_send_naming_it_refuses_and_writes_nothing() {
+        let s = scene().await;
+        let file = s.upload("u-earlier", INKED).await;
+        let a_day_later = SystemTime::now() + Duration::from_secs(25 * 3600);
+
+        let refused = card_comment_at(
+            &s.work,
+            &s.settings,
+            &developer(),
+            second_send_naming(&s, &file.path),
+            a_day_later,
+        )
+        .await
+        .expect_err("a comment naming a file its own sweep removes must not be written");
+
+        assert!(
+            matches!(refused, CardWriteError::Attachment(_)),
+            "{refused:?}"
+        );
+        assert!(
+            crate::card_write::card_write_refusal(&refused)
+                .error
+                .contains("file"),
+            "the refusal names the file as the reason"
+        );
+        assert!(!Path::new(&file.path).exists(), "the sweep took the file");
+        let card = crate::work_board::kanban_card(&s.work, &s.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert!(card.comments.is_empty(), "no comment was written");
+    }
+
+    /// Within the keep, the same file attaches under the second send, and the
+    /// next sweep leaves it because the board now points at it.
+    #[tokio::test]
+    async fn a_file_within_its_keep_attaches_under_a_second_send() {
+        let s = scene().await;
+        let file = s.upload("u-earlier", INKED).await;
+        let now = SystemTime::now();
+        let hours = |h: u64| Duration::from_secs(h * 3600);
+
+        card_comment_at(
+            &s.work,
+            &s.settings,
+            &developer(),
+            second_send_naming(&s, &file.path),
+            now + hours(1),
+        )
+        .await
+        .expect("attached");
+
+        assert!(Path::new(&file.path).exists(), "the file stays");
+        let card = crate::work_board::kanban_card(&s.work, &s.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.comments.len(), 1);
+        assert_eq!(card.comments[0].attachments.len(), 1);
+        assert_eq!(card.comments[0].attachments[0].file_name, file.file_name);
+
+        sweep_at(&s.work, &s.settings, now + hours(25))
+            .await
+            .expect("sweep");
+        assert!(
+            Path::new(&file.path).exists(),
+            "a file the board points at outlives its first send's keep"
+        );
+    }
+
     /// Without a declared keep no file is saved for a send, since none could
     /// ever be removed, and nothing is swept.
     #[tokio::test]

@@ -23,6 +23,39 @@ pub const DIR: &str = ".claude/tools";
 
 /// Tells a suite the gate selected it, so its real tier must run (`lanes_declare_test.py`).
 pub const REQUIRE_VAR: &str = "XTASK_TOOL_SUITES_REQUIRE_REAL";
+pub const PAIR_CLI_VAR: &str = "XTASK_PAIR_ORDER_CLI";
+
+fn pair_cli_command(root: &Path, target: &Path) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .args(["build", "--locked", "-p", "hylla-cli", "--bin", "hylla"])
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target);
+    command
+}
+
+fn build_pair_cli(root: &Path) -> Result<PathBuf> {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .context("tool-suites needs an absolute CARGO_TARGET_DIR for its CLI")?;
+    let status = pair_cli_command(root, &target)
+        .status()
+        .context("building this checkout's CLI for tool-suites")?;
+    if !status.success() {
+        bail!("tool-suites CLI build failed: {status}");
+    }
+    let binary = target
+        .join("debug")
+        .join(format!("hylla{}", std::env::consts::EXE_SUFFIX));
+    if !binary.is_file() {
+        bail!(
+            "tool-suites CLI build produced no binary at {}",
+            binary.display()
+        );
+    }
+    Ok(binary)
+}
 
 /// Brings `main`'s shared wdio desktop up to date before the suites run: `lanes_pair_test.py`'s
 /// shared tier runs on it, and under [`REQUIRE_VAR`] fails where it is stale, so without this step
@@ -235,7 +268,17 @@ fn passed_alone(case: &str, ok: bool, report: Option<&serde_json::Value>) -> Res
 /// With `flakes`, the load-flake rule (DL-600): a suite that failed only on its typed
 /// deadlines has each such case re-run alone, by name, [`gate_flakes::RERUNS`] times, and counts
 /// only when every re-run passes; each such case goes in the run's ledger.
-pub fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Result<Report> {
+#[cfg(test)]
+fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Result<Report> {
+    run_with_cli(root, all, flakes, None)
+}
+
+fn run_with_cli(
+    root: &Path,
+    all: &[PathBuf],
+    flakes: Option<&FlakeRun>,
+    cli: Option<&Path>,
+) -> Result<Report> {
     let mut report = Report::default();
     let work = flakes.map(|f| f.run.join(LEDGER_SUITE));
     if let Some(w) = &work {
@@ -249,20 +292,21 @@ pub fn run_with(root: &Path, all: &[PathBuf], flakes: Option<&FlakeRun>) -> Resu
             .to_string();
         // A suite that could not be run or judged is a failure of its own; the others still run,
         // so every failure is named before the step fails.
-        if let Err(e) = one_suite(root, suite, &rel, flakes, work.as_deref(), &mut report) {
+        if let Err(e) = one_suite(root, suite, &rel, flakes, work.as_deref(), cli, &mut report) {
             report.failed.push(format!("{rel}: {e:#}"));
         }
     }
     Ok(report)
 }
 
-/// One suite of [`run_with`]: its run, and with `flakes` its typed deadlines re-run alone.
+/// One suite of [`run_with_cli`]: its run, and with `flakes` its typed deadlines re-run alone.
 fn one_suite(
     root: &Path,
     suite: &Path,
     rel: &str,
     flakes: Option<&FlakeRun>,
     work: Option<&Path>,
+    cli: Option<&Path>,
     report: &mut Report,
 ) -> Result<()> {
     let stem = suite
@@ -270,7 +314,12 @@ fn one_suite(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let first = work.map(|w| w.join(format!("{stem}-first.json")));
-    let (status, read) = run_suite(root, suite, &[], first.as_deref(), &mut report.skips)?;
+    let cli_value = cli.map(|p| p.to_string_lossy().into_owned());
+    let env: Vec<(&str, &str)> = cli_value
+        .as_deref()
+        .map(|p| vec![(PAIR_CLI_VAR, p)])
+        .unwrap_or_default();
+    let (status, read) = run_suite(root, suite, &env, first.as_deref(), &mut report.skips)?;
     if status.success() {
         return Ok(());
     }
@@ -310,13 +359,9 @@ fn one_suite(
             loads.push(format!("re-run {attempt} {load}"));
             let out = w.join(format!("{stem}-{case}-rerun-{attempt}.json"));
             // A re-run prints the SKIP lines the first run already named.
-            let (status, read) = run_suite(
-                root,
-                suite,
-                &[(var.as_str(), case.as_str())],
-                Some(&out),
-                &mut Vec::new(),
-            )?;
+            let mut retry_env = env.clone();
+            retry_env.push((var.as_str(), case.as_str()));
+            let (status, read) = run_suite(root, suite, &retry_env, Some(&out), &mut Vec::new())?;
             if out.exists() {
                 std::fs::copy(&out, kept.join(out.file_name().unwrap_or_default()))
                     .with_context(|| format!("keeping {}", out.display()))?;
@@ -398,17 +443,26 @@ pub fn check(root: &Path) -> Result<()> {
 }
 
 fn check_with(root: &Path, flakes: Option<&FlakeRun>) -> Result<()> {
+    check_with_builder(root, flakes, build_pair_cli)
+}
+
+fn check_with_builder(
+    root: &Path,
+    flakes: Option<&FlakeRun>,
+    build_cli: impl FnOnce(&Path) -> Result<PathBuf>,
+) -> Result<()> {
     if !ci_job::probe(root, &PYTHON.probe) {
         bail!("python3 is not the pinned interpreter: {}", PYTHON.hint);
     }
     let all = suites(root)?;
+    let cli = build_cli(root)?;
     // The lanes suites need macOS and skip elsewhere, and so does the desktop they would run on.
     let shared = if cfg!(target_os = "macos") {
         shared_app(root).err()
     } else {
         None
     };
-    let mut report = run_with(root, &all, flakes)?;
+    let mut report = run_with_cli(root, &all, flakes, Some(&cli))?;
     if !cfg!(target_os = "macos") {
         report
             .skips
@@ -490,6 +544,37 @@ mod tests {
         }
         let all = suites(dir.path()).unwrap();
         (dir, all)
+    }
+
+    #[test]
+    fn cli_build_uses_this_checkout_locked_and_the_declared_target() {
+        let checkout = Path::new("/fixture/checkout");
+        let target = Path::new("/fixture/target");
+        let command = pair_cli_command(checkout, target);
+        assert_eq!(command.get_program(), "cargo");
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(
+            args,
+            ["build", "--locked", "-p", "hylla-cli", "--bin", "hylla"]
+        );
+        assert_eq!(command.get_current_dir(), Some(checkout));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "CARGO_TARGET_DIR" && value == Some(target.as_os_str()))
+        );
+    }
+
+    #[test]
+    fn suites_receive_the_selected_built_cli_path() {
+        let (dir, all) = fake_root(&[(
+            "cli_test.py",
+            "import os, pathlib\np = pathlib.Path(os.environ['XTASK_PAIR_ORDER_CLI'])\nassert p.name == 'hylla-built-here'\nassert p.read_text() == 'this checkout'\n",
+        )]);
+        let binary = dir.path().join("hylla-built-here");
+        std::fs::write(&binary, "this checkout").unwrap();
+        let report = run_with_cli(dir.path(), &all, None, Some(&binary)).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
     }
 
     /// A suite with a real tier is told the gate requires it, and fails where it would skip.
@@ -583,6 +668,21 @@ mod tests {
 
     /// A suite whose one failed case raised its typed deadline is re-run, that case alone by name,
     /// twice; both pass, so the suite counts and the flake is in the ledger.
+    #[test]
+    fn cli_path_reaches_initial_suite_and_each_timeout_rerun() {
+        let first = report(&[("slow", "timeout")], &[], true);
+        let alone = report(&[("slow", "passed")], &[], true);
+        let body = format!(
+            "import os\nassert os.environ['XTASK_PAIR_ORDER_CLI'].endswith('/built-hylla')\n{}",
+            reporting_suite(&[("", &first, 1), ("slow", &alone, 0)])
+        );
+        let (dir, all) = fake_root(&[("probe_test.py", &body)]);
+        let binary = dir.path().join("built-hylla");
+        let flakes = flake_run(dir.path());
+        let report = run_with_cli(dir.path(), &all, Some(&flakes), Some(&binary)).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+    }
+
     #[test]
     fn a_suite_timeout_that_passes_alone_twice_is_a_flake() {
         let first = report(&[("a", "passed"), ("slow", "timeout")], &[], true);
@@ -771,7 +871,12 @@ mod tests {
         ] {
             let dir = fake_lanes(0);
             std::fs::write(dir.path().join(DIR).join("one_test.py"), body).unwrap();
-            let got = check_with(dir.path(), None);
+            let got = check_with_builder(dir.path(), None, |build_root| {
+                assert_eq!(build_root, dir.path());
+                let binary = build_root.join("hylla-built-here");
+                std::fs::write(&binary, "fixture build output")?;
+                Ok(binary)
+            });
             if !pinned {
                 let err = format!("{:#}", got.unwrap_err());
                 assert!(err.contains("not the pinned interpreter"), "{err}");
@@ -782,6 +887,31 @@ mod tests {
                 assert!(err.contains("1 of 1 tool suites failed"), "{err}");
             }
         }
+    }
+
+    #[test]
+    fn failed_cli_build_stops_the_step_before_suites() {
+        if !ci_job::probe(&root(), &PYTHON.probe) {
+            return;
+        }
+        let dir = fake_lanes(0);
+        let marker = dir.path().join("suite-ran");
+        std::fs::write(
+            dir.path().join(DIR).join("one_test.py"),
+            format!(
+                "from pathlib import Path\nPath({:?}).touch()\n",
+                marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        let error = check_with_builder(dir.path(), None, |_| bail!("fixture CLI build failure"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("fixture CLI build failure"), "{error}");
+        assert!(
+            !marker.exists(),
+            "suite ran after failed prerequisite build"
+        );
     }
 
     /// Every SKIP line is kept with the suite that printed it, and a skip alone fails nothing.

@@ -1159,13 +1159,13 @@ describe("a card open while somebody else changes the board", () => {
    * The desktop saves an answer to an archived card's question and refuses
    * one to a deleted card's, and the board tells the two apart for nobody.
    */
-  it("says what an answer sent from a card off the board does, and still offers Send", async () => {
+  it("explains archived and deleted replies without promising Send before deletion is known", async () => {
     const { panel } = await keptOpen();
     const notice = screen.getByTestId("kanban-card-gone");
     expect(notice.getAttribute("data-slot")).toBe("alert");
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.textContent).toBe(
-      "This card is no longer on the board.Someone archived or deleted it.You can still send a reply.An archived card saves it.A deleted card refuses it, and your text stays here.",
+      "This card is no longer on the board.Someone archived or deleted it.An archived card can still save a reply.A deleted card cannot. Your text stays here.",
     );
     expect(
       (

@@ -2,10 +2,11 @@
 
     python3 -B fail_closed.py <guard.py> [<guard.py> ...]
 
-Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; any other exit, and a hook
-it times out, lets the call RUN. A guard that crashes (an import the interpreter lacks, a syntax
-newer than it, an uncaught exception) would allow the very command it exists to stop, so every
-outcome here except the guards' own verdicts is a deny.
+Claude Code blocks a PreToolUse call only on exit 2 or a deny decision; without `onFailure: block`,
+any other exit, and a hook it times out, lets the call RUN. A guard that crashes (an import the
+interpreter lacks, a syntax newer than it, an uncaught exception) would allow the very command it
+exists to stop, so every outcome here except the guards' own verdicts is a deny. The settings lines
+set `onFailure: block` for what this file cannot see: a stall before its timer is armed.
 
 Each guard is imported and its `main()` run with the hook input on stdin, in order. The first
 deny wins and is passed on as the guard gave it: exit 2 with its stderr reason, or exit 0 with its
@@ -15,9 +16,9 @@ that is not a deny decision.
 
 One process, because a process per guard costs a Python start each on every Bash call.
 
-TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because a hook Claude
-Code times out lets the call run. A guard still deciding at that point is denied, named, even one
-that catches the timeout and returns an allow. A guard
+TIMEOUT_S bounds the whole run, well under Claude Code's own hook timeout, because that timeout
+blocks the call only after its long limit, and names no guard. A guard still deciding at that point
+is denied, named, even one that catches the timeout and returns an allow. A guard
 stuck inside one C call never returns to Python, so no handler can run; two seconds later
 `faulthandler` prints where every thread stands, which names the guard's file, and exits 1, and the
 settings line's `|| exit 2` makes that a deny.
@@ -34,8 +35,10 @@ reached from, since the guard named is only the one running, never proof of what
 run appends one JSON line to TIMES_LOG in the declared scratch root (CASCADE_SCRATCH_ROOT, with its
 marker): the wall time of the whole run and of each guard, the verdict, load1, and where a timeout
 landed. Never the command, which may hold a secret. A lockout under load is then read from the
-log, not guessed. The log rolls to one `.1` past TIMES_LOG_MAX_BYTES; a log that cannot be written
-changes no verdict and says so on stderr.
+log, not guessed. The log rolls to one `.1` past TIMES_LOG_MAX_BYTES, so a timeout or crash line
+also goes to FAILURES_LOG, which never rolls. A log that cannot be written changes no verdict and
+says so on stderr. Two denies leave no line in either: the wrong-Python deny and a guard stuck in
+one C call, which ends through `faulthandler`.
 """
 
 import os
@@ -45,12 +48,22 @@ import time
 STARTED = time.time()
 ALLOW, DENY = 0, 2
 GUARD_PYTHON = (3, 11)
-TIMEOUT_S = 10
+# Long enough that a machine stalled by load still gets a verdict rather than a lockout from the
+# shell, including the commands that would show the load. Far under Claude Code's own limit (600 s
+# by default), so the guards decide before that limit does. Spending it only delays a call; every
+# guard still decides, and running out still denies.
+TIMEOUT_S = 30
 SCRATCH_VAR = "CASCADE_SCRATCH_ROOT"
 SCRATCH_MARKER = ".hylla-scratch-root"
 TIMES_LOG = "hylla-hook-times.jsonl"
-# About 5,000 runs: hours of a busy session, enough to see a lockout and what came before it.
+# About 5,000 runs: an hour or more of a busy session, enough to see what came before a lockout.
 TIMES_LOG_MAX_BYTES = 1 << 20
+# Never rolled, since an overnight lockout must still be readable the next day. Only a failed run
+# writes it, about 450 to 600 bytes a line as measured through the whole Bash chain, so a million
+# failed calls take about 450 to 600 MiB: a crashing guard denies every call, which stops the work
+# that would add more. The leading dot keeps it out of the scratch sweep's prefixes.
+FAILURES_LOG = ".hylla-hook-failures.jsonl"
+FAILURE_VERDICTS = ("timeout", "crash")
 # Set on the re-executed process, so an interpreter that still reports too old denies instead of
 # re-executing forever.
 REEXEC_VAR = "FAIL_CLOSED_REEXEC"
@@ -137,8 +150,30 @@ def times_log():
     return os.path.join(root, TIMES_LOG)
 
 
+def _append_line(path, record):
+    import json
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(record) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def log_failure(root, record, load1):
+    """Keep a timeout or crash line where no roll reaches it. Separate from the timing log's write,
+    so a loss of either file, or of the load reading, keeps the other. The runner's verdict is
+    already fixed when this runs, and nothing here may escape into its `finally`."""
+    path = os.path.join(root, FAILURES_LOG)
+    try:
+        _append_line(path, dict(record, load1=load1))
+    except (OSError, ValueError, TypeError) as exc:
+        sys.__stderr__.write("fail_closed: the failure log {0} was not written: {1}\n".format(
+            path, exc))
+
+
 def log_times(raw, verdict, timings, landed):
-    """Append this run's line to the timing log, rolling it past TIMES_LOG_MAX_BYTES."""
+    """Append this run's line to the timing log, rolling it past TIMES_LOG_MAX_BYTES, and a failed
+    run's line to the failure log too."""
     import json
     path = times_log()
     if path is None:
@@ -147,26 +182,26 @@ def log_times(raw, verdict, timings, landed):
         tool = json.loads(raw.decode("utf-8")).get("tool_name")
     except (ValueError, AttributeError):
         tool = None
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
+              "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
+              "pid": os.getpid(), "guards": [[g, round(s, 3)] for g, s in timings],
+              "timeout": landed}
+    load1 = None
     try:
         # Inside the try: `getloadavg` raises OSError when the kernel will not say, and this runs
         # in the runner's `finally`, where an escape would deny the call.
-        record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(STARTED)),
-                  "s": round(time.time() - STARTED, 3), "verdict": verdict, "tool": tool,
-                  "load1": round(os.getloadavg()[0], 2), "pid": os.getpid(),
-                  "guards": [[g, round(s, 3)] for g, s in timings], "timeout": landed}
+        load1 = round(os.getloadavg()[0], 2)
         try:
             if os.path.getsize(path) >= TIMES_LOG_MAX_BYTES:
                 os.replace(path, path + ".1")
         except OSError:
             pass  # no log yet: nothing to roll
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-        try:
-            os.write(fd, (json.dumps(record) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        _append_line(path, dict(record, load1=load1))
     except OSError as exc:
         sys.__stderr__.write("fail_closed: the timing log {0} was not written: {1}\n".format(
             path, exc))
+    if verdict in FAILURE_VERDICTS:
+        log_failure(os.path.dirname(path), record, load1)
 
 
 def run_guard(path, raw):
