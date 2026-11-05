@@ -155,6 +155,21 @@ impl Conn {
         }
     }
 
+    pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {
+        &self.seam
+    }
+
+    /// Paired publication must retain settings exclusion in one blocking turn.
+    /// Only acquisition may retry: replaying the body could hide a committed publication.
+    pub(crate) fn begin_publication(&self, conn: &Connection) -> Result<(), SqliteError> {
+        crate::contention::begin_immediate(
+            conn,
+            self.contention.get().map(WriteContention::policy),
+            &self.database,
+            Some(&self.retry_counters),
+        )
+    }
+
     /// The connection reads take: the query-only one once a wait is
     /// declared, so its own reads and writes can meet on the file lock only
     /// when they may wait for each other; otherwise the write connection.
@@ -429,6 +444,31 @@ pub(crate) fn returned_rows<P: rusqlite::Params>(
         count += 1;
     }
     Ok(count)
+}
+
+/// Runs a write whose statement ends in `RETURNING node_id` and returns the
+/// identity of every row it wrote, one per row, so a caller can count them
+/// and act on exactly those rows.
+///
+/// # Errors
+/// [`SqliteError::Backend`] if SQLite refuses the statement;
+/// [`SqliteError::CorruptRow`] if a returned `node_id` is unparseable.
+pub(crate) fn returned_node_ids<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<hylla_model::NodeId>, SqliteError> {
+    let mut stmt = conn.prepare(sql)?;
+    debug_assert!(
+        stmt.column_count() == 1,
+        "an identity-returning write must end in RETURNING node_id: {sql}"
+    );
+    let mut rows = stmt.query(params)?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        ids.push(crate::reads::parse_node_id(&row.get::<_, String>(0)?)?);
+    }
+    Ok(ids)
 }
 
 /// What this crate's tests arrange and inspect a store with: single raw
@@ -947,6 +987,49 @@ mod tests {
         );
         assert_eq!(code(&err), BUSY);
         assert_eq!(tries.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn publication_and_normal_turn_share_declared_contention_values() {
+        let (_dir, store, _rival) = store_and_rival_holding_the_write_lock().await;
+        let policy = WriteContention::from_millis(7, 3, 2, 5).unwrap();
+        store.declare_contention(policy).await.unwrap();
+        let before = store.lock_retry_snapshot();
+        let normal = store
+            .with_conn(|conn| {
+                let timeout: u32 =
+                    conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                assert_eq!(timeout, 7);
+                conn.execute_batch("BEGIN IMMEDIATE")?;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        let middle = store.lock_retry_snapshot();
+        let owned = store.clone();
+        let paired = store
+            .seam
+            .with_conn(move |conn| {
+                let result = owned.begin_publication(conn);
+                let timeout: u32 =
+                    conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                assert_eq!(timeout, 7);
+                result
+            })
+            .await
+            .unwrap_err();
+        let after = store.lock_retry_snapshot();
+        assert!(matches!(
+            normal,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        assert!(matches!(
+            paired,
+            SqliteError::WriteContention { attempts: 3, .. }
+        ));
+        assert_eq!(store.contention(), Some(policy));
+        assert_eq!(middle.lock_retries - before.lock_retries, 2);
+        assert_eq!(after.lock_retries - middle.lock_retries, 2);
     }
 
     /// The declared bound, spent: every attempt refused, then the typed
