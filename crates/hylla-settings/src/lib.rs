@@ -40,6 +40,8 @@ mod board_delivery;
 mod board_embedding;
 mod board_names;
 mod board_recipients;
+mod board_reply;
+pub use board_reply::{BOARD_REPLY_KEY, BoardReplySettings};
 mod board_search;
 pub use board_embedding::{BoardEmbeddingIdentity, BoardEmbeddingPublicationError};
 mod board_sessions;
