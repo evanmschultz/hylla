@@ -193,7 +193,8 @@ fn turn_on_embeddings(data_dir: &Path) -> Value {
         (
             "hylla_settings_board_search_set",
             json!({"embeddings": true, "embedding_model": "embed_board",
-                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0}),
+                "similarity_threshold": 0.3, "keyword_weight": 1.0, "vector_weight": 1.0,
+                "search_deadline_ms": 30_000}),
         ),
     )
 }

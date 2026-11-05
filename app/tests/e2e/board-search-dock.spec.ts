@@ -252,6 +252,7 @@ async function startBackend(model: Model): Promise<Backend> {
       similarity_threshold: 0.9,
       keyword_weight: 1,
       vector_weight: 1,
+      search_deadline_ms: 10_000,
     }),
   });
   if (!on.ok) {

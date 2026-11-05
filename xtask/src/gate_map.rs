@@ -38,6 +38,7 @@ pub enum Tier {
     Doctests,
     Coverage,
     Size,
+    FeatureChecks,
     Foundation,
     ToolSuites,
     FrontendStatic,
@@ -53,7 +54,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Tier; 22] = [
+    pub const ALL: [Tier; 23] = [
         Tier::OwnedPins,
         Tier::Lint,
         Tier::LocalOnly,
@@ -64,6 +65,7 @@ impl Tier {
         Tier::Doctests,
         Tier::Coverage,
         Tier::Size,
+        Tier::FeatureChecks,
         Tier::Foundation,
         Tier::ToolSuites,
         Tier::FrontendStatic,
@@ -90,6 +92,7 @@ impl Tier {
             Tier::Doctests => "doctests",
             Tier::Coverage => "coverage",
             Tier::Size => "size",
+            Tier::FeatureChecks => "feature-checks",
             Tier::Foundation => "foundation",
             Tier::ToolSuites => "tool-suites",
             Tier::FrontendStatic => "frontend-static",
@@ -120,6 +123,7 @@ impl Tier {
             Tier::GateTests => "only prose or front end changed",
             Tier::Doctests => "no changed path reaches a workspace package with a library",
             Tier::Size => "no changed path reaches hylla-cli",
+            Tier::FeatureChecks => "no changed path reaches hylla-fe-api",
             Tier::Foundation => "no changed path reaches hylla-foundation",
             Tier::ToolSuites => {
                 "no changed path is dev tooling, the gate recipe, or what declare and pair drive \
@@ -520,6 +524,24 @@ pub const RULES: &[Rule] = &[
         pat: Pat::File("app/tests/vite-warm-entry.ts"),
         effects: &[T(Tier::FrontendStatic), T(Tier::E2e)],
         why: "the Playwright Vite entry warm-up",
+    },
+    Rule {
+        pat: Pat::File("app/tests/page-server.mjs"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the browser tier's page-server lifetime owner",
+    },
+    Rule {
+        pat: Pat::Under("app/tests/fixtures/page-server-exit/"),
+        effects: &[
+            T(Tier::FrontendStatic),
+            VitestRelated(Project::App),
+            T(Tier::E2e),
+        ],
+        why: "the page-server exit and normal-teardown controls",
     },
     Rule {
         pat: Pat::File("app/tests/owned-process.ts"),
@@ -1039,6 +1061,10 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         "the nightly coverage workflow, not a pull request",
     ),
     (Tier::Size, "a report that never fails"),
+    (
+        Tier::FeatureChecks,
+        "one crate's feature gates, which no shipped build narrows to",
+    ),
     (
         Tier::ToolSuites,
         "they drive this Mac's lanes and devices (DL-533 item 5)",
@@ -1607,6 +1633,7 @@ pub fn plan_with(
                 Tier::Tests => (!tested.is_empty()).then(|| format!("reaches {}", list(&tested))),
                 Tier::Doctests => (!libs.is_empty()).then(|| format!("reaches {}", list(&libs))),
                 Tier::Size => has(CLI).then(|| format!("reaches {CLI}")),
+                Tier::FeatureChecks => has(FE_API).then(|| format!("reaches {FE_API}")),
                 Tier::Foundation => has(FOUNDATION).then(|| format!("reaches {FOUNDATION}")),
                 Tier::TauriClippy | Tier::TauriTest => {
                     (!desktop.is_empty()).then(|| format!("reaches {}", desktop.join(", ")))
@@ -2448,6 +2475,26 @@ mod tests {
     }
 
     #[test]
+    fn every_tier_names_why_it_skips() {
+        for t in Tier::ALL {
+            assert!(!t.selected_by().trim().is_empty(), "{}", t.name());
+        }
+    }
+
+    #[test]
+    fn feature_checks_run_only_when_a_change_reaches_fe_api() {
+        let pkgs = real();
+        let runs = |path| run_set(&of(&pkgs, &[path])).contains("feature-checks");
+        assert!(runs("crates/hylla-fe-api/src/lib.rs"));
+        assert!(runs("crates/hylla-fe-api/Cargo.toml"));
+        // A dependency can break a gated module as surely as the crate can.
+        assert!(runs("crates/hylla-work/src/lib.rs"));
+        // What depends on it cannot change how it builds.
+        assert!(!runs("crates/hylla-cli/src/main.rs"));
+        assert!(!runs("app/src/app/App.tsx"));
+    }
+
+    #[test]
     fn a_tauri_only_change_skips_the_workspace_tiers() {
         let pkgs = real();
         let p = of(&pkgs, &["app/src-tauri/src/lib.rs"]);
@@ -2469,6 +2516,7 @@ mod tests {
             "doctests",
             "coverage",
             "size",
+            "feature-checks",
             "foundation",
             "mobile-test",
             "e2e",
@@ -3725,6 +3773,19 @@ mod tests {
         for file in ["app/tests/global-setup.ts", "app/tests/stale-setup.ts"] {
             let plan = of(&pkgs, &[file]);
             assert!(run_set(&plan).contains("e2e"), "{file}");
+        }
+    }
+
+    #[test]
+    fn page_server_owner_changes_run_e2e() {
+        let pkgs = real();
+        for file in [
+            "app/tests/page-server.mjs",
+            "app/tests/fixtures/page-server-exit/server.mjs",
+        ] {
+            let plan = of(&pkgs, &[file]);
+            assert!(run_set(&plan).contains("e2e"), "{file}");
+            assert!(plan.everything.is_none());
         }
     }
 

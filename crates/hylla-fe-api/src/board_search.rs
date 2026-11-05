@@ -12,6 +12,7 @@ use hylla_settings::{BoardSearchSettings, SettingsDb, SettingsError};
 use hylla_work::WorkGraph;
 pub use hylla_work::{BoardSearchAnswer, BoardSearchRefusal, BoardSearchRequest, IndexFailCause};
 
+#[cfg(feature = "card-answer")]
 use crate::card_answer::{CardAnswerRunner, MeaningIndexState};
 use serde::Serialize;
 
@@ -165,6 +166,7 @@ pub async fn board_search(
 /// # Errors
 /// As [`board_search`]; [`BoardSearchRefusal::IndexFailed`] with the
 /// failure's reason.
+#[cfg(feature = "card-answer")]
 pub async fn board_search_hosted(
     work: &WorkGraph,
     settings: &SettingsDb,
@@ -435,6 +437,7 @@ mod tests {
                     similarity_threshold: Some(0.3),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "embedding_model",
             ),
@@ -445,6 +448,7 @@ mod tests {
                     similarity_threshold: Some(2.0),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "similarity_threshold",
             ),
@@ -520,6 +524,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             },
         )
         .await

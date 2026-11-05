@@ -116,6 +116,7 @@ describe.skipIf(
           similarity_threshold: 0.1,
           keyword_weight: 1,
           vector_weight: 1,
+          search_deadline_ms: 10_000,
         },
       });
       const board = (await ok("hylla_kanban_board")) as {

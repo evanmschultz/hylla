@@ -136,6 +136,9 @@ pub fn run(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> R
     if args.first().is_some_and(|arg| arg == "board-propose") {
         return board_export::run(&args[1..]);
     }
+    if args.first().is_some_and(|arg| arg == "board-export") {
+        return board_export_document(&args[1..], default_root);
+    }
     if args.first().is_some_and(|arg| arg == "board-install") {
         return board_install(&args[1..], default_root);
     }
@@ -441,15 +444,23 @@ pub struct CostReport {
 }
 
 fn cost_report(doc: &Document) -> CostReport {
+    cost_report_with_notice(doc, None)
+}
+
+fn cost_report_with_notice(doc: &Document, notice: Option<&str>) -> CostReport {
     CostReport {
         budget: doc.budget.clone(),
         token_cap: token_cap(&doc.budget),
-        roles: costs(doc),
+        roles: costs_with_notice(doc, notice),
     }
 }
 
 /// What each role costs at cold start: the shared file, its hook context, and the skill listing.
 fn costs(doc: &Document) -> Vec<RoleCost> {
+    costs_with_notice(doc, None)
+}
+
+fn costs_with_notice(doc: &Document, notice: Option<&str>) -> Vec<RoleCost> {
     let shared = shared_md(doc).chars().count();
     let listing: usize = doc
         .skills
@@ -461,7 +472,9 @@ fn costs(doc: &Document) -> Vec<RoleCost> {
         .map(|role| {
             let file = role_md(doc, role);
             let role_chars = file.as_ref().map_or(0, |m| m.chars().count());
-            let context_chars = role_context(role, file.as_deref()).chars().count();
+            let context_chars = role_context_with_notice(role, file.as_deref(), notice)
+                .chars()
+                .count();
             RoleCost {
                 role: role.clone(),
                 role_chars,
@@ -482,10 +495,14 @@ fn token_cap(b: &Budget) -> u64 {
 
 /// Every role that would start over its budget or carry a role file over the hook cap, each named.
 fn over_budget(doc: &Document) -> Vec<String> {
+    over_budget_with_notice(doc, None)
+}
+
+fn over_budget_with_notice(doc: &Document, notice: Option<&str>) -> Vec<String> {
     let b = &doc.budget;
     let cap = token_cap(b);
     let mut over = Vec::new();
-    for c in costs(doc) {
+    for c in costs_with_notice(doc, notice) {
         if c.tokens > cap {
             over.push(format!(
                 "role {:?} starts at ~{} tokens, over its budget of {cap} (the lower of {} and {} of {})",
@@ -622,6 +639,90 @@ fn ignored(root: &Path, rel: &str) -> Result<bool> {
     }
 }
 
+fn board_export_document(
+    args: &[String],
+    default_root: impl FnOnce() -> Result<PathBuf>,
+) -> Result<()> {
+    let mut options = BTreeMap::new();
+    for pair in args.chunks(2) {
+        if pair.len() != 2
+            || !matches!(
+                pair[0].as_str(),
+                "--root" | "--mcp" | "--source" | "--approval"
+            )
+            || options.insert(pair[0].as_str(), pair[1].as_str()).is_some()
+        {
+            bail!(
+                "usage: constitution board-export --mcp declaration --source key --approval entry [--root dir]"
+            );
+        }
+    }
+    let transport = board_export::Declaration::read(Path::new(
+        options.get("--mcp").context("--mcp required")?,
+    ))?;
+    let source = *options.get("--source").context("--source required")?;
+    let approval = *options.get("--approval").context("--approval required")?;
+    let root = match options.get("--root") {
+        Some(root) => PathBuf::from(*root),
+        None => default_root()?,
+    };
+    let root = fs::canonicalize(root).context("resolving export root")?;
+    let mut reader = transport.connect().context("current board read failed")?;
+    let prepared = board_pipeline::prepare(&mut reader, source, approval)
+        .map_err(|e| anyhow::anyhow!("board export refused: {e:?}"))?;
+    export_approved(&root, &prepared, &mut reader, |from, to| {
+        fs::rename(from, to)
+    })?;
+    println!("constitution board-export: wrote {DOCUMENT}");
+    Ok(())
+}
+
+fn export_approved(
+    root: &Path,
+    prepared: &board_pipeline::ApprovedPrepared,
+    reader: &mut impl board_pipeline::BoardRead,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+
+    let bytes = serde_json::to_string_pretty(&prepared.document)? + "\n";
+    let targets = BTreeSet::from([DOCUMENT]);
+    let before = target_state(root, &targets)?;
+    let target = root.join(DOCUMENT);
+    let staging = target.with_extension("tmp-export");
+    fs::create_dir_all(target.parent().context("export target has no parent")?)?;
+    // Exclusive staging preserves another export's work and refuses a planted symlink.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .with_context(|| format!("creating {}", staging.display()))?;
+    let result = (|| -> Result<()> {
+        file.write_all(bytes.as_bytes())
+            .context("writing export staging file")?;
+        file.sync_all().context("syncing export staging file")?;
+        prepared
+            .revalidate(reader)
+            .map_err(|e| anyhow::anyhow!("source/approval drift or read failure: {e:?}"))?;
+        if target_state(root, &targets)? != before {
+            bail!("export target changed before publication");
+        }
+        publish(&staging, &target).context("publishing approved board document")?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(error) = result {
+        fs::remove_file(&staging).with_context(|| {
+            format!(
+                "export failed: {error:#}; cleanup failed for {}",
+                staging.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn board_install(args: &[String], default_root: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -713,6 +814,20 @@ fn install_generation(
     board: Option<BoardStamp>,
     mut revalidate: impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    let notice = board.as_ref().and_then(|b| b.transport.notice.as_deref());
+    let over = over_budget_with_notice(doc, notice);
+    if !over.is_empty() {
+        bail!(
+            "constitution install refused; nothing written:\n  {}",
+            over.join("\n  ")
+        );
+    }
+    if notice.is_some() {
+        println!(
+            "constitution transport cost: {}",
+            serde_json::to_string(&cost_report_with_notice(doc, notice))?
+        );
+    }
     let old = read_stamp(root)?;
     let owned: BTreeSet<&str> = old
         .as_ref()
@@ -1028,13 +1143,27 @@ fn board_hook_context(
         anyhow::anyhow!("current board source/approval drift or read failure: {e:?}")
     })?;
     verify_generation(root, prepared.files(), &stamp.hook_digest)?;
+    let notice = board.transport.notice.as_deref();
+    let over = over_budget_with_notice(&prepared.document, notice);
+    if !over.is_empty() {
+        bail!("board hook refused:\n  {}", over.join("\n  "));
+    }
     let rel = format!("{ROLES_DIR}/{role}.md");
     let text = prepared
         .files()
         .get(&rel)
         .map(|b| std::str::from_utf8(b))
         .transpose()?;
-    Ok(role_context(role, text))
+    Ok(role_context_with_notice(role, text, notice))
+}
+
+fn role_context_with_notice(role: &str, role_file: Option<&str>, notice: Option<&str>) -> String {
+    let mut context = role_context(role, role_file);
+    if let Some(notice) = notice {
+        context.push_str("\n\n");
+        context.push_str(notice);
+    }
+    context
 }
 
 /// What the hook sends for `role`: a header, then its role file when it has one. The budget
@@ -1286,6 +1415,61 @@ mod tests {
         assert_eq!(get("orch").role_chars, file.chars().count());
         assert_eq!(get("orch").context_chars, orch);
         assert_eq!(get("builder").context_chars, builder);
+    }
+
+    #[test]
+    fn notice_costs_match_independent_character_and_token_totals() {
+        let mut d = doc();
+        d.budget.hook_char_cap = 200;
+        // These literal totals keep the oracle independent of the cost arithmetic:
+        // shared 49, listing 16, orch context 153, builder context 109.
+        // The notice has two characters, plus two separator newlines.
+        assert_eq!(
+            shared_md(&d),
+            "# S\n\nI\n\n## T s-a (rule s-a)\n\nB s-a\n\nSource: DL-1\n"
+        );
+        assert_eq!(
+            costs_with_notice(&d, Some("鷺é")),
+            vec![
+                RoleCost {
+                    role: "orch".into(),
+                    role_chars: 49,
+                    context_chars: 153,
+                    hook_char_margin: 47,
+                    tokens: 55,
+                },
+                RoleCost {
+                    role: "builder".into(),
+                    role_chars: 0,
+                    context_chars: 109,
+                    hook_char_margin: 91,
+                    tokens: 44,
+                },
+            ]
+        );
+        // Removing the 16-character listing removes exactly four estimated tokens.
+        d.skills.clear();
+        let without_listing = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(without_listing[0].tokens, 51);
+        assert_eq!(without_listing[1].tokens, 40);
+        d.budget.hook_char_cap = 152;
+        let margins = costs_with_notice(&d, Some("鷺é"));
+        assert_eq!(margins[0].hook_char_margin, -1);
+        assert_eq!(margins[1].hook_char_margin, 43);
+    }
+
+    #[test]
+    fn notice_token_budget_admits_exact_cap_and_names_one_token_over() {
+        let mut d = doc();
+        d.budget.max_tokens = 55;
+        assert!(over_budget_with_notice(&d, Some("鷺é")).is_empty());
+        d.budget.max_tokens = 54;
+        assert_eq!(
+            over_budget_with_notice(&d, Some("鷺é")),
+            vec![
+                "role \"orch\" starts at ~55 tokens, over its budget of 54 (the lower of 54 and 0.15 of 200000)"
+            ]
+        );
     }
 
     #[test]

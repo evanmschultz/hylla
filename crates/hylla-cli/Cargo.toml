@@ -67,6 +67,7 @@ tracing-subscriber = { workspace = true }
 insta = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+gix = { workspace = true, features = ["revision", "status", "sha1"] }
 # EMB2-C: the embeddings fixture server must be reachable from BOTH `src/**` `#[cfg(test)]` and
 # `tests/*.rs` — a `#[cfg(test)] mod` inside `src/` is invisible to integration targets, and
 # duplicating it is the copy-paste divergence this drop exists to kill. No new external crate.
