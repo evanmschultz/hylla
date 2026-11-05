@@ -1604,7 +1604,12 @@ mod tests {
         assert!(r.is_ok(), "{r:?}");
         pairs.push(("hylla_board_search_retry", r, d));
         let delivery = json!({"skip_states":["archived"],"skip_columns":[]});
-        let r = p.call("hylla_board_delivery_settings_set", json!({"settings":delivery})).await;
+        let r = p
+            .call(
+                "hylla_board_delivery_settings_set",
+                json!({"settings":delivery}),
+            )
+            .await;
         let d = seen(settings_cmds::hylla_board_delivery_settings_set(st(), from(&delivery)).await);
         assert!(r.is_ok(), "{r:?}");
         pairs.push(("hylla_board_delivery_settings_set", r, d));

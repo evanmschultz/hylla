@@ -174,7 +174,8 @@ async fn real_app_board_delivery_settings() {
         "real_app_board_delivery_settings",
         &["tests/real-app/board-delivery.test.ts"],
         Writer::None,
-    ).await;
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

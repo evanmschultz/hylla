@@ -864,7 +864,8 @@ pub async fn hylla_board_delivery_settings_get(
     state: State<'_, HyllaState>,
 ) -> Result<Option<hylla_settings::BoardDeliverySettings>, String> {
     hylla_fe_api::board_delivery::board_delivery_settings(state.settings())
-        .await.map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -873,7 +874,8 @@ pub async fn hylla_board_delivery_settings_set(
     settings: hylla_settings::BoardDeliverySettings,
 ) -> Result<hylla_settings::BoardDeliverySettings, String> {
     hylla_fe_api::board_delivery::board_delivery_settings_set(state.settings(), &settings)
-        .await.map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The Tauri leg of the devserver's `POST /board_tag`.
@@ -2962,25 +2964,53 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let app = tauri::test::mock_builder()
             .invoke_handler(tauri::generate_handler![
-                hylla_board_delivery_settings_get, hylla_board_delivery_settings_set,
+                hylla_board_delivery_settings_get,
+                hylla_board_delivery_settings_set,
             ])
-            .build(tauri::test::mock_context(tauri::test::noop_assets())).expect("app");
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
         let (state, _storage) = crate::hylla::test_state(root.path()).await;
-        state.settings().seed_default_board_delivery().await.expect("seed");
+        state
+            .settings()
+            .seed_default_board_delivery()
+            .await
+            .expect("seed");
         app.manage(state);
-        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().expect("window");
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("window");
         let call = |cmd: &str, body: serde_json::Value| {
-            tauri::test::get_ipc_response(&window, tauri::webview::InvokeRequest {
-                cmd: cmd.to_owned(), callback: tauri::ipc::CallbackFn(0),
-                error: tauri::ipc::CallbackFn(1), url: "tauri://localhost".parse().expect("origin"),
-                body: tauri::ipc::InvokeBody::Json(body), headers: Default::default(),
-                invoke_key: tauri::test::INVOKE_KEY.to_owned(),
-            }).map(|response| response.deserialize::<serde_json::Value>().expect("json"))
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|response| response.deserialize::<serde_json::Value>().expect("json"))
         };
         let value = serde_json::json!({"skip_states":["waiting"],"skip_columns":["done"]});
-        assert_eq!(call("hylla_board_delivery_settings_set", serde_json::json!({"settings":value})), Ok(value.clone()));
-        assert!(call("hylla_board_delivery_settings_set", serde_json::json!({"settings":{"skip_states":[],"skip_columns":["missing-column"]}})).is_err());
-        assert_eq!(call("hylla_board_delivery_settings_get", serde_json::json!({})), Ok(value));
+        assert_eq!(
+            call(
+                "hylla_board_delivery_settings_set",
+                serde_json::json!({"settings":value})
+            ),
+            Ok(value.clone())
+        );
+        assert!(call(
+            "hylla_board_delivery_settings_set",
+            serde_json::json!({"settings":{"skip_states":[],"skip_columns":["missing-column"]}})
+        )
+        .is_err());
+        assert_eq!(
+            call("hylla_board_delivery_settings_get", serde_json::json!({})),
+            Ok(value)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
