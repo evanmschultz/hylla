@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { createHash } from "node:crypto";
+import { createHyllaClient } from "@/lib/hylla";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
@@ -15,8 +17,13 @@ import { HandwritingButton } from "./HandwritingButton";
 import {
   handwriting,
   INK_AVAILABLE,
+  INK_DISCARD,
+  INK_READ,
   INK_WRITE,
+  InkRefused,
   type InkTarget,
+  readKeepInk,
+  readKeptInk,
 } from "./handwriting";
 import { LeftInkAlerts } from "./InkSays";
 import { leaveInk, useLeftInk } from "./leftInk";
@@ -597,5 +604,133 @@ describe("the handwriting button", () => {
     expect(useLeftInk.getState().left).toHaveLength(1);
     expect(ipc.calls.map((c) => c.cmd)).not.toContain(INK_WRITE);
     expect(target.inserted).toEqual([]);
+  });
+
+  // The setting read is the app's own client, as the Composer hands it in:
+  // what the desktop answers is refused there, and the person must hear why.
+  describe("with the setting read by Hylla's own client", () => {
+    /** The plugin and the desktop's setting answer, and what each was asked. */
+    function desktopAnswering(
+      setting: unknown,
+    ): { cmd: string; args: unknown }[] {
+      const asked: { cmd: string; args: unknown }[] = [];
+      mockIPC((cmd, args) => {
+        asked.push({ cmd, args });
+        if (cmd === INK_AVAILABLE) return true;
+        if (cmd === "hylla_handwriting_settings") return setting;
+        if (cmd === INK_WRITE) return { text: "on paper" };
+        throw new Error(`unexpected command ${cmd}`);
+      });
+      return asked;
+    }
+
+    /** The button as the Composer mounts it for a box that takes files. */
+    function renderAsComposer(target: InkTarget): void {
+      const client = createHyllaClient({ transport: { kind: "tauri" } });
+      render(
+        <HandwritingButton
+          target={target}
+          takesFiles
+          // The reader the Composer hands in, so a change there is seen here.
+          readKeepInk={() => readKeepInk(client)}
+        />,
+      );
+    }
+
+    it.each([
+      [{ keep_ink: "false" }],
+      [{}],
+      [null],
+    ])("a malformed answer %j opens no pad and says why", async (setting) => {
+      phoneBuild();
+      onDevice("iPad");
+      const asked = desktopAnswering(setting);
+      const target = host();
+      renderAsComposer(target);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /write by hand/i }),
+      );
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain("Handwriting did not open");
+      expect(alert.textContent).toContain(
+        `input.handwriting came back as ${JSON.stringify(setting)}, not {keep_ink: true or false}`,
+      );
+      // No default stands in for the setting: the pad never opens.
+      expect(asked.map((c) => c.cmd)).not.toContain(INK_WRITE);
+      expect(target.inserted).toEqual([]);
+      // Still there to press again, once the setting is put right.
+      expect(
+        screen.getByRole("button", { name: /write by hand/i }),
+      ).toBeTruthy();
+    });
+
+    // The control: the same route with a declared setting opens the pad. The
+    // setting is on, against the switch's default off, so a reader that drops
+    // what it read is seen.
+    it("a declared answer opens the pad with the switch where it says", async () => {
+      phoneBuild();
+      onDevice("iPad");
+      const asked = desktopAnswering({ keep_ink: true });
+      const target = host();
+      renderAsComposer(target);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /write by hand/i }),
+      );
+      await waitFor(() => expect(target.inserted).toEqual(["on paper"]));
+      expect(asked.map((c) => c.cmd)).toEqual([
+        INK_AVAILABLE,
+        "hylla_handwriting_settings",
+        INK_WRITE,
+      ]);
+      expect(
+        asked.filter((c) => c.cmd === INK_WRITE).map((c) => c.args),
+      ).toEqual([{ keepInk: true, takesFiles: true }]);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+});
+
+describe("reading a kept picture", () => {
+  const PATH = "/data/ink/kept-1.png";
+  const BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+  /** The plugin serving `BYTES` at `PATH`, and what it was asked. */
+  function keptOnTheIpad(): { cmd: string; args: unknown }[] {
+    const asked: { cmd: string; args: unknown }[] = [];
+    mockIPC((cmd, args) => {
+      asked.push({ cmd, args });
+      if (cmd === INK_READ) return BYTES.slice().buffer;
+      throw new Error(`unexpected command ${cmd}`);
+    });
+    return asked;
+  }
+
+  it("hashes the bytes it read, as the desktop's save must answer", async () => {
+    const asked = keptOnTheIpad();
+    const kept = await readKeptInk(PATH);
+    expect(kept.sha256).toBe(createHash("sha256").update(BYTES).digest("hex"));
+    expect(kept.blob.size).toBe(BYTES.byteLength);
+    expect(kept.blob.type).toBe("image/png");
+    expect(asked).toEqual([{ cmd: INK_READ, args: { path: PATH } }]);
+  });
+
+  // The hash is what later lets the iPad's copy go. Without one the picture
+  // must not go on as if it could be checked.
+  it("refuses, in words, a webview that cannot hash the bytes", async () => {
+    const asked = keptOnTheIpad();
+    const real = globalThis.crypto;
+    vi.stubGlobal("crypto", {
+      getRandomValues: real.getRandomValues.bind(real),
+    });
+    const read = readKeptInk(PATH);
+    await expect(read).rejects.toBeInstanceOf(InkRefused);
+    await expect(read).rejects.toMatchObject({
+      code: "noHash",
+      message:
+        "Hylla could not check the picture: this webview has no crypto.subtle, so these bytes cannot be checked",
+    });
+    // Read once, and the iPad's copy is never let go on a picture not checked.
+    expect(asked).toEqual([{ cmd: INK_READ, args: { path: PATH } }]);
+    expect(asked.map((a) => a.cmd)).not.toContain(INK_DISCARD);
   });
 });

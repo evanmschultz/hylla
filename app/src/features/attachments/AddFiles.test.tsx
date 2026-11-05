@@ -314,6 +314,47 @@ describe("AddFiles", () => {
     expect(place.choices).toEqual([]);
   });
 
+  // The person was told those files were not added: a folder chosen later by
+  // its own link must not save them behind that word.
+  it("a folder chosen after a cancel saves none of the files the cancel refused", async () => {
+    const place = new FakeAttachments("/work/notes", false);
+    const onSaved = vi.fn();
+    render(
+      <AddFiles client={desktop(place)} dir="/work/notes" onSaved={onSaved} />,
+    );
+    await screen.findByText(NOT_IN_REPO);
+    pick([new File(["x"], "a.png")]);
+    const first = await screen.findByTestId("attachment-folder-picker");
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Not added: a.png.",
+    );
+    // Chosen by the link, with no file picked: no new file waits on it.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Choose folder for files" }),
+    );
+    const second = await screen.findByTestId("attachment-folder-picker");
+    fireEvent.click(
+      within(second).getByRole("button", { name: "Use this folder" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("add-files-place").textContent).toBe(
+        "Saves to notes/.hylla/attachments",
+      ),
+    );
+    expect(place.choices).toEqual(["/work/notes/.hylla/attachments"]);
+    // A file picked now is saved, and is the only one: a refused file that
+    // still waited would have been saved by the choice, before it.
+    pick([new File(["y"], "b.png")]);
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(
+        savedAs("b.png", "y", "/work/notes/.hylla/attachments"),
+      ),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(place.saved.map((s) => s.file_name)).toEqual(["b.png"]);
+  });
+
   it.each([
     [false],
     [true],

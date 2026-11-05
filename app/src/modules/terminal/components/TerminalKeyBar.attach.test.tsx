@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import {
+  answerAttachments,
+  FakeAttachments,
+} from "@/features/attachments/attachmentBoundary.test-support";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   cleanup,
@@ -69,6 +73,10 @@ function standInDesktop(): void {
       return 41;
     }
     if (cmd === "pty_cwd") return "/work/project/tools";
+    // No attachments folder is made yet, so a folder chooser shows the one it
+    // would make rather than a browser this stand-in has no folders for.
+    if (cmd === "fs_stat")
+      throw new Error("No such file or directory (os error 2)");
     return null;
   });
   mockWindows("main");
@@ -81,6 +89,8 @@ beforeAll(async () => {
   standInDesktop();
   await bar();
   await session();
+  // The folder chooser is loaded lazily, and its first load outlasts a `findBy`.
+  await import("@/features/attachments/FolderPicker");
   clearMocks();
 }, 60_000);
 
@@ -292,6 +302,78 @@ describe("the keyboard bar's +", () => {
     expect(alert.textContent).not.toContain("File not added");
     // It is drawn over the terminal, so the person can put it away.
     fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+// The "+"'s folder chooser now also answers a caller saving a file of its
+// own. The bar is no such caller, so choosing and cancelling there must do just
+// what they did before: save what waited, or say it was not added.
+describe("the keyboard bar's + in a project that must first be given a folder", () => {
+  /** A project outside any repository: its first file asks where files go. */
+  async function outsideARepository(): Promise<FakeAttachments> {
+    const place = new FakeAttachments("/work/project", false);
+    // In front of the terminal's stand-in, which answers everything else.
+    answerAttachments(place);
+    const leafId = await liveLeaf();
+    const { TerminalKeyBar } = await bar();
+    const { NOT_IN_REPO } = await import("@/features/attachments/AddFiles");
+    render(<TerminalKeyBar leafId={leafId} cwd="/work/project/src" />);
+    await screen.findByText(NOT_IN_REPO);
+    return place;
+  }
+
+  const FOLDER = "/work/project/.hylla/attachments";
+
+  it("saves the waiting file in the folder chosen and types its path", async () => {
+    const place = await outsideARepository();
+    pick("shot.png");
+    const picker = await screen.findByTestId("attachment-folder-picker");
+    // Nothing is saved or typed while the person is still choosing.
+    expect(place.saved).toEqual([]);
+    expect(writes).toEqual([]);
+    fireEvent.click(
+      within(picker).getByRole("button", { name: "Use this folder" }),
+    );
+    await waitFor(() =>
+      expect(writes.join("")).toContain(`${FOLDER}/shot.png `),
+    );
+    expect(place.choices).toEqual([FOLDER]);
+    expect(place.saved.map((s) => s.path)).toEqual([`${FOLDER}/shot.png`]);
+    expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Typed, not run.
+    expect(writes.join("")).not.toContain("\r");
+  });
+
+  it("saves and types nothing when the choice is cancelled, says so, and a later file is not joined by it", async () => {
+    const place = await outsideARepository();
+    pick("shot.png");
+    const picker = await screen.findByTestId("attachment-folder-picker");
+    fireEvent.click(within(picker).getByRole("button", { name: "Cancel" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.getAttribute("data-tone")).toBe("error");
+    expect(alert.textContent).toContain(
+      "Not added: shot.png. Hylla saves nothing until you choose a folder.",
+    );
+    expect(screen.queryByTestId("attachment-folder-picker")).toBeNull();
+    expect(place.saved).toEqual([]);
+    expect(place.choices).toEqual([]);
+    expect(writes).toEqual([]);
+
+    // The cancelled file waits for nothing: the next choice saves only the next file.
+    pick("next.png");
+    fireEvent.click(
+      within(await screen.findByTestId("attachment-folder-picker")).getByRole(
+        "button",
+        { name: "Use this folder" },
+      ),
+    );
+    await waitFor(() =>
+      expect(writes.join("")).toContain(`${FOLDER}/next.png `),
+    );
+    expect(place.saved.map((s) => s.file_name)).toEqual(["next.png"]);
+    expect(writes.join("")).not.toContain("shot.png");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

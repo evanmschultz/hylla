@@ -13,6 +13,7 @@
  */
 
 import { deviceKind } from "@/lib/deviceKind";
+import type { HyllaClient } from "@/lib/hylla";
 import { sha256Hex } from "@/lib/remote/rpcClient";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
@@ -146,6 +147,17 @@ export const handwriting: TextAbility = {
       : { kind: "inserted", text: answer.text, inkPath };
   },
 };
+
+/**
+ * Where a host's keep switch starts, as the desktop's settings declare it. No
+ * default stands in: a setting the client refuses rejects, so the pad never
+ * opens on a guess (DL-692 item 4).
+ */
+export async function readKeepInk(
+  client: Pick<HyllaClient, "handwritingSettings">,
+): Promise<boolean> {
+  return (await client.handwritingSettings()).keep_ink;
+}
 
 /** A kept picture as read from the iPad, with the hash a save must answer. */
 export interface KeptInkBytes {

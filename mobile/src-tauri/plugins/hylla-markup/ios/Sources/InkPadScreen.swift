@@ -2,13 +2,19 @@ import PencilKit
 import UIKit
 
 /// The ink pad (DL-692): a sheet of white paper to write on with Apple Pencil, then Convert.
-/// Vision reads the writing on the device; the text goes back to the page, which puts it in the
-/// host's box for the person to check before anything is sent (DL-692 item 3).
+/// Vision reads the writing on the device, and the text opens on a check step
+/// (`InkReviewScreen`) for the person to correct; only its "Use text" hands the text back to the
+/// page (DL-692 item 3).
 ///
-/// The ink stays on the pad until its text is read and handed back: a conversion that fails or
-/// finds nothing leaves the person where they were, ink and all. Only "Keep handwriting" keeps
-/// a picture of it, and it starts off (DL-692 item 4).
+/// The ink stays on the pad until its text is used: a conversion that fails or finds nothing,
+/// and going back from the check step, leave the person where they were, ink and all. Only
+/// "Keep handwriting" keeps a picture of it, it starts off (DL-692 item 4), and it is offered
+/// only where the box can take a file.
 final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDelegate {
+  /// Reads the text in a picture of the ink. A parameter so a test can stand in at Apple's
+  /// boundary; the real reader is Vision's, proven by its own test and a seen iPad run.
+  typealias Reader = (CGImage, [String]) throws -> String
+
   /// Called once, after the screen has gone.
   var onFinish: ((Result<InkWritten, InkFailure>) -> Void)?
 
@@ -19,14 +25,27 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
   private let busy = UIActivityIndicatorView(style: .large)
   private let saveDir: URL
   private let languages: [String]
+  private let keepWanted: Bool
+  private let takesFiles: Bool
+  private let read: Reader
   private var reading = false
   private var convertItem: UIBarButtonItem?
+  /// The check step on top, while it shows; the pad tells it when a keep is saving or failed.
+  private weak var review: InkReviewScreen?
 
-  init(keepInk: Bool, saveDir: URL, languages: [String]) {
+  /// `takesFiles` is whether the box can take a picture at all: without it no keep is offered,
+  /// whatever `keepInk` asks, so no picture is ever made that nothing can take.
+  init(
+    keepInk: Bool, takesFiles: Bool, saveDir: URL, languages: [String],
+    read: @escaping Reader = InkReading.read
+  ) {
     self.saveDir = saveDir
     self.languages = languages
+    self.keepWanted = keepInk
+    self.takesFiles = takesFiles
+    self.read = read
     super.init(nibName: nil, bundle: nil)
-    keepSwitch.isOn = keepInk
+    keepSwitch.isOn = takesFiles && keepInk
   }
 
   @available(*, unavailable)
@@ -42,7 +61,8 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
       title: "Convert", style: .done, target: self, action: #selector(convertTapped))
     convert.accessibilityHint = "Reads your handwriting into text."
     convertItem = convert
-    navigationItem.rightBarButtonItems = [convert, UIBarButtonItem(customView: keepControl())]
+    navigationItem.rightBarButtonItems =
+      takesFiles ? [convert, UIBarButtonItem(customView: keepControl())] : [convert]
     let bar = UINavigationBarAppearance()
     bar.configureWithDefaultBackground()
     navigationItem.standardAppearance = bar
@@ -78,6 +98,9 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
     busy.accessibilityLabel = "Reading your handwriting"
     busy.hidesWhenStopped = true
     view.addSubview(busy)
+
+    // Keep was asked for and cannot happen here: said plainly, not left as a missing switch.
+    if keepWanted && !takesFiles { say("This box cannot take a picture.") }
   }
 
   /// "Keep handwriting" with its switch, one control to VoiceOver, at least 44 points tall.
@@ -119,7 +142,9 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    // The tool picker shows while its canvas is first responder: the pad opens ready to write.
+    // The tool picker shows while its canvas is first responder: the pad opens, and comes back
+    // from the check step, ready to write. The drawing is never touched here: coming back must
+    // find the ink as it was left.
     canvas.becomeFirstResponder()
   }
 
@@ -155,9 +180,9 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
     }
   }
 
-  /// What one Convert came to.
+  /// What one Convert came to: the text, and the picture to keep if the person uses it.
   private enum Read {
-    case text(InkWritten)
+    case text(String, UIImage?)
     case nothing
   }
 
@@ -172,10 +197,11 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
       say("No text found")
       return
     }
-    let keep = keepSwitch.isOn
+    // Nothing is written here: a picture is kept only once its text is used.
+    let keep = keepSwitch.isOn && takesFiles
     let scale = max(2, view.window?.screen.scale ?? 2)
     let languages = self.languages
-    let saveDir = self.saveDir
+    let read = self.read
     setReading(true)
     DispatchQueue.global(qos: .userInitiated).async {
       let result = Result { () throws -> Read in
@@ -183,20 +209,60 @@ final class InkPadScreen: UIViewController, PKToolPickerObserver, PKCanvasViewDe
           guard let picture = InkReading.pictureOnWhite(drawing, scale: scale),
             let cg = picture.cgImage
           else { return .nothing }
-          let text = try InkReading.read(cg, languages: languages)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let text = try read(cg, languages).trimmingCharacters(in: .whitespacesAndNewlines)
           guard !text.isEmpty else { return .nothing }
-          let path = keep ? try Self.keepPicture(picture, in: saveDir).path : nil
-          return .text(InkWritten(text: text, inkPath: path))
+          return .text(text, keep ? picture : nil)
         }
       }
       DispatchQueue.main.async { [weak self] in
         guard let self = self else { return }
         self.setReading(false)
         switch result {
-        case .success(.text(let written)): self.close(with: .success(written))
+        case .success(.text(let text, let picture)): self.showReview(text: text, picture: picture)
         case .success(.nothing): self.say("No text found")
         case .failure(let error): self.failedToRead(error)
+        }
+      }
+    }
+  }
+
+  /// The check step, pushed over the pad so Back returns to the ink as it was.
+  private func showReview(text: String, picture: UIImage?) {
+    guard let navigation = navigationController else {
+      // The pad is only ever shown through `presentInBars`; without bars there is no check
+      // step and no way back to the ink, so nothing is handed on.
+      // placeholder words, awaiting the developer
+      failedToRead(
+        InkFailure(code: "noScreen", message: "The ink pad has no screen to check the text on."))
+      return
+    }
+    // The pad and its tool picker stay underneath; the picker would float over the text.
+    canvas.resignFirstResponder()
+    let review = InkReviewScreen(text: text) { [weak self] edited in
+      self?.accept(edited, picture: picture)
+    }
+    self.review = review
+    navigation.pushViewController(review, animated: true)
+  }
+
+  /// Use text: keeps the picture first, if there is one, and finishes only once it is kept. A keep
+  /// that fails leaves the check step open, so the person can try again.
+  private func accept(_ text: String, picture: UIImage?) {
+    guard let picture = picture else {
+      close(with: .success(InkWritten(text: text, inkPath: nil)))
+      return
+    }
+    review?.setSaving(true)
+    let saveDir = self.saveDir
+    DispatchQueue.global(qos: .userInitiated).async {
+      let kept = Result { try Self.keepPicture(picture, in: saveDir) }
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        switch kept {
+        case .success(let url):
+          self.close(with: .success(InkWritten(text: text, inkPath: url.path)))
+        case .failure(let error):
+          self.review?.keepFailed(error)
         }
       }
     }

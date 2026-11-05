@@ -231,9 +231,10 @@ async fn available<R: Runtime>(_app: &AppHandle<R>) -> Result<bool, InkError> {
     Ok(false)
 }
 
-/// Opens the ink pad full screen, and answers once the person's writing is
-/// read: `{ text }`, plus `inkPath`, the kept picture of the ink, when the
-/// pad's "Keep handwriting" switch was on at Convert. `keep_ink` is where
+/// Opens the ink pad full screen, and answers once the person has checked the
+/// text read from their writing and chosen "Use text": `{ text }`, plus
+/// `inkPath`, the kept picture of the ink, when the pad's "Keep handwriting"
+/// switch was on. `keep_ink` is where
 /// that switch starts; `takes_files` says whether the box can take a picture
 /// at all, and has no default, as a wrong guess offers a keep nothing can take.
 ///
@@ -267,13 +268,18 @@ async fn write<R: Runtime>(
         &kept,
         viewer
             .handle
-            .run_mobile_plugin_async::<Value>(
-                "inkWrite",
-                json!({ "keepInk": keep_ink, "takesFiles": takes_files, "saveDir": dir }),
-            )
+            .run_mobile_plugin_async::<Value>("inkWrite", pad_args(keep_ink, takes_files, &dir))
             .await
             .map_err(pad_error),
     )
+}
+
+/// The arguments the native pad decodes, by the names its `InkWriteArgs`
+/// requires. Apart from the call, as the call itself compiles only for a
+/// device, so a host test sees that `takesFiles` is sent.
+#[cfg(any(target_os = "ios", test))]
+fn pad_args(keep_ink: bool, takes_files: bool, dir: &Path) -> Value {
+    json!({ "keepInk": keep_ink, "takesFiles": takes_files, "saveDir": dir })
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -523,6 +529,19 @@ mod tests {
         )
         .expect_err("a required argument is missing");
         assert!(refused.to_string().contains("takesFiles"), "{refused}");
+    }
+
+    /// The native pad refuses to decode a call without `takesFiles`, so the
+    /// write must send it, by that name and as the page said it.
+    #[test]
+    fn the_native_write_sends_takes_files_by_name() {
+        let dir = Path::new("/data/ink");
+        for (keep, takes) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                super::pad_args(keep, takes, dir),
+                json!({ "keepInk": keep, "takesFiles": takes, "saveDir": "/data/ink" })
+            );
+        }
     }
 
     /// Only a path the pad itself answered with may ever be read or deleted,

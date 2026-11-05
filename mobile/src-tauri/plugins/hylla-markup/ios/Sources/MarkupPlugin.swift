@@ -23,8 +23,19 @@ struct OpenAnswer: Encodable {
 struct InkWriteArgs: Decodable {
   /// Where the pad's "Keep handwriting" switch starts.
   let keepInk: Bool
+  /// Whether the box can take a picture at all. Not optional: a call that does not say fails to
+  /// decode, rather than a default offering a keep nothing can take.
+  let takesFiles: Bool
   /// The app's folder for a kept ink picture.
   let saveDir: String
+
+  /// The pad these arguments declare. Here, not inline in `inkWrite`, so a test sees every
+  /// argument reach the pad.
+  func pad(languages: [String]) -> InkPadScreen {
+    InkPadScreen(
+      keepInk: keepInk, takesFiles: takesFiles,
+      saveDir: URL(fileURLWithPath: saveDir, isDirectory: true), languages: languages)
+  }
 }
 
 struct InkAvailability: Encodable {
@@ -105,7 +116,6 @@ class MarkupPlugin: Plugin {
   /// screen's, so one never locks the other out.
   @objc public func inkWrite(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(InkWriteArgs.self)
-    let saveDir = URL(fileURLWithPath: args.saveDir, isDirectory: true)
     DispatchQueue.main.async {
       // Checked here too, not only in the page: the iPhone build must never show the pad.
       guard UIDevice.current.userInterfaceIdiom == .pad else {
@@ -134,7 +144,7 @@ class MarkupPlugin: Plugin {
           code: "noRecognition")
         return
       }
-      let screen = InkPadScreen(keepInk: args.keepInk, saveDir: saveDir, languages: languages)
+      let screen = args.pad(languages: languages)
       self.inkPending = invoke
       // The plugin lives as long as the app, and onFinish is cleared after one call.
       screen.onFinish = { result in

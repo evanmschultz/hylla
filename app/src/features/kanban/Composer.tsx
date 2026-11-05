@@ -39,6 +39,7 @@ import { HandwritingButton } from "@/features/ink/HandwritingButton";
 import {
   handwritingName,
   type InkTarget,
+  readKeepInk,
   readKeptInk,
 } from "@/features/ink/handwriting";
 import {
@@ -2163,8 +2164,6 @@ export function Composer({
     }),
     [landWritten, savePicture, setKeptPicture],
   );
-  const readKeepInk = async (): Promise<boolean> =>
-    (await client.handwritingSettings()).keep_ink;
   const pickMention = (name: string): void => {
     const b = box.current;
     if (b === null || mention === null || linking === undefined) return;
@@ -3245,7 +3244,7 @@ export function Composer({
               <HandwritingButton
                 target={inkTarget}
                 takesFiles={!withoutFiles}
-                readKeepInk={readKeepInk}
+                readKeepInk={() => readKeepInk(client)}
                 held={
                   previewing ||
                   sending ||
