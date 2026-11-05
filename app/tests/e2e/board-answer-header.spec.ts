@@ -2625,13 +2625,86 @@ test.describe("answering a board question (live devserver)", () => {
     expectBrowserErrors(errors, testInfo);
   });
 
-  /**
-   * A card entering a column that needs the developer asks him in its own
-   * title and text (`card_question_text`). Those show once, in the header and
-   * its Details (DL-521 item 11), and the question shows once with one reply
-   * box: nothing points back at it and the box does not restate it (DL-559
-   * item 3). The card is this case's own and is never answered.
-   */
+  for (const mode of ["light", "dark"] as const) {
+    for (const blank of [false, true]) {
+      test(`an edited waiting card shows its current words once (${mode}${blank ? ", blank body" : ""})`, async ({
+        page,
+      }, testInfo) => {
+        const errors = collectBrowserErrors(page);
+        await page.emulateMedia({ colorScheme: mode });
+        await page.addInitScript((theme) => {
+          localStorage.setItem("hylla-ui-theme-shadow", theme);
+        }, mode);
+        const stamp = `${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}-${testInfo.workerIndex}-${testInfo.repeatEachIndex}-${Date.now().toString(36)}`;
+        const oldTitle = `Before editing ${stamp}`;
+        const oldBody = "The first copy of the question.";
+        const title = `After editing ${stamp}`;
+        const body = blank ? "" : "The current choice, shown only once.";
+        const card = workWrite("hylla_card_create", {
+          card_id: `e2e-edited-question-${stamp}`,
+          author: "e2e-orchestrator",
+          column: "waiting_on_human",
+          title: oldTitle,
+          body: oldBody,
+        }) as { node_id: string };
+        await page.goto(KANBAN_URL);
+        const opener = page.locator(`[data-board-card-id="${card.node_id}"]`);
+        await expect(opener).toBeVisible();
+        workWrite("hylla_card_edit", {
+          card_key: `e2e-edited-question-${stamp}`,
+          author: "e2e-orchestrator",
+          title,
+          body,
+        });
+        await expect(opener).toBeVisible();
+        await page.reload();
+        await expect(opener).toBeAttached();
+        await opener.scrollIntoViewIfNeeded();
+        await opener.click();
+        const detail = page.getByTestId("kanban-card-detail");
+        await expect(detail.getByText(title, { exact: true })).toHaveCount(1);
+        if (!blank) {
+          await detail
+            .getByRole("button", { name: "Show details", exact: true })
+            .click();
+          await expect(detail.getByText(body, { exact: true })).toHaveCount(1);
+          await expect(detail.getByText(body, { exact: true })).toBeVisible();
+        }
+        await expect(detail.getByText(oldTitle, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(detail.getByText(oldBody, { exact: true })).toHaveCount(0);
+        await expect(
+          detail.getByText(
+            `Renamed from “${oldTitle}” to “${title}” and edited the text.`,
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(
+          detail.getByText("Full question", { exact: true }),
+        ).toHaveCount(0);
+        await expect(detail.getByRole("listitem", { name: title })).toHaveCount(
+          1,
+        );
+        const audit = await new AxeBuilder({ page })
+          .include('[data-testid="kanban-card-detail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+          .analyze();
+        expect(
+          audit.violations,
+          JSON.stringify(audit.violations, null, 2),
+        ).toEqual([]);
+        await page.screenshot({
+          path: testInfo.outputPath(
+            `edited-question-${mode}-${blank ? "blank" : "body"}-${testInfo.project.name}.png`,
+          ),
+        });
+        expectBrowserErrors(errors, testInfo);
+      });
+    }
+  }
+
+  /** The card supplies the question's words, so the reply box must not repeat them. It is never answered. */
   test("a question asked in the card's own words shows once, with one reply box", async ({
     page,
   }, testInfo) => {

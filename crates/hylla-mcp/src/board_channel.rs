@@ -351,8 +351,8 @@ fn followed(head: &WorkHead, question: &NodeId) -> Result<Option<WorkNode>, Work
 /// went in; that line shows the card by its key alone, since its title may
 /// have changed inside. A card is in the column `decided` leaves it in: the
 /// person's decision takes effect when it is recorded, before the board holds it.
-pub(crate) fn due_events(
-    head: &WorkHead,
+pub(crate) async fn due_events(
+    head: &mut WorkHead,
     channel: &BoardChannel,
     names: &[String],
     sent: &HashSet<NodeId>,
@@ -360,12 +360,13 @@ pub(crate) fn due_events(
     decided: &DecisionsAhead,
 ) -> Result<Vec<ChannelEvent>, WorkError> {
     let me = |name: &str| names.iter().any(|n| n == name);
+    let mut pending = Vec::new();
+    let mut pairs = Vec::new();
     let hidden_in = |card: &NodeId, holds: Option<&str>| {
         decided
             .column_of(card, holds)
             .is_some_and(|column| private.contains(column))
     };
-    let mut events = Vec::new();
     for (item, card_id, card_key) in addressed_items(head, channel, names, sent)? {
         let card = head.node(&card_id)?;
         // A card sent out of the person's own column reaches each reader
@@ -410,17 +411,47 @@ pub(crate) fn due_events(
             WorkNodeKind::Card => added_by(head, &card_id, &me)?,
             _ => None,
         };
-        events.push(event(
-            head,
-            item,
-            &said,
-            &card,
-            &card_key,
-            &title,
+        match item.kind {
+            WorkNodeKind::Answer => {
+                if let Some(question) = edge_to(head, &item.id, WorkEdgeKind::Answers)? {
+                    pairs.push((question, card.id.clone()));
+                }
+            }
+            WorkNodeKind::Question => {
+                let question =
+                    followed(head, &item.id)?.map_or_else(|| item.id.clone(), |prior| prior.id);
+                pairs.push((question, card.id.clone()));
+            }
+            _ => {}
+        }
+        pending.push((
+            item.clone(),
+            said,
+            card,
+            card_key,
+            title,
             again,
             files,
-            adder.as_deref(),
-        )?);
+            adder,
+        ));
+    }
+    head.prepare_question_words(&pairs).await?;
+    let mut events = Vec::new();
+    for (item, said, card, card_key, title, again, files, adder) in pending {
+        events.push(
+            event(
+                head,
+                &item,
+                &said,
+                &card,
+                &card_key,
+                &title,
+                again,
+                files,
+                adder.as_deref(),
+            )
+            .await?,
+        );
     }
     events.sort_by(|a, b| (a.replay, &a.order).cmp(&(b.replay, &b.order)));
     Ok(events)
@@ -613,7 +644,7 @@ fn added_by(
 /// a board change line says to this reader, and `adder` who added this
 /// reader to the card's own recipients after it was made.
 #[allow(clippy::too_many_arguments)]
-fn event(
+async fn event(
     head: &WorkHead,
     item: &WorkNode,
     said: &str,
@@ -664,7 +695,8 @@ fn event(
         WorkNodeKind::Answer => {
             let question_id = edge_to(head, &item.id, WorkEdgeKind::Answers)?
                 .ok_or_else(|| corrupt(item, "an answer answers no question"))?;
-            let question = head.node(&question_id)?;
+            let mut question = head.node(&question_id)?;
+            (question.title, question.body) = head.card_question_words(&question, &card.id).await?;
             meta.insert("question_id", question_id.to_string());
             meta.insert("answer_id", item.id.to_string());
             (
@@ -674,7 +706,9 @@ fn event(
             )
         }
         WorkNodeKind::Question => match followed(head, &item.id)? {
-            Some(original) => {
+            Some(mut original) => {
+                (original.title, original.body) =
+                    head.card_question_words(&original, &card.id).await?;
                 meta.insert("question_id", original.id.to_string());
                 meta.insert("follow_up_id", item.id.to_string());
                 (
@@ -684,11 +718,14 @@ fn event(
                 )
             }
             None => {
+                let mut question = item.clone();
+                (question.title, question.body) =
+                    head.card_question_words(&question, &card.id).await?;
                 meta.insert("question_id", item.id.to_string());
                 (
                     "question",
                     format!("{who} asked on {card_key} \"{title}\":"),
-                    whole(item),
+                    whole(&question),
                 )
             }
         },
@@ -911,7 +948,7 @@ impl Watcher {
                 vec![self.channel.author.as_str().to_owned()],
             ),
         };
-        let (head, projection, hydration) = self
+        let (mut head, projection, hydration) = self
             .work
             .recipient_head_cached_at(&names, written, self.view.as_ref())
             .await?;
@@ -940,7 +977,15 @@ impl Watcher {
             Some(db) => Some(db.require_board_delivery().await?),
             None => None,
         };
-        let events = due_events(&head, &self.channel, &names, &self.sent, &private, &decided)?;
+        let events = due_events(
+            &mut head,
+            &self.channel,
+            &names,
+            &self.sent,
+            &private,
+            &decided,
+        )
+        .await?;
         let events = declared_due_events(
             &self.work,
             &head,
@@ -1054,6 +1099,10 @@ mod tests {
     use hylla_work::{DeclaredColumns, NewCard, NewQuestion, NewWorkNode, WorkLimits};
 
     use super::*;
+
+    mod question_words_measure {
+        include!("question_words_measure.rs");
+    }
 
     fn author(name: &str) -> Author {
         Author::new(name).expect("author")
@@ -2018,9 +2067,9 @@ mod tests {
             })
             .await
             .expect("malformed work payload through real storage");
-        let head = work.head().await.expect("head reads undecoded rows");
+        let mut head = work.head().await.expect("head reads undecoded rows");
         assert!(matches!(
-            due_events(&head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()),
+            due_events(&mut head, &watcher.channel, &names(&["orchestrator"]), &watcher.sent, &BTreeSet::new(), &DecisionsAhead::default()).await,
             Err(WorkError::Corrupt { id, .. }) if id == on.id
         ));
         for _ in 0..2 {
@@ -2165,6 +2214,239 @@ mod tests {
             .map(ToString::to_string)
             .collect();
         assert_eq!(items, expected);
+    }
+
+    #[tokio::test]
+    async fn answered_question_event_batch_cost_is_measured() {
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        for changed in [0, 10, 100] {
+            let dir = tempfile::tempdir().unwrap();
+            let work = work(&dir).await;
+            let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+            for i in 0..500 {
+                let on = card(&work, &format!("event-scale-{i}"), "orchestrator", &[]).await;
+                if i >= 200 {
+                    continue;
+                }
+                let question = work
+                    .ask_about_card(&on, author("orchestrator"), &limits, None)
+                    .await
+                    .unwrap();
+                if i >= changed {
+                    hylla_work::Board::new(&work, &settings)
+                        .edit(
+                            &on,
+                            &author("orchestrator"),
+                            None,
+                            Some("Edited words".into()),
+                            &limits,
+                        )
+                        .await
+                        .unwrap();
+                }
+                work.answer(&question, author("reviewer"), "yes")
+                    .await
+                    .unwrap();
+                if i < changed {
+                    hylla_work::Board::new(&work, &settings)
+                        .edit(
+                            &on,
+                            &author("orchestrator"),
+                            None,
+                            Some("Edited words".into()),
+                            &limits,
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+            let head = work.head().await.unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..9 {
+                let mut view = head.clone();
+                let start = std::time::Instant::now();
+                let events = due_events(
+                    &mut view,
+                    &channel(None),
+                    &names(&["orchestrator"]),
+                    &HashSet::new(),
+                    &BTreeSet::new(),
+                    &DecisionsAhead::default(),
+                )
+                .await
+                .unwrap();
+                samples.push(start.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| event.content.contains("reviewer answered:"))
+                        .count(),
+                    200
+                );
+            }
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "ANSWER_EVENT_BATCH cards=500 answered=200 changed={changed} samples=9 mean_ms={:.3} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+                samples.iter().sum::<f64>() / 9.0,
+                samples[4],
+                samples[0],
+                samples[8]
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "turn back on and fix once the feature is built; card cardtwice-channel-missing-answer-pin-2026-11-04"]
+    async fn recipient_replay_keeps_automatic_question_words_before_an_unaddressed_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let on = card(&work, "replay-answer-pin", "asker", &[]).await;
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "replay-answer-pin-question".into(),
+                    author: author("asker"),
+                    body: on.body.clone(),
+                    to: names(&["orchestrator", "other-reader"]),
+                },
+                &[
+                    (WorkEdgeKind::On, on.id.clone()),
+                    (WorkEdgeKind::CausedBy, on.id.clone()),
+                ],
+            )
+            .await
+            .unwrap();
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let edited = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &on,
+                &author("asker"),
+                None,
+                Some("Before answer words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let mut first = Watcher::start(channel(None), Arc::clone(&work), None);
+        let open = take(&mut first).await;
+        let shown = open.iter().find(|event| event.item == question.id).unwrap();
+        assert!(
+            shown.content.contains("Before answer words"),
+            "{}",
+            shown.content
+        );
+        let answer = work
+            .answer(&question, author("reviewer"), "Unaddressed answer content")
+            .await
+            .unwrap();
+        assert!(!answer.to.iter().any(|name| name == "orchestrator"));
+        hylla_work::Board::new(&work, &settings)
+            .edit(
+                &edited,
+                &author("asker"),
+                None,
+                Some("After answer words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let mut replay = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = take(&mut replay).await;
+        assert!(!events.iter().any(|event| event.item == answer.id));
+        assert!(
+            events
+                .iter()
+                .all(|event| !event.content.contains("Unaddressed answer content"))
+        );
+        let shown = events
+            .iter()
+            .find(|event| event.item == question.id)
+            .unwrap();
+        assert!(shown.replay);
+        assert!(
+            shown.content.contains("Before answer words"),
+            "{}",
+            shown.content
+        );
+        assert!(
+            !shown.content.contains("After answer words"),
+            "{}",
+            shown.content
+        );
+    }
+
+    #[tokio::test]
+    async fn automatic_question_events_use_current_and_answer_time_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let on = card(&work, "automatic-words", "orchestrator", &[]).await;
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let question = work
+            .ask_about_card(&on, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        let settings = hylla_settings::SettingsDb::open_in_memory().await.unwrap();
+        let edited = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &on,
+                &author("orchestrator"),
+                Some("Current choice".into()),
+                Some("Current words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        let shown = event(
+            &head,
+            &question,
+            "",
+            &edited,
+            "automatic-words",
+            "Current choice",
+            true,
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(shown.content.contains("Current words"), "{}", shown.content);
+        assert!(
+            !shown.content.contains("body of automatic-words"),
+            "{}",
+            shown.content
+        );
+        let answer = work
+            .answer(&question, author("reviewer"), "yes")
+            .await
+            .unwrap();
+        let later = hylla_work::Board::new(&work, &settings)
+            .edit(
+                &edited,
+                &author("orchestrator"),
+                Some("Later choice".into()),
+                None,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let head = work.head().await.unwrap();
+        let shown = event(
+            &head,
+            &answer,
+            "",
+            &later,
+            "automatic-words",
+            "Later choice",
+            false,
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown.content, "reviewer answered: Current choice\nyes");
     }
 
     /// An answer goes to its asker by default, so it reaches the asker as an

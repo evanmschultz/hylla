@@ -2972,7 +2972,7 @@ fn entry_kind(node: &WorkNode) -> &'static str {
 /// Whether the caller may see a subject: the one access check, which no
 /// agent passes for what is on a card in the person's own columns (DL-574
 /// item 3, DL-691 item 3).
-type Shows<'a> = &'a dyn Fn(Subject<'_>) -> Result<bool, WorkError>;
+type Shows<'a> = &'a (dyn Fn(Subject<'_>) -> Result<bool, WorkError> + Sync);
 
 /// The board change `node` records, as an agent reads it. A parent the
 /// caller cannot see is left out, and `hidden` names which end it was, so no
@@ -3234,7 +3234,7 @@ fn lay_decisions(
 /// Card `id` with its whole thread, as it stands in `head`: every part of it
 /// read at the one write `head` is pinned at, so a write landing meanwhile is
 /// either all there or not there.
-fn card_view(
+async fn card_view(
     head: &WorkHead,
     names: Option<&hylla_settings::BoardNames>,
     card_key: &str,
@@ -3277,6 +3277,7 @@ fn card_view(
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
                 let asked = read.window.version_start;
+                let (title, body) = head.card_question_words(&node, &card.id).await?;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -3288,8 +3289,8 @@ fn card_view(
                         links: link_dtos(head, names, &node.links, shows)?,
                         node_id: node.id.to_string(),
                         author: node.author.as_str().to_owned(),
-                        title: node.title,
-                        body: node.body,
+                        title,
+                        body,
                         label: node.label,
                         notify: node.notify,
                         to: node.to,
@@ -3550,6 +3551,7 @@ impl HyllaServer {
             position,
             &shows_in(&head, &ahead, &sight),
         )
+        .await
         .map_err(work_err)?;
         // Decisions land first, so `counts.open_questions` is true either way.
         lay_decisions(&mut view, &card.id, &ahead, &order);
@@ -3726,6 +3728,13 @@ impl HyllaServer {
                 let work_refs =
                     targets_from(&head, &node.id, WorkEdgeKind::RefersTo).map_err(work_err)?;
                 let refs = node.refs.iter().map(CorpusRefWire::of).collect();
+                let mut node = node;
+                if is_question {
+                    (node.title, node.body) = head
+                        .card_question_words(&node, &card_id)
+                        .await
+                        .map_err(work_err)?;
+                }
                 let title = node.title.clone();
                 BoardEntryDto {
                     entry: entry(
@@ -4128,7 +4137,7 @@ impl HyllaServer {
         }
         // The whole board is read at one write: a card deleted, or a thread
         // written, while this runs is either all there or not there.
-        let head = work.head().await.map_err(work_err)?;
+        let mut head = work.head().await.map_err(work_err)?;
         // Read after the view, so every card in it has its first version here.
         let created = work
             .first_versions(WorkNodeKind::Card)
@@ -4180,6 +4189,18 @@ impl HyllaServer {
         // The cap applies to what passed the filters, so a card left out never
         // spends it.
         let limit = params.limit.map(|l| l as usize);
+        let reached: Vec<_> = shown
+            .iter()
+            .take(
+                limit
+                    .filter(|_| params.changed_since.is_none())
+                    .unwrap_or(usize::MAX),
+            )
+            .map(|(_, card)| card.id.clone())
+            .collect();
+        head.prepare_card_question_words(&reached)
+            .await
+            .map_err(work_err)?;
         let mut cards = Vec::with_capacity(shown.len());
         let shows = shows_in(&head, &ahead, &sight);
         for (key, card) in shown {
@@ -4207,6 +4228,7 @@ impl HyllaServer {
                 position,
                 &shows,
             )
+            .await
             .map_err(work_err)?;
             // A decision ahead of the card's row changed what it reads, though
             // its seq has not moved yet.
@@ -4328,6 +4350,7 @@ impl HyllaServer {
                 position,
                 &shows_in(&head, &ahead, &sight),
             )
+            .await
             .map_err(work_err)?;
             let decided = lay_decisions(&mut view, &fact.id, &ahead, &order);
             if params
@@ -6149,7 +6172,7 @@ impl HyllaServer {
             batches += 1;
             selected_count += batch.len();
             let selected: std::collections::HashSet<_> = batch.iter().cloned().collect();
-            let head = work
+            let mut head = work
                 .recipient_items_head_at(batch, at)
                 .await
                 .map_err(|source| CardToolError::work(TOOL, source))?;
@@ -6181,13 +6204,14 @@ impl HyllaServer {
                 eligibility.clear();
             }
             let events = crate::board_channel::due_events(
-                &head,
+                &mut head,
                 channel,
                 &names,
                 &Default::default(),
                 &private,
                 &decided,
             )
+            .await
             .map_err(|source| CardToolError::work(TOOL, source))?;
             let events = crate::board_channel::declared_due_events(
                 work,
@@ -12420,6 +12444,87 @@ mod tests {
         cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("definition"));
         let path = Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("utf8");
         WorkGraph::open_at(&path, &cascade).await.expect("reopen")
+    }
+
+    #[tokio::test]
+    async fn card_get_refreshes_only_open_automatic_question_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "edited-question", "Original choice").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "edited-question").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        orch.run_card_edit(CardEditParams {
+            card_key: "edited-question".into(),
+            author: "orchestrator".into(),
+            version: None,
+            title: Some("Current choice".into()),
+            body: Some(String::new()),
+            links: None,
+            to: None,
+            editors: None,
+        })
+        .await
+        .unwrap();
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "edited-question".into(),
+                include_threads: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(read.questions[0].title.as_deref(), Some("Current choice"));
+        assert_eq!(read.questions[0].body, "Current choice");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
+        assert_eq!(entry.entry.entry.body, "Current choice");
+        work.answer(&question, Author::new("orchestrator").unwrap(), "yes")
+            .await
+            .unwrap();
+        orch.run_card_edit(CardEditParams {
+            card_key: "edited-question".into(),
+            author: "orchestrator".into(),
+            version: None,
+            title: Some("Later choice".into()),
+            body: Some("Later text".into()),
+            links: None,
+            to: None,
+            editors: None,
+        })
+        .await
+        .unwrap();
+        let answered = orch
+            .run_card_get(CardGetParams {
+                card_id: "edited-question".into(),
+                include_threads: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            answered.questions[0].title.as_deref(),
+            Some("Current choice")
+        );
+        assert_eq!(answered.questions[0].body, "Current choice");
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(entry.entry.title.as_deref(), Some("Current choice"));
+        assert_eq!(entry.entry.entry.body, "Current choice");
     }
 
     /// A card read lists its comments, outcomes and a question's answers in
