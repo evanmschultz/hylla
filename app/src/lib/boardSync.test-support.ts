@@ -47,6 +47,7 @@ function withheld<T extends KanbanFreeCard | KanbanCard>(card: T): T {
 export const TEST_BOARD_SYNC = {
   mark_poll_ms: 1000,
   archived_page_bytes: 262144,
+  comment_timeout_ms: 60_000,
 };
 
 /** Not one of the board's lazy reads: the test's own switch answers it. */
