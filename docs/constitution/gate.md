@@ -150,6 +150,11 @@ cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-
   CI's `changes` job asks it with `cargo xtask gate-plan --github-output`. There is no second map.
 - The local gate is light: format, clippy and the unit tests of the changed crates, the changed
   area's front-end unit tests, and the typecheck. Run it before anything goes remote.
+- `browser-guard` runs locally for every non-prose `app/` change. Its four specs and desktop
+  project are declared once in `gate_map.rs::browser_guard_argv`. The recipe and shared-backend
+  runner consume that argv. A front-end-only change uses the base's shared binaries without a
+  Rust backend build. Its stamp and argv scope are distinct from `e2e` and `e2e-full`.
+  Prose-only changes skip it and name why. Full e2e remains heavy-only locally.
 - The heavy tiers that a hosted job runs are skipped locally, each named "on the pull request's CI"
   with the job that runs it: `tauri-test` and `mobile-test` (`tauri-suites`), `foundation`
   (`test`), and `e2e` (`e2e`: on a pull request the Playwright project `webkit-1280x800` plus the
@@ -763,6 +768,17 @@ if runs real-app; then
       HYLLA_POLICY_APP_BIN="$GATE_TAURI/debug/hylla-app" cargo nextest run --locked \
       -p hylla-cli --test policy_mint_board --run-ignored only \
       -E 'test(=the_app_host_serves_the_board_gate_and_channel)' --no-fail-fast
+  fi
+fi
+if runs browser-guard; then
+  if [ -n "${HYLLA_E2E_PREBUILT_DIR:-}" ] || [ "${HYLLA_E2E_REUSE_SERVER:-}" = 1 ]; then
+    printf 'GATE_RESULT: FAIL (unmanaged browser guard backend)\n'
+    exit 1
+  fi
+  if [ "$GATE_BACKEND" = shared ]; then
+    step browser-guard env CARGO_TARGET_DIR="$GATE_TARGET" python3 -B .claude/tools/lanes.py gate-tier browser-guard --checkout . --base "$GATE_BACKEND_COMMIT"
+  else
+    step browser-guard env -C app CARGO_TARGET_DIR="$GATE_TARGET" "${GATE_BROWSER_GUARD_ARGV[@]}"
   fi
 fi
 # `test:e2e` type-checks only the e2e project; the src project is `frontend-static`'s, above. Its
