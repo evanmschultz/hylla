@@ -109,7 +109,7 @@ mod tests {
             vec!["--testNamePattern", r"^a\\\^\$\.\*\+\?\(\)\[\]\{\}\|z$"]
         );
     }
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     const SPEC: &str = "tests/real-app/links.test.ts";
     const CASE: &str = "suite Show N more";
