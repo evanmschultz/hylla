@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py interpreter_heredoc_guard.py cargo_target_guard.py queue_guard.py graph_query_guard.py app_control_guard.py signal_guard.py || exit 2",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/fail_closed.py\" secret_guard.py tcc_guard.py lane_mint_guard.py subagent_gate.py rg_replace_guard.py interpreter_heredoc_guard.py pipe_head_tail_guard.py cargo_target_guard.py queue_guard.py graph_query_guard.py app_control_guard.py signal_guard.py || exit 2",
             "onFailure": "block",
             "timeout": 35
           }

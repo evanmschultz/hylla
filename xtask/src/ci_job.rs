@@ -1028,7 +1028,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
 /// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
 /// `.githooks/` suites drive the commit hook through real `git commit`s.
-const HOOK_GUARD_SUITES: [&str; 14] = [
+const HOOK_GUARD_SUITES: [&str; 15] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
@@ -1038,6 +1038,7 @@ const HOOK_GUARD_SUITES: [&str; 14] = [
     ".claude/hooks/queue_guard_test.py",
     ".claude/hooks/rg_replace_guard_test.py",
     ".claude/hooks/interpreter_heredoc_guard_test.py",
+    ".claude/hooks/pipe_head_tail_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
     ".githooks/commit_fmt_guard_test.py",
@@ -2694,6 +2695,7 @@ pub(crate) mod tests {
             ".claude/hooks/lane_mint_guard_test.py",
             ".claude/hooks/rg_replace_guard_test.py",
             ".claude/hooks/interpreter_heredoc_guard_test.py",
+            ".claude/hooks/pipe_head_tail_guard_test.py",
             ".claude/hooks/tcc_guard_test.py",
             ".claude/hooks/signal_guard_test.py",
             ".githooks/commit_fmt_guard_test.py",
