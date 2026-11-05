@@ -88,6 +88,23 @@ with mock.patch.object(os, 'kill', side_effect=no_signal), \\
 """
 
 
+# A command read before its interpreter re-execs itself is recorded under the name it had then
+# (Homebrew's framework `bin/python3.14` execs `Python.app` at start). The wrapper has no way to
+# time this, so the record is made stale on purpose.
+RUNNER_ANCHOR = "with mock.patch.object(os, 'kill', side_effect=no_signal)"
+STALE_NAME = """
+original_record = lanes.record_slot_command
+def record_before_reexec(root, slot, pid, token, job=None, witness=None):
+    original_record(root, slot, pid, token, job, witness=witness)
+    path = pathlib.Path(lanes.slot_command_path(root, slot))
+    record = json.loads(path.read_text())
+    if record['pid'] != record['witness']['pid']:
+        record['identity'][1] = '/name/before/its/re-exec'
+        path.write_text(json.dumps(record))
+lanes.record_slot_command = record_before_reexec
+"""
+
+
 EARLY_EXIT_RUNNER = """
 import sys
 print('words on stdout')
@@ -183,7 +200,11 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
                 self.fail(f'{label}: not within 15 s{said}')
             time.sleep(.02)
 
-    def external_run(self, desired_cleanup=False):
+    def external_run(self, desired_cleanup=False, stale_name=False):
+        runner = RUNNER
+        if stale_name:
+            self.assertIn(RUNNER_ANCHOR, runner)
+            runner = runner.replace(RUNNER_ANCHOR, STALE_NAME + '\n' + RUNNER_ANCHOR)
         exe = self.box / 'external' / 'sleeper'
         exe.parent.mkdir()
         # Same compiled-sleeper boundary as lanes_test.build_dir_sleeper.
@@ -196,7 +217,7 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
         try:
             self.wait_for((self.root / 'bystander').exists, 'bystander ready')
             wrapper = self.start_wrapper(
-                [sys.executable, '-B', '-c', RUNNER, str(Path(__file__).parent),
+                [sys.executable, '-B', '-c', runner, str(Path(__file__).parent),
                  str(self.root), 'external-owner', str(exe), COMMAND,
                  'bound' if desired_cleanup else 'unbound'])
             self.wait_for(lambda: all(written(self.root / name)
@@ -219,7 +240,10 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
             self.wait_for(command_record.exists, 'queued command identity recorded', wrapper=wrapper)
             record = json.loads(command_record.read_text())
             self.assertEqual(record['token'], holder['token'])
-            self.assertEqual(lanetest.identity(record['pid']), tuple(record['identity']))
+            # The start alone, as `_gone` judges it: the record may hold the name from before the
+            # interpreter re-exec'd itself, and only a different start is another process.
+            self.assertEqual(lanetest.identity(record['pid'])[0], record['identity'][0])
+            self.assertFalse(lanes._gone(record['pid'], record['identity']))
             lock = str(self.root / f".hylla-run-slot-{holder['slot']}.lock")
             holders = lanetest.lease_holders(lock)
             self.assertIn(record['pid'], holders)
@@ -304,6 +328,11 @@ class QueuedExternalOwnershipTest(unittest.TestCase):
 
     def test_new_external_launch_cleanup_requires_ownership_binding(self):
         self.external_run(desired_cleanup=True)
+
+    def test_a_command_recorded_before_its_reexec_is_read_as_live(self):
+        """Exec keeps the pid and the start and changes the name. Catches: the record's name
+        compared with the live one, which fails on a host whose interpreter re-execs at start."""
+        self.external_run(stale_name=True)
 
     def test_launch_api_refuses_missing_context_and_non_command_caller(self):
         with mock.patch.object(subprocess, 'Popen') as launch:

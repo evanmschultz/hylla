@@ -177,6 +177,8 @@ class FakeDesktop:
                 if not m or m.group(1) not in fake.opened or m.group(1) in fake.closed:
                     return self._reply({"error": "invalid session id"}, 404)
                 cmd, args = json.loads(raw)["args"]
+                if cmd == "__lane_window_label":
+                    return self._reply("main")
                 fake.invoked.append((cmd, args))
                 return self._reply(fake.answer(cmd, args))
 

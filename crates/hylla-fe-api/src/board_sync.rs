@@ -152,7 +152,7 @@ pub async fn kanban_board_since(
     request: &KanbanBoardSinceRequest,
 ) -> Result<KanbanBoardChanges, KanbanBoardError> {
     snapshot_of(request.since)?;
-    let view = BoardView::read_now(work, settings).await?;
+    let mut view = BoardView::read_now(work, settings).await?;
     // A card a decision is ahead on reads differently from the copy the
     // reader holds, though `work.db` did not change it: it travels until its
     // answer lands, which then moves its seq.
@@ -168,6 +168,13 @@ pub async fn kanban_board_since(
     let nothing_held = KanbanBoardHeld::default();
     let held = if whole { &nothing_held } else { &request.held };
 
+    let mut reached = Vec::new();
+    for id in view.head.ids_of(WorkNodeKind::Card) {
+        if view.head.card_touched(&id)? > since || ahead.contains(&id) {
+            reached.push(id);
+        }
+    }
+    view.head.prepare_card_question_words(&reached).await?;
     let mut cards = Vec::new();
     let mut free_cards = Vec::new();
     let mut archived = Vec::new();
@@ -189,7 +196,7 @@ pub async fn kanban_board_since(
             }
             continue;
         }
-        match view.entry(&id)? {
+        match view.entry(&id).await? {
             Some(BoardEntry::Run(mut card)) => {
                 withhold_run(&mut card);
                 crate::work_board::settings_requests_now(work, settings, &mut card.questions)
@@ -314,6 +321,7 @@ pub async fn board_sync_decl(settings: &SettingsDb) -> Result<BoardSyncDecl, Kan
     Ok(BoardSyncDecl {
         mark_poll_ms: declared.mark_poll_ms.get(),
         archived_page_bytes: declared.archived_page_bytes.get(),
+        comment_timeout_ms: declared.comment_timeout_ms.get(),
     })
 }
 
@@ -388,7 +396,7 @@ pub async fn kanban_archived_page(
         {
             continue;
         }
-        let Some(BoardEntry::Archived(mut card)) = view.entry(id)? else {
+        let Some(BoardEntry::Archived(mut card)) = view.entry(id).await? else {
             continue;
         };
         crate::work_board::settings_requests_now(work, settings, &mut card.questions).await?;
