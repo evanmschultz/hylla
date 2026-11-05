@@ -17,8 +17,8 @@ use std::path::Path;
 use camino::Utf8PathBuf;
 use hylla_config::Cascade;
 use hylla_work::{Author, DeclaredColumns, NewCard, WorkGraph};
-use real_app::{RealApp, wdio_bin};
-use serde_json::{Value, json};
+use real_app::{wdio_bin, RealApp};
+use serde_json::{json, Value};
 
 const TITLE: &str = "Board control spike";
 
@@ -277,14 +277,12 @@ async fn real_app_board_control_reaches_the_stores_over_ipc() {
         .await
         .expect("settings.db");
     assert!(settings.board_archived_lane().await.expect("lane").shown);
-    assert!(
-        settings
-            .board_colours()
-            .await
-            .expect("colours")
-            .iter()
-            .any(|c| c.name == colour)
-    );
+    assert!(settings
+        .board_colours()
+        .await
+        .expect("colours")
+        .iter()
+        .any(|c| c.name == colour));
     let columns = hylla_work::board_columns(&settings).await.expect("columns");
     assert!(columns.get(new_column).is_err(), "removed");
 }
@@ -555,12 +553,10 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     let saved = &out["second"]["saved"];
     assert_eq!(saved["size"], json!(2 * 1024 * 1024 + 10), "{out}");
     let on_disk = std::fs::read(saved["path"].as_str().expect("saved path")).expect("saved file");
-    assert!(
-        on_disk
-            .iter()
-            .enumerate()
-            .all(|(i, b)| usize::from(*b) == i % 251)
-    );
+    assert!(on_disk
+        .iter()
+        .enumerate()
+        .all(|(i, b)| usize::from(*b) == i % 251));
     assert!(
         saved["path"]
             .as_str()
