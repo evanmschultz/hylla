@@ -2758,6 +2758,17 @@ impl WorkGraph {
             .and_then(NonZeroU32::new))
     }
 
+    /// The embedding rows `work.db`'s open left open because their history
+    /// is corrupt, `None` when there were none or when the storage was handed
+    /// in whole. The board opened anyway; a write that closes such a row's
+    /// node refuses.
+    #[must_use]
+    pub fn embedding_sweep_warning(&self) -> Option<hylla_storage_sqlite::EmbeddingSweepWarning> {
+        self.file
+            .as_ref()
+            .and_then(|store| store.embedding_sweep_warning())
+    }
+
     /// The lock policy this graph's `work.db` was opened under, `None` when
     /// its storage was handed in whole.
     #[must_use]

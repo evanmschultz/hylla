@@ -179,6 +179,75 @@ async fn limit(settings: &SettingsDb) -> Option<u64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn delivery_policy_waits_for_approval_and_denial_preserves_the_row() {
+    let (sink, _pushes) =
+        hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());
+    let fixture = Fixture::new(&sink);
+    let mut serve = Serve::spawn(fixture.path());
+    let settings = fixture.settings().await;
+    let before = settings
+        .require_board_delivery()
+        .await
+        .expect("seeded policy");
+    let requested = json!({"skip_states":[],"skip_columns":["done"]});
+    let request = waiting(&serve.call("hylla_settings_board_delivery_set", requested.clone()));
+    assert_eq!(
+        settings.require_board_delivery().await.expect("pending"),
+        before
+    );
+    assert_eq!(request.body["once_approved"][0]["settings"], requested);
+    decide(fixture.path(), &request, CardDecision::Approve, "")
+        .await
+        .expect("approve");
+    let read = serve.call("hylla_settings_board_delivery_get", json!({}));
+    assert_eq!(
+        read["result"]["structuredContent"]["settings"], requested,
+        "{read}"
+    );
+    let approved = settings.require_board_delivery().await.expect("approved");
+    let request = waiting(&serve.call(
+        "hylla_settings_board_delivery_set",
+        json!({"skip_states":["waiting"],"skip_columns":[]}),
+    ));
+    decide(
+        fixture.path(),
+        &request,
+        CardDecision::Deny,
+        "Keep delivery unchanged",
+    )
+    .await
+    .expect("deny");
+    assert_eq!(
+        settings.require_board_delivery().await.expect("denied"),
+        approved
+    );
+    let before_invalid = settings.setting_get("board.delivery").await.expect("row");
+    for bad in [
+        json!({"skip_states":["unknown"],"skip_columns":[]}),
+        json!({"skip_states":[],"skip_columns":["unknown-delivery-column"]}),
+        json!({"skip_states":["archived","archived"],"skip_columns":[]}),
+    ] {
+        let response = serve.call("hylla_settings_board_delivery_set", bad);
+        assert!(
+            response.get("error").is_some() || response["result"]["isError"] == true,
+            "{response}"
+        );
+        assert!(
+            !response.to_string().contains("waiting_for_approval"),
+            "{response}"
+        );
+        assert_eq!(
+            settings
+                .setting_get("board.delivery")
+                .await
+                .expect("unchanged"),
+            before_invalid
+        );
+    }
+    serve.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn board_catchup_waits_for_approval_and_denial_preserves_the_row() {
     let (sink, _pushes) =
         hylla_test_support::fixture_server::spawn_recording_fixture_server(200, Vec::new());

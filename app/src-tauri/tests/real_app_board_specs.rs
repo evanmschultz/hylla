@@ -181,6 +181,17 @@ async fn real_app_header_stays_open_after_title_press_and_typing() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_board_delivery_settings() {
+    real_app::run_specs_as(
+        "real_app_board_delivery_settings",
+        &["tests/real-app/board-delivery.test.ts"],
+        Writer::None,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
 async fn real_app_long_refused_retry_reason() {
     real_app::run_case_as(
         "real_app_long_refused_retry_reason",

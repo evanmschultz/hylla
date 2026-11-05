@@ -36,6 +36,7 @@ mod attachment_limits;
 mod board_catchup;
 mod board_claim;
 mod board_control;
+mod board_delivery;
 mod board_embedding;
 mod board_names;
 mod board_recipients;
@@ -111,6 +112,9 @@ pub use board_claim::{
 pub use board_control::{
     ArchivedLane, BOARD_ARCHIVED_LANE_KEY, BOARD_SUB_CARDS_KEY, BoardColourDecl, BoardTagDecl,
     BoardTags, ESCALATION_ENTRY_LABEL, SubCards, shown_column,
+};
+pub use board_delivery::{
+    BOARD_DELIVERY_KEY, BoardDeliverySettings, BoardDeliveryState, shipped_board_delivery,
 };
 pub use board_names::{
     BOARD_ALIASES_KEY, BOARD_AUTHOR_KEY_PREFIX, BOARD_IDENTITY_KEY_PREFIX, BoardAliases,
