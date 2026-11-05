@@ -21685,3 +21685,27 @@ failed tier; a merge lands with hosted CI red.
 
 Broken if: a rare edge case holds a merge; a slow, unsafe or core-breaking change merges; a ready
 piece waits for a big batch; an edge case is turned off with no card or no code comment.
+
+## DL-766 · A WRITE NEVER WAITS FOR ITS EMBEDDING; SEED REMAKES START EMPTY; ONE GRAPH-CHANGE COUNT PER INGEST OR GDD WRITE; FULL BROWSER RUN WEEKLY; NO MIGRATION CODE BEFORE RELEASE (dev-ruled 2026-11-05, cards q-all-lanes-notes-answers-2026-11-05 S1-S4, q-board-speed-ci-cadence-2026-11-05 Q2, q-lanes-versioning-decisions-2026-11-05: "background of fucking course ... a save isn't held by embeddings, but search is limited on that node to just keyword until it is in and caller knows a count of what nodes don't have embeddings yet"; "the same should be true for corpus ingest and gdd"; "weekly, yes!"; "we are fucking pre mvp ... we will remove ALL migration code")
+
+1. **A write returns at once; its embedding runs right after, as a job in one declared queue** —
+   board writes, corpus ingest and each GDD write, a large ingest and a small piecemeal edit alike.
+   Until its vector exists, an item is found by keyword search only, is never a vector match, and
+   shows a loud "embedding pending" status. Every search reply reports how many items in its scope
+   are not yet embedded. A failed job is loud. Amends DL-161 and the EMBEDDINGS ALWAYS rule ("an
+   ingest never publishes vector-less") and DL-727 (a board write embeds before it answers).
+2. **A seed remake starts from an empty build folder.** Lanes still start warm from the seed; only
+   remaking the seed after a lock or toolchain move starts empty, so a seed never grows.
+3. **The graph-change count rises once per finished ingest and once per completed GDD write,
+   including a small one, never through a per-row database trigger.** A failed or rolled-back write
+   never raises it.
+4. **The full browser test run (e2e-full) runs weekly.** Amends DL-741 item 1 (every other night).
+5. **Before release, no migration code.** The schema version and the names are set at release to
+   what best practice then says, every migration so far is removed, and every database is ingested
+   again; the old dogfood database is deleted. From release on, every schema change carries a
+   migration and a version.
+
+Broken if: a save waits on the embedding service; an unembedded item shows as a vector match or a
+search reply hides how many are unembedded; a seed remake is cloned from the old seed; a per-row
+trigger counts graph changes; e2e-full runs more than weekly by schedule; migration code is added
+before release.
