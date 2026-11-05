@@ -66,6 +66,10 @@ impl Rig {
         let settings = hylla_settings::SettingsDb::open(&settings_path)
             .await
             .expect("settings");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery policy");
         hylla_work::board_columns(&settings).await.expect("columns");
         let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
             .await
@@ -3497,6 +3501,423 @@ async fn an_archived_card_moved_at_a_position_takes_no_place_in_the_column() {
             .contains("Put at place"),
         "{board}"
     );
+}
+
+/// One comment on `key` for `to`, and a serve going by `to` that lists what is pending.
+async fn pending_cards(rig: &Rig, keys: &[&str], to: &str) -> serde_json::Value {
+    let work = rig.work();
+    for key in keys {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("for-{key}"),
+                author: Author::new(ORCH).expect("author"),
+                body: format!("words on {key}"),
+                to: vec![to.into()],
+            },
+            &[(
+                WorkEdgeKind::On,
+                work.id_for(WorkNodeKind::Card, key).expect("id"),
+            )],
+        )
+        .await
+        .expect("item");
+    }
+    let read = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(to).expect("author"),
+            None,
+        ))
+        .run_board_pending(BoardPendingParams::default())
+        .await
+        .expect("pending");
+    serde_json::to_value(read).expect("pending json")
+}
+
+/// The keys `pending` names.
+fn pending_keys(pending: &serde_json::Value) -> Vec<&str> {
+    pending["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["card_id"].as_str().expect("key"))
+        .collect()
+}
+
+#[tokio::test]
+async fn pending_waiting_prefix_hydrates_its_thread_once_across_batches() {
+    const AGENT: &str = "agent-a";
+    const PREFIX: usize = 12;
+    let rig = Rig::new().await;
+    rig.settings()
+        .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+            skip_states: vec![hylla_settings::BoardDeliveryState::Waiting],
+            skip_columns: Vec::new(),
+        })
+        .await
+        .expect("skip unanswered cards");
+    rig.question_on("parent").await;
+    let work = rig.work();
+    let waiting = work.id_for(WorkNodeKind::Card, "parent").expect("card");
+    let visible = work.id_for(WorkNodeKind::Card, "other").expect("card");
+    // An unaddressed comment is payload only a whole-thread read needs.
+    let probe = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "unaddressed-hydration-probe".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "not addressed to the pending reader".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, waiting.clone())],
+        )
+        .await
+        .expect("probe");
+    let mut prefix_ids = Vec::new();
+    for index in 0..PREFIX {
+        let item = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: format!("a-waiting-{index:02}"),
+                    author: Author::new(ORCH).expect("author"),
+                    body: "addressed but waiting".into(),
+                    to: vec![AGENT.into()],
+                },
+                &[(WorkEdgeKind::On, waiting.clone())],
+            )
+            .await
+            .expect("waiting item");
+        prefix_ids.push(item.id);
+    }
+    let last = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "z-visible".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "visible after the waiting prefix".into(),
+                to: vec![AGENT.into()],
+            },
+            &[(WorkEdgeKind::On, visible)],
+        )
+        .await
+        .expect("visible item");
+    assert!(prefix_ids.iter().all(|id| id < &last.id));
+    let reads = || {
+        rig.faulty
+            .tracked_node_reads
+            .lock()
+            .expect("counter")
+            .as_ref()
+            .expect("armed counter")
+            .1
+    };
+    *rig.faulty.tracked_node_reads.lock().expect("counter") = Some((probe.id.clone(), 0));
+    work.card_thread_head_at(&waiting, work.high_water().await.expect("pin"))
+        .await
+        .expect("whole-thread positive control");
+    assert_eq!(reads(), 1, "the counter sees one real thread hydration");
+    *rig.faulty.tracked_node_reads.lock().expect("counter") = Some((probe.id, 0));
+    let reader = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            None,
+        ));
+    let page = reader
+        .run_board_pending(BoardPendingParams {
+            limit: Some(1),
+            cursor: None,
+        })
+        .await
+        .expect("pending reads through the waiting prefix");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].card_id, "other");
+    assert_eq!(page.items[0].item_id, last.id.to_string());
+    assert!(
+        !page.truncated,
+        "no eligible item remains after the visible card"
+    );
+    assert_eq!(
+        reads(),
+        1,
+        "one pinned pending request must hydrate the waiting thread once, not once per two-item batch"
+    );
+}
+
+#[tokio::test]
+async fn pending_refuses_typed_when_external_policy_changes_during_thread_read() {
+    const AGENT: &str = "agent-a";
+    let rig = Rig::new().await;
+    rig.question_on("parent").await;
+    rig.settings()
+        .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+            skip_states: vec![hylla_settings::BoardDeliveryState::Waiting],
+            skip_columns: vec![],
+        })
+        .await
+        .expect("policy");
+    let work = rig.work();
+    let parent = work.id_for(WorkNodeKind::Card, "parent").expect("parent");
+    let probe = work
+        .create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "mid-read-unaddressed-probe".into(),
+                author: Author::new(ORCH).expect("author"),
+                body: "probe".into(),
+                to: vec![],
+            },
+            &[(WorkEdgeKind::On, parent.clone())],
+        )
+        .await
+        .expect("probe");
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "mid-read-addressed".into(),
+            author: Author::new(ORCH).expect("author"),
+            body: "due".into(),
+            to: vec![AGENT.into()],
+        },
+        &[(WorkEdgeKind::On, parent)],
+    )
+    .await
+    .expect("due");
+    let external = hylla_settings::SettingsDb::open(&rig.settings_path)
+        .await
+        .expect("external handle");
+    *rig.faulty.before_selected_node.lock().expect("hook") = Some((
+        probe.id,
+        Box::pin(async move {
+            external
+                .board_delivery_set(&hylla_settings::BoardDeliverySettings {
+                    skip_states: vec![],
+                    skip_columns: vec![],
+                })
+                .await
+                .expect("external change");
+        }),
+    ));
+    let reader = rig
+        .server
+        .clone()
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            None,
+        ));
+    let error = reader
+        .run_board_pending(BoardPendingParams {
+            limit: Some(1),
+            cursor: None,
+        })
+        .await
+        .expect_err("mixed settings must refuse the whole response");
+    assert!(matches!(error, CardToolError::DeliverySettingsChanged));
+    let wire: rmcp::ErrorData = error.into();
+    let data = wire.data.expect("typed data");
+    assert_eq!(data["hylla_error"], "delivery-settings-changed");
+    assert_eq!(data["retryable"], true);
+    assert!(wire.message.contains("ask again"));
+    assert!(
+        rig.faulty
+            .before_selected_node
+            .lock()
+            .expect("hook")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn pending_rechecks_cached_waiting_eligibility_when_policy_changes_between_batches() {
+    const AGENT: &str = "agent-a";
+    for initially_waiting in [false, true] {
+        let rig = Rig::new().await;
+        rig.card("blocked", "ready", None).await;
+        rig.card("switch", "ready", None).await;
+        rig.question_on("parent").await;
+        let policy = |waiting| hylla_settings::BoardDeliverySettings {
+            skip_states: if waiting {
+                vec![hylla_settings::BoardDeliveryState::Waiting]
+            } else {
+                Vec::new()
+            },
+            skip_columns: vec!["ready".into()],
+        };
+        rig.settings()
+            .board_delivery_set(&policy(initially_waiting))
+            .await
+            .expect("initial policy");
+        let work = rig.work();
+        let mut ids = Vec::new();
+        for (key, card) in [
+            ("a-parent-first", "parent"),
+            ("b-blocked", "blocked"),
+            ("c-blocked", "blocked"),
+            ("d-switch", "switch"),
+            ("e-parent-next", "parent"),
+            ("f-visible", "other"),
+        ] {
+            let item = work
+                .create(
+                    NewWorkNode {
+                        kind: WorkNodeKind::Comment,
+                        key: key.into(),
+                        author: Author::new(ORCH).expect("author"),
+                        body: key.into(),
+                        to: vec![AGENT.into()],
+                    },
+                    &[(
+                        WorkEdgeKind::On,
+                        work.id_for(WorkNodeKind::Card, card).expect("card"),
+                    )],
+                )
+                .await
+                .expect("addressed item");
+            ids.push(item.id);
+        }
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        let settings = rig.settings().clone();
+        let changed_policy = policy(!initially_waiting);
+        // The switch is on another card, so waiting-thread hydration cannot fire it early.
+        *rig.faulty.before_selected_node.lock().expect("hook") = Some((
+            ids[3].clone(),
+            Box::pin(async move {
+                settings
+                    .board_delivery_set(&changed_policy)
+                    .await
+                    .expect("changed policy");
+            }),
+        ));
+        let reader =
+            rig.server
+                .clone()
+                .with_board_channel(crate::board_channel::BoardChannel::new(
+                    std::time::Duration::from_millis(1),
+                    Author::new(AGENT).expect("author"),
+                    None,
+                ));
+        // The first three candidates cache the parent's answer but cannot fill this page.
+        let page = reader
+            .run_board_pending(BoardPendingParams {
+                limit: Some(2),
+                cursor: None,
+            })
+            .await
+            .expect("pending across a policy change");
+        assert!(
+            rig.faulty
+                .before_selected_node
+                .lock()
+                .expect("hook")
+                .is_none(),
+            "the next batch must commit the policy change"
+        );
+        let actual: Vec<_> = page
+            .items
+            .iter()
+            .map(|item| (item.card_id.as_str(), item.item_id.as_str()))
+            .collect();
+        let parent_item = ids[if initially_waiting { 4 } else { 0 }].to_string();
+        let visible_item = ids[5].to_string();
+        assert_eq!(
+            actual,
+            vec![
+                ("parent", parent_item.as_str()),
+                ("other", visible_item.as_str())
+            ],
+            "initial waiting exclusion: {initially_waiting}"
+        );
+        assert!(
+            !page.truncated,
+            "only these two item identities are eligible"
+        );
+    }
+}
+
+/// A recorded move into a private column takes an item off `pending`, though the card's
+/// row still says the open column: its key and its item's id tell a reader it is there.
+#[tokio::test]
+async fn pending_names_no_card_a_decision_takes_private() {
+    let rig = Rig::new().await;
+    rig.card("hush", "backlog", None).await;
+    rig.card("seen", "backlog", None).await;
+    rig.decided_ahead("hush").await;
+    rig.set_private("done", true).await;
+
+    let pending = pending_cards(&rig, &["hush", "seen"], "agent-a").await;
+    assert_eq!(pending_keys(&pending), vec!["seen"], "{pending}");
+    assert!(!pending.to_string().contains("hush"), "{pending}");
+}
+
+/// The reverse: an item on a card a recorded move takes out of a private column is
+/// pending, though the row still says the private column. Only that card comes back.
+#[tokio::test]
+async fn pending_names_a_card_a_decision_brings_out() {
+    let rig = Rig::new().await;
+    rig.card("moved", "ready", None).await;
+    rig.card("kept", "ready", None).await;
+    rig.decided_ahead("moved").await;
+    rig.set_private("ready", true).await;
+
+    let pending = pending_cards(&rig, &["moved", "kept"], "agent-a").await;
+    assert_eq!(pending_keys(&pending), vec!["moved"], "{pending}");
+}
+
+/// A serve pinned to one card lists nothing from another, so a damaged decision there
+/// stops nothing, though its item is in the batch `pending` reads.
+#[tokio::test]
+async fn pending_on_a_pin_reads_past_a_damaged_decision_outside_it() {
+    const AGENT: &str = "agent-a";
+    let rig = Rig::new().await;
+    let work = rig.work();
+    for key in ["parent", "other"] {
+        work.create(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: format!("for-{key}"),
+                author: Author::new(ORCH).expect("author"),
+                body: format!("words on {key}"),
+                to: vec![AGENT.into()],
+            },
+            &[(
+                WorkEdgeKind::On,
+                work.id_for(WorkNodeKind::Card, key).expect("id"),
+            )],
+        )
+        .await
+        .expect("item");
+    }
+    rig.decided_ahead("other").await;
+    assert_eq!(
+        hylla_test_support::sqlite_fault::damage_with(
+            rig.settings_path.as_std_path(),
+            "UPDATE settings_decisions SET recipients = '[1]'",
+        ),
+        1,
+        "one decision to damage"
+    );
+    let read = rig
+        .pinned_with_settings("parent")
+        .await
+        .with_board_channel(crate::board_channel::BoardChannel::new(
+            std::time::Duration::from_millis(1),
+            Author::new(AGENT).expect("author"),
+            Some("parent".to_owned()),
+        ))
+        .run_board_pending(BoardPendingParams::default())
+        .await
+        .expect("the damage is outside the pin");
+    let pending = serde_json::to_value(read).expect("pending json");
+    assert_eq!(pending_keys(&pending), vec!["parent"], "{pending}");
 }
 
 /// A thread row gone under an open edge is damage on its card, whichever edge points

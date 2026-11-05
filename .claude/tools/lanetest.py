@@ -169,8 +169,10 @@ def finish_cases(suite, cases_var, ended, failures):
             json.dump({"suite": suite, "cases_var": cases_var, "cases": cases,
                        "outside": outside, "complete": True}, f)
         os.replace(out + ".part", out)
-    for f in failures:
-        print(f)
+    for index, failure in enumerate(failures):
+        owner = next((case["case"] for case in ended
+                      if case["span"][0] <= index < case["span"][1]), "outside")
+        print(f"{owner}: {failure}")
     print(f"{suite}: {len(ended)} case(s), {len(failures)} failure(s)")
     return 1 if failures or not ended else 0
 

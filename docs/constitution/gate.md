@@ -90,6 +90,26 @@ CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants CARGO_BUILD_JOBS=4
   --output <scratch root>/hylla-mutants-<job>
 ```
 
+- **The Tauri crate is its own workspace,** and its config pins its baseline (`.hylla/cargo-tauri.toml`
+  sets `build.target-dir`). `CARGO_TARGET_DIR` outranks the pinned config in cargo's own order, so the
+  build goes to the mutants target. Its path deps point above its folder, which cargo-mutants' copy
+  of the tree cannot follow (its Troubleshooting page: such a tree needs `--in-place`). So:
+  - **`--in-place`, in a lane of its own** that nothing else uses while it runs, never in `main`: it
+    edits the lane's files and puts them back.
+  - **No `--jobs`:** cargo-mutants refuses it with `--in-place`.
+  - From `app/src-tauri` itself, with a diff relative to that folder. No `-d`, `--dir` or
+    `--manifest-path`.
+  - **`git status --short` empty before and after.** A run killed midway can leave a mutated file;
+    the orchestrator restores it, and nothing lands from the lane until it is clean.
+  - Each baseline builds and tests the whole crate: about ten minutes under load.
+
+```bash
+git diff --relative=app/src-tauri --output=<scratchpad>/tauri.diff <merge base> -- app/src-tauri
+cd app/src-tauri && git status --short && CARGO_TARGET_DIR=<scratch root>/hylla-gate-lane-<job>-mutants \
+  CARGO_BUILD_JOBS=4 cargo mutants --in-place --in-diff <scratchpad>/tauri.diff \
+  --output <scratch root>/hylla-mutants-<job>-tauri && git status --short
+```
+
 - Mutation builds can replace cached test binaries. Every artifact destination, including env,
   Cargo config, forwarded arguments and `.cargo/mutants.toml`, must use an absolute
   `<scratch root>/hylla-gate-lane-<job>-mutants` target. The shared guard rejects baseline targets.
@@ -866,7 +886,10 @@ runner setup plus ONE call to `cargo xtask ci-job <job>`**; the checks live in t
 map (`cargo xtask gate-plan --github-output`), and `lint`, `test`, `frontend-static`,
 `frontend-unit`, `e2e` (Linux) and `tauri-suites` (macOS) each run unless the map said `false`. A
 selector that fails runs them all. The `test` job runs only the map's packages
-(`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. `e2e` runs the
+(`XTASK_CI_TEST_PACKAGES`), the whole workspace when everything is selected. Hosted, it runs as
+`TEST_SHARDS` shards (`XTASK_CI_TEST_SHARD`): each builds the whole workspace and runs its
+`--partition hash:<i>/<n>` of the tests, so each test runs on exactly one shard, and shard 1 also
+runs the foundation ratchet. Unset, `ci-job test` runs everything unsharded. `e2e` runs the
 Playwright project `webkit-1280x800` against the real devserver, seeded as the local tier seeds
 it (DL-716 item 3). `e2e-full.yml` runs the whole matrix of every config, split across shard jobs
 (`XTASK_CI_E2E_SHARD`): every other night (DL-741), on dispatch, and called by `release.yml`, whose every other job
@@ -923,7 +946,9 @@ What the code cannot say for itself:
   reaches it: `test:e2e` checks only the e2e project, so a `src` module no spec imports is
   type-checked by no other step (DL-335).
 - `frontend-unit`: each vitest project runs independently, so a red project cannot hide the other's
-  verdict.
+  verdict. Hosted, it runs as `FRONTEND_UNIT_SHARDS` shards (`XTASK_CI_FRONTEND_UNIT_SHARD`): each
+  runs its slice of app's spec files, and shard 1 also runs mobile's vitest and the lanes suites.
+  Unset, `ci-job frontend-unit` runs everything unsharded.
 - `deps-security`: each scanner runs independently. No step of the §2.1 recipe runs it, so an open
   advisory is caught by hosted CI: on a pull request that changes what it reads, and daily. The
   answer is the dependency bump, never demoting the tier. A merge into `main` does not re-run it;

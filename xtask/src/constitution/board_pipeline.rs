@@ -561,6 +561,100 @@ mod tests {
     }
 
     #[test]
+    fn board_export_serializes_the_exact_approved_document() {
+        let mut reader = fixture();
+        let approved =
+            prepare(&mut reader, "selection", "hylla.work@main/comment/fixture").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        super::super::export_approved(dir.path(), &approved, &mut reader, |from, to| {
+            std::fs::rename(from, to)
+        })
+        .unwrap();
+        let actual: Document = serde_json::from_slice(
+            &std::fs::read(dir.path().join(super::super::DOCUMENT)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(actual, approved.document);
+    }
+
+    #[test]
+    fn board_export_publication_failure_cleans_owned_staging_and_keeps_destination() {
+        let mut reader = fixture();
+        let approved =
+            prepare(&mut reader, "selection", "hylla.work@main/comment/fixture").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(super::super::DOCUMENT);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"original document").unwrap();
+        let mut reached = false;
+        let error =
+            super::super::export_approved(dir.path(), &approved, &mut reader, |from, to| {
+                reached = true;
+                let staged: Document =
+                    serde_json::from_slice(&std::fs::read(from).unwrap()).unwrap();
+                assert_eq!(staged, approved.document);
+                assert_eq!(std::fs::read(to).unwrap(), b"original document");
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected publication failure",
+                ))
+            })
+            .unwrap_err();
+        assert!(reached);
+        assert!(format!("{error:#}").contains("injected publication failure"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original document");
+        assert!(!target.with_extension("tmp-export").exists());
+    }
+
+    #[test]
+    fn board_export_target_drift_after_staging_refuses_before_publication() {
+        struct ChangingBoard {
+            inner: ProtocolFixture,
+            target: std::path::PathBuf,
+            observed: bool,
+        }
+        impl BoardRead for ChangingBoard {
+            fn card(&mut self, key: &str) -> Result<Card, PipelineError> {
+                if !self.observed {
+                    let staged: Document = serde_json::from_slice(
+                        &std::fs::read(self.target.with_extension("tmp-export")).unwrap(),
+                    )
+                    .unwrap();
+                    assert!(!staged.digest.is_empty());
+                    std::fs::write(&self.target, b"concurrent writer").unwrap();
+                    self.observed = true;
+                }
+                self.inner.card(key)
+            }
+            fn entry(&mut self, id: &str) -> Result<Entry, PipelineError> {
+                self.inner.entry(id)
+            }
+        }
+        let mut inner = fixture();
+        let approved = prepare(&mut inner, "selection", "hylla.work@main/comment/fixture").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(super::super::DOCUMENT);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"original document").unwrap();
+        let mut reader = ChangingBoard {
+            inner,
+            target: target.clone(),
+            observed: false,
+        };
+        let error = super::super::export_approved(dir.path(), &approved, &mut reader, |_, _| {
+            panic!("target drift must refuse before publication")
+        })
+        .unwrap_err();
+        assert!(reader.observed);
+        assert_eq!(
+            error.to_string(),
+            "export target changed before publication"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"concurrent writer");
+        assert!(!target.with_extension("tmp-export").exists());
+    }
+
+    #[test]
     fn published_nameless_rule_preserves_transport_identity_title_and_prose() {
         let body = "+++\nschema_version = 1\ntype = \"rule\"\napplies_to = \"all\"\nroles = []\nrequires = []\n+++\n\nUse the latest applicable decisions-log ruling for intent; resolve by DL number and explicit supersession. A summary's omission or narrower wording is a defect, not repeal. Only the developer may drop or defer ruled scope. Silence is never consent. Keep ruled-but-unbuilt obligations.\n\nDistinguish intended behaviour from shipped evidence. Code/git describe implementation; the board holds work order/status. Cite headings/searchable phrases; re-derive line coordinates.\n\nSource: HYLLA.md authority; preamble precedence; DL-348 item 11, DL-447/729. Required for every task.\n";
         let mut reader = fixture();
