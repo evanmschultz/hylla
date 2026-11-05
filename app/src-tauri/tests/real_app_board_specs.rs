@@ -8,7 +8,7 @@
 //! a card's own recipients changed after it is made), `board-control.test.ts`
 //! (moves by key and by AppKit's mouse, pins, archives, the card's menu opened
 //! on the press) and `drafts.test.ts` (a draft for no one, written on with the
-//! card's text editor, then sent). An
+//! card's text editor, then sent) and `card-edited-question.test.ts`. An
 //! orchestrator changes the board beside the person through `hylla serve` on
 //! the app's own data dir, with the app binary as the CLI.
 //!
@@ -29,7 +29,7 @@ use std::path::Path;
 use real_app::Writer;
 
 /// Each spec, and who besides the person writes on the board it reads.
-const SPECS: [(&str, Writer); 7] = [
+const SPECS: [(&str, Writer); 8] = [
     ("tests/real-app/board.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-send.test.ts", Writer::Orchestrator),
     ("tests/real-app/compose.test.ts", Writer::None),
@@ -37,6 +37,10 @@ const SPECS: [(&str, Writer); 7] = [
     ("tests/real-app/atpicker.test.ts", Writer::Orchestrator),
     ("tests/real-app/board-control.test.ts", Writer::Orchestrator),
     ("tests/real-app/drafts.test.ts", Writer::Orchestrator),
+    (
+        "tests/real-app/card-edited-question.test.ts",
+        Writer::Orchestrator,
+    ),
 ];
 
 /// Specs never start on a page WebKit counts as hidden: they would fail one
@@ -163,6 +167,112 @@ async fn real_app_board_specs_pass_against_the_real_desktop() {
         )
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_board_delivery_settings() {
+    real_app::run_specs_as(
+        "real_app_board_delivery_settings",
+        &["tests/real-app/board-delivery.test.ts"],
+        Writer::None,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_long_refused_retry_reason() {
+    real_app::run_case_as(
+        "real_app_long_refused_retry_reason",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a long refused-retry reason in the native safety scroll region",
+        Writer::Orchestrator,
+    ).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_comment_held_thread_recovers_on_release() {
+    real_app::run_case_as(
+        "real_app_comment_held_thread_recovers_on_release",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps an uncertain comment while its thread read is held and recovers on release",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_across_fixture_notices() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_across_fixture_notices",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_rejects_forbidden_committed_comment() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_rejects_forbidden_committed_comment",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read across fixture notice creation and retirement with a forbidden committed comment; isolated=true",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_failed_held_thread_recovers_with_channel() {
+    real_app::run_case_as(
+        "real_app_failed_held_thread_recovers_with_channel",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app recovers a failed held-thread read without another write or reopening; isolated=false",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_long_definite_refusal_stays_capped() {
+    real_app::run_case_as(
+        "real_app_long_definite_refusal_stays_capped",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a long definite refusal capped with Send reachable",
+        Writer::Orchestrator,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a window: run with --run-ignored and HYLLA_REALAPP_BIN"]
+async fn real_app_draft_clash_stays_whole() {
+    real_app::run_case_as(
+        "real_app_draft_clash_stays_whole",
+        "tests/real-app/board-send.test.ts",
+        "sending from the board on the real desktop app keeps a real draft clash whole in narrow layouts",
+        Writer::Orchestrator,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

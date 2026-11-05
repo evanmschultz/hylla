@@ -260,6 +260,10 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
+    pub(crate) fn publication_seam(&self) -> &hylla_sqlite::Conn {
+        &self.seam
+    }
+
     /// Opens (creating if absent) the database file at `path`.
     ///
     /// # Errors
