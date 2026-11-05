@@ -506,7 +506,12 @@ pub async fn kanban_card_now(
     settings: &SettingsDb,
     card_id: &str,
 ) -> Result<KanbanCardRead, KanbanBoardError> {
-    let view = BoardView::read_now(work, settings).await?;
+    let Some(view) = BoardView::read_card(work, card_id, Some(settings)).await? else {
+        return Ok(KanbanCardRead {
+            card: None,
+            free_card: None,
+        });
+    };
     let mut read = card_in(&view, card_id).await?;
     let names = settings.board_names().await?;
     if let Some(card) = read.card.as_mut() {
@@ -1729,6 +1734,70 @@ pub(crate) struct BoardView {
 }
 
 impl BoardView {
+    /// A selected card keeps its rendering context without other discussions or history.
+    async fn read_card(
+        work: &WorkGraph,
+        card_id: &str,
+        settings: Option<&SettingsDb>,
+    ) -> Result<Option<Self>, KanbanBoardError> {
+        let id = crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
+            id: card_id.to_owned(),
+        })?;
+        let at = work.high_water().await?;
+        let Some(_) = work.card_at(&id, at).await? else {
+            // Preserve the distinction between a missing card and an existing non-card.
+            return match work.node_version_at(&id, at).await {
+                Ok(_) => Err(KanbanBoardError::NotACard {
+                    id: card_id.to_owned(),
+                }),
+                Err(WorkError::Storage(StorageError::NodeNotFound { .. })) => Ok(None),
+                Err(error) => Err(error.into()),
+            };
+        };
+        let facts = work.card_facts_of_at(std::slice::from_ref(&id), at).await?;
+        let fact = facts
+            .first()
+            .ok_or_else(|| corrupt(&id, "card has no compact facts at its pin"))?;
+        let head = work.card_thread_head_at(&id, at).await?;
+        let origin = work.node_version_at(&id, fact.first_start).await?;
+        let created = BTreeMap::from([(id.clone(), origin)]);
+        let mut runs = BTreeMap::new();
+        for edge in head.edges_from(&id)? {
+            if edge.kind != WorkEdgeKind::StepOf {
+                continue;
+            }
+            let run = work.node_version_at(&edge.to, at).await?;
+            if run.node.kind != WorkNodeKind::Run {
+                return Err(corrupt(&id, "step_of does not name a run"));
+            }
+            let key = work
+                .recipient_items_head_at(vec![edge.to.clone()], at)
+                .await?
+                .key(&edge.to)?
+                .to_owned();
+            let dto = KanbanRun {
+                id: edge.to.as_str().to_owned(),
+                run_id: unescape(&edge.to, &key)?,
+                workflow: run.node.body,
+            };
+            runs.insert(edge.to, (key, dto));
+        }
+        // Other cards' pending decision moves change this card's position too.
+        // Pending identities are global; only decided requests need their payloads.
+        let ahead = match settings {
+            Some(settings) => DecisionsAhead::read(work, &head, settings).await?,
+            None => DecisionsAhead::default(),
+        };
+        let order = work.board_order_around_at(&facts, &ahead, at).await?;
+        Ok(Some(Self {
+            head,
+            runs,
+            created,
+            order,
+            ahead,
+        }))
+    }
+
     /// The board as every screen shows it: `work.db` at one write, with each
     /// decision `settings.db` already holds laid over its request
     /// ([`DecisionsAhead`]), so no read shows a decided request still asking.
@@ -1979,7 +2048,13 @@ pub async fn kanban_card(
     crate::parse_node_id(card_id).map_err(|_| KanbanBoardError::NotACard {
         id: card_id.to_owned(),
     })?;
-    card_in(&BoardView::read(work).await?, card_id).await
+    match BoardView::read_card(work, card_id, None).await? {
+        Some(view) => card_in(&view, card_id).await,
+        None => Ok(KanbanCardRead {
+            card: None,
+            free_card: None,
+        }),
+    }
 }
 
 /// Card `card_id` as `view` shows it, as [`kanban_card`] says.

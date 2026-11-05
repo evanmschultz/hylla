@@ -61,6 +61,59 @@ fn card(key: &str) -> NewCard {
 }
 
 #[tokio::test]
+async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let before_creation = work.high_water().await.unwrap();
+    let original = work
+        .create_card(card("pinned-identity"), &columns())
+        .await
+        .unwrap();
+    let created_at = work.high_water().await.unwrap();
+    let revised = work
+        .revise(&original, who("editor"), "Revised body")
+        .await
+        .unwrap();
+    let revised_at = work.high_water().await.unwrap();
+    let other = work
+        .create_card(card("other-identity"), &columns())
+        .await
+        .unwrap();
+    let other_at = work.high_water().await.unwrap();
+    work.delete_card(&revised).await.unwrap();
+    let deleted_at = work.high_water().await.unwrap();
+    drop(work);
+
+    let work = open(&dir).await;
+    for (pin, expected, start, end) in [
+        (created_at, &original, created_at, Some(revised_at)),
+        (revised_at, &revised, revised_at, Some(deleted_at)),
+        (other_at, &revised, revised_at, Some(deleted_at)),
+    ] {
+        let version = work.node_version_at(&original.id, pin).await.unwrap();
+        assert_eq!(&version.node, expected, "identity and payload at {pin:?}");
+        assert_eq!(version.window.version_start, start);
+        assert_eq!(version.window.version_end, end);
+    }
+    let other_version = work.node_version_at(&other.id, deleted_at).await.unwrap();
+    assert_eq!(other_version.node, other);
+    assert_eq!(other_version.window.version_start, other_at);
+    assert_eq!(other_version.window.version_end, None);
+    let never = work.id_for(WorkNodeKind::Card, "never-pinned").unwrap();
+    for (id, pin) in [
+        (&original.id, before_creation),
+        (&original.id, deleted_at),
+        (&never, created_at),
+    ] {
+        let result = work.node_version_at(id, pin).await;
+        assert!(
+            matches!(&result, Err(WorkError::Storage(StorageError::NodeNotFound { id: actual, .. })) if actual == id),
+            "missing identity must fail at {pin:?}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let work = open(&dir).await;

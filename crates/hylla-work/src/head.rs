@@ -1164,6 +1164,22 @@ impl WorkGraph {
         Ok(edges.into_iter().next().map(|edge| edge.to))
     }
 
+    /// One identity's version at a caller's pin, without reading its kind's history.
+    ///
+    /// # Errors
+    /// A missing or malformed row, or storage failure.
+    pub async fn node_version_at(
+        &self,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<WorkNodeVersion, WorkError> {
+        let row = self.storage.get_node_at(&self.scope, id, at).await?;
+        Ok(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        })
+    }
+
     /// A card's own thread at one pin, without other cards' discussions.
     /// Linked rows carry ownership context but never expand another discussion.
     ///
