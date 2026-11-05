@@ -319,6 +319,10 @@ pub fn router(state: RouterState) -> Router {
         .route("/board_search", post(board_search_route))
         .route("/board_search_retry", post(board_search_retry_route))
         .route(
+            "/board_delivery_settings",
+            get(board_delivery_settings_get).post(board_delivery_settings_set),
+        )
+        .route(
             "/board_search_settings",
             get(board_search_settings_get).post(board_search_settings_set),
         )
@@ -1061,6 +1065,23 @@ async fn concept_analogy_policy_set(
             .settings
             .concept_analogy_policy_set(body.policy, body.expected)
             .await?,
+    ))
+}
+
+async fn board_delivery_settings_get(
+    State(state): State<RouterState>,
+) -> Result<Json<serde_json::Value>, SettingsHttpError> {
+    let settings = crate::board_delivery::board_delivery_settings(&state.settings).await?;
+    Ok(Json(serde_json::json!({ "settings": settings })))
+}
+
+async fn board_delivery_settings_set(
+    State(state): State<RouterState>,
+    WireJson(settings): WireJson<hylla_settings::BoardDeliverySettings>,
+) -> Result<Json<hylla_settings::BoardDeliverySettings>, SettingsHttpError> {
+    let _write = state.settings_write.lock().await;
+    Ok(Json(
+        crate::board_delivery::board_delivery_settings_set(&state.settings, &settings).await?,
     ))
 }
 
@@ -4358,6 +4379,59 @@ mod tests {
     /// The board search routes: a keyword search answers, vector is refused
     /// naming the setting while embeddings are off, a misspelt filter is a 400
     /// rather than dropped, and the setting reads and refuses as declared.
+    #[tokio::test]
+    async fn delivery_policy_http_preserves_refused_row() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .seed_default_board_delivery()
+            .await
+            .expect("delivery");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            SqliteStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings.clone(), empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let valid = r#"{"skip_states":["waiting"],"skip_columns":[]}"#;
+        for (payload, expected) in [
+            (valid, StatusCode::OK),
+            (
+                r#"{"skip_states":["invalid"],"skip_columns":[]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                r#"{"skip_states":[],"skip_columns":["unknown-column"]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let request = axum::http::Request::post("/board_delivery_settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .expect("request");
+            let response = oneshot(app.clone(), request).await.expect("response");
+            assert_eq!(response.status(), expected);
+        }
+        let request = axum::http::Request::get("/board_delivery_settings")
+            .body(Body::empty())
+            .expect("get");
+        let response = oneshot(app, request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let read: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            read["settings"],
+            serde_json::from_str::<serde_json::Value>(valid).expect("valid")
+        );
+    }
+
     #[tokio::test]
     async fn board_search_routes_search_and_hold_the_setting() {
         let settings = SettingsDb::open_in_memory().await.expect("settings");

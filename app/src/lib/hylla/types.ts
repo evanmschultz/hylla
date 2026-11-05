@@ -1746,6 +1746,12 @@ export interface BoardSearchSettings {
   search_deadline_ms: number;
 }
 
+/** Card eligibility controls delivery, not durable acknowledgement receipts. */
+export interface BoardDeliverySettings {
+  skip_states: ("active" | "archived" | "waiting")[];
+  skip_columns: string[];
+}
+
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
 export interface KanbanFreeCard {
   /** Work-graph node id. */

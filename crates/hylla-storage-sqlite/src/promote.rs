@@ -48,14 +48,14 @@
 //! count rows across BOTH tables (the port type is scope-shared and int-domain;
 //! a per-table split would need a new field on that shared type).
 
-use hylla_model::{ChangeSetError, NodeError, Snapshot};
+use hylla_model::{ChangeSetError, NodeError, NodeId, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use rusqlite::TransactionBehavior;
 
 use crate::{
     SqliteError, SqliteStorage,
     artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
-    conn::returned_rows,
+    conn::{returned_node_ids, returned_rows},
     scope_columns,
 };
 
@@ -296,13 +296,13 @@ impl SqliteStorage {
                 // the working seqs `1..SCALE` and excludes committed(N) (= band_scale),
                 // so a closed committed history row is never touched. No PK collision:
                 // band N+1 is a fresh committed band with no prior row.
-                let rows_promoted = returned_rows(
+                let promoted_ids = returned_node_ids(
                     &tx,
                     "UPDATE nodes SET version_start = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND version_start > ?5 AND version_start < ?6
                    AND version_end IS NULL
-                 RETURNING 1",
+                 RETURNING node_id",
                     (
                         next_scale,
                         scope_kind,
@@ -312,6 +312,7 @@ impl SqliteStorage {
                         next_scale,
                     ),
                 )?;
+                let rows_promoted = promoted_ids.len() as u64;
 
                 // RE-STAMP pre-session CLOSES forward (DL-70 ruling 1 — THE mandate;
                 // DL-72 ruling 1 band-0 extension): a committed row a first-edit closed
@@ -338,13 +339,13 @@ impl SqliteStorage {
                 // in `rows_promoted`); these stay closed history, not re-counted there —
                 // instead the rowcount is surfaced as `restamped_closes` (DL-71 ruling 3)
                 // so the mandate mutation is auditable, never silent.
-                let restamped_node_closes = returned_rows(
+                let restamped_ids = returned_node_ids(
                     &tx,
                     "UPDATE nodes SET version_end = ?1
                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
                    AND (version_start % ?6 = 0 OR version_start < ?6)
                    AND version_end > ?5 AND version_end < ?1
-                 RETURNING 1",
+                 RETURNING node_id",
                     (
                         next_scale,
                         scope_kind,
@@ -354,20 +355,22 @@ impl SqliteStorage {
                         Snapshot::SCALE,
                     ),
                 )?;
+                let restamped_node_closes = restamped_ids.len() as u64;
 
                 // DELETE closed working residue of band N (mid-session create/edit-
                 // then-delete states that never commit). The re-stamped rows are now at
                 // `version_start = next_scale` (NOT < next_scale) and open, so they can
                 // never match this closed-row delete.
-                let residue_deleted = returned_rows(
+                let residue_ids = returned_node_ids(
                     &tx,
                     "DELETE FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND version_start > ?4 AND version_start < ?5
                    AND version_end IS NOT NULL
-                 RETURNING 1",
+                 RETURNING node_id",
                     (scope_kind, artifact_id, branch, band_scale, next_scale),
                 )?;
+                let residue_deleted = residue_ids.len() as u64;
 
                 // Retirement is an invariant of the committed transaction, and this is
                 // the SECOND wiring of the single sweep — never a promote-local copy.
@@ -382,11 +385,22 @@ impl SqliteStorage {
                 // is still working-band and the sweep DEFERS the row to the overlay
                 // lifecycle instead of retiring it. Same txn, so the retirement rolls
                 // back with the promotion.
+                //
+                // Reads every identity the three node legs above moved: the
+                // re-stamped closes are the windows this promotion closes, and the
+                // re-stamped opens and deleted residue are the rest of what it
+                // changed, so no row of the band escapes the sweep's refusals.
+                let changed_ids: Vec<NodeId> = promoted_ids
+                    .into_iter()
+                    .chain(restamped_ids)
+                    .chain(residue_ids)
+                    .collect();
                 crate::vector::sweep_orphan_embedding_windows(
                     &tx,
                     scope_kind,
                     artifact_id,
                     branch,
+                    &changed_ids,
                 )?;
 
                 // EDGE leg, SAME txn (D3s-2): re-stamp OPEN working edge rows of band N
