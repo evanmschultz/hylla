@@ -4418,7 +4418,12 @@ mod tests {
                 .unwrap()
         };
         let answer = work
-            .answer(&question, author("reviewer"), "yes")
+            .answer_addressed(
+                &question,
+                author("reviewer"),
+                "yes",
+                vec!["reviewer".to_owned()],
+            )
             .await
             .unwrap();
         let replaced = {
@@ -4475,7 +4480,7 @@ mod tests {
             .collect();
         assert!(
             !answer_events.is_empty(),
-            "the answer must reach the asker: {events:?}"
+            "the answer must reach its addressed reader: {events:?}"
         );
         for event in answer_events {
             assert!(
