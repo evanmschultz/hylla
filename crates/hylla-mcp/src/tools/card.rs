@@ -70,9 +70,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
 
-#[path = "card_thread_delta.rs"]
-mod thread_delta;
-
 /// The card and agent one serve is pinned to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardPin {
@@ -422,14 +419,6 @@ pub(crate) enum CardToolError {
         tool: &'static str,
         entry_id: String,
     },
-    /// A historical baseline cannot be authenticated or reconstructed for this serve.
-    #[error(
-        "`{tool}` refused thread cursor: resync required; read the full thread without a cursor"
-    )]
-    ThreadResyncRequired { tool: &'static str },
-    /// The issuing serve cannot obtain a random signing key.
-    #[error("`{tool}` cannot create a thread cursor: random key generation failed")]
-    ThreadKeyUnavailable { tool: &'static str },
     /// A page cursor naming a child the card no longer has, so where the
     /// next page starts is not decidable.
     #[error(
@@ -968,8 +957,6 @@ impl CardToolError {
             Self::ReadCannotComplete { .. } => "read-cannot-complete",
             Self::QuestionNotFound { .. } => "question-not-found",
             Self::EntryNotFound { .. } => "entry-not-found",
-            Self::ThreadResyncRequired { .. } => "thread-resync-required",
-            Self::ThreadKeyUnavailable { .. } => "thread-key-unavailable",
             Self::ChildCursorStale { .. } => "cursor-stale",
             Self::NamedCardArchived { .. } => "card-archived",
             Self::ZeroLimit { .. } => "limit-invalid",
@@ -3376,26 +3363,6 @@ async fn card_view(
 }
 
 impl HyllaServer {
-    fn thread_key(&self, tool: &'static str) -> Result<&ring::hmac::Key, CardToolError> {
-        self.thread_cursor_key
-            .get_or_init(|| {
-                ring::hmac::Key::generate(ring::hmac::HMAC_SHA256, &ring::rand::SystemRandom::new())
-                    .map_err(|_| ())
-            })
-            .as_ref()
-            .map_err(|()| CardToolError::ThreadKeyUnavailable { tool })
-    }
-
-    fn thread_caller(&self) -> String {
-        if let Some(pin) = self.card_pin() {
-            format!("pinned:{}:{}", pin.card_id, pin.agent_id)
-        } else if let Some(channel) = &self.board_channel {
-            format!("channel:{}", channel.author().as_str())
-        } else {
-            "unpinned".to_owned()
-        }
-    }
-
     fn work_for(&self, tool: &'static str) -> Result<&WorkGraph, CardToolError> {
         self.work_graph()
             .ok_or(CardToolError::WorkNotConfigured { tool })

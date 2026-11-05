@@ -499,8 +499,6 @@ pub struct HyllaServer {
     /// Where Apple push goes: Apple's own hosts, sharing the process's one
     /// provider token, unless a test points it at a stand-in.
     apns: std::sync::Arc<notify::apns::ApnsSender>,
-    /// Historical thread baselines are valid only within their issuing serve.
-    thread_cursor_key: std::sync::Arc<std::sync::OnceLock<Result<ring::hmac::Key, ()>>>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
@@ -801,7 +799,6 @@ impl HyllaServer {
             unreadable_declarations: std::sync::Arc::default(),
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
-            thread_cursor_key: std::sync::Arc::default(),
             question_link: None,
             terminal_identity: None,
             card_pin: None,

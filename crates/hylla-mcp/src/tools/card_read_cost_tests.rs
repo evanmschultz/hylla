@@ -73,14 +73,9 @@ async fn the_named_tools_write_nothing() {
         std::env::var_os("NEXTEST").is_some(),
         "the write counter covers the process, so this test needs nextest's one test per process"
     );
-    let started = std::time::Instant::now();
     let SettledBoard {
         dir, path, work, ..
     } = settled_board().await;
-    eprintln!(
-        "named_tools_phase fixture_ms={}",
-        started.elapsed().as_millis()
-    );
     let settings = hylla_settings::SettingsDb::open(path.with_file_name("settings.db"))
         .await
         .expect("settings");
@@ -97,24 +92,9 @@ async fn the_named_tools_write_nothing() {
         .with_work(work);
     assert_counter_sees_writes(&dir);
 
-    let phase = std::time::Instant::now();
     server.run_board_get(named_read()).await.expect("warm");
-    eprintln!(
-        "named_tools_phase warm_board_get_ms={}",
-        phase.elapsed().as_millis()
-    );
-    let phase = std::time::Instant::now();
     server.run_card_get(card_get()).await.expect("warm");
-    eprintln!(
-        "named_tools_phase warm_card_get_ms={}",
-        phase.elapsed().as_millis()
-    );
-    let phase = std::time::Instant::now();
     server.run_card_children(children()).await.expect("warm");
-    eprintln!(
-        "named_tools_phase warm_children_ms={}",
-        phase.elapsed().as_millis()
-    );
     server
         .run_card_move(move_to(NAMED, COLUMN, 0))
         .await
