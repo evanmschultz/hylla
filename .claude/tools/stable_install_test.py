@@ -175,6 +175,16 @@ class World:
             (macos / "hylla-sessions").write_text(FAKE_DAEMON)
             os.chmod(macos / "hylla-sessions", 0o755)
             (bundle / "marker").write_text(marker)
+        self.cli = root / "build" / "hylla"
+        self.cli.write_text("#!/bin/sh\necho 'hylla new'\n")
+        os.chmod(self.cli, 0o755)
+        self.cli_dest = root / "bin" / "hylla"
+        self.cli_dest.parent.mkdir()
+        self.cli_dest.write_text("#!/bin/sh\necho 'hylla old'\n")
+        os.chmod(self.cli_dest, 0o755)
+
+    def cli_args(self) -> list[str]:
+        return ["--cli", str(self.cli), "--cli-dest", str(self.cli_dest)]
 
     def sleeper(self) -> int:
         """A recorder of the test's own, in a session of its own so no terminal's signal reaches
@@ -261,7 +271,7 @@ class World:
         return subprocess.run(
             [sys.executable, "-B", str(TOOL), "--app", str(self.app), "--new", str(self.new),
              "--data-dir", str(self.data), "--no-launch", "--quit-timeout-s", "10",
-             "--notice-ms", "100", *extra],
+             "--notice-ms", "100", *self.cli_args(), *extra],
             capture_output=True, text=True, env=env, timeout=120)
 
     def backup_only(self) -> subprocess.CompletedProcess:
@@ -315,6 +325,9 @@ def every_shell_moves(w: World):
     asked = json.loads((w.data / "app.asked").read_text())
     assert asked["action"] == "update_now" and "stable_install.py" in asked["requester"], asked
     assert (w.app / "marker").read_text() == "new", "the new bundle is not installed"
+    assert w.cli_dest.read_bytes() == w.cli.read_bytes(), "the new command-line program is not installed"
+    assert os.access(w.cli_dest, os.X_OK), "the installed command-line program is not executable"
+    assert [p.name for p in w.cli_dest.parent.iterdir()] == ["hylla"], list(w.cli_dest.parent.iterdir())
     assert w.leftovers() == [], w.leftovers()
     state = w.read_state()
     assert state["daemon"]["exe"] == str(w.app / "Contents/MacOS/hylla-sessions"), state
@@ -431,6 +444,34 @@ def a_new_build_without_a_daemon_program_is_refused(w: World):
     run = w.run()
     assert run.returncode == 1 and "carries no hylla-sessions" in run.stdout, run.stdout
     assert (w.app / "marker").read_text() == "old"
+
+
+def an_install_without_the_cli_is_refused_before_any_quit(w: World):
+    """Every agent's board server runs the command-line program, so an app update without it
+    leaves a newer schema that the old program refuses to open."""
+    w.daemon()
+    app = w.running_app()
+    env = dict(os.environ, STABLE_INSTALL_TEST_STATE=str(w.state))
+    run = subprocess.run(
+        [sys.executable, "-B", str(TOOL), "--app", str(w.app), "--new", str(w.new),
+         "--data-dir", str(w.data), "--no-launch"],
+        capture_output=True, text=True, env=env, timeout=120)
+    assert run.returncode == 2 and "--cli" in run.stderr, run.stdout + run.stderr
+    assert app.poll() is None, "the app was asked to quit"
+    assert (w.app / "marker").read_text() == "old"
+    assert "hylla old" in w.cli_dest.read_text()
+
+
+def a_cli_that_does_not_run_is_refused_before_any_quit(w: World):
+    w.daemon()
+    app = w.running_app()
+    w.cli.write_text("#!/bin/sh\necho broken >&2\nexit 3\n")
+    run = w.run()
+    assert run.returncode == 1 and "--version failed (3)" in run.stdout, run.stdout + run.stderr
+    assert app.poll() is None, "the app was asked to quit"
+    assert (w.app / "marker").read_text() == "old"
+    assert "hylla old" in w.cli_dest.read_text()
+    assert backups_of(w) == [], "a refused install made a backup"
 
 
 def fill_data(w: World) -> socket.socket:
@@ -554,7 +595,7 @@ def a_failed_consistent_backup_reopens_the_old_app_and_stops(w: World):
         with contextlib.redirect_stdout(out):
             rc = stable_install.main(
                 ["--app", str(w.app), "--new", str(w.new), "--data-dir", str(w.data),
-                 "--quit-timeout-s", "10", "--notice-ms", "100"])
+                 "--quit-timeout-s", "10", "--notice-ms", "100", *w.cli_args()])
     finally:
         stable_install.subprocess.run = real_run
         if saved_env is None:
@@ -939,6 +980,8 @@ def main() -> int:
              an_older_app_beside_a_service_run_as_the_app_is_still_refused,
              an_update_waits_while_the_person_saves, a_person_who_says_not_now_changes_nothing,
              no_app_and_no_daemon_installs, a_new_build_without_a_daemon_program_is_refused,
+             an_install_without_the_cli_is_refused_before_any_quit,
+             a_cli_that_does_not_run_is_refused_before_any_quit,
              backup_only_clones_the_data_without_the_token_or_any_socket,
              an_install_backs_up_before_the_quit_and_again_after_it,
              a_failed_consistent_backup_reopens_the_old_app_and_stops,
