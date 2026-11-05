@@ -4373,4 +4373,116 @@ mod tests {
             format!("board channel could not send an event: Unexpected response type{hint}")
         );
     }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person replaced while the card was in the person's own column
+    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// the reply must be the one an id that never existed gets.
+    #[tokio::test]
+    async fn an_answered_questions_words_name_no_text_written_while_the_card_was_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = work(&dir).await;
+        let settings = polling_settings(&dir).await;
+        let on = card(&work, "qwords-leak", "orchestrator", &[]).await;
+        let limits = WorkLimits::resolve(&cascade()).unwrap();
+        let question = work
+            .ask_about_card(&on, author("orchestrator"), &limits, None)
+            .await
+            .unwrap();
+        // The person moves the card into their own column and edits its text
+        // there, answers the question, replaces the text again, then moves the
+        // card back out. The pre-answer text was written while the card was
+        // theirs alone, so an agent must not read it.
+        let private_card = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .place(&on, &author("orchestrator"), "todo", None)
+                .await
+                .unwrap()
+        };
+        settings
+            .board_column_set_private("todo", true)
+            .await
+            .expect("private");
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &author("orchestrator"),
+                    Some("Drafts-only title".into()),
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        let answer = work
+            .answer(&question, author("reviewer"), "yes")
+            .await
+            .unwrap();
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &edited_in_private,
+                    &author("orchestrator"),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .unwrap()
+        };
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("public again");
+        let board = hylla_work::Board::new(&work, &settings);
+        let sent = board
+            .place(&replaced, &author("orchestrator"), "todo", None)
+            .await
+            .unwrap();
+        settings
+            .board_column_set_private("todo", false)
+            .await
+            .expect("still public");
+        let _ = sent;
+
+        let mut head = work.head().await.unwrap();
+        let mut cards = std::collections::BTreeSet::new();
+        cards.insert(on.id.clone());
+        let decided = DecisionsAhead::read_on_cards(&work, &head, &settings, &cards)
+            .await
+            .unwrap();
+        let private_columns = hylla_work::board_columns(&settings)
+            .await
+            .expect("columns")
+            .private();
+        let events = due_events(
+            &mut head,
+            &channel(None),
+            &["reviewer".to_owned()],
+            &Default::default(),
+            &private_columns,
+            &decided,
+        )
+        .await
+        .expect("events");
+        let answer_events: Vec<&ChannelEvent> = events
+            .iter()
+            .filter(|event| event.content.starts_with("reviewer answered"))
+            .collect();
+        assert!(
+            !answer_events.is_empty(),
+            "the answer must reach the asker: {events:?}"
+        );
+        for event in answer_events {
+            assert!(
+                !event.content.contains("Drafts-only"),
+                "pre-answer text written while the card was private reached an agent: {}",
+                event.content
+            );
+        }
+    }
 }

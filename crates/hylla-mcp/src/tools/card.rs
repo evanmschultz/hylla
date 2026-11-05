@@ -13741,4 +13741,125 @@ mod tests {
             "the tool is served"
         );
     }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person wrote while the card was in the person's own column
+    /// (DL-574 item 3): the words the person sent are the current ones, and
+    /// the reply for the card must be the one an id that never existed gets.
+    #[tokio::test]
+    async fn card_get_after_an_answer_names_no_text_written_while_the_card_was_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qwords-private", "Original choice").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "qwords-private").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let settings = {
+            let db = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            db.seed_default_board_delivery().await.expect("delivery");
+            db
+        };
+        let board = hylla_work::Board::new(&work, &settings);
+        let private_card = board
+            .place(
+                &card,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("placed in its own column");
+        // The person's column goes private BEFORE the pre-answer text is
+        // written, so that text was never sent.
+        settings
+            .board_column_set_private("backlog", true)
+            .await
+            .expect("private");
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Drafts-only title".into()),
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .expect("edited while private")
+        };
+        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .expect("answer");
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &edited_in_private,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .expect("replaced while private")
+        };
+        settings
+            .board_column_set_private("backlog", false)
+            .await
+            .expect("public again");
+        let board = hylla_work::Board::new(&work, &settings);
+        let _sent = board
+            .place(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("moved back out");
+
+        // The person's path (fe-api work_board.rs) keeps the answer-time words;
+        // its test lives beside that route, per the checker's plan.
+
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "qwords-private".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        let titles: Vec<Option<&str>> = read.questions.iter().map(|q| q.title.as_deref()).collect();
+        let bodies: Vec<&str> = read.questions.iter().map(|q| q.body.as_str()).collect();
+        assert!(
+            titles.iter().all(|t| *t != Some("Drafts-only title")),
+            "pre-answer title written while the card was private reached an agent: {titles:?}"
+        );
+        assert!(
+            bodies.iter().all(|b| !b.contains("Drafts-only words")),
+            "pre-answer text written while the card was private reached an agent: {bodies:?}"
+        );
+        let entry = orch
+            .run_board_entry_get(BoardEntryGetParams {
+                entry_id: question.id.to_string(),
+            })
+            .await
+            .expect("entry read");
+        let entry_json = serde_json::to_value(&entry).expect("entry json");
+        let entry_text = entry_json.to_string();
+        assert!(
+            !entry_text.contains("Drafts-only"),
+            "pre-answer words written while the card was private reached an agent through the \
+             entry read: {entry_text}"
+        );
+    }
 }
