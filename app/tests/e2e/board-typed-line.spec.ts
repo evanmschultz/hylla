@@ -3,6 +3,11 @@ import { transitionsDone } from "./a11y-ipc";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { foldBarFaults } from "./fold-bars";
+import {
+  fakeKeyboard,
+  mountPhoneHandling,
+  showKeyboard,
+} from "./fake-keyboard";
 import { pressOn } from "./press-on";
 import { expect, test } from "./strict-page";
 import {
@@ -130,7 +135,9 @@ async function cardInSidebar(
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();
-  const detail = side.getByTestId("kanban-card-detail");
+  const detail = page
+    .locator('[data-feature-surface="kanban"]')
+    .getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
   // These cases write in the box, which the person opens first (DL-605).
   await openPinnedBox(detail);
@@ -328,6 +335,179 @@ async function keyboardScrollControl(
 }
 
 test.describe("the typed line and Send stay in sight (live devserver)", () => {
+  for (const [width, height] of [
+    [420, 280],
+    [640, 480],
+  ] as const) {
+    test(`eighty whole pinned recipient names never fold to a count at ${width}x${height}`, async ({
+      page,
+    }, info) => {
+      const names = Array.from(
+        { length: 80 },
+        (_, i) => `missing-native-person-${i}`,
+      );
+      const id = mint(info, false);
+      const saved = await page.request.post(`http://${BACKEND}/draft_save`, {
+        data: { card_id: id, text: "Long native retry", to: names, links: [] },
+      });
+      expect(saved.ok()).toBe(true);
+      const detail = await cardInSidebar(page, id, width, height, true);
+      const form = detail.getByTestId("kanban-comment-form");
+      await expect(form.locator("textarea")).toHaveValue("Long native retry");
+      const expected = `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`;
+      const state = await form.evaluate((el) => ({
+        scrollRegions: el.querySelectorAll("[data-composer-recipient-scroll]")
+          .length,
+        words: [...el.querySelectorAll("[data-composer-to-words]")].map(
+          (at) => at.textContent,
+        ),
+        recipientControls: [
+          ...el.querySelectorAll(
+            '[data-testid="composer-to"], [data-testid="composer-to-line"], [data-testid="composer-to-folded"]',
+          ),
+        ].map((at) => ({
+          text: at.textContent,
+          rect: at.getBoundingClientRect().toJSON(),
+        })),
+      }));
+      console.log(
+        "eighty-pinned-recipients",
+        JSON.stringify({ width, height, expected, state }),
+      );
+      await shot(page, info, `eighty-pinned-recipients-${width}x${height}`);
+      await expect(form.getByTestId("composer-to-folded")).toHaveCount(0);
+      expect(
+        state.recipientControls.some((at) => /\+\d+/.test(at.text ?? "")),
+      ).toBe(false);
+      await expect(
+        form.locator("[data-composer-recipient-scroll]"),
+      ).toHaveCount(1);
+      await expect(form.locator("[data-composer-to-words]")).toHaveText(
+        expected,
+      );
+      const region = form.getByRole("group", {
+        name: "Recipients",
+        exact: true,
+      });
+      await expect(region).toHaveAttribute("tabindex", "0");
+      await expect(region.locator("..")).toContainText("↓");
+      for (
+        let step = 0;
+        step < 80 &&
+        !(await region.evaluate((el) => el === document.activeElement));
+        step++
+      ) {
+        await page.keyboard.press("Tab");
+      }
+      await expect(region).toBeFocused();
+      expect(
+        await region.evaluate((el) => getComputedStyle(el).boxShadow),
+      ).not.toBe("none");
+      if (width === 640) {
+        await form.getByTestId("composer-to-line").click();
+        await expect(page.getByRole("menu")).toBeVisible();
+      }
+    });
+  }
+  test("eighty recipients keep editor and Send above the phone keyboard", async ({
+    page,
+  }, info) => {
+    const names = Array.from(
+      { length: 80 },
+      (_, i) => `missing-native-person-${i}`,
+    );
+    const id = mint(info, false);
+    const saved = await page.request.post(`http://${BACKEND}/draft_save`, {
+      data: { card_id: id, text: "Long native retry", to: names, links: [] },
+    });
+    expect(saved.ok()).toBe(true);
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.addInitScript(fakeKeyboard);
+    await page.goto("/kanban.html");
+    await mountPhoneHandling(page);
+    const opener = page.locator(`[data-board-card-id="${id}"]`);
+    await expect(opener).toBeAttached({ timeout: 60_000 });
+    await opener.scrollIntoViewIfNeeded();
+    await opener.click();
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    await expect(form.locator("textarea")).toHaveValue("Long native retry");
+    await form.locator("textarea").click();
+    await showKeyboard(page, 300);
+    const state = await form.evaluate((el) => {
+      const region = el.querySelector("[data-composer-recipient-scroll]");
+      const box = el.querySelector("textarea")!;
+      const send = el.querySelector('button[type="submit"]')!;
+      const height = window.visualViewport!.height;
+      const visible = (at: Element | null) => {
+        if (at === null) return false;
+        const r = at.getBoundingClientRect();
+        return (
+          r.width > 0 &&
+          r.height > 0 &&
+          r.top >= window.visualViewport!.offsetTop &&
+          r.bottom <= window.visualViewport!.offsetTop + height
+        );
+      };
+      const words = region?.querySelector("[data-composer-to-words]");
+      const range = document.createRange();
+      if (words) range.selectNodeContents(words);
+      const first = [...range.getClientRects()][0];
+      const r = region?.getBoundingClientRect();
+      return {
+        count: el.querySelectorAll("[data-composer-recipient-scroll]").length,
+        words: words?.textContent,
+        regionVisible: visible(region),
+        editorVisible: visible(box),
+        sendVisible: visible(send),
+        firstWhole:
+          first !== undefined &&
+          r !== undefined &&
+          first.top >= r.top &&
+          first.bottom <= r.bottom,
+        firstHit: (() => {
+          if (!first || !region) return false;
+          const at = document.elementFromPoint(
+            (first.left + first.right) / 2,
+            (first.top + first.bottom) / 2,
+          );
+          return at !== null && region.contains(at);
+        })(),
+        sendHit: (() => {
+          const r = send.getBoundingClientRect();
+          const at = document.elementFromPoint(
+            (r.left + r.right) / 2,
+            (r.top + r.bottom) / 2,
+          );
+          return at === send || (at !== null && send.contains(at));
+        })(),
+        region: r?.toJSON(),
+        editor: box.getBoundingClientRect().toJSON(),
+        send: send.getBoundingClientRect().toJSON(),
+        height,
+      };
+    });
+    console.log("eighty-phone-keyboard", JSON.stringify(state));
+    await shot(page, info, "eighty-phone-keyboard-360x640");
+    expect(state.count).toBe(1);
+    await expect(
+      form.getByRole("group", { name: "Recipients", exact: true }),
+    ).toBeVisible();
+    expect(state.words).toBe(
+      `To ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}`,
+    );
+    expect(state.regionVisible, "recipient region inside visual viewport").toBe(
+      true,
+    );
+    expect(state.editorVisible, "editor inside visual viewport").toBe(true);
+    expect(state.sendVisible, "Send inside visual viewport").toBe(true);
+    expect(state.firstWhole, "first recipient fragment wholly visible").toBe(
+      true,
+    );
+    expect(state.firstHit, "recipient first line is not covered").toBe(true);
+    expect(state.sendHit, "Send is not covered").toBe(true);
+  });
   test("clean ordinary control scrolls with ArrowDown at 420x280", async ({
     page,
   }, info) => {
@@ -579,6 +759,125 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
             "draft-status-after-rejection",
             await form.getByTestId("draft-unsaved").textContent(),
           );
+        }
+        {
+          const widthState = await detail.evaluate((el) => ({
+            card: el.getBoundingClientRect().toJSON(),
+            viewportWidth: document.documentElement.clientWidth,
+          }));
+          console.log("narrow-card-width", JSON.stringify(widthState));
+          await shot(page, info, "failed-sync-card-before-width-check-420x280");
+          expect(widthState.card.width).toBeGreaterThanOrEqual(
+            widthState.viewportWidth - 2,
+          );
+          expect(widthState.card.left).toBeGreaterThanOrEqual(0);
+          expect(widthState.card.right).toBeLessThanOrEqual(
+            widthState.viewportWidth,
+          );
+        }
+        if (failedSync) {
+          await form.locator("textarea").click();
+          await expect(form.locator("textarea")).toBeFocused();
+          await form.locator("textarea").evaluate((el) => {
+            (window as unknown as Record<string, unknown>).__fullWidthEditor =
+              el;
+          });
+          for (const [width, height] of [
+            [800, 600],
+            [420, 280],
+          ] as const) {
+            await page.setViewportSize({ width, height });
+            await transitionsDone(page);
+            await expect(form.locator("textarea")).toBeFocused();
+            await expect(form.locator("textarea")).toHaveValue(text);
+            expect(
+              await form
+                .locator("textarea")
+                .evaluate(
+                  (el) =>
+                    el ===
+                    (window as unknown as Record<string, unknown>)
+                      .__fullWidthEditor,
+                ),
+            ).toBe(true);
+            await expect(form.getByTestId("composer-to-line")).toHaveAttribute(
+              "data-recipients",
+              JSON.stringify(names),
+            );
+            await shot(page, info, `full-width-draft-focus-${width}x${height}`);
+          }
+          await page.setViewportSize({ width: 800, height: 600 });
+          await transitionsDone(page);
+          for (
+            let i = 0;
+            i < 80 &&
+            (await detail.evaluate((el) =>
+              el.contains(document.activeElement),
+            ));
+            i++
+          ) {
+            await page.keyboard.press("Tab");
+          }
+          expect(
+            await detail.evaluate((el) => el.contains(document.activeElement)),
+          ).toBe(false);
+          await page.evaluate(() => {
+            if (
+              !(document.activeElement instanceof HTMLElement) ||
+              document.activeElement === document.body
+            )
+              throw new Error("Tab did not reach another control");
+            (
+              window as unknown as Record<string, unknown>
+            ).__fullWidthOtherFocus = document.activeElement;
+          });
+          console.log(
+            "full-width-other-focus-before",
+            await page.evaluate(() => document.activeElement?.outerHTML),
+          );
+          await page.setViewportSize({ width: 420, height: 280 });
+          await transitionsDone(page);
+          const otherFocusState = await page.evaluate(() => {
+            const previous = (window as unknown as Record<string, unknown>)
+              .__fullWidthOtherFocus as HTMLElement;
+            return {
+              retained: document.activeElement === previous,
+              previous: previous.outerHTML,
+              previousName:
+                previous.getAttribute("aria-label") ?? previous.textContent,
+              activeName:
+                document.activeElement?.getAttribute("aria-label") ??
+                document.activeElement?.textContent?.slice(0, 200),
+              connected: previous.isConnected,
+              hiddenOrInertAncestor:
+                previous
+                  .closest('[inert], [aria-hidden="true"]')
+                  ?.outerHTML.slice(0, 600) ?? null,
+              previousRect: previous.getBoundingClientRect().toJSON(),
+              active: document.activeElement?.outerHTML.slice(0, 600),
+            };
+          });
+          console.log(
+            "full-width-other-focus-after",
+            JSON.stringify(otherFocusState),
+          );
+          expect(otherFocusState.hiddenOrInertAncestor).not.toBeNull();
+          await expect(
+            detail.getByRole("button", { name: "Back", exact: true }),
+          ).toBeFocused();
+          await page.setViewportSize({ width: 800, height: 600 });
+          await transitionsDone(page);
+          await expect(
+            page
+              .locator('aside [data-feature-surface="kanban"]')
+              .getByTestId("kanban-card-detail")
+              .getByRole("button", { name: "Back", exact: true }),
+          ).toBeFocused();
+          await page.setViewportSize({ width: 420, height: 280 });
+          await transitionsDone(page);
+          await expect(
+            detail.getByRole("button", { name: "Back", exact: true }),
+          ).toBeFocused();
         }
         const region = form.locator("[data-composer-recipient-scroll]");
         if (keyboard) {

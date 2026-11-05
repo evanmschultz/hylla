@@ -1176,13 +1176,16 @@ describe("the pinned box's To row on a narrow screen", () => {
       const folded = within(to).getByRole("button", {
         name: "To lead, builder and planner. Change who gets this",
       });
-      // Worded as the label line's "To", beside the row's own "To", the
-      // first name kept to its least.
-      expect(to.textContent).toBe("Tolead +2");
-      expect(folded.textContent).toBe("lead +2");
+      // Every recipient remains visible text, not a count of hidden names.
+      expect(folded.textContent).toBe("To lead, builder and planner");
       expect(
-        folded.querySelector("[data-composer-to-first]")?.textContent,
-      ).toBe("lead");
+        folded.querySelector("[data-composer-to-words]")?.textContent,
+      ).toBe("To lead, builder and planner");
+      expect(
+        within(to)
+          .getByRole("group", { name: "Recipients" })
+          .getAttribute("tabindex"),
+      ).toBe("0");
       expect(to.querySelectorAll("[data-recipient]")).toHaveLength(0);
       // Every name is the box's description too.
       const box = within(form).getByRole("textbox");
@@ -1208,7 +1211,7 @@ describe("the pinned box's To row on a narrow screen", () => {
           within(to).getByRole("button", {
             name: "To lead and planner. Change who gets this",
           }).textContent,
-        ).toBe("lead +1"),
+        ).toBe("To lead and planner"),
       );
       await sendComment("Both.");
       expect(c.comment).toHaveBeenCalledWith(
@@ -2310,7 +2313,7 @@ describe("the pinned box's To row on a narrow screen", () => {
     }
   }, 60_000);
 
-  it("folds one name too where it and Add would take two lines, as in a narrow pane", () => {
+  it("shows one whole name in the scroll region where it and Add would wrap", () => {
     const top = vi
       .spyOn(HTMLElement.prototype, "offsetTop", "get")
       .mockImplementation(function (this: HTMLElement) {
@@ -2332,14 +2335,14 @@ describe("the pinned box's To row on a narrow screen", () => {
         within(to).getByRole("button", {
           name: "To builder. Change who gets this",
         }).textContent,
-      ).toBe("builder");
+      ).toBe("To builder");
     } finally {
       top.mockRestore();
       height.mockRestore();
     }
   });
 
-  it("keeps a long first name to its least on the folded row, as the label line does", async () => {
+  it("keeps every long name whole in the scrolling row when the chips wrap", async () => {
     const LONG = "orchestrator-of-the-whole-board";
     const restore = chipsWrapAt("lead");
     try {
@@ -2359,17 +2362,21 @@ describe("the pinned box's To row on a narrow screen", () => {
       fireEvent.click(
         within(menu).getByRole("menuitemcheckbox", { name: "lead" }),
       );
-      const folded = await within(form).findByTestId("composer-to-folded");
-      expect(folded.textContent).toBe(`${LONG} +1`);
-      expect(folded.getAttribute("aria-label")).toBe(
-        `To ${LONG} and lead. Change who gets this`,
+      // A recipient count cannot tell the person every name they will send to.
+      expect(within(form).queryByTestId("composer-to-folded")).toBeNull();
+      const region = await within(form).findByRole("group", {
+        name: "Recipients",
+      });
+      const control = within(region).getByRole("button", {
+        name: `To ${LONG} and lead. Change who gets this`,
+      });
+      expect(control.textContent).toBe(`To ${LONG} and lead`);
+      expect(region.getAttribute("tabindex")).toBe("0");
+      const words = control.querySelector<HTMLElement>(
+        "[data-composer-to-words]",
       );
-      const first = folded.querySelector<HTMLElement>(
-        "[data-composer-to-first]",
-      );
-      expect(first?.textContent).toBe(LONG);
-      expect(first?.className).toContain("truncate");
-      expect(first?.style.minWidth).toBe("6.5ch");
+      expect(words?.textContent).toBe(`To ${LONG} and lead`);
+      expect(words?.className).not.toContain("truncate");
     } finally {
       restore();
     }
