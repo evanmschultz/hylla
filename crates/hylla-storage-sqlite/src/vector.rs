@@ -4784,6 +4784,76 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mixed_band_structural_cas_closes_the_evicted_committed_vector() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/mixed-cas-vector", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let one = Snapshot::committed(1).unwrap();
+        let two = Snapshot::committed(2).unwrap();
+        let three = Snapshot::committed(3).unwrap();
+        let a = located_eligible_node(&artifact, "a", three, "src/a.rs");
+        let b = located_eligible_node(&artifact, "b", one, "src/b.rs");
+        apply_nodes(&storage, scope.clone(), vec![b.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&b, 0)])
+            .await
+            .expect("seed B's committed vector");
+        apply_nodes(&storage, scope.clone(), vec![a.clone()]).await;
+
+        let mut working_a = a.clone();
+        working_a.version = hylla_model::SnapshotWindow::open(Snapshot::working(3, 1).unwrap());
+        let mut restated_b = b.clone();
+        restated_b.version = hylla_model::SnapshotWindow::open(two).close(three).unwrap();
+        storage
+            .apply_cas(
+                hylla_model::ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: vec!["src/b.rs".into()],
+                    nodes: vec![working_a, restated_b],
+                    edges: Vec::new(),
+                },
+                hylla_storage::CasExpectation {
+                    node_id: a.core.id,
+                    expected_version_start: three,
+                    intent: hylla_storage::CasIntent::Structural {
+                        expected_region_hash: a.core.locator.unwrap().region_hash,
+                    },
+                },
+            )
+            .await
+            .expect("mixed-band structural CAS lands");
+
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM nodes
+                 WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND node_id=?4
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, b.core.id.as_str()),
+            )
+            .await
+            .expect("B's node windows");
+        let mut windows: Vec<(i64, Option<i64>)> = Vec::new();
+        while let Some(row) = rows.next().await.expect("node row") {
+            windows.push((row.get(0).unwrap(), row.get(1).unwrap()));
+        }
+        assert_eq!(
+            windows,
+            vec![
+                (one.value(), Some(two.value())),
+                (two.value(), Some(three.value()))
+            ],
+            "the eviction closes the old B before the preclosed replacement lands"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &b.core.id).await,
+            vec![(one.value(), Some(two.value()))],
+            "a working sibling must not hide B's committed eviction from the vector sweep"
+        );
+    }
+
     fn rejected_write(node: &hylla_model::Node) -> EmbeddingWrite {
         EmbeddingWrite {
             node_id: node.core.id.clone(),
