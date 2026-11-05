@@ -8,7 +8,11 @@ import { holdFocus } from "./holdFocus";
 import { ViewFrame } from "./ViewFrame";
 
 const PAGES = {
-  graph: React.lazy(() => import("@/features/graph/GraphPage")),
+  graph: React.lazy(() =>
+    import.meta.env.VITE_GRAPH_INSPECTION_COMPARISON === "true"
+      ? import("@/features/graph/NodeInspectionComparison")
+      : import("@/features/graph/GraphPage"),
+  ),
   kanban: React.lazy(() => import("@/features/kanban/KanbanPage")),
 };
 
