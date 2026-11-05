@@ -495,6 +495,8 @@ pub struct HyllaServer {
     /// Where Apple push goes: Apple's own hosts, sharing the process's one
     /// provider token, unless a test points it at a stand-in.
     apns: std::sync::Arc<notify::apns::ApnsSender>,
+    /// Historical thread baselines are valid only within their issuing serve.
+    thread_cursor_key: std::sync::Arc<std::sync::OnceLock<Result<ring::hmac::Key, ()>>>,
     /// The phone app a push opens, read from this root's settings. `None` =
     /// pushes carry no tap target rather than a guessed one.
     question_link: Option<hylla_settings::QuestionLink>,
@@ -795,6 +797,7 @@ impl HyllaServer {
             unreadable_declarations: std::sync::Arc::default(),
             notify: None,
             apns: notify::apns::ApnsSender::apple(),
+            thread_cursor_key: std::sync::Arc::default(),
             question_link: None,
             terminal_identity: None,
             card_pin: None,
@@ -1530,7 +1533,7 @@ impl rmcp::ServerHandler for HyllaServer {
             board_channel::CHANNEL_CAPABILITY.to_owned(),
             rmcp::model::JsonObject::new(),
         )]));
-        info(capabilities).with_instructions(channel.instructions())
+        info(capabilities).with_instructions(channel.instructions(&self.visible_router_tools()))
     }
 
     /// rmcp's own handshake, after recording this session's board name: only
@@ -2511,6 +2514,60 @@ mod tests {
             .collect();
         assert!(!names.contains(&String::from("hylla_god_nodes")));
         assert!(names.contains(&String::from("hylla_search")));
+    }
+
+    #[tokio::test]
+    async fn channel_info_names_only_the_servers_exposed_tools() {
+        use rmcp::ServerHandler;
+
+        for (pin, denied) in [
+            (None, Vec::new()),
+            (Some("guard-card"), Vec::new()),
+            (None, vec!["hylla_card_ack_batch"]),
+            (None, vec!["hylla_card_ack_batch", "hylla_card_ack"]),
+        ] {
+            let mut binding = ScopeBinding::unrestricted();
+            binding.tools_deny = denied.iter().map(|name| (*name).to_owned()).collect();
+            let server = HyllaServer::new(binding, test_storage().await).with_board_channel(
+                board_channel::BoardChannel::new(
+                    std::time::Duration::from_millis(1),
+                    hylla_work::Author::new("reader").expect("author"),
+                    pin.map(str::to_owned),
+                ),
+            );
+            let visible = server.visible_router_tools();
+            let text = server
+                .get_info()
+                .instructions
+                .expect("channel instructions");
+            for name in [
+                "hylla_card_get",
+                "hylla_board_get",
+                "hylla_board_entry_get",
+                "hylla_card_ack_batch",
+                "hylla_card_ack",
+            ] {
+                if text
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .any(|word| word == name)
+                {
+                    assert!(
+                        visible.iter().any(|tool| tool.name.as_ref() == name),
+                        "{name}: {text}"
+                    );
+                }
+            }
+            assert_eq!(
+                text.contains("one hylla_card_ack_batch call"),
+                !denied.contains(&"hylla_card_ack_batch"),
+                "{text}"
+            );
+            if denied.contains(&"hylla_card_ack") {
+                assert!(text.contains("Receipt tools are unavailable"), "{text}");
+            } else if denied.contains(&"hylla_card_ack_batch") {
+                assert!(text.contains("with hylla_card_ack:"), "{text}");
+            }
+        }
     }
 
     /// Every tool that asks before it writes says so in the list an agent
