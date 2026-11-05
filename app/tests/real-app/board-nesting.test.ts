@@ -395,7 +395,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         wd.find(`[data-sub-card-row="${ids.child}"]`),
       );
       const row = `[data-sub-card-row="${ids.child}"]`;
-      for (const width of [290, 336, 480]) {
+      for (const width of [290, 336, 480, 960]) {
         for (const title of [
           "Child",
           "A long nested card title with enough words to require a readable route",
@@ -463,6 +463,7 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
             });
             expect(geometry.controls.length, detail).toBeGreaterThanOrEqual(5);
             expect(layout.rows, detail).toBeLessThanOrEqual(lines);
+            if (width === 960) expect(layout.rows, detail).toBe(1);
             expect(layout.contained, detail).toBe(true);
             expect(layout.overlap, detail).toBe(false);
             expect(layout.bounded, detail).toBe(true);
@@ -636,6 +637,11 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
         const handle = panel?.previousElementSibling;
         if (!handle?.matches('[role="separator"]')) throw new Error('Trailing sidebar separator is missing');
         handle.setAttribute('data-nesting-sidebar-resize', '');
+        window.__nestingResizeKeys = [];
+        handle.addEventListener('keydown', event => {
+          if (event.key === 'Home') window.__nestingResizeKeys.push({key:event.key,trusted:event.isTrusted,
+            focused:document.activeElement === handle,value:handle.getAttribute('aria-valuenow')});
+        });
         handle.focus();
         if (document.activeElement !== handle) throw new Error('Trailing sidebar separator did not take focus');
         return '[data-nesting-sidebar-resize]';`,
@@ -655,6 +661,23 @@ describe.skipIf(!DRIVER || !DATA || !CLI)(
           window: "main",
         },
       );
+      const homeDelivery = await wd.run<{
+        events: { key: string; trusted: boolean; focused: boolean }[];
+        focused: boolean;
+      }>(
+        `const handle=document.querySelector('[data-nesting-sidebar-resize]');
+        return {events:window.__nestingResizeKeys,focused:document.activeElement === handle,
+          value:handle?.getAttribute('aria-valuenow'),min:handle?.getAttribute('aria-valuemin'),
+          max:handle?.getAttribute('aria-valuemax'),visibility:document.visibilityState};`,
+      );
+      console.info("Sidebar Home delivery", homeDelivery);
+      expect(
+        homeDelivery.events.some(
+          (event) => event.key === "Home" && event.trusted && event.focused,
+        ),
+        JSON.stringify(homeDelivery),
+      ).toBe(true);
+      expect(homeDelivery.focused, JSON.stringify(homeDelivery)).toBe(true);
       console.info(
         `Actual wider card bar before wait: ${JSON.stringify(await geometry())}`,
       );
