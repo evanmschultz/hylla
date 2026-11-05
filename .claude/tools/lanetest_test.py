@@ -3100,6 +3100,12 @@ def suite_cases_end_as_what_they_are():
         fail(f"the timeout's detail was not kept: {detail['owned_deadline']}")
     if not any("expected 2 cards" in d for d in detail["wrong_value"]):
         fail(f"the wrong value's detail was not kept: {detail['wrong_value']}")
+    if "wrong_value: expected 2 cards, saw 3" not in done.stdout:
+        fail(f"stdout omitted the failed case name: {done.stdout}")
+    for case in report["cases"]:
+        for message in case["detail"]:
+            if f"{case['case']}: {message}" not in done.stdout:
+                fail(f"stdout did not attribute {message!r} to {case['case']}")
 
 
 def suite_failure_outside_any_case_is_reported():

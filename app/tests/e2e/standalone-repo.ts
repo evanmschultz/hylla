@@ -159,8 +159,20 @@ export async function ingestStandalone(
  *
  * `tag` only names the tmp dir and the package, so a leaked tree is traceable
  * to the spec that made it.
+ *
+ * Made only in a test or hook (`beforeAll`), never as a spec file loads:
+ * Playwright loads a spec in its runner and in every worker, and only the
+ * worker that runs the file's tests runs its `afterAll`, so a tree made at load
+ * is left behind by each of the others.
  */
 export function makeStandaloneRepo(tag: string): StandaloneRepo {
+  try {
+    test.info();
+  } catch {
+    throw new Error(
+      `makeStandaloneRepo("${tag}"): make the tree in a test or a beforeAll hook, never as the spec file loads; a tree made at load is never removed`,
+    );
+  }
   const dir = mkdtempSync(join(tmpdir(), `hylla-e2e-${tag}-`));
   writeFileSync(
     join(dir, "Cargo.toml"),
