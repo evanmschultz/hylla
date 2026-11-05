@@ -919,6 +919,40 @@ def mutation_target_cases(failures):
         verdict, why = decide("cargo mutants --in-place", cwd=tree({CFG: target(path)}))
         if verdict != want:
             failures.append(f"mutation target: cargo config {path}: want {want}, got {verdict} {why}")
+    # A crate whose own config pins its baseline (app/src-tauri's .hylla/cargo-tauri.toml): the
+    # variable outranks the file in cargo's order, so it alone is the destination judged.
+    pinned = tree({CFG: target(LANE)})
+    for label, command, env, want in (
+        ("variable over a pinned baseline", f"CARGO_TARGET_DIR={isolated} cargo mutants --in-place",
+         None, "allow"),
+        ("build variable over a pinned baseline",
+         f"CARGO_BUILD_TARGET_DIR={isolated} cargo mutants --in-place", None, "allow"),
+        ("exported variable over a pinned baseline", "cargo mutants --in-place",
+         {"CARGO_TARGET_DIR": isolated}, "allow"),
+        ("pinned baseline with no variable", "cargo mutants --in-place", None, "deny"),
+        ("baseline variable over an isolated file", f"CARGO_TARGET_DIR={LANE} cargo mutants --in-place",
+         None, "deny"),
+        ("foreign variable over a pinned baseline",
+         f"CARGO_TARGET_DIR={BOX}/hylla-gate-lane-other-mutants cargo mutants --in-place",
+         {"CARGO_TARGET_DIR": LANE}, "deny"),
+    ):
+        cwd = pinned if "isolated file" not in label else tree({CFG: target(isolated)})
+        verdict, why = decide(command, env=env, cwd=cwd)
+        if verdict != want or (want == "deny" and "mut" not in why.lower()):
+            failures.append(f"mutation target: {label}: want {want}, got {verdict} {why}")
+    # The variable outranks only `build.target-dir`: cargo still writes to a file's explicit
+    # `build-dir` or `artifact-dir`, so a pinned one of those stays a destination. And over a pinned
+    # file, the baseline variable is refused on its own judgment.
+    for label, files, command in (
+        *((f"variable leaves a pinned {key}", {CFG: target(LANE, key)},
+           f"CARGO_TARGET_DIR={isolated} cargo mutants --in-place")
+          for key in ("build-dir", "artifact-dir")),
+        ("baseline variable over a pinned baseline", {CFG: target(LANE)},
+         f"CARGO_TARGET_DIR={LANE} cargo mutants --in-place"),
+    ):
+        verdict, why = decide(command, cwd=tree(files))
+        if verdict != "deny" or "mut" not in why.lower():
+            failures.append(f"mutation target: {label}: want deny, got {verdict} {why}")
     for path, want in ((LANE, "deny"), (isolated, "allow")):
         for command in (f"CARGO_BUILD_TARGET_DIR={path} cargo mutants --in-place",
                         f"cargo --config 'build.target-dir=\"{path}\"' mutants --in-place"):

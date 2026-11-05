@@ -527,8 +527,8 @@ test("the tab bar steps aside while the bar above the keyboard stands", async ({
 /**
  * What is new, as a dot on its item, never a count (DL-612): on the icon's
  * corner, inside the screen, never over its word or another item, in the
- * theme's own accent at 3:1 on the bar, and said in the item's name as
- * "new". It goes once the reader goes there. News never filters the drawer:
+ * theme's own accent at 3:1 on the bar, and said as the item's description,
+ * "New updates", its name kept as it is. It goes once the reader goes there. News never filters the drawer:
  * Terminals opens the full list, including quiet terminals, on every size.
  */
 for (const [label, size] of [
@@ -546,10 +546,16 @@ for (const [label, size] of [
     await page.setViewportSize(size);
     const bar = page.getByRole("navigation", { name: "Main" });
     // The screen shows terminal 2, so only its news is seen; terminal 1's is new.
-    const terminals = bar.getByRole("button", { name: "Terminals, new" });
-    const board = bar.getByRole("button", { name: "Board, new" });
+    // The item keeps its name; the news is its description.
+    const terminals = bar.getByRole("button", {
+      name: "Terminals",
+      exact: true,
+    });
+    const board = bar.getByRole("button", { name: "Board", exact: true });
     await expect(terminals).toBeVisible();
     await expect(board).toBeVisible();
+    await expect(terminals).toHaveAccessibleDescription("New updates");
+    await expect(board).toHaveAccessibleDescription("New updates");
     // No number anywhere on the bar.
     await expect(bar.locator("[data-count-bubble]")).toHaveCount(0);
     expect(await bar.textContent()).not.toMatch(/\d/);
@@ -634,8 +640,14 @@ for (const [label, size] of [
       page.locator('[data-bar-item="terminals"] [data-new-dot]'),
     ).toHaveCount(0);
     await expect(
+      page.locator('[data-bar-item="terminals"]'),
+    ).not.toHaveAttribute("aria-describedby");
+    await expect(
       page.locator('[data-bar-item="board"] [data-new-dot]'),
     ).toHaveCount(1);
+    await expect(page.locator('[data-bar-item="board"]')).toHaveAttribute(
+      "aria-describedby",
+    );
     await page.waitForFunction(() =>
       document.getAnimations().every((a) => a.playState !== "running"),
     );

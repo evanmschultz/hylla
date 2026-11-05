@@ -16,6 +16,22 @@ use thiserror::Error;
 /// `ModelUnavailable` to the user) instead of string-matching a message.
 #[derive(Debug, Error)]
 pub enum LlmError {
+    /// Caller-owned admission refused before any HTTP request.
+    #[error("{0}")]
+    EmbeddingAdmission(crate::embedding_report::EmbeddingHookError),
+
+    /// An observer failed; retain accounting and any original request error.
+    #[error("embedding observer failed: {error}; request report: {report:?}")]
+    EmbeddingObserver {
+        /// Typed callback failure without caller-provided secret text.
+        error: crate::embedding_report::EmbeddingHookError,
+        /// The report the callback could not record.
+        report: Box<crate::embedding_report::EmbeddingRequestReport>,
+        /// The original request failure, if the request itself failed too.
+        #[source]
+        source: Option<Box<LlmError>>,
+    },
+
     /// The transport (HTTP request/response) failed outright — network error,
     /// connection refused, DNS failure, TLS failure. NOT timeouts: those get
     /// [`LlmError::Timeout`] so callers (and tests) can tell "the declared
@@ -107,6 +123,26 @@ pub enum LlmError {
         /// The provider's stated reason, or `None` when it sent none.
         finish_reason: Option<String>,
     },
+
+    /// A conversation cannot be sent without losing call/result correlation.
+    #[error("invalid conversation: {reason}")]
+    InvalidConversation { reason: String },
+
+    /// One provider call repeated an ID within its assistant turn.
+    #[error("duplicate tool call id `{id}` at index {index}")]
+    DuplicateToolCallId { id: String, index: usize },
+
+    /// One result repeated an earlier result's call ID.
+    #[error("duplicate tool result for call `{id}`")]
+    DuplicateToolResult { id: String },
+
+    /// A provider named a tool absent from this request's declarations.
+    #[error("provider called undeclared tool `{name}` with id `{id}`")]
+    UnknownToolCall { id: String, name: String },
+
+    /// Arguments were not one complete JSON object.
+    #[error("tool call `{id}` has invalid arguments: {reason}")]
+    InvalidToolArguments { id: String, reason: String },
 
     /// The response body could not be deserialized into the expected shape —
     /// distinct from `Transport`/`Status` because the request succeeded but the

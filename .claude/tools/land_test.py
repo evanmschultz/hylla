@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -1240,14 +1241,44 @@ def writer_wait_failures() -> list[str]:
         _, _, lane, _ = make_lane(Path(tmp), "holder")
         (lane / "target").mkdir()
         hold = Path(tmp) / "hold.py"
-        hold.write_text(WRITER_HOLD)
-        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log"),
-                                 "2"], cwd="/", start_new_session=True)
-        time.sleep(0.5)
-        if proc.pid not in land.lane_processes(lane)[0]:
-            bad.append("a process holding a lane file open for writing is not read as a writer")
-        rc, out, err = land_capture("holder", "--reap")
-        proc.wait(timeout=30)
+        # The writer must survive both the control listing and the reap's own listing.
+        hold.write_text("import sys\n"
+                        "with open(sys.argv[1], 'w') as fh:\n"
+                        "    fh.write('x')\n"
+                        "    fh.flush()\n"
+                        "    sys.stdout.buffer.write(b'R')\n"
+                        "    sys.stdout.buffer.flush()\n"
+                        "    sys.stdin.buffer.read()\n")
+        proc = subprocess.Popen([sys.executable, "-B", str(hold), str(lane / "target" / "w.log")],
+                                cwd="/", start_new_session=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        real_processes, observed = land.lane_processes, []
+
+        def release_observed_writer(path):
+            result = real_processes(path)
+            if path == lane and proc.pid in result[0]:
+                observed.append(proc.pid)
+                if not proc.stdin.closed:
+                    proc.stdin.close()
+            return result
+
+        try:
+            assert select.select([proc.stdout], [], [], 30)[0], "writer readiness timed out"
+            assert os.read(proc.stdout.fileno(), 1) == b"R", "writer exited before readiness"
+            if proc.pid not in real_processes(lane)[0]:
+                bad.append("a process holding a lane file open for writing is not read as a writer")
+            land.lane_processes = release_observed_writer
+            rc, out, err = land_capture("holder", "--reap")
+            if not observed:
+                bad.append("control: the reap's real listing never observed the writer")
+        finally:
+            land.lane_processes = real_processes
+            if not proc.stdin.closed:
+                proc.stdin.close()
+            try:
+                assert proc.wait(timeout=30) == 0, "writer did not exit cleanly after release"
+            finally:
+                proc.stdout.close()
         if rc != 0:
             bad.append(f"--reap failed while a writer finished inside the bound: {err!r}")
         if str(proc.pid) not in out:

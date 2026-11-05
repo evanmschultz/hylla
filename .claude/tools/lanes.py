@@ -8,12 +8,19 @@
                                                        keep an unmerged lane past its lease
     python3 -B lanes.py renew <job> [--card <key>]     lease the lane another day
     python3 -B lanes.py env <job>
-    python3 -B lanes.py run <job> -- <command>       wait for load5 and a heavy-run slot; run
-                                                       with the lane's env and a declared budget
-    python3 -B lanes.py queue                        show holders, waiters and settings
-    python3 -B lanes.py queue --history [N]          also the last N runs: load, budget, peaks
+    python3 -B lanes.py run <job> -- <command>       wait for load1, load5, memory and a heavy-run
+                                                       slot; run with the lane's env and a declared
+                                                       budget
+    python3 -B lanes.py queue                        show holders, waiters, settings, guards, stops
+    python3 -B lanes.py queue --history [N]          also the last N runs: load, memory, block,
+                                                       budget, peaks
     python3 -B lanes.py queue [--load-limit N] [--slots N] [--wait-s N] [--poll-s N]
                              [--budget-capacity N]     wait/poll/capacity changes only while idle
+    python3 -B lanes.py queue [--load1-limit N] [--pressure-max N] [--free-memory-min-pct N]
+                             [--app-memory-limit-bytes N]
+                                                       the run guards, any time; a first
+                                                       declaration needs all four
+    python3 -B lanes.py queue --sim-boot-load1-limit N  the load1 a simulator boot holds at, any time
     python3 -B lanes.py reseed <job> [--set S]... [--base main]
                                                        swap a moved lane's build dirs for the
                                                        current seed's (the hooks run it)
@@ -58,6 +65,9 @@
                                   [--source native|web]
                                                        tap the ONE element with that label on the
                                                        lane simulator; zero or several tap nothing
+    python3 -B lanes.py memory-watch <job> --role R -- <argv>
+    python3 -B lanes.py memory-watch <job> --pid P     hold one process recorded under the job to the
+                                                       declared memory limit, by exact pid
     python3 -B lanes.py click <job> <css selector> [--words W] [--port P]
                                                        click the ONE shown element it matches in
                                                        the job's own `app --wdio` app, by AppKit's
@@ -67,6 +77,13 @@
                                                        a relative <batch.json> is read from
                                                        <root>/hylla-lanetest-<job>/, where it lives
     python3 -B lanes.py release <job>                  what land.py runs: processes, sims, data
+
+HEAVY RUNS AND TEST APPS NEED DECLARED GUARDS (`.hylla-run-guards.json` at the scratch root). A run
+is admitted only with load1 under `load1_limit`, memory pressure at most `pressure_max` and free
+memory at least `free_memory_min_pct`, all read again on every look, beside load5 and the slots. A
+missing or bad file refuses `run` and `app` before anything starts; nothing is compiled in as a
+default. `release` and `queue` never refuse: they are how a person gets out of the pressure. A test
+app over `app_memory_limit_bytes` is stopped (`focus.quit_with_owner`), and the stop is recorded.
 
 A LANE APP NEVER GETS THE DEVELOPER'S HOME. `app` launches it with HOME, ZDOTDIR, HISTFILE and the
 XDG dirs inside `hylla-lanetest-<job>/home`, whose shell startup files source nothing of his, and
@@ -99,8 +116,9 @@ omitted runtime is the newest available iOS one; an omitted device type is that 
 iPhone; a given one must be one the runtime supports, or `sim` refuses before creating anything and
 names the types that would work. `sim-pick` prints the pair, for scripts that create their own.
 
-ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under the load limit (`sim_boot_slot`): two booting at
-once took the load to ~700. A boot waits, reported and bounded, then refuses with nothing created;
+ONE SIMULATOR BOOTS AT A TIME ON THIS HOST, under its own declared load1 limit and the run guards
+(`sim_boot_slot`): two booting at once took the load to ~700. A boot waits, reported and bounded,
+then refuses with nothing created;
 a job with a booted simulator is refused a second one until `release` deletes it.
 
 SETS are the three package sets, each its own cargo resolve and so its own target dir:
@@ -234,6 +252,19 @@ seen, and the lock passed with a simulated Face ID. Every
 step prints its outcome; the link never prints, and an error that would carry it is redacted.
 Exit 3 on a refusal (nothing done), 1 on a failed step.
 
+`memory-watch` HOLDS A PROCESS OF THE JOB TO `app_memory_limit_bytes`. `--role R -- <argv>` starts
+the command detached and recorded under the job (log `<testdir>/R.log`); `--pid P` takes one already
+recorded, with its start identity unchanged. Nothing else is accepted, so stable Hylla and other
+jobs' work cannot be named, a recorded `app` is refused since its owner watch holds it, and a role the
+tools read from the records is refused. Over the limit it writes the record, looks again, then sends
+TERM and KILL to that pid alone. The figure is that one pid's footprint, so its children are outside
+it. It runs until the process ends. Exit: the command's own in the `--role` form (a signal N is
+128 + N); 0 for a `--pid` that ended, whose real exit only its starter can read, and it says so; 90
+when stopped over the limit; 3 on a refusal, with nothing started or watched, or with a command that
+could not be recorded ended again and said so. If the watch itself is killed, the process runs on
+unwatched until `release` ends it by its record. Run it through `lanes.py run`, which holds the slot
+while it lives.
+
 `board-seed` WRITES CARDS ONLY INTO A LANE TEST APP'S THROWAWAY DATA. It refuses (exit 3, nothing
 run) unless `hylla-lanetest-<job>` is a dir lanetest minted for <job>, then runs the lane's own
 `hylla serve` (the one `cli` builds) with a scrubbed env whose only HYLLA_DATA_DIR is that dir's
@@ -343,11 +374,6 @@ OWNER_COMM = "claude"
 # lags it.
 FOREIGN_BASE = "origin/main"
 MINT_PREFIX = ".hylla-mint-"
-# A simulator boot is the heaviest start a lane makes: two at once took the load to ~700. The
-# developer's ruling on board card c7effde4 ("one simulator at a time, booted only under the load
-# limit") governs this. No ruling names the figure: three per core of 1-minute load (36 on a 12-core
-# host) borrows DL-600 item 1's number, which rules the 5-minute load for starting a lane, not a boot.
-LOAD_PER_CORE = 3
 # The machine's one simulator boot slot, under the scratch root. A dot name, so no sweep prefix
 # (`hylla-`, `cas-`) ever matches it.
 SIM_BOOT_LOCK = ".hylla-sim-boot.lock"
@@ -402,17 +428,14 @@ STEPS = {
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
-    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
-    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
-    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
-    # which in a seed's throwaway checkout is nobody's.
+    # The unsigned simulator seed keeps the tracked production identity so its materialized
+    # inputs stay valid for publication. Lane builds apply their own identity.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
-                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
-                     "{override}"]),
+                     "--no-sign", "--config", "{override}"]),
     ],
 }
 
@@ -941,6 +964,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         inputs = materialized_inputs(src)
         _placeholder_frontend(src, set_name)
         env = cargo_env(build)
+        if set_name == "mobile":
+            # Unsigned seeds must not bake a caller's signing team into tracked Xcode inputs.
+            env.pop("APPLE_DEVELOPMENT_TEAM", None)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
@@ -1810,17 +1836,19 @@ def build_graph(lane, job):
 
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
-    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
         return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
-                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
-        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+        return " ".join(f"{k}={v}" for k, v in
+                        lane_vars(job, set_name, root, repo, jobs=False).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
+    lines.append("# lanes.py run sets the job budget at admission")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
@@ -2571,6 +2599,7 @@ def launch_app(job, bundle, conf, data, root=None, env=None, watch_s=focus.WATCH
         raise LaneError(f"owner {owner!r} is not a single process: a lane app lives only as long "
                         "as its owner; refusing to launch")
     root = reap._root(root)
+    lanetest.run_guards(root)
     path, _ = lanetest.ensure(job, root)
     app_env, args = focus.lane_env(job, {"HYLLA_DATA_DIR": data, **(env or {})}, root)
     extra = {"inherit": inherit} if inherit else {}
@@ -2611,10 +2640,16 @@ def _run_capture(argv, runner=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def sim_boot_load_limit(cores=None, root=None):
-    """Share queue admission's declared limit, while booting still measures 1-minute load."""
-    with queue_state(reap._root(root)) as state:
-        return state["settings"]["load_limit"]
+def sim_boot_look(root, load1):
+    """(may a boot start, the words for it): the queue's memory guards and the boot's own load1
+    limit, read on every look so a declaration made during a wait counts. What cannot be read means
+    no boot on that look, and says so."""
+    _levels, clear, said, _trouble = memory_look(root, load1)
+    try:
+        limit = lanetest.read_sim_boot_limit(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        return False, f"load1 {load1:.1f}, boot limit unreadable, so no boot: {e}; {said}"
+    return clear and load1 < limit, f"load1 {load1:.1f}, boot limit {limit:g}; {said}"
 
 
 @contextlib.contextmanager
@@ -2657,17 +2692,14 @@ def sim_boot_slot(job, root=None, load=os.getloadavg, wait_s=SIM_BOOT_WAIT_S,
         fh.flush()
         next_note = 0.0
         while True:
-            limit = sim_boot_load_limit(root=root)
-            now = load()[0]
-            if now < limit:
+            clear, said = sim_boot_look(root, load()[0])
+            if clear:
                 break
             if clock() >= deadline:
-                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: the 1-minute load "
-                                f"is {now:.1f}, at or over the limit {limit:g} "
-                                "declared by the run queue; retry when the machine is quieter")
+                raise LaneError(f"no simulator boot after waiting {wait_s:g}s: {said}; retry when "
+                                "the machine is quieter")
             if clock() >= next_note:
-                print(f"sim: waiting for the 1-minute load {now:.1f} to drop under {limit:g}; "
-                      f"up to {wait_s:g}s in all", flush=True)
+                print(f"sim: waiting to boot: {said}; up to {wait_s:g}s in all", flush=True)
                 next_note = clock() + 60
             sleep(poll_s)
         yield
@@ -2992,6 +3024,16 @@ class WebDriver:
             self.call("DELETE", f"/session/{self.sid}")
             self.sid = None
 
+    def window_label(self):
+        value = self.call("POST", f"/session/{self.sid}/execute/async", {
+            "script": "const done=arguments[arguments.length-1];"
+                      "done(window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label);",
+            "args": ["__lane_window_label", {}],
+        })
+        if not isinstance(value, str) or not value:
+            raise LaneError("the desktop did not identify the invoking window")
+        return value
+
     def invoke(self, cmd, args=None):
         """The command's answer; a rejection raises naming it."""
         value = self.call("POST", f"/session/{self.sid}/execute/async",
@@ -3161,12 +3203,10 @@ LABEL_STEP_PX = 12
 # `tap` reads web content off a walk of the whole frame instead, since a control may sit anywhere:
 # a point every GRID_STEP_X_PX across, half Apple's 44-point minimum hit target, so a control that
 # wide is met at least twice; and every LABEL_STEP_PX down, as the centre column steps, since a
-# line of text is shorter than that target. GRID_WORKERS describe-points run at once. A point
-# inside an element already met that is smaller than SKIP_AREA of the frame is not read: that
-# element is known, and a big one (the web view itself) may hide smaller ones inside it.
+# line of text is shorter than that target. GRID_WORKERS describe-points run at once.
+# A previously met frame can contain a different element at any later grid point.
 GRID_STEP_X_PX = 22
 GRID_WORKERS = 8
-SKIP_AREA = 0.25
 # The prompt needs a moment after Unlock before a match answers it; the terminal one to attach.
 UNLOCK_SETTLE_S = 2
 SHOT_SETTLE_S = 6
@@ -3245,12 +3285,15 @@ def _centre(el):
 
 
 def _holds(listed, met):
-    """Whether `met`, an element the walk met, is `listed`, one describe-all lists: the same
-    label, and `met`'s centre inside `listed`'s frame (the two frames need not agree)."""
+    """Whether a listed element holds a hit of the same label and kind.
+
+    Frames can differ, but a same-label child of another kind is a distinct element.
+    """
     box = _box(listed)
     if box is None or listed.get("AXLabel") != met.get("AXLabel") or not met.get("frame"):
         return False
-    return _inside(_centre(met), box)
+    kind = listed.get("type") or listed.get("role") or listed.get("role_description")
+    return bool(kind and _is_role(met, kind)) and _inside(_centre(met), box)
 
 
 def _inside(point, box):
@@ -3412,7 +3455,9 @@ class Phone:
             else:
                 source = "native"
             if el["AXLabel"] == label and (role is None or _is_role(el, role)):
-                found.setdefault(_frame_key(el), {**el, "source": source})
+                kind = tuple(str(el.get(k) or "").strip().lower()
+                             for k in ("type", "role", "role_description"))
+                found.setdefault((_frame_key(el), kind), {**el, "source": source})
         # For a refusal to name what is there instead.
         self.last_seen = sorted(seen)
         return list(found.values())
@@ -3466,20 +3511,17 @@ class Phone:
 
     def _grid(self, listed=None):
         """Each element describe-point names at a point every GRID_STEP_X_PX across and
-        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row. A point inside an element already
-        met that is smaller than SKIP_AREA of the frame is not read again: that element is
-        already known. The frame is corrected once when idb proves it wrong, as `_column` does.
+        LABEL_STEP_PX down the whole frame, read GRID_WORKERS at a time, row by row.
+        Every grid point matters: even a small frame can contain a different child element.
+        The frame is corrected once when idb proves it wrong, as `_column` does.
         Once walked, `last_walk` says the frame, the step and how many points were read."""
         w, h = self.frame(listed)
         wrong = None
         while True:
-            met, refused, read, skipped = [], None, 0, 0
-            covered = []
+            met, refused, read = [], None, 0
             with concurrent.futures.ThreadPoolExecutor(GRID_WORKERS) as pool:
                 for y in range(0, h, LABEL_STEP_PX):
-                    row = [x for x in range(0, w, GRID_STEP_X_PX)
-                           if not any(f[0] <= x < f[2] and f[1] <= y < f[3] for f in covered)]
-                    skipped += len(range(0, w, GRID_STEP_X_PX)) - len(row)
+                    row = range(0, w, GRID_STEP_X_PX)
                     got = list(pool.map(lambda x, y=y: self._point(x, y), row))
                     read += len(row)
                     refused = next((g for g in got if isinstance(g, str)), None)
@@ -3489,9 +3531,6 @@ class Phone:
                         if el is None:
                             continue
                         met.append(el)
-                        box = _box(el)
-                        if box and (box[2] - box[0]) * (box[3] - box[1]) < SKIP_AREA * w * h:
-                            covered.append(box)
             if refused is None:
                 break
             bounds = _point_bounds(refused)
@@ -3506,8 +3545,7 @@ class Phone:
                                      else "swapped, as its refusal names none") + ")")
         self.last_walk = (f"frame {w}x{h}" + (f" (corrected from {wrong})" if wrong else "")
                           + f", every {GRID_STEP_X_PX}px across and {LABEL_STEP_PX}px down: "
-                          f"{read} points read, "
-                          f"{skipped} inside elements already met")
+                          f"{read} points read")
         return met
 
     def hinge(self):
@@ -3634,6 +3672,87 @@ def tap(job, label, role=None, udid=None, root=None, out=_say, source=None):
     out(f"tapped {_described(got[0])} at ({at[0]}, {at[1]}) on {sim['udid']} ({sim['name']}); "
         f"walked {phone.last_walk}")
     return {"udid": sim["udid"], "at": at, "element": got[0]}
+
+
+class MemoryWatchRefused(LaneError):
+    """Nothing was started or watched, or what was started is ended again, and the words say so."""
+
+
+# Roles a release, an owner watch or a simulator verb reads from a job's records: a child recorded
+# under one would change what they do.
+RESERVED_ROLES = ("app", "owner", "keeper", "parker", "frontend", "viewer")
+
+
+def _start_recorded(job, command, role, root):
+    """The started command's Popen, recorded unless it already ended. A child it cannot record is
+    ended by that Popen: a release finds what it ends by record, so it would outlive everyone."""
+    proc = lanetest.start(job, list(command), role, root)
+    try:
+        lanetest.record(job, proc.pid, role, root)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        if proc.poll() is not None:
+            return proc
+        proc.terminate()
+        try:
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            code = proc.wait(timeout=lanetest.TERM_GRACE_S)
+        if code >= 0:
+            return proc  # It ended by itself, before that signal could reach it.
+        raise MemoryWatchRefused(f"its command started and was ended again, since it could not be "
+                                 f"recorded: {e}") from None
+    return proc
+
+
+def memory_watch(job, pid=None, role=None, command=(), root=None):
+    """Hold one process of `job` to the declared memory limit (module docstring). Returns its exit:
+    the command's own when this started it, 0 for a --pid that ended, focus.MEMORY_STOPPED_EXIT when
+    stopped."""
+    if pid is None and not (role and command):
+        raise MemoryWatchRefused("name a recorded --pid, or start one with --role R -- <argv>")
+    if pid is not None and (role or command):
+        raise MemoryWatchRefused("--pid watches what is recorded: it takes no --role or command")
+    if role and not lanetest.valid_job(role):
+        raise MemoryWatchRefused(f"--role {role!r} names its log file: lowercase [a-z0-9] words")
+    if role in RESERVED_ROLES:
+        raise MemoryWatchRefused(f"--role {role!r} is a name the lane tools read from a job's "
+                                 f"records; take another. Reserved: {', '.join(RESERVED_ROLES)}")
+    child = None
+    try:
+        lanetest.check_job(job)
+        root = reap._root(root)
+        # A limit that cannot be read refuses before anything starts: it would watch nothing.
+        lanetest.run_guards(root)
+        if role:
+            child = _start_recorded(job, command, role, root)
+            pid = child.pid
+        path = lanetest.testdir(job, root)
+        recs = [r for r in lanetest.records(path) if r.get("pid") == pid]
+        now = lanetest.identity(pid)
+    except (lanetest.LaneTestError, reap.ReapError, OSError) as e:
+        raise MemoryWatchRefused(str(e)) from None
+    if child is not None and (now is None or child.poll() is not None):
+        code = focus.exit_as_a_shell_says(child.wait(timeout=lanetest.PS_TIMEOUT_S))
+        print(f"memory-watch {job}: pid {pid} ({role}) ended before any watch, exit {code}",
+              flush=True)
+        return code
+    if not recs:
+        raise MemoryWatchRefused(f"pid {pid} is not recorded under {job}; start it with "
+                                 f"`lanes.py memory-watch {job} --role R -- <argv>`")
+    rec = recs[-1]
+    if rec.get("role") == "app":
+        raise MemoryWatchRefused(f"pid {pid} is {job}'s app, which its owner watch already holds "
+                                 "to the limit")
+    recorded = (rec.get("start"), rec.get("comm"))
+    # A child's Popen holds its pid, so only a --pid can have become another process; a child that
+    # re-executed since its record is found moved by the watch's first look (`watch_recorded`).
+    if child is None and now != recorded:
+        raise MemoryWatchRefused(f"pid {pid} is not the process recorded under {job}: now {now}, "
+                                 f"recorded {recorded}")
+    print(f"memory-watch {job}: holding pid {pid} ({rec.get('role')}) to the declared limit, by "
+          "that pid's footprint alone", flush=True)
+    return focus.watch_recorded(pid, recorded, rec.get("role"), job, root, child=child)
 
 
 class ClickRefused(LaneError):
@@ -3794,28 +3913,37 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     accepted = lane_identities(job, root, pid, PairRefused)
     ident = accepted[0]
     declared = None
-    if declare_list is not None:
-        # Before the link admits the phone: an unlocked phone starts its first terminal at once,
-        # and a list saved after that is too late for it. `declare` proves the desktop again on
-        # its own session, which ends before pairing opens one.
-        declared = declare(checkout, job, declare_list, port, root)
     wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
-    if declared is not None:
-        out(f"declared {declare_list} on {declared['identifier']}: "
-            f"{len(declared['commands'])} commands")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
     # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
     # listens on the pairing networks for as long as the app runs.
     offered = False
+    prior_offering = False
+    prior = None
+    changed = False
     try:
         view = wd.invoke("remote_link_settings_show")
-        base = (view.get("settings") or view.get("shipped")) if isinstance(view, dict) else None
-        if not isinstance(base, dict):
-            raise LaneError(f"the desktop shows no phone link row to turn on: {view!r}")
+        prior = view.get("settings") if isinstance(view, dict) else None
+        if not isinstance(prior, dict) or view.get("unreadable"):
+            raise PairRefused(
+                "a restorable phone-link declaration is required; create it with "
+                f"python3 -B {checkout}/.claude/tools/lanes.py declare {job} full-app "
+                f"--port {port} --lane {checkout}")
+        window_label = wd.window_label()
+        # Opening the paste form proves pairing is available before any desktop write.
+        for label in PAIR_LABELS:
+            phone.wait_tap(label)
+        if declare_list is not None:
+            changed = True
+            declared = declare(checkout, job, declare_list, port, root)
+            out(f"declared {declare_list} on {declared['identifier']}: "
+                f"{len(declared['commands'])} commands")
+        base = {**prior, **({"commands": declared["commands"]} if declared else {})}
         link_port = _free_port()
         listen = f"127.0.0.1:{link_port}"
+        changed = True
         saved = wd.invoke("remote_link_settings_save",
                           {"settings": {**base, "enabled": True, "listen": listen}})
         row = saved.get("settings") if isinstance(saved, dict) else None
@@ -3838,12 +3966,17 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
         # The desktop listens on the next pairing's networks only while a code is on screen, as
         # the Pairing panel says once it draws one; nothing else opens them.
+        try:
+            prior_offering = wd.invoke("remote_pairing_offering", {"shown": True})
+            if not isinstance(prior_offering, bool):
+                raise LaneError("the desktop returned no boolean prior state")
+        except LaneError as offering_error:
+            raise LaneError(
+                f"unresolved cleanup: offering state for window `{window_label}` unknown; "
+                f"it may still be on: {offering_error}") from None
         offered = True
-        wd.invoke("remote_pairing_offering", {"shown": True})
         out("ok the code counts as shown: the desktop listens for the phone")
 
-        for label in PAIR_LABELS:
-            phone.wait_tap(label)
         # The field masks the link and it is a one-time secret, so nothing else on the phone holds
         # it, and nothing here prints it.
         phone.text(link)
@@ -3867,10 +4000,10 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                        lambda: wd.invoke("remote_pairing_show"),
                        lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
         out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
-        # Paired, the panel stops showing the code; the phone keeps its own networks.
-        wd.invoke("remote_pairing_offering", {"shown": False})
+        # Another pairing panel's listener lifetime must survive this helper.
+        wd.invoke("remote_pairing_offering", {"shown": prior_offering})
         offered = False
-        out("ok the code no longer counts as shown")
+        out("ok the prior pairing-offering state is restored")
 
         phone.notify("-s", FACEID_ENROLLED, "1")
         phone.notify("-p", FACEID_ENROLLED)
@@ -3888,12 +4021,29 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
             how = phone.screenshot(shot, sim.get("type"))
             out(f"READ THIS SCREENSHOT: {shot}" + (f" ({how})" if how else ""))
     except LaneError as e:
-        raise LaneError(_redact(str(e), link) if link else str(e)) from None
+        reason = _redact(str(e), link) if link else str(e)
+        if changed:
+            cleanup = []
+            if offered:
+                try:
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
+                    offered = False
+                except LaneError as clear_error:
+                    cleanup.append(f"clearing the shown code failed: {clear_error}")
+            try:
+                restored = wd.invoke("remote_link_settings_save", {"settings": prior})
+                if not isinstance(restored, dict) or restored.get("settings") != prior:
+                    raise LaneError("the restore did not return the prior declaration")
+                cleanup.append("prior phone-link declaration restored")
+            except LaneError as restore_error:
+                cleanup.append(f"restoring the prior phone-link declaration failed: {restore_error}")
+            reason = reason + "; " + "; ".join(cleanup)
+        raise LaneError(_redact(reason, link) if link else reason) from None
     finally:
         try:
             if offered:
                 try:
-                    wd.invoke("remote_pairing_offering", {"shown": False})
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
                 except LaneError as e:
                     print(f"lanes: WARN the desktop on port {port} may still listen for a "
                           f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
@@ -4217,6 +4367,114 @@ TOOL_DEFAULTS = {"PLAYWRIGHT_WORKERS": lambda cores: max(1, cores // 2),
 
 
 QUEUE_BUDGET = ".hylla-run-budget.json"
+SYSCTL = "/usr/sbin/sysctl"
+PRESSURE_SYSCTL = "kern.memorystatus_vm_pressure_level"
+FREE_SYSCTL = "kern.memorystatus_level"
+SWAP_SYSCTL = "vm.swapusage"
+SWAP_USAGE = re.compile(r"total = (?P<total>[0-9.]+)M\s+used = (?P<used>[0-9.]+)M")
+# A hung sysctl costs its look this long, then the look is said as failed.
+SYSCTL_TIMEOUT_S = 10.0
+# This domain is UNVERIFIED: no header in the macOS SDK declares this sysctl's values (no
+# kVMPressure, no NOTE_MEMORYSTATUS_PRESSURE, no sys/kern_memorystatus.h). The nearest is
+# dispatch/source.h, whose DISPATCH_MEMORYPRESSURE_NORMAL, _WARN and _CRITICAL are 1, 2 and 4, but
+# those name a dispatch source's flags, not this sysctl. The range holds them and 0; a value outside
+# it is taken as no reading, so a read that surprises us holds admission and says so.
+PRESSURE_LEVELS = range(0, 5)
+
+
+def read_memory_levels():
+    """(memory pressure level, free memory percent), or a raise: on a non-zero exit, a timeout, or
+    a value that is no reading. Never a healthy default, which would admit exactly when the machine
+    cannot answer.
+
+    "Free" is `kern.memorystatus_level`, not free RAM. Over 56 samples on normal load it tracked
+    100 - (wired + compressor) percent within about a point, from that fit and not a kernel source,
+    so anonymous pages count as free until they compress. A big app not yet compressed does not
+    lower it; the owner watch's footprint limit covers that."""
+    done = subprocess.run([SYSCTL, PRESSURE_SYSCTL, FREE_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    said = {key.strip(): value.strip() for key, _, value in
+            (line.partition(":") for line in done.stdout.splitlines())}
+    try:
+        pressure, free = int(said[PRESSURE_SYSCTL]), int(said[FREE_SYSCTL])
+    except (KeyError, ValueError) as e:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: {e}") from None
+    if pressure not in PRESSURE_LEVELS or not 0 <= free <= 100:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: out of range")
+    return pressure, free
+
+
+def read_swap_usage():
+    """(swap used, swap total) in MiB as `vm.swapusage` says them, or a raise. Never a zero for a
+    reading it could not make, which would read as a calm machine in a freeze's log."""
+    done = subprocess.run([SYSCTL, SWAP_SYSCTL], capture_output=True, text=True,
+                          timeout=SYSCTL_TIMEOUT_S)
+    if done.returncode:
+        raise LaneError(f"{SYSCTL} exited {done.returncode}: {done.stderr.strip()}")
+    found = SWAP_USAGE.search(done.stdout)
+    if found is None:
+        raise LaneError(f"{SYSCTL} printed {done.stdout!r}: no swap total and used")
+    return float(found.group("used")), float(found.group("total"))
+
+
+def swap_words():
+    """Swap for the queue's lines, decided on by nothing: normal load leaves it flat, so no limit
+    can be set from what has been measured, and this leaves the next freeze a reading to set one
+    from."""
+    try:
+        used, total = read_swap_usage()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"swap unread: {e!r}"
+    return f"swap used {used:g} of {total:g} M"
+
+
+def memory_look(root, load1, memory=None):
+    """One look's reading of the guards and the machine: (levels or None, every guard clear, the
+    words for it, whether something could not be read). Holds no queue lock, so a hung sysctl costs
+    this run a look and never stops every run on the machine."""
+    guards, levels, said, trouble = None, None, [], False
+    try:
+        guards = lanetest.run_guards(root)
+    except (lanetest.LaneTestError, reap.ReapError) as e:
+        said.append(f"memory guards unreadable, so no admission: {e}")
+        trouble = True
+    try:
+        levels = (memory or read_memory_levels)()
+    except (LaneError, OSError, ValueError, subprocess.SubprocessError) as e:
+        said.append(f"memory read failed, so no admission: {e!r}")
+        trouble = True
+    swap = swap_words()
+    if trouble:
+        return levels, False, "; ".join([*said, swap]), True
+    pressure, free = levels
+    clear = (load1 < guards["load1_limit"] and pressure <= guards["pressure_max"]
+             and free >= guards["free_memory_min_pct"])
+    return levels, clear, (f"load1 limit {guards['load1_limit']:g}, pressure {pressure:g} (maximum "
+                           f"{guards['pressure_max']:g}), free memory {free:g}% (minimum "
+                           f"{guards['free_memory_min_pct']:g}%), {swap}"), False
+
+
+def write_sim_boot_limit(root, limit):
+    """Declare the load1 a boot holds at; its reader takes it on the next look."""
+    problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, limit)
+    if problem:
+        raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".sim-boot-guard-",
+                                     delete=False) as target:
+        json.dump({lanetest.SIM_BOOT_KEY: limit}, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.SIM_BOOT_FILE))
+
+
+def write_run_guards(root, guards):
+    # Legacy state and policy readers never see this file, so it changes while jobs hold and wait.
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, prefix=".run-guards-",
+                                     delete=False) as target:
+        json.dump(guards, target)
+        temporary = target.name
+    os.replace(temporary, os.path.join(root, lanetest.GUARDS_FILE))
 
 
 def _positive_capacity(value):
@@ -4580,11 +4838,11 @@ def _stryker_options(args, cwd):
         flag, eq, value = word.partition("=")
         if flag == "--inPlace" and not eq:
             overrides["inPlace"] = True
-        elif flag == "--incremental" and not eq:
-            if args[i + 1:i + 2] == ["false"]:
-                i += 1
-            else:
-                raise LaneError(f"Stryker: only --incremental false is supported; {fix}")
+        elif flag in ("--incremental", "--no-incremental"):
+            # Stryker's switch has no off form, and it reads the next word as its config file.
+            raise LaneError(f"Stryker: {word} cannot turn incremental off and is not supported; "
+                            "for a full run, use --incrementalFile <new file>, "
+                            "which also keeps the existing baseline")
         elif flag in values:
             if not eq:
                 i += 1
@@ -4669,6 +4927,40 @@ def _stryker_device(cwd, temp):
             return
     except OSError as error:
         raise LaneError(f"Stryker: cannot establish temp directory device for {path}: {error}") from None
+
+
+def stryker_left_backup_refusal(cwd):
+    """Refuse a run in a checkout holding an in-place Stryker backup.
+
+    WHY EVERY COMMAND: while a backup exists, the checkout may hold instrumented files, so any
+    command there reads mutated code and a test run's result is simply wrong. An in-place run
+    removes its backup when it ends, and a new one never removes an old one's, so the backup marks
+    a run that is live or was stopped. Putting the files back is a person's call: a later edit may
+    sit on top of them, and no marker tells an instrumented file from an edited one on every type.
+
+    Sees `.stryker` and `.stryker-tmp`, here and under `app/`; a `tempDirName` declared elsewhere is
+    not seen."""
+    left = []
+
+    def unreadable(error):
+        raise LaneError(f"Stryker: cannot read {error.filename} to look for a left backup: "
+                        f"{error}")
+    for base in (cwd, os.path.join(cwd, "app")):
+        for name in (".stryker", ".stryker-tmp"):
+            top = os.path.join(base, name)
+            if not os.path.lexists(top):
+                continue
+            for folder, dirs, _files in os.walk(top, onerror=unreadable):
+                found = [d for d in dirs if d.startswith("backup-")
+                         and not os.path.islink(os.path.join(folder, d))]
+                left += [os.path.join(folder, d) for d in found]
+                # Below these lie a copy of the checkout, which holds nothing to find.
+                dirs[:] = [d for d in dirs if d not in found and not d.startswith("sandbox-")]
+    if left:
+        raise LaneError(f"Stryker: a backup is left at {', '.join(sorted(left))}, so an in-place "
+                        "run is live or was stopped and this checkout may hold instrumented "
+                        "files. Nothing runs here until a person decides: no restore is automatic, "
+                        "and the dir goes only by their hand")
 
 
 def stryker_refusal(command, cwd):
@@ -4909,7 +5201,8 @@ def queue_history(root, write=True):
 
 
 HISTORY_FIELDS = ("token", "job", "program", "slot", "holders", "budget", "admitted_at",
-                  "load_at_admission", "peak_load1", "peak_load5", "peak_procs", "samples",
+                  "load_at_admission", "pressure_at_admission", "free_memory_at_admission",
+                  "blocked_s", "peak_load1", "peak_load5", "peak_procs", "samples",
                   "ended_at", "exit")
 
 
@@ -4951,12 +5244,29 @@ def show_history(root=None, count=20, out=_say):
         f"{dropped} older rows dropped; showing the last {len(shown)}")
     for r in shown:
         load = r.get("load_at_admission") or [None, None, None]
+        # A row an older wrapper wrote carries none of these.
+        memory = (f"; pressure {r['pressure_at_admission']} free memory "
+                  f"{r['free_memory_at_admission']}% blocked {r['blocked_s']}s"
+                  if "blocked_s" in r else "")
         out(f"{r['admitted_at']} job {r['job']} ({r['program']}) slot {r['slot']} "
             f"holders {r['holders']} budget {r['budget']}; at admission load1 {load[0]} "
-            f"load5 {load[1]}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
+            f"load5 {load[1]}{memory}; peak load1 {r['peak_load1']} load5 {r['peak_load5']} "
             f"procs {r['peak_procs']} over {r['samples']} samples; ended "
             f"{r['ended_at'] or 'not recorded (running, or its wrapper was killed)'} "
             f"exit {r['exit']}")
+    for line in stop_lines(root):
+        out(line)
+
+
+def stop_lines(root):
+    """What `queue` and its history say of the memory stops. A record kept for a person to read,
+    so a bad one, or a folder that cannot be listed, is said and never fails the command."""
+    try:
+        stops, unread = lanetest.read_stops(root)
+    except OSError as e:
+        return [f"memory stop records not read: {e}"]
+    return [lanetest.stop_line(record) for _, record in stops] + [
+        f"memory stop record unreadable: {line}" for line in unread]
 
 
 def queue_policy(root):
@@ -5432,8 +5742,11 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say):
-    """Apply `changes` to the queue's settings and policy, then print the queue.
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
+    """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
+    `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
+    before anything is touched and written last, so a refused flag beside them leaves every file as
+    it was.
 
     WHY every line is printed only after the state is saved: a reader that closes stdout early
     (`| head`) makes the next print raise, and a raise inside `queue_state` skips its write, so
@@ -5442,8 +5755,14 @@ def show_queue(root=None, changes=None, out=_say):
     never undoes a change."""
     root = reap._root(root)
     lines = []
+    lanetest.check_guard_changes(guards or {})
+    if sim_boot_limit is not None:
+        problem = lanetest.guard_problem(lanetest.SIM_BOOT_KEY, sim_boot_limit)
+        if problem:
+            raise LaneError(f"{lanetest.SIM_BOOT_FLAG}: {problem}")
     with queue_state(root) as state:
         queue_prune(state, root)
+        declared = lanetest.merged_guards(root, guards) if guards else None
         changes = dict(changes or {})
         weight_change = "simulator_weight" in changes
         weight = changes.pop("simulator_weight", None)
@@ -5459,6 +5778,10 @@ def show_queue(root=None, changes=None, out=_say):
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
+        all_cores = cores or os.cpu_count() or 1
+        if capacity_change and capacity > all_cores:
+            raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
+                            f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
@@ -5466,6 +5789,12 @@ def show_queue(root=None, changes=None, out=_say):
             changes.pop("wait_s")
         settings = {**state["settings"], **changes}
         queue_settings(settings)
+        if capacity_change or "slots" in changes:
+            max_slots = min(all_cores, capacity) // 3
+            if settings["slots"] > max_slots:
+                raise LaneError(f"slots {settings['slots']} exceed {max_slots} for "
+                                f"{all_cores} cores and budget_capacity {capacity}; "
+                                "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
         policy = queue_policy(root)
@@ -5478,6 +5807,10 @@ def show_queue(root=None, changes=None, out=_say):
                 json.dump({"budget_capacity": capacity}, target)
                 temporary = target.name
             os.replace(temporary, os.path.join(root, QUEUE_BUDGET))
+        if declared:
+            write_run_guards(root, declared)
+        if sim_boot_limit is not None:
+            write_sim_boot_limit(root, sim_boot_limit)
         state["settings"] = settings
         lines.append("queue budget: " + json.dumps({"budget_capacity": capacity}))
         lines.append("Old runners ignore budget capacity and keep their cores-based budgets.")
@@ -5488,6 +5821,16 @@ def show_queue(root=None, changes=None, out=_say):
         lines.append("queue settings: " + json.dumps(settings, sort_keys=True))
         lines.append("queue policy: " + json.dumps(policy, sort_keys=True))
         lines.append("Old runners ignore policy: FIFO and captured finite deadline remain in force.")
+        try:
+            lines.append("queue guards: " + json.dumps(lanetest.read_guards(root), sort_keys=True))
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue guards: none in force: {e}; run and app refuse until "
+                         f"{lanetest.GUARDS_COMMAND}")
+        try:
+            lines.append(f"queue sim boot: load1 limit {lanetest.read_sim_boot_limit(root):g}")
+        except lanetest.LaneTestError as e:
+            lines.append(f"queue sim boot: none in force, so no boot: {e}")
+        lines.extend(stop_lines(root))
         for kind in ("holders", "waiters"):
             entries = queue_order(state, policy) if kind == "waiters" else state[kind]
             for position, entry in enumerate(entries, 1):
@@ -5514,14 +5857,18 @@ def show_queue(root=None, changes=None, out=_say):
 
 def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                clock=time.monotonic, out=_say, main=False, cores=None, procs=None,
-               wall=time.time, sample_s=SAMPLE_S, environ=None):
-    """Wait for a slot and the 5-minute load, then run `command` with the lane's env and a
-    parallelism budget, recording the run in the history.
+               wall=time.time, sample_s=SAMPLE_S, environ=None, memory=None):
+    """Wait for a slot, the load and the declared memory guards, then run `command` with the lane's
+    env and a parallelism budget, recording the run in the history.
 
-    WHY LOAD5: a simulator boot pushes load1 into the hundreds for a minute with little CPU work
-    (measured: 652 / 288 / 146 from one iPad boot), so load1 refused admission on noise. load5 lags
-    a burst of admissions, and the per-run budget did not bound one, so admissions are spaced by
-    ADMIT_GAP_S.
+    WHY LOAD1 AND LOAD5: load 520 froze the Mac, so load1 counts again. A simulator boot does spike
+    load1 into the hundreds for a minute with little CPU work (measured: 652 / 288 / 146 from one
+    iPad boot), but that spike only delays an admission. load5 lags a burst of admissions, and the
+    per-run budget did not bound one, so admissions are spaced by ADMIT_GAP_S.
+
+    `memory` replaces the memory reader. A read that fails, or a guards file gone bad during the
+    wait, means no admission on that look and is said on it: only the run's own deadline ends a
+    wait.
     """
     lanetest.check_job(job)
     if not command:
@@ -5529,6 +5876,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
     cwd = queue_cwd(job, main=main)
     out(f"run {'--main ' if main else ''}{job}: command folder {cwd}")
     root = reap._root(root)
+    # Before any ticket or state write, so a refusal leaves the queue as it was.
+    lanetest.run_guards(root)
     env = run_env(job, cwd, root, main=main, environ=environ, out=out)
     why, invocations = cargo_refusal(
         command, cwd, env, root, expected_baseline=lane_target(root, job, "workspace"))
@@ -5542,6 +5891,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                     f"the most any run's budget can be, {capacity} (budget capacity)")
     if why:
         raise LaneError(f"run {job}: refused before the wait: {why}")
+    stryker_left_backup_refusal(cwd)
     stryker_refusal(command, cwd)
     # A value that is no count refuses now, before the wait, not at admission.
     with queue_state(root):
@@ -5591,6 +5941,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             now = clock()
             loads = tuple(load())
             current_load = loads[1]
+            levels, memory_clear, memory_said, memory_trouble = memory_look(root, loads[0], memory)
             with queue_state(root) as state:
                 policy = queue_policy(root)
                 unread = queue_prune(state, root, first=ticket["token"], policy=policy)
@@ -5621,7 +5972,7 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                 same_job_running = any(h["job"] == job for h in state["holders"]) \
                     and any(s["job"] == job for s in state.get("simulators", []))
                 if not expired and position == 1 and not self_unread and not same_job_running \
-                        and occupied <= settings["slots"] \
+                        and occupied <= settings["slots"] and memory_clear \
                         and current_load < settings["load_limit"] and not gap:
                     for number in range(settings["slots"]):
                         slot = queue_slot(root, number)
@@ -5639,6 +5990,9 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                            "holders": len(holder_rows), "budget": budget,
                            "admitted_at": _stamp(at),
                            "load_at_admission": [round(v, 2) for v in loads],
+                           "pressure_at_admission": levels[0],
+                           "free_memory_at_admission": levels[1],
+                           "blocked_s": round(now - began),
                            "peak_load1": round(loads[0], 2), "peak_load5": round(loads[1], 2),
                            "peak_procs": 0, "samples": 0, "ended_at": None, "exit": None}
                     history_write(root, row)
@@ -5657,8 +6011,8 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
                         f"{', '.join(sorted({w['job'] for w in after}))})" if after else "")
                 out(f"run {job}: ps timed out reading {which}{rest}; they keep their places; "
                     f"slow look {slow_looks} in a row, still waiting")
-            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f} (admission reads load5), "
-                    f"limit {settings['load_limit']:g}"
+            seen = (f"load1 {loads[0]:.2f}, load5 {loads[1]:.2f}, load5 limit "
+                    f"{settings['load_limit']:g}; {memory_said}"
                     + (f"; the newest holder started under {ADMIT_GAP_S}s ago, next admission in "
                        f"{gap:.0f}s" if gap else ""))
             if expired or now >= next_note:
@@ -5669,10 +6023,15 @@ def queued_run(job, command, root=None, load=os.getloadavg, sleep=time.sleep,
             if now >= next_note:
                 out(f"run {job}: waiting, queue place {position}; {seen}; holders: {holders}")
                 next_note = now + 60
+            elif memory_trouble:
+                # A failed read is said on every look: said once, it reads like a machine gone
+                # quiet. The holders stay at their minute: naming them runs lsof per holder, which
+                # a machine this short of memory can least afford on every look.
+                out(f"run {job}: waiting, queue place {position}; {seen}")
             sleep(settings["poll_s"] if settings["wait_s"] is None else
                   min(settings["poll_s"], max(0, settings["wait_s"] - (now - began))))
-        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; holder "
-            f"{len(holder_rows)} of {settings['slots']}; budget {budget} "
+        out(f"run {job}: admitted; load1 {loads[0]:.2f}, load5 {loads[1]:.2f}; {memory_said}; "
+            f"holder {len(holder_rows)} of {settings['slots']}; budget {budget} "
             f"({' '.join(BUDGET_VARS)})")
         apply_budget(env, budget, job, out, cores)
         why = asks_over(asks, unreadable, budget, f"this run's budget {budget}")
@@ -5777,7 +6136,9 @@ def launch_slot_child(argv, **kwargs):
     with _queue_held(root) as state:
         holder = lanetest.bound_run(state, job, slot, token)
         command = lanetest.read_bound_command(root, holder)
-        if command["pid"] != os.getpid() or tuple(command["identity"]) != lanetest.identity(os.getpid()):
+        # The start alone, as in `_gone`: the record may hold the name from before a re-exec.
+        if command["pid"] != os.getpid() or \
+                command["identity"][0] != (lanetest.identity(os.getpid()) or (None,))[0]:
             raise LaneError("external child: only the recorded queued command may launch it")
         if type(fd) is not int:
             raise LaneError("external child: malformed slot descriptor")
@@ -5803,7 +6164,9 @@ def launch_slot_child(argv, **kwargs):
 
 def _gone(pid, identity):
     """Whether the process recorded as `pid` with `identity` has ended. A process that exists but
-    cannot be read counts as running: a wrong "gone" would end a live run's processes."""
+    cannot be read counts as running: a wrong "gone" would end a live run's processes. The start
+    alone decides, since exec keeps it and changes the name: an interpreter that re-execs itself
+    at start can be recorded under the name it had before."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -5811,7 +6174,7 @@ def _gone(pid, identity):
     except PermissionError:
         return False
     now = lanetest.identity(pid)
-    return now is not None and now != tuple(identity)
+    return now is not None and now[0] != identity[0]
 
 
 def _run_gone(root, holder):
@@ -6112,9 +6475,21 @@ def main(argv):
     queue.add_argument("--no-deadline", action="store_true",
                        help="explicitly remove an idle queue's finite deadline")
     queue.add_argument("--poll-s", type=float)
+    queue.add_argument("--load1-limit", type=float,
+                       help="admit only with load1 under this; any time, read on every look")
+    queue.add_argument("--pressure-max", type=int,
+                       help="admit only with memory pressure at most this; 0 is valid")
+    queue.add_argument("--free-memory-min-pct", type=float,
+                       help="admit only with at least this percent of memory free; over 0, to 100")
+    queue.add_argument("--app-memory-limit-bytes", type=int,
+                       help="stop a test app whose footprint goes over this")
+    queue.add_argument("--sim-boot-load1-limit", type=float,
+                       help="boot a simulator only with load1 under this; any time, read on every "
+                            "look")
     queue.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                        help="show the last N runs (default 20, 0 for every kept row): job, "
-                            "admission load, budget, peak load and process count, end and exit")
+                            "admission load, memory pressure, free memory and block time, budget, "
+                            "peak load and process count, end and exit; then the memory stops")
     priority = sub.add_parser("priority", help="set a job's priority for the next admission")
     priority.add_argument("job")
     priority.add_argument("value", type=int, help="higher goes first; equal priorities stay FIFO")
@@ -6255,6 +6630,12 @@ def main(argv):
     t.add_argument("--source", choices=("native", "web"),
                    help="web: what only the walk meets, inside a web view; native: every "
                         "other element (a keyboard key, a system prompt, a Home-screen icon)")
+    w = sub.add_parser("memory-watch", help="hold one process recorded under the job to the "
+                                            "declared memory limit, by exact pid")
+    w.add_argument("job")
+    w.add_argument("--pid", type=int, help="a process already recorded under the job")
+    w.add_argument("--role", help="starts the command after -- under this name, recorded")
+    w.add_argument("command", nargs="*")
     c = sub.add_parser("click", help="click the one element a CSS selector matches in the job's "
                                      "own lane test app, by AppKit's own mouse")
     c.add_argument("job")
@@ -6290,7 +6671,9 @@ def main(argv):
             if args.wait_s is not None:
                 queue.error("--no-deadline and --wait-s conflict")
             changes["wait_s"] = None
-        show_queue(changes=changes)
+        guards = {key: getattr(args, key) for key in lanetest.GUARD_FLAGS
+                  if getattr(args, key) is not None}
+        show_queue(changes=changes, guards=guards, sim_boot_limit=args.sim_boot_load1_limit)
         if args.history is not None:
             if args.history < 0:
                 queue.error("--history takes 0 or more")
@@ -6320,6 +6703,13 @@ def main(argv):
     if args.cmd == "sim-recover":
         sim_recover_operator(args.job, args.udid)
         return 0
+    if args.cmd == "app":
+        # Before the settle and the build: a missing key or guard is known now, not after minutes
+        # of cargo. The key first, since only its owner's shell can fix it.
+        env = focus._kv(args.env)
+        inherit = env_from(args.env_from, given=env)
+        if not args.no_launch:
+            lanetest.run_guards()
     # The commands a lane's work starts from: none builds on a dir an earlier merge left owing.
     if not foreign and args.cmd in ("env", "cli", "app", "graph"):
         settle_owed(repo, args.job)
@@ -6428,9 +6818,6 @@ def main(argv):
         print(f"built in {secs:.0f}s\nHYLLA_DATA_DIR={data} {exe}")
         return 0
     if args.cmd == "app":
-        # Checked before the build: a missing key is known now, not after minutes of cargo.
-        env = focus._kv(args.env)
-        inherit = env_from(args.env_from, given=env)
         owner = None if args.no_launch else owner_pid(args.owner_pid)
         shared, why = app_backend(repo, args.job, args.backend)
         print(f"backend: {'main' if shared else 'lane'} ({why})")
@@ -6495,6 +6882,8 @@ def main(argv):
     if args.cmd == "tap":
         tap(args.job, args.label, role=args.role, udid=args.udid, source=args.source)
         return 0
+    if args.cmd == "memory-watch":
+        return memory_watch(args.job, pid=args.pid, role=args.role, command=args.command)
     if args.cmd == "click":
         click(args.job, args.selector, words=args.words, port=args.port)
         return 0
@@ -6529,6 +6918,9 @@ if __name__ == "__main__":
         sys.exit(3)
     except ClickRefused as e:
         print(f"lanes: click refused: {e}", file=sys.stderr)
+        sys.exit(3)
+    except MemoryWatchRefused as e:
+        print(f"lanes: memory-watch refused: {e}", file=sys.stderr)
         sys.exit(3)
     except (LaneError, reap.ReapError, lanetest.LaneTestError, worktrees.WorktreeError,
             focus.FocusError, lanegraph.GraphError) as e:

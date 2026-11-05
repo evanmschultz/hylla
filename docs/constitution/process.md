@@ -217,9 +217,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env. That is
   an env-map rule: `argv` is stored as declared and never content-screened (DL-289).
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
-  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
-  (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
-  worktree — resync after switching.
+  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion is
+  consent-gated only where it discards unmerged work; removal after a merge stands (DL-756).
+  rust-analyzer targets active worktree — resync after switching.
 - Headless `claude -p` during MVP DEVELOPMENT may run without `--bare` solely
   to load the repository's `CLAUDE.md`, settings, hooks, skills under the exact
   tool/deny/stream-audit controls in this file. This NEVER changes Hylla PRODUCT orchestration:

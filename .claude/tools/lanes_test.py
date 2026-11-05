@@ -6,6 +6,7 @@ must recompile. Nothing here touches the real scratch root: every root is under 
 CASCADE_REAP_CONFINE_ROOT makes any path outside it raise.
 """
 
+import ast
 import atexit
 import contextlib
 import fcntl
@@ -31,6 +32,8 @@ import reap  # noqa: E402
 
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="lanes-test-box-")
 atexit.register(shutil.rmtree, BOX, True)
+PERMISSIVE_GUARDS = {"load1_limit": 1000000.0, "pressure_max": 4, "free_memory_min_pct": 1,
+                     "app_memory_limit_bytes": 2 ** 60}
 # Every `new` builds a real graph; its log stays in the box, never the host's shared log. The env
 # carries it to the rebuilds the git hooks start.
 lanegraph.LOG = os.path.join(BOX, "graphify-rebuild.log")
@@ -62,6 +65,8 @@ CHECKOUT = os.path.dirname(os.path.dirname(TOOLS))
 # Where this checkout's xtask builds when a case asks the real gate map: the caller's own dir, as
 # the gate's `tool-suites` step passes it.
 MAP_TARGET = os.environ.get("CARGO_TARGET_DIR")
+# The cases point this variable at box roots, so the host's own declaration is only readable here.
+DECLARED_SCRATCH = os.environ.get(reap.SCRATCH_VAR)
 CFG_IF = "=1.0.4"
 PAST = 946684800  # 2000-01-01: older than any seed output
 
@@ -229,7 +234,7 @@ assert os.path.isdir(suite.lanes.seed_path(root, "workspace"))
 '''
     env = dict(os.environ)
     env[reap.MIN_FREE_VAR] = "35"
-    result = subprocess.run([sys.executable, "-c", child, TOOLS], env=env,
+    result = subprocess.run([sys.executable, "-B", "-c", child, TOOLS], env=env,
                             capture_output=True, text=True)
     assert "fixture ready" in result.stdout, (result.stdout, result.stderr)
     assert result.returncode == 0, (result.stdout, result.stderr)
@@ -299,9 +304,53 @@ def short_disk_refused_before_any_write():
                 os.environ[k] = v
 
 
+def unsigned_mobile_seed_drops_only_the_signing_team():
+    """An unsigned seed must not bake the caller's signing team into tracked project inputs."""
+    repo, root = make_case("seedteam")
+    os.makedirs(os.path.join(repo, "mobile"))
+    os.makedirs(lanes.seeds_dir(root), exist_ok=True)
+    saved_run, saved_steps = lanes._run, lanes.STEPS
+    saved_env = {key: os.environ.get(key) for key in ("APPLE_DEVELOPMENT_TEAM", "KEEP_SEED_ENV")}
+    calls = []
+
+    class BoundaryReached(Exception):
+        pass
+
+    def boundary(argv, cwd, env, log):
+        calls.append((list(argv), dict(env)))
+        if argv[:3] == ["pnpm", "tauri", "ios"]:
+            raise BoundaryReached()
+        return 0
+
+    try:
+        os.environ["APPLE_DEVELOPMENT_TEAM"] = "test-team"
+        os.environ["KEEP_SEED_ENV"] = "kept"
+        lanes._run = boundary
+        lanes.STEPS = {"mobile": [("ios-sim", dict(DECLARED_STEPS["mobile"])["ios-sim"])]}
+        _, error = attempt(lambda: lanes._refresh_one(root, repo, "mobile", "unused", None,
+                                                    os.getpid(), None))
+        if not isinstance(error, BoundaryReached):
+            return fail(f"seed did not reach the external iOS build boundary: {error!r}")
+        if len(calls) != 2 or calls[0][0] != lanes.PNPM_INSTALL:
+            fail(f"seed did not install then build: {[argv for argv, _ in calls]}")
+        for argv, env in calls:
+            if "APPLE_DEVELOPMENT_TEAM" in env:
+                fail(f"unsigned mobile seed inherited signing team: {argv}")
+            if env.get("KEEP_SEED_ENV") != "kept":
+                fail(f"unsigned mobile seed lost unrelated env: {argv}")
+        if os.environ.get("APPLE_DEVELOPMENT_TEAM") != "test-team":
+            fail("seed changed its caller's signing environment")
+    finally:
+        lanes._run, lanes.STEPS = saved_run, saved_steps
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def lane_env_matches_the_seed():
-    """The job bound and the gate's profile env reach the env line, every cargo child, and the
-    seed's stamp; a seed stamped under another env is stale."""
+    """Profile settings match seeds and printed env; only cargo children carry the job bound."""
     cores = os.cpu_count() or 1
     saved = os.environ.pop(lanes.JOBS_VAR, None)
     try:
@@ -319,7 +368,7 @@ def lane_env_matches_the_seed():
                 fail(f"cargo_env carries {k}={env.get(k)!r}, not {v!r}")
         repo, root = make_case("envline")
         lines = lanes.env_lines("envline", root)
-        for k, v in lanes.lane_env().items():
+        for k, v in lanes.PROFILE_ENV.items():
             if not all(f"{k}={v}" in line for line in lines[:3]):
                 fail(f"an env line lacks {k}={v}: {lines[:3]}")
         # No compiler wrapper: sccache keys a Rust unit by its source path and CARGO_TARGET_DIR, so
@@ -485,6 +534,7 @@ def preparation_guards_without_reseed_debt():
             with patch.object(lanes.reap, "_root", return_value="/control"), \
                     patch.object(lanes.os.path, "lexists", side_effect=lambda path: path == marker), \
                     patch.object(lanes, "owed_sets") as owed, \
+                    patch.object(lanes.lanetest, "run_guards"), \
                     patch.object(lanes.worktrees, "lease_from_checkout") as lease:
                 _, err = attempt(lambda: lanes.main([command, "control"]))
                 assert isinstance(err, lanes.LaneError) and "interrupted" in str(err), err
@@ -1487,6 +1537,13 @@ class FakeXcode:
             p.wait()
 
 
+def permissive_guards(root):
+    """Guards no host reading fails, so a case's admission and launches stay its own subject. A
+    child process reads the real sysctl and this file."""
+    lanes.write_run_guards(root, PERMISSIVE_GUARDS)
+    lanes.write_sim_boot_limit(root, 1000000.0)
+
+
 def fake_xcode_root(name):
     """(Developer dir whose sibling Applications/ holds a Device Hub bundle, scratch root)."""
     import plistlib
@@ -1501,6 +1558,7 @@ def fake_xcode_root(name):
     os.makedirs(root)
     reap.init_root(root, repo="/nonexistent-repo")
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     return dev, root
 
 
@@ -1893,11 +1951,10 @@ def sim_boot_waits_for_the_load_limit():
     lanetest.LIBRARY = os.path.join(BOX, "Library")
     unheld = lambda: "p1\nfcwd\nn/nowhere\n"  # noqa: E731
     dev, root = fake_xcode_root("simload")
-    with lanes.queue_state(root) as state:
-        state["settings"]["load_limit"] = 108.0
-    limit = lanes.sim_boot_load_limit(root=root)
+    lanes.write_sim_boot_limit(root, 108.0)
+    limit = lanetest.read_sim_boot_limit(root)
     if limit != 108.0:
-        fail(f"the boot limit {limit} is not the declared queue limit 108")
+        fail(f"the boot limit {limit} is not the declared 108")
     fake = FakeXcode(dev)
     high = lambda: (limit + 1.0, 0.0, 0.0)  # noqa: E731
     out = io.StringIO()
@@ -1919,7 +1976,7 @@ def sim_boot_waits_for_the_load_limit():
             run_sim("loaded", root, fake, show=False, load=at, wait_s=0.3)
             fail("a boot went ahead with the load exactly at the limit")
         except lanes.LaneError as e:
-            if "at or over the limit" not in str(e):
+            if f"load1 {limit:.1f}, boot limit {limit:g}" not in str(e):
                 fail(f"the at-limit refusal is not the load refusal: {e}")
     if creates(fake):
         fail(f"a boot refused at the load limit still created a simulator: {creates(fake)}")
@@ -2614,10 +2671,10 @@ def steps_cover_what_lanes_build():
     if steps.get("app-wdio") != steps.get("app", []) + ["--features", "wdio"]:
         fail(f"app-wdio is not the app step plus --features wdio: {steps.get('app-wdio')}")
     scripts = json.loads(read(os.path.join(CHECKOUT, "mobile", "package.json")))["scripts"]
-    sim = shlex.split(scripts["ios:build:sim:dev"].split("&&", 1)[1])
+    sim = shlex.split(scripts["ios:build:sim"].split("&&", 1)[1])
     seeded = dict(DECLARED_STEPS["mobile"]).get("ios-sim", [])
     if seeded[:1] != ["pnpm"] or seeded[1:-2] != sim or seeded[-2:] != ["--config", "{override}"]:
-        fail(f"mobile's ios-sim step is not ios:build:sim:dev ({sim}) plus the seed override: "
+        fail(f"mobile's ios-sim step is not production ios:build:sim ({sim}) plus the seed override: "
              f"{seeded}")
 
 
@@ -4188,6 +4245,7 @@ def queue_root():
     root = tempfile.mkdtemp(dir=BOX, prefix="queue-")
     reap.init_root(root)
     os.environ[reap.SCRATCH_VAR] = root
+    permissive_guards(root)
     lanes.show_queue(root, {"slots": 1, "load_limit": 36.0, "poll_s": 0.02, "wait_s": 15.0},
                      out=lambda _: None)
     return root
@@ -4220,6 +4278,164 @@ def queue_process(root, job, code, gap=None, path=None):
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def _is_sys_executable(node):
+    return (isinstance(node, ast.Attribute) and node.attr == "executable"
+            and isinstance(node.value, ast.Name) and node.value.id == "sys")
+
+
+def _strings(node):
+    return "\n".join(n.value for n in ast.walk(node)
+                     if isinstance(n, ast.Constant) and isinstance(n.value, str))
+
+
+def _literal_text(node):
+    """The text of a string written out in the source, or None when any part is computed, since a
+    computed part may hold the import. An f-string's `!r` value is quoted data in the child's code,
+    never a statement, so it adds no text and costs no read."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_text(node.left), _literal_text(node.right)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts = ["" if isinstance(part, ast.FormattedValue) and part.conversion == ord("r")
+                 and part.format_spec is None else _literal_text(part) for part in node.values]
+        return None if None in parts else "".join(parts)
+    return None
+
+
+def bytecode_writers(source, modules):
+    """The lines of `source` that start a Python with no `-B` on code that may import one of
+    `modules`. `-B` is not inherited, and such a child leaves bytecode beside the guards, where a
+    later run reads it. Stdlib-only code writes nothing here. Code that cannot be read counts,
+    so a `-c` value with a computed part is flagged, and so is a list that holds only
+    `sys.executable`, since what it is added to cannot be read here.
+
+    It reads `sys.executable` only. It does not see a child started through an alias of it, a
+    literal `python3`, or a script whose own shebang starts Python (`#!/usr/bin/env python3`); nor
+    a script path passed through a call, or child code held inside another string."""
+    tree = ast.parse(source)
+    names = "|".join(map(re.escape, modules))
+    repo_code = re.compile(r"sys\.path|runpy|\bimport\s+[^;\n]*\b(?:%s)\b|\bfrom\s+(?:%s)\s+import"
+                           % (names, names))
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+    def known_code(name):
+        """The text a name holds where it is used, read from the innermost scope, or None."""
+        around = [f for f in functions if f.lineno <= name.lineno <= f.end_lineno]
+        scope = max(around, key=lambda f: f.lineno, default=tree)
+        writes = [n for n in ast.walk(scope) if isinstance(n, (ast.Assign, ast.AugAssign))
+                  and n.lineno <= name.lineno
+                  and any(isinstance(t, ast.Name) and t.id == name.id
+                          for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
+        last = max(writes, key=lambda n: n.lineno, default=None)
+        return _literal_text(last.value) if isinstance(last, ast.Assign) else None
+
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for value, after in zip(node.values, node.values[1:] + [None]):
+                if not (isinstance(value, ast.FormattedValue) and _is_sys_executable(value.value)):
+                    continue
+                tail = after.value if isinstance(after, ast.Constant) else ""
+                if not re.match(r"""["']?\s*-B\b""", tail) and repo_code.search(_strings(node)):
+                    found.append(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if (node.value.startswith("#!{python}") and not node.value.startswith("#!{python} -B")
+                    and repo_code.search(node.value)):
+                found.append(node.lineno)
+        elif isinstance(node, (ast.List, ast.Call)):
+            items = node.elts if isinstance(node, ast.List) else node.args
+            for at, item in enumerate(items):
+                if not _is_sys_executable(item):
+                    continue
+                rest = items[at + 1:]
+                flags = []
+                while rest and isinstance(rest[0], ast.Constant) and rest[0].value in (
+                        "-B", "-I", "-E", "-s", "-u"):
+                    flags.append(rest[0].value)
+                    rest = rest[1:]
+                if "-B" in flags:
+                    continue
+                if not rest:
+                    if isinstance(node, ast.List):
+                        found.append(node.lineno)
+                    continue
+                if isinstance(rest[0], ast.Constant) and rest[0].value == "-c" and len(rest) > 1:
+                    code = (known_code(rest[1]) if isinstance(rest[1], ast.Name)
+                            else _literal_text(rest[1]))
+                    if code is None or repo_code.search(code):
+                        found.append(node.lineno)
+                elif isinstance(node, ast.List):
+                    # A script path: whatever it imports is cached.
+                    found.append(node.lineno)
+    return found
+
+
+def no_child_python_writes_bytecode_beside_the_guards():
+    """Every suite's child Python that can reach this repository's modules runs with `-B`."""
+    modules = ["lanes", "reap"]
+    for label, source, want in (
+            ("a repo import", 'run([sys.executable, "-c", "import os, lanes"])', [1]),
+            ("a from import", 'run([sys.executable, "-c", "from reap import x"])', [1]),
+            ("a path insert in a variable",
+             'code = "import sys; sys.path.insert(0, x)"\nrun([sys.executable, "-c", code])', [2]),
+            ("a parameter it cannot read", 'def f(code):\n    run([sys.executable, "-c", code])\n',
+             [2]),
+            ("an argument run through a call", 'verb("x", sys.executable, "-c", "import lanes")',
+             [1]),
+            ("a script path", 'run([sys.executable, LANES])', [1]),
+            ("a shebang", 'x = f"#!{sys.executable}\\nimport lanes\\n"', [1]),
+            ("a templated shebang", 'x = "#!{python}\\nimport lanes\\n"', [1]),
+            ("a computed value", 'code = make()\nrun([sys.executable, "-c", code])', [2]),
+            ("a value read from an object", 'run([sys.executable, "-c", CODE.x])', [1]),
+            ("a formatted value", 'run([sys.executable, "-c", CODE.format(x)])', [1]),
+            ("a computed part of a value", 'run([sys.executable, "-c", "import json;" + more])',
+             [1]),
+            ("a value grown after it is set",
+             'code = "import json"\ncode += more\nrun([sys.executable, "-c", code])', [3]),
+            ("a value set twice, the last computed",
+             'code = "import json"\ncode = make()\nrun([sys.executable, "-c", code])', [3]),
+            ("a command built by adding lists", 'run([sys.executable] + ["-c", "import lanes"])',
+             [1]),
+            ("a value interpolated as text", 'run([sys.executable, "-c", f"import json; {more}"])',
+             [1]),
+            ("a repo import beside quoted data",
+             'run([sys.executable, "-c", f"import lanes; x = {path!r}"])', [1]),
+            ("control: stdlib code holding quoted data",
+             'run([sys.executable, "-c", f"import json; x = {path!r}"])', []),
+            ("control: a stdlib value in a variable",
+             'code = "import json"\nrun([sys.executable, "-c", code])', []),
+            ("control: stdlib parts joined", 'run([sys.executable, "-c", "import json;" "x=1"])',
+             []),
+            ("control: stdlib parts added", 'run([sys.executable, "-c", "import json;" + "x=1"])',
+             []),
+            ("control: -B before a computed value", 'run([sys.executable, "-B", "-c", make()])',
+             []),
+            ("control: -B", 'run([sys.executable, "-B", "-c", "import lanes"])', []),
+            ("control: -B after -I", 'run([sys.executable, "-I", "-B", "-c", "import lanes"])', []),
+            ("control: stdlib only", 'run([sys.executable, "-c", "import json"])', []),
+            ("control: another scope's value",
+             'def g():\n    code = "import json"\ndef f(code):\n    run([sys.executable, "-B", code])\n',
+             []),
+            ("control: a shebang with -B", 'x = f"#!{sys.executable} -B\\nimport lanes\\n"', []),
+            ("control: a stdlib shebang", 'x = f"#!{sys.executable}\\nimport json\\n"', [])):
+        got = bytecode_writers(source, modules)
+        assert got == want, f"{label}: {got} != {want}"
+    dirs = [TOOLS, os.path.join(CHECKOUT, ".claude", "hooks"), os.path.join(CHECKOUT, ".githooks")]
+    modules = sorted(name[:-3] for d in dirs[:2] for name in os.listdir(d) if name.endswith(".py"))
+    writers = []
+    suites = 0
+    for directory in dirs:
+        for name in sorted(os.listdir(directory)):
+            if name.endswith("_test.py"):
+                suites += 1
+                with open(os.path.join(directory, name), encoding="utf-8") as fh:
+                    writers += [f"{name}:{n}" for n in bytecode_writers(fh.read(), modules)]
+    assert suites > 40, f"the scan found only {suites} suites"
+    assert not writers, f"child Python with no -B reaching this repository's code: {writers}"
+
+
 def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     root = queue_root()
     # This test replaces only the external load reader, never queue admission or locking.
@@ -4235,7 +4451,8 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
     processes = []
     child_pid = None
     try:
-        first = subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root, "first", first_code],
+        first = subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root, "first",
+                                  first_code],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         processes.append(first)
         queue_wait(lambda: os.path.exists(child), "first child")
@@ -4243,7 +4460,7 @@ def queue_serializes_fifo_and_keeps_a_killed_wrappers_child():
             child_pid = int(fh.read())
         for job in ("second", "third"):
             code = f"with open({output!r}, 'a') as f: f.write({job!r}+'\\n')"
-            processes.append(subprocess.Popen([sys.executable, "-c", launcher, TOOLS, root,
+            processes.append(subprocess.Popen([sys.executable, "-B", "-c", launcher, TOOLS, root,
                                                 job, code], stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE, text=True))
             queue_wait(lambda: len(queue_snapshot(root)["waiters"]) == len(processes) - 1,
@@ -4275,7 +4492,8 @@ def queue_waits_for_load_and_reports_timeout():
     ticks, notes = [0], []
     def sleep(_):
         ticks[0] += 1
-    # Admission reads load5: a load1 burst far over the limit admits, load5 at it waits.
+    # load5 at its limit waits. load1 900 stays under this fixture's declared load1_limit, so it
+    # plays no part here; memguard_test owns the load1 guard itself.
     result = lanes.queued_run("load", [sys.executable, "-c", "raise SystemExit(7)"], root=root,
                               load=lambda: (900, 36 if ticks[0] < 2 else 35, 0),
                               sleep=sleep, clock=lambda: ticks[0], out=notes.append)
@@ -5653,7 +5871,7 @@ QUEUE_CASES = (queue_run_ends_its_own_build_dir_leftovers,
                queue_rejects_bad_state_and_cleans_spawn_failure,
                queue_serializes_fifo_and_keeps_a_killed_wrappers_child,
                queue_waits_for_load_and_reports_timeout, queue_cli_settings_and_real_load,
-               a_named_case_runs_alone)
+               a_named_case_runs_alone, no_child_python_writes_bytecode_beside_the_guards)
 
 
 REAL_QUEUE_CWD = lanes.queue_cwd
@@ -5693,8 +5911,9 @@ def budget_is_a_share_of_the_cores_by_holders():
         got = lanes.run_budget(holders, cores)
         assert got == want, f"run_budget({holders}, {cores}) = {got}, not {want}"
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
-    for before, want in ((0, 12), (1, 6), (5, 2)):
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
+    for before, want in ((0, 12), (1, 6), (3, 3)):
         leases = held_by(root, before)
         try:
             command, dump = env_probe(root)
@@ -5710,20 +5929,21 @@ def budget_is_a_share_of_the_cores_by_holders():
             assert got == {**{k: str(want) for k in lanes.BUDGET_VARS},
                            "PLAYWRIGHT_WORKERS": str(min(want, 6)),
                            "STRYKER_CONCURRENCY": str(min(want, 4))}, (before, got, notes)
-            assert any(f"holder {before + 1} of 6; budget {want}" in n for n in notes), notes
+            assert any(f"holder {before + 1} of 4; budget {want}" in n for n in notes), notes
         finally:
             for lease in leases:
                 lease.close()
             with lanes.queue_state(root) as state:
                 state["holders"] = []
     # The ruling keeps the slot count: a run never changes it.
-    assert queue_snapshot(root)["settings"]["slots"] == 6
+    assert queue_snapshot(root)["settings"]["slots"] == 4
     assert lanes.QUEUE_DEFAULTS["slots"] == 2, lanes.QUEUE_DEFAULTS
 
 
 def budget_caps_a_higher_caller_value_loudly():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     command, dump = env_probe(root)
     notes = []
     environ = {"PATH": os.environ["PATH"], "CARGO_BUILD_JOBS": "64",
@@ -5761,7 +5981,8 @@ def budget_caps_a_higher_caller_value_loudly():
 
 def history_records_every_field_and_the_peaks():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     loads = iter([(5.0, 4.0, 3.0)] + [(v, v / 2, 1.0) for v in (7.0, 30.0, 9.0)]
                  + [(9.0, 4.5, 1.0)] * 100)
     counts = iter([1, 4, 2] + [2] * 100)
@@ -5836,6 +6057,14 @@ def run_applies_the_lane_env_and_its_target_rules():
         assert (lanes.PDFIUM_DIR_VAR in got) == (set_name == "workspace"), (sub, got)
     # The env line `lanes.py env` prints is the same derivation.
     lines = lanes.env_lines(job, root)
+    foreign_parent = tempfile.mkdtemp(dir=BOX, prefix="foreign-env-")
+    foreign_repo = os.path.join(foreign_parent, "bage")
+    os.mkdir(foreign_repo)
+    git("init", "-q", "-b", "main", cwd=foreign_repo)
+    for foreign in (False, True):
+        repo = foreign_repo if foreign else reap.REPO
+        emitted = lanes.env_lines(job, root, repo=repo, foreign=foreign)
+        assert not any(f"{lanes.JOBS_VAR}=" in line for line in emitted), emitted
     assert f"CARGO_TARGET_DIR={lanes.lane_target(root, job, 'tauri')} " in lines[1], lines
     own = os.path.join(root, "hylla-gate-lane-other")
     notes = []
@@ -5889,6 +6118,7 @@ def queued_mutation_identity_fixture():
     repo, root = make_case("queued-mutation-identity")
     for job in ("muta", "mutb"):
         git("worktree", "add", "-q", "--detach", lanes._lane_path(repo, job), "HEAD", cwd=repo)
+    permissive_guards(root)
     return repo, root
 
 
@@ -6033,6 +6263,7 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
     repo, root = make_case("runtarget")
     lane = lanes._lane_path(repo, "runtarget")
     git("worktree", "add", "-q", "--detach", lane, "HEAD", cwd=repo)
+    permissive_guards(root)
     lanes.show_queue(root, {"load_limit": 1000000.0}, out=lambda _: None)
     from unittest.mock import patch
     with patch.object(lanes, "queue_cwd", REAL_QUEUE_CWD), patch.object(reap, "REPO", repo):
@@ -6046,7 +6277,8 @@ def run_builds_into_the_lanes_dir_never_its_checkout():
 
 def simulator_boots_take_the_one_boot_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     fake = os.path.join(root, "bin")
     marker = os.path.join(root, "booted")
     write(os.path.join(fake, "xcrun"), f"#!/bin/sh\necho \"$@\" >> {marker}\n")
@@ -6090,7 +6322,7 @@ def simulator_boots_take_the_one_boot_slot():
     created = []
     # The machine's own load is not this case's subject.
     with patch.object(devices, "sim_create", lambda job, **kw: created.append(job) or "UDID"), \
-            patch.object(lanes, "sim_boot_load_limit", lambda cores=None, root=None: float("inf")):
+            patch.object(lanes, "sim_boot_look", lambda root, load1: (True, "clear")):
         assert devices.main(["sim", "create", "devboot", "--device-type", "t", "--runtime", "r",
                              "--boot"]) == 0
     assert created == ["devboot"]
@@ -6098,14 +6330,14 @@ def simulator_boots_take_the_one_boot_slot():
 
 def sim_boot_accepts_load94_under_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     with lanes.sim_boot_slot("load94", root, load=lambda: (94.0, 200.0, 200.0), wait_s=0):
         pass
 
 
 def sim_boot_waits_at_load110_over_declared108():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 108.0)
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
         _, error = attempt(lambda: _sim_boot_once(root, 110.0))
@@ -6122,12 +6354,12 @@ def _sim_boot_once(root, current):
 
 def sim_boot_honors_changed_declared_limit():
     root = queue_root()
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     ticks, sleeps = [0.0], []
 
     def change_limit(seconds):
         sleeps.append(seconds)
-        lanes.show_queue(root, {"load_limit": 108.0}, out=lambda _: None)
+        lanes.write_sim_boot_limit(root, 108.0)
         ticks[0] += seconds
 
     with contextlib.redirect_stdout(io.StringIO()):
@@ -6135,7 +6367,7 @@ def sim_boot_honors_changed_declared_limit():
                                  wait_s=1, poll_s=0.1, sleep=change_limit,
                                  clock=lambda: ticks[0]):
             assert sleeps == [0.1], sleeps
-    lanes.show_queue(root, {"load_limit": 90.0}, out=lambda _: None)
+    lanes.write_sim_boot_limit(root, 90.0)
     _, error = attempt(lambda: _sim_boot_once(root, 94.0))
     assert isinstance(error, lanes.LaneError) and "limit 90" in str(error), error
 
@@ -6151,7 +6383,8 @@ def budget_run(root, job, command, cores=4, out=None, environ=None):
 
 def budget_refuses_a_value_the_command_raises_itself():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "must-not-run")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     # Alone on 4 cores the budget is 4: a value of 5 can never be given, so it refuses before the
@@ -6196,7 +6429,8 @@ def budget_refuses_a_value_the_command_raises_itself():
 
 def budget_refuses_tool_flags_over_the_budget():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     marker = os.path.join(root, "ran")
     touch = shlex.join([sys.executable, "-c", f"import pathlib; pathlib.Path({marker!r}).touch()"])
     target = {"CARGO_TARGET_DIR": os.path.join(root, "hylla-gate-lane-flags")}
@@ -6291,7 +6525,8 @@ def runs_and_clears(root, job, command, environ=None):
 
 def budget_refuses_an_unset_or_a_cleared_env():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for name in BUDGET_NAMES:
         for command in (["bash", "-c", f"unset {name}; {touch}"],
@@ -6315,7 +6550,8 @@ def budget_refuses_an_unset_or_a_cleared_env():
 
 def budget_covers_libtest_test_threads():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     assert "RUST_TEST_THREADS" in lanes.BUDGET_VARS, lanes.BUDGET_VARS
     command, dump = env_probe(root)
     notes = []
@@ -6340,7 +6576,8 @@ def budget_covers_libtest_test_threads():
 
 def budget_reads_tool_flags_on_any_word():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # `false &&` keeps the tool from running; the run still reads the command it names.
     for spell in ("/abs/fake/bin/playwright test --workers {}",
@@ -6364,7 +6601,8 @@ def budget_reads_tool_flags_on_any_word():
 
 def budget_refuses_a_budget_name_it_cannot_read():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     for line, name in (("CARGO_BUILD_JOBS+=4", "CARGO_BUILD_JOBS"),
                        ("export NEXTEST_TEST_THREADS+=4", "NEXTEST_TEST_THREADS"),
@@ -6390,7 +6628,8 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     from unittest.mock import patch
 
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, _ = budget_marker(root)
     # An unterminated quote: the shell reader cannot read it, so the flags after the tool are unseen.
     refused_before_the_wait(root, "unreadable",
@@ -6418,12 +6657,14 @@ def budget_refuses_an_unreadable_command_naming_a_tool():
     assert captured == [command], captured
     assert error is None, error
     assert code == 2, (code, diagnostic)
-    assert "syntax error" in diagnostic and "unexpected end of file" in diagnostic, diagnostic
+    # Bash 3.2 adds "syntax error: unexpected end of file"; bash 5.3 prints only the first line.
+    assert "unexpected EOF while looking for matching" in diagnostic, diagnostic
 
 
 def budget_refuses_a_bad_caller_value_before_the_wait():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     touch, marker = budget_marker(root)
 
     def waited():
@@ -6438,7 +6679,8 @@ def budget_refuses_a_bad_caller_value_before_the_wait():
 
 def history_row_is_rewritten_while_the_run_holds_its_slot():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     seen, calls = [], [0]
 
     def procs(pid):
@@ -6483,7 +6725,8 @@ def unreadable_simctl_command_counts_as_a_boot():
 
 def exception_after_admission_records_not_completed():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
 
     def broken(pid):
         raise RuntimeError("sampler broke")
@@ -6515,7 +6758,8 @@ def exception_after_admission_records_not_completed():
 
 def interrupted_wrapper_with_a_live_child_is_not_ended():
     root = queue_root()
-    lanes.show_queue(root, {"slots": 6, "load_limit": 1000000.0}, out=lambda _: None)
+    lanes.show_queue(root, {"slots": 4, "load_limit": 1000000.0}, cores=12,
+                     out=lambda _: None)
     child = []
 
     def interrupt(pid):
@@ -6632,7 +6876,8 @@ def stryker_supported_repo_config_and_command_forms_reach_launch():
                 ["node", "node_modules/@stryker-mutator/core/bin/stryker.js", "run", reviewed],
                 ["pnpm", "exec", "stryker", "run", reviewed, "--mutate", "src/example.ts",
                  "--inPlace", "--tempDirName", ".stryker/local/nested", "--concurrency", "1",
-                 "--incremental", "false", "--htmlReporter.fileName", ".stryker/report.html",
+                 "--incrementalFile", ".stryker/full.json",
+                 "--htmlReporter.fileName", ".stryker/report.html",
                  "--jsonReporter.fileName", ".stryker/report.json"]):
             stryker_queue_probe(app, command, rejected=False)
         for command in (["pnpm", "--dir", app, "mutate", "--tempDirName", ".stryker/local"],
@@ -6662,6 +6907,56 @@ def stryker_invalid_temp_directory_refuses_before_queue():
             config = stryker_json(app, temp)
             stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config],
                                 rejected=True, diagnostic=(temp,))
+
+
+def stryker_left_backup_refuses_every_run_until_a_person_decides():
+    """A stopped in-place run leaves its backup and the checkout instrumented, so any command there
+    would read mutated code: a test run's result is wrong, not just Stryker's."""
+    plain = [sys.executable, "-c", "pass"]
+    with stryker_queue_case() as app:
+        config = stryker_json(app, ".stryker/tmp")
+        stryker_queue_probe(app, plain, rejected=False)
+        backup = os.path.join(app, ".stryker", "tmp", "backup-yCt6un")
+        os.makedirs(os.path.join(backup, "src"))
+        # A copied sandbox is no in-place run: the checkout is untouched, so it stops nothing.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd"))
+        for command in (plain, ["pnpm", "exec", "stryker", "run", config]):
+            stryker_queue_probe(app, command, rejected=True,
+                                diagnostic=(backup, "a person decides"))
+        # From the lane's root, the backup is under app/.
+        stryker_queue_probe(os.path.dirname(app), plain, rejected=True, diagnostic=(backup,))
+        # A file of that name is no backup dir, and a name only beginning alike is not one.
+        shutil.rmtree(backup)
+        write(os.path.join(app, ".stryker", "tmp", "backup-note"), "not a dir")
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "backups"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # Elsewhere in the temp tree a nested tempDirName still counts.
+        nested = os.path.join(app, ".stryker", "local", "nested", "backup-Zz9Yy8")
+        os.makedirs(nested)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(nested,))
+        shutil.rmtree(os.path.dirname(nested))
+        # A dir it cannot read might hold a backup, so it refuses rather than reads as none.
+        closed = os.path.join(app, ".stryker", "local")
+        os.chmod(closed, 0)
+        try:
+            stryker_queue_probe(app, plain, rejected=True, diagnostic=(closed, "cannot read"))
+        finally:
+            os.chmod(closed, 0o755)
+        stryker_queue_probe(app, plain, rejected=False)
+        # A copied sandbox holds the checkout's own tree, so a name inside it says nothing here.
+        os.makedirs(os.path.join(app, ".stryker", "tmp", "sandbox-Ab12Cd", ".stryker", "backup-Kk3Ll4"))
+        stryker_queue_probe(app, plain, rejected=False)
+        # A link of that name is no backup, and the walk never follows it.
+        elsewhere = os.path.join(app, "elsewhere")
+        os.makedirs(elsewhere)
+        link = os.path.join(app, ".stryker", "tmp", "backup-link")
+        os.symlink(elsewhere, link)
+        stryker_queue_probe(app, plain, rejected=False)
+        os.remove(link)
+        # Stryker's own default temp dir.
+        default = os.path.join(app, ".stryker-tmp", "backup-Qq1Ww2")
+        os.makedirs(default)
+        stryker_queue_probe(app, plain, rejected=True, diagnostic=(default,))
 
 
 def stryker_denied_temp_metadata_refuses_before_queue():
@@ -6701,13 +6996,72 @@ def stryker_reviewed_config_name_does_not_authorize_changed_bytes():
             assert not os.path.exists(marker), "a familiar filename authorized arbitrary JS"
 
 
+def second_device_dir(near, declared=DECLARED_SCRATCH, volumes="/Volumes", shm="/dev/shm",
+                      device=lambda path: os.stat(path).st_dev):
+    """A directory on another device than `near`, or None.
+
+    A shell may declare no root, and the suite's own runs need not inherit one, so a volume that
+    carries reap's marker counts as declared too: `init-root` wrote it deliberately. A root that
+    is not mounted shares the boot device, so it never qualifies.
+    """
+    try:
+        names = sorted(os.listdir(volumes))
+    except OSError:
+        names = []
+    marked = (os.path.realpath(os.path.join(volumes, name)) for name in names)
+    candidates = (declared, *(p for p in marked if reap._marker_refusal(p) is None), shm)
+    return next((p for p in candidates if p and os.path.isdir(p)
+                 and device(p) != device(near)), None)
+
+
+def stryker_second_device_is_a_marked_volume_never_an_unmarked_one():
+    base = os.path.realpath(tempfile.mkdtemp(dir=BOX, prefix="two-devices-"))
+    absent = os.path.join(base, "absent")
+    both = os.path.join(base, "both")
+    only_unmarked = os.path.join(base, "only-unmarked")
+    # The unmarked volume sorts first, so a scan that ignored the marker would pick it.
+    marked = os.path.join(both, "marked")
+    unmarked = os.path.join(both, "a-unmarked")
+    lone = os.path.join(only_unmarked, "lone")
+    for path in (marked, unmarked, lone):
+        os.makedirs(path)
+    reap.init_root(marked)
+    foreign = {marked, unmarked, lone}
+
+    def device(path):
+        # One real file system holds this case, so only a faked id can make a second device.
+        return 2 if os.path.realpath(path) in foreign else 1
+
+    assert second_device_dir(base, declared=None, volumes=both, shm=absent,
+                             device=device) == marked
+    assert second_device_dir(base, declared=None, volumes=only_unmarked, shm=absent,
+                             device=device) is None
+
+
+def stryker_second_device_absent_reports_skip_never_pass():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="one-device-")
+    volume = os.path.join(base, "volumes", "marked")
+    os.makedirs(volume)
+    reap.init_root(os.path.realpath(volume))
+    assert reap._marker_refusal(os.path.realpath(volume)) is None
+    assert second_device_dir(base, declared=base, volumes=os.path.dirname(volume),
+                             shm=os.path.join(base, "absent")) is None
+    assert second_device_dir(base, declared=None, volumes=os.path.join(base, "absent"),
+                             shm=os.path.join(base, "absent")) is None
+    with patch.dict(globals(), {"second_device_dir": lambda near: None}):
+        try:
+            stryker_real_cross_device_temp_and_cli_precedence()
+        except SkipTest:
+            return
+    raise AssertionError("a host with no second device did not report SKIP")
+
+
 def stryker_real_cross_device_temp_and_cli_precedence():
     with stryker_queue_case() as app:
         # No mocked st_dev and no writes on the second device. Missing leaves need only the
-        # existing directory ancestor; a root that is not mounted is not a second device.
-        candidates = (os.environ.get(reap.SCRATCH_VAR), "/Volumes/HyllaBuild", "/dev/shm")
-        other = next((p for p in candidates if p and os.path.isdir(p)
-                      and os.stat(p).st_dev != os.stat(app).st_dev), None)
+        # existing directory ancestor.
+        other = second_device_dir(app)
         if other is None:
             raise SkipTest("no existing directory on a second device")
         foreign = os.path.join(other, f"stryker-uncreated-{os.getpid()}", "nested", "tmp")
@@ -6747,9 +7101,144 @@ def stryker_real_cross_device_temp_and_cli_precedence():
                                 diagnostic=("temp",))
 
 
+STRYKER_JS = os.path.join(CHECKOUT, "app", "node_modules", "@stryker-mutator", "core", "bin",
+                          "stryker.js")
+# Set by `cargo xtask tool-suites` (xtask/src/tool_suites.rs): the gate selected this suite, so a
+# real tier it cannot run is a failure.
+REQUIRE_REAL_VAR = "XTASK_TOOL_SUITES_REQUIRE_REAL"
+INCREMENTAL_FORMS = (["--incremental", "false"], ["--incremental=false"], ["--no-incremental"],
+                     ["--incremental"])
+
+
+def stryker_or_skip(stryker, environ):
+    """The installed Stryker. Its absence fails where a gate requires the real tier, else skips."""
+    if os.path.isfile(stryker):
+        return stryker
+    why = "no installed Stryker in this checkout's app/node_modules"
+    if environ.get(REQUIRE_REAL_VAR):
+        raise AssertionError(f"the real Stryker tier must run here ({REQUIRE_REAL_VAR} is set), "
+                             f"but {why}")
+    raise SkipTest(why)
+
+
+def incremental_refusal_probes(app, config):
+    """Each spelling, on each route to `stryker run`: the queue decides these without Stryker."""
+    parent = os.path.dirname(app)
+    for form in INCREMENTAL_FORMS:
+        for cwd, command in ((app, ["pnpm", "exec", "stryker", "run", config, *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", *form]),
+                             (parent, ["pnpm", "--dir", app, "mutate:changed", "--", *form])):
+            stryker_queue_probe(cwd, command, rejected=True,
+                                diagnostic=(form[0], "--incrementalFile <new file>"))
+    stryker_queue_probe(app, ["pnpm", "exec", "stryker", "run", config,
+                              "--incrementalFile", "full.json"], rejected=False)
+
+
+def stryker_missing_tool_fails_under_the_gate_and_refusals_still_run():
+    from unittest.mock import patch
+    base = tempfile.mkdtemp(dir=BOX, prefix="stryker-choice-")
+    absent = os.path.join(base, "absent.js")
+    present = os.path.join(base, "present.js")
+    write(present, "")
+    required = {REQUIRE_REAL_VAR: "1"}
+    assert stryker_or_skip(present, {}) == present
+    assert stryker_or_skip(present, required) == present
+    code, error = attempt(lambda: stryker_or_skip(absent, {}))
+    assert type(error) is SkipTest, (code, error)
+    code, error = attempt(lambda: stryker_or_skip(absent, required))
+    assert type(error) is AssertionError and REQUIRE_REAL_VAR in str(error), (code, error)
+
+    real_probe = stryker_queue_probe
+
+    def outcome(environ):
+        """What the whole case does with no Stryker, and the refusals it reached first."""
+        refused = []
+
+        def probe(cwd, command, rejected, **kwargs):
+            if rejected:
+                refused.append(command)
+            real_probe(cwd, command, rejected, **kwargs)
+
+        with patch.dict(globals(), {"STRYKER_JS": absent, "stryker_queue_probe": probe}), \
+                patch.dict(os.environ, environ):
+            if not environ:
+                os.environ.pop(REQUIRE_REAL_VAR, None)
+            return attempt(stryker_incremental_flag_refused_and_named_route_runs_every_mutant)[1], \
+                refused
+
+    routes = 4
+    for environ, kind in (({}, SkipTest), (required, AssertionError)):
+        error, refused = outcome(environ)
+        assert type(error) is kind and (kind is SkipTest or REQUIRE_REAL_VAR in str(error)), \
+            (environ, error)
+        assert len(refused) == routes * len(INCREMENTAL_FORMS), (environ, refused)
+
+
+def stryker_incremental_flag_refused_and_named_route_runs_every_mutant():
+    """The real Stryker shows why the queue refuses, and that the route it names is a full run."""
+    with stryker_queue_case() as app:
+        os.remove(os.path.join(app, "stryker.config.mjs"))
+        runs = os.path.join(app, "runs.log")
+        write(os.path.join(app, "src", "add.cjs"),
+              "module.exports = (a, b) => a + b;\n")
+        # Appends outside the sandbox, so the count is of test runs that really happened.
+        write(os.path.join(app, "check.cjs"),
+              "const fs = require('fs');\n"
+              f"fs.appendFileSync({json.dumps(runs)}, 'run\\n');\n"
+              "process.exit(require('./src/add.cjs')(1, 2) === 3 ? 0 : 1);\n")
+        config = os.path.join(app, "stryker.conf.json")
+        write(config, json.dumps({
+            "testRunner": "command", "commandRunner": {"command": "node check.cjs"},
+            "mutate": ["src/add.cjs"], "reporters": ["clear-text"], "concurrency": 1,
+            "plugins": [], "incremental": True, "incrementalFile": "baseline.json"}))
+
+        incremental_refusal_probes(app, config)
+        stryker = stryker_or_skip(STRYKER_JS, os.environ)
+
+        def real(*args):
+            return subprocess.run(["node", stryker, "run", *args], cwd=app, text=True,
+                                  capture_output=True, timeout=300)
+
+        def counted(*args):
+            """Mutant runs for one Stryker run: the dry run is the one that is not a mutant's."""
+            before = os.path.getsize(runs) if os.path.exists(runs) else 0
+            done = real(*args)
+            assert done.returncode == 0, (args, done.stdout[-2000:], done.stderr[-2000:])
+            return (os.path.getsize(runs) - before) // len("run\n") - 1
+
+        # No value form reaches the option: Stryker refuses each, or reads the word as its config.
+        refused = real("--incremental", "false")
+        assert refused.returncode != 0 and 'Invalid config file "false"' in refused.stdout \
+            + refused.stderr, (refused.stdout, refused.stderr)
+        for form in (["--incremental=false"], ["--no-incremental"],
+                     [config, "--incremental", "false"]):
+            done = real(*form)
+            assert done.returncode != 0, (form, done.stdout[-2000:])
+        assert not os.path.exists(runs), "a refused form ran the tests"
+
+        every = counted(config)
+        assert every >= 1, every
+        # The control: without the route, the same config reuses the baseline.
+        assert counted(config) < every, "incremental reused nothing, so this proves no full run"
+        baseline = os.path.join(app, "baseline.json")
+        with open(baseline, "rb") as fh:
+            kept = fh.read()
+        route = ["--incrementalFile", "full.json"]
+        assert counted(config, *route) == every, "the named route was not a full run"
+        assert os.path.isfile(os.path.join(app, "full.json"))
+        with open(baseline, "rb") as fh:
+            assert fh.read() == kept, "the named route changed the baseline"
+
+
 STRYKER_CASES = (stryker_supported_repo_config_and_command_forms_reach_launch,
+                 stryker_second_device_is_a_marked_volume_never_an_unmarked_one,
+                 stryker_second_device_absent_reports_skip_never_pass,
+                 stryker_missing_tool_fails_under_the_gate_and_refusals_still_run,
+                 stryker_incremental_flag_refused_and_named_route_runs_every_mutant,
                  stryker_missing_temp_parents_and_same_device_symlink_reach_launch,
                  stryker_invalid_temp_directory_refuses_before_queue,
+                 stryker_left_backup_refuses_every_run_until_a_person_decides,
                  stryker_denied_temp_metadata_refuses_before_queue,
                  stryker_unknown_executable_config_is_never_evaluated,
                  stryker_reviewed_config_name_does_not_authorize_changed_bytes,
@@ -6790,7 +7279,8 @@ DISK_CASES = (fixture_refresh_ignores_host_free_space, real_disk_guard_obeys_dec
 
 def run_named(names):
     """Named cases keep a focused failure separate from unrelated suite prerequisites."""
-    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES}
+    known = {c.__name__: c for c in QUEUE_CASES + BUDGET_CASES + DISK_CASES + STRYKER_CASES
+             + (unsigned_mobile_seed_drops_only_the_signing_team, lane_env_matches_the_seed,)}
     unknown = [n for n in names if n not in known]
     if not names or unknown:
         print(f"lanes_test: --case names no known case: {unknown or 'none given'}; "
@@ -6798,10 +7288,11 @@ def run_named(names):
         return 2
     from unittest.mock import patch
     for name in names:
+        before = len(failures)
         try:
             with patch.object(lanes, "queue_cwd", return_value=BOX), no_target_env():
                 known[name]()
-            print(f"PASS {name}")
+            print(f"{'PASS' if len(failures) == before else 'FAIL'} {name}")
         except SkipTest as e:
             print(f"SKIP {name}: {e}")
         except Exception as e:  # noqa: BLE001 - a crashing case is a failure, never a skip
@@ -6905,6 +7396,7 @@ def main():
                  fixture_refresh_ignores_host_free_space,
                  real_disk_guard_obeys_declared_minimum,
                  short_disk_refused_before_any_write, lane_env_matches_the_seed,
+                 unsigned_mobile_seed_drops_only_the_signing_team,
                  lane_dirs_carry_cargos_tag, lane_has_its_own_graph,
                  baked_paths_are_rebuilt_in_every_clone,
                  baked_rewrite_touches_only_exported_files,
