@@ -130,15 +130,16 @@ WHY A CLONE PER LANE AND NEVER A SHARED DIR: a shared target dir was measured ru
 in another lane's tests. A lane's dir is an APFS clone (`cp -c`) of the seed, so it costs no bytes
 until the lane writes, and it is the lane's alone.
 
-WHY `cargo clean -p` ON EVERY LOCAL PACKAGE: cargo hashes a path package by its path RELATIVE to the
-workspace root, so main's `hylla-model` and a lane's share one artifact name. Freshness then rests on
-mtimes alone, and a clone made after the lane's checkout carries NEWER outputs than the lane's
-sources: main's code would pass as the lane's. Cleaning every package whose source is a path (the
-workspace members and every path dependency) makes the lane compile its own. Registry packages keep
-their seed artifacts, which is the whole saving. `cp -p` keeps the seed's mtimes, so outputs stay
-older than a checkout made after the seed was built: a second line, not a guarantee. Measured: a
-lane under the gate's CARGO_INCREMENTAL=0 (the seed's) with older sources ran main's code without
-the clean; under the default incremental the profile alone happened to force a rebuild.
+WHY A LANE KEEPS ITS SEED'S COMPILED LOCAL PACKAGES: cargo hashes a path package by its path
+RELATIVE to the workspace root, so main's `hylla-model` and a lane's share one artifact name, and a
+clone made after the lane's checkout carries NEWER outputs than the lane's sources: main's code
+would pass as the lane's. The evidence cargo trusts is the mtime, so `prepare_inputs` closes that
+hole without a clean: it backdates every input the stamp proves identical to the seed to below every
+seed output, and gives every changed input a CURRENT mtime, so cargo rebuilds exactly the packages
+whose sources differ and keeps the rest warm. Registry packages keep their seed artifacts, which is
+the whole saving. `cp -p` keeps the seed's mtimes, so outputs stay older than a checkout made after
+the seed was built: a second line, not a guarantee. A future mtime, a missing stamp input or an
+interrupted preparation refuses the reuse loudly instead of guessing.
 
 WHY PATH_BAKED IS REWRITTEN IN EVERY CLONE: a build script may write its own absolute OUT_DIR into a
 file a dependant's build script reads (tauri's `*-permission-files` lists). Cargo rewrites the old
@@ -172,7 +173,7 @@ A MERGE INTO A LANE RESEEDS IT BY ITSELF (DL-591): cargo never deletes a stale g
 lane dir whose lock, toolchain, `[profile]` tables or profile env moved keeps every old unit beside
 the new ones. `reseed` compares each of the lane's build dirs with the lane's checkout, and where
 they differ and the current seed is not the one the dir was cloned from, `cargo clean`s the dir,
-clones the seed and cleans the local packages, as `new` does. It refuses a stale seed, a dir whose
+clones the seed and re-prepares its inputs, as `new` does. It refuses a stale seed, a dir whose
 cargo lock is held (a build is running) and a lane whose recorded app still runs, touching
 nothing. Run twice, it does nothing the second time. Nobody runs it by hand: `new` installs a
 block into the repository's post-merge and post-commit hooks (one hooks dir serves every
@@ -443,8 +444,8 @@ STEPS = {
 TOOL_DIR = {"tauri": "app", "mobile": "mobile"}
 
 # Registry packages whose build script bakes its absolute OUT_DIR into files a dependant reads:
-# stale in every clone, so cleaned in every clone (module docstring). A name the set's resolve
-# lacks fails the clean loudly.
+# their baked paths are rewritten in every clone (module docstring). A name the set's resolve
+# lacks fails loudly.
 PATH_BAKED = {"workspace": [], "tauri": ["tauri"], "mobile": ["tauri"]}
 
 # The frontend dirs `tauri/custom-protocol` embeds at compile time. A seed needs only that they
