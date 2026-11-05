@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { FORKED_APP_NAME } from "@/lib/storageNames";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import {
@@ -1142,13 +1142,20 @@ describe("useTerminalSession remote leaf", () => {
     expect(ipc.commands()).toEqual([]);
   });
 
-  it("foreground checks return false without IPC and input reaches the desktop session", async () => {
+  it("checks the desktop mirror's running process and sends input to that session", async () => {
     const { mod, leafId, hook, desktop } = await mountRemote();
     await waitFor(() => expect(mod.leafIdForPty(3)).toBe(leafId));
-    expect(await mod.leafHasForegroundProcess(leafId)).toBe(false);
+    expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
     hook.result.current.write("pwd\r");
     await waitFor(() => expect(desktop.typed()).toEqual(["pwd\r"]));
-    expect(ipc.commands()).toEqual(["remote_pty_attach", "pty_write"]);
+    expect(ipc.commands()).toEqual([
+      "remote_pty_attach",
+      "pty_has_foreground_process",
+      "pty_write",
+    ]);
+    expect(
+      calls.find((call) => call.cmd === "pty_has_foreground_process")?.args,
+    ).toEqual({ id: 3 });
   });
 
   it("a refused send is shown in the pane, never an unhandled rejection", async () => {
@@ -1405,6 +1412,59 @@ describe("useTerminalSession desktop leaf", () => {
     resized(box.current);
     await fitSettled(leafId);
   }
+
+  it("asks before closing when the desktop cannot check the shell's children", async () => {
+    const { mod, leafId } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+    ipc.reset((cmd) => {
+      if (cmd === "pty_has_foreground_process") {
+        throw new Error("process status unavailable");
+      }
+      return local(cmd, {});
+    });
+    expect(await mod.leafHasForegroundProcess(leafId)).toBe(true);
+    expect(ipc.commands()).toEqual(["pty_has_foreground_process"]);
+  });
+
+  it("keeps a terminal on check failure until its close is confirmed", async () => {
+    const { leafId } = await mount();
+    await waitFor(() => expect(session.leafIdForPty(41)).toBe(leafId));
+    const { useTabCloseGuards } = await import("@/app/hooks/useTabCloseGuards");
+    stillItsTest();
+    const disposeTab = vi.fn();
+    const tabs = [leafId, leafId + 1].map((id) => ({
+      id,
+      kind: "terminal" as const,
+      spaceId: "close-guard",
+      title: "shell",
+      paneTree: { kind: "leaf" as const, id },
+      activeLeafId: id,
+    }));
+    const guard = renderHook(() => useTabCloseGuards({ tabs, disposeTab }));
+    ipc.reset((cmd) => {
+      if (cmd === "pty_has_foreground_process") throw new Error("check failed");
+      return local(cmd, {});
+    });
+    await act(() => guard.result.current.handleClose(leafId));
+    expect(guard.result.current.pendingTerminalCloseTab).toBe(leafId);
+    expect(disposeTab).not.toHaveBeenCalled();
+    act(() => guard.result.current.cancelTerminalClose());
+    expect(guard.result.current.pendingTerminalCloseTab).toBeNull();
+    expect(disposeTab).not.toHaveBeenCalled();
+    await act(() => guard.result.current.handleClose(leafId));
+    await act(() => guard.result.current.confirmTerminalClose());
+    expect(disposeTab).toHaveBeenCalledExactlyOnceWith(leafId);
+    expect(guard.result.current.pendingTerminalCloseTab).toBeNull();
+  });
+
+  it("allows closing when the desktop confirms that the shell has no children", async () => {
+    const { mod, leafId } = await mount();
+    await waitFor(() => expect(mod.leafIdForPty(41)).toBe(leafId));
+    ipc.reset((cmd) =>
+      cmd === "pty_has_foreground_process" ? false : local(cmd, {}),
+    );
+    expect(await mod.leafHasForegroundProcess(leafId)).toBe(false);
+  });
 
   it("still calls the existing pty commands", async () => {
     const { mod, leafId, box } = await mount();
