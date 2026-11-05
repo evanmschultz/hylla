@@ -850,6 +850,12 @@ fn every_sm_op_refuses_before_deserialization() {
             valid["skip_states"] = json!([]);
             valid["skip_columns"] = json!([]);
         }
+        if wire_name == "hylla_settings_notice_read_sync_set" {
+            // The serve seeds sync=true and a schema-generated bool is always true, so ask
+            // for the other value: a trial that changes nothing answers directly and never
+            // reaches the person.
+            valid["sync"] = json!(false);
+        }
         assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 
