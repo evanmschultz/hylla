@@ -6,6 +6,7 @@ import { entryHeadClashes } from "../e2e/entry-head";
 import { foldBarFaults } from "../e2e/fold-bars";
 import { threadBesideNewComment, typedLineFaults } from "../e2e/typed-line";
 import { workWrite, workWrites } from "../e2e/work-writes";
+import { armFoldTrace, type FoldTrace } from "./fold-trace";
 import { type PagePoint, WebDriver } from "./webdriver";
 
 /**
@@ -966,6 +967,480 @@ describe.skipIf(!declared)("the board on the real desktop app", () => {
     await wd.click(
       await wd.until("Back", () => wd.find('[data-testid="kanban-card-back"]')),
     );
+  }, 120_000);
+
+  it("keeps every sampled fold bar inside both clipping edges during native resize and sidebar entrance, light and dark", async () => {
+    const was = await wd.size();
+    const originalTheme = await wd.run<string>(
+      `return document.documentElement.classList.contains("dark") ? "dark" : "light";`,
+    );
+    const original = await wd.run<{
+      cardId: string | null;
+      head: string | null;
+      folds: { label: string; expanded: string | null }[];
+      sidebars: { label: string; folded: boolean; active: string | null }[];
+    }>(`const card = document.querySelector('[data-testid="kanban-card-detail"]');
+      return {
+        cardId: card?.getAttribute('data-card-id') ?? null,
+        head: card?.getAttribute('data-card-head') ?? null,
+        folds: [...(card?.querySelectorAll('button[aria-expanded][aria-label]') ?? [])]
+          .map(b => ({ label: b.getAttribute('aria-label').replace(/^(Show|Hide) /, ''), expanded: b.getAttribute('aria-expanded') })),
+        sidebars: [...document.querySelectorAll('aside[data-sidebar-group]')].map(p => ({
+          label: p.getAttribute('data-sidebar-group'), folded: p.dataset.folded === 'true',
+          active: p.querySelector('[data-sidebar-rail] button[aria-pressed="true"]')?.getAttribute('aria-label') ?? null,
+        })),
+      };`);
+    const errors: unknown[] = [];
+    const cleanup = async (context: string, action: () => Promise<unknown>) => {
+      try {
+        await action();
+      } catch (cause) {
+        errors.push(new Error(`Fold transient cleanup: ${context}`, { cause }));
+      }
+    };
+    let activeTheme: string | null = null;
+    let transientCardId: string | null = null;
+    const stopTrace = async () => {
+      const trace = await wd.run<FoldTrace | null>(
+        `return window.foldTrace?.stop() ?? null;`,
+      );
+      const theme = activeTheme;
+      activeTheme = null;
+      if (trace && theme) {
+        traces.push({ theme, trace });
+        writeFileSync(
+          path.join(reports, `${theme}.json`),
+          JSON.stringify(trace, null, 2),
+        );
+      }
+      const stopped =
+        await wd.runAsync<boolean>(`const done = arguments[arguments.length - 1];
+        const recorder = window.foldTrace;
+        if (!recorder) return done(true);
+        const before = recorder.status();
+        setTimeout(() => {
+          const after = recorder.status();
+          done(!before.running && !after.running && JSON.stringify(before.ticks) === JSON.stringify(after.ticks));
+        }, 80);`);
+      expect(stopped, "recorder disposed and ticks no longer advance").toBe(
+        true,
+      );
+    };
+    const traces: { theme: string; trace: FoldTrace }[] = [];
+    const reports = path.join(path.dirname(DATA as string), "fold-transient");
+    mkdirSync(reports, { recursive: true });
+    let clickNumber = 0;
+    const mark = (label: string) =>
+      wd.run(`window.foldTrace.mark(arguments[0]);`, label);
+    const state = () =>
+      wd.run<{ expanded: boolean; targets: number; cardId: string | null }>(
+        `const p = document.querySelector('aside[data-sidebar-group="Hylla"]');
+       const c = p?.querySelector('[data-testid="kanban-card-detail"]');
+       return { expanded: !!c && p.dataset.folded !== "true",
+         targets: [...(c?.querySelectorAll('[data-fold-bar]') ?? [])].filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.getBoundingClientRect().width > 1).length,
+         cardId: c?.getAttribute('data-card-id') ?? null };`,
+      );
+    const waitExpanded = () =>
+      wd.until("the same card expanded with visible fold targets", async () => {
+        const s = await state();
+        return s.expanded && s.targets > 0 ? s : null;
+      });
+    const waitTicks = async (label: string) => {
+      const before = await wd.run<{ raf: number; timer: number }>(
+        `return window.foldTrace.read().ticks;`,
+      );
+      await wd.until(`${label}: rAF and timer are live`, async () => {
+        const now = await wd.run<{ raf: number; timer: number }>(
+          `return window.foldTrace.read().ticks;`,
+        );
+        return now.raf > before.raf && now.timer > before.timer ? true : null;
+      });
+    };
+    const reopen = async (keyboard: boolean) => {
+      const edge = 'button[aria-label="Show Hylla"]';
+      await wd.until("the named folded edge", () => wd.find(edge));
+      await mark(keyboard ? "before-keyboard-reopen" : "before-pointer-reopen");
+      if (keyboard) {
+        await wd.until(
+          "keyboard Tab reaches the named folded edge",
+          async () => {
+            if (
+              await wd.run<boolean>(
+                `return document.activeElement?.getAttribute("aria-label") === "Show Hylla";`,
+              )
+            )
+              return true;
+            await wd.press("");
+            return null;
+          },
+        );
+        await wd.press("");
+      } else {
+        const point = await wd.run<PagePoint>(
+          `const r = document.querySelector(arguments[0]).getBoundingClientRect();
+           return { x: r.left + r.width / 2, y: r.top + r.height / 2, dpr: devicePixelRatio };`,
+          edge,
+        );
+        await wd.nativeClickAt(
+          path.join(reports, `reopen-${clickNumber++}.json`),
+          point,
+        );
+      }
+      await waitExpanded();
+      await waitTicks("after reopen");
+      // Replay the captured production animation even if the native command returned after it ended.
+      await wd.run(`window.foldTrace.replay();`);
+      await mark("after-reopen");
+    };
+    try {
+      for (const mode of ["light", "dark"] as const) {
+        const sent = await wd.invoke("plugin:event|emit", {
+          event: "hylla://prefs-changed",
+          payload: { key: "theme", value: mode },
+        });
+        if (!("ok" in sent)) throw new Error(`theme ${mode}: ${sent.err}`);
+        await wd.until(`the ${mode} theme`, async () =>
+          (await wd.run<boolean>(
+            `return document.documentElement.classList.contains(arguments[0]);`,
+            mode,
+          ))
+            ? true
+            : null,
+        );
+        await wd.setSize(800, 600);
+        await showBoard();
+        const q = mint(
+          `transient-${mode}`,
+          "Keep this card and its reply while the sidebar folds.",
+          "Are all controls inside the bar?",
+        );
+        transientCardId = q.cardId;
+        workWrites(
+          [
+            [
+              "hylla_card_comment",
+              {
+                card_id: q.key,
+                agent_id: "builder",
+                body: "Some **bold** words with Rendered and Raw controls.",
+              },
+            ],
+          ],
+          { cardKey: q.key, agentId: "builder" },
+        );
+        await wd.click(
+          await wd.until(
+            "the transient card",
+            () => wd.find(`[data-board-card-id="${q.cardId}"]`),
+            30_000,
+          ),
+        );
+        await wd.until("the card open", () =>
+          wd.find('[data-testid="kanban-card-detail"]'),
+        );
+        await unfoldOnCard("details");
+        await wd.until("the rendered comment", () =>
+          wd.find(
+            '[data-entry-id] [data-card-text="rendered"] [data-streamdown="strong"]',
+          ),
+        );
+        await openHeader();
+        const form = '[data-testid="kanban-answer-form"]';
+        const composer = `${form} [data-testid="composer-fold"]`;
+        await wd.until("this card's question in the reply composer", () =>
+          wd.find(
+            `[data-testid="kanban-card-detail"][data-card-id="${q.cardId}"] ${composer}`,
+          ),
+        );
+        if (
+          await wd.run<boolean>(
+            `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") === "false";`,
+            composer,
+          )
+        )
+          await wd.click(
+            await wd.until("the reply composer's fold", () =>
+              wd.find(composer),
+            ),
+          );
+        const box = await wd.until("the reply box", () =>
+          wd.find(`${form} textarea`),
+        );
+        await wd.click(box);
+        const reply = `Reply retained in ${mode} while narrowing.`;
+        await wd.keys(reply);
+        const initial = await waitExpanded();
+        expect(initial.cardId).toBe(q.cardId);
+        expect(initial.targets).toBeGreaterThan(0);
+        activeTheme = mode;
+        await wd.run(
+          `return (${armFoldTrace.toString()})(${foldBarFaults.toString()});`,
+        );
+        try {
+          await waitTicks("before resize");
+          await mark("before-resize");
+          for (const [width, height] of [
+            [480, 700],
+            [360, 640],
+          ]) {
+            await wd.setSize(width, height);
+            await waitTicks(`after resize ${width}`);
+            await mark(`after-resize-${width}`);
+          }
+          // A normal narrow resize must expose the real folded affordance, not make targets vanish.
+          await wd.until("Hylla folded at narrow width", () =>
+            wd.find('button[aria-label="Show Hylla"]'),
+          );
+          await mark("folded-interval");
+          await reopen(false);
+          await wd.setSize(800, 600);
+          await waitExpanded();
+          await mark("before-fold");
+          const drag = await wd.until(
+            "the secondary sidebar's resize handle",
+            () =>
+              wd.run<{ from: PagePoint; to: PagePoint } | null>(
+                `const handle = document.querySelector('[data-slot="resizable-handle"]:has(+ #sidebar-secondary)');
+               const panel = document.querySelector('#sidebar-secondary');
+               if (!handle || !panel?.querySelector('aside[data-sidebar-group="Hylla"]')) return null;
+               const r = handle.getBoundingClientRect();
+               if (r.width <= 0 || r.height <= 0 || innerWidth < 2 || innerHeight < 2) return null;
+               const x = Math.round(r.left + r.width / 2);
+               const y = Math.round(Math.max(1, Math.min(innerHeight - 1, r.top + r.height / 2)));
+               const hit = document.elementFromPoint(x, y);
+               if (x < 1 || x >= innerWidth - 1 || !hit || !handle.contains(hit)) return null;
+               const dpr = devicePixelRatio;
+               return { from: { x, y, dpr }, to: { x: innerWidth - 1, y, dpr } };`,
+              ),
+          );
+          // The trailing panel must cross its collapse threshold without leaving the viewport.
+          const mouse = (phase: "down" | "drag" | "up", at: PagePoint) =>
+            wd.nativeInput(path.join(reports, `fold-${clickNumber++}.json`), {
+              kind: "left_mouse",
+              phase,
+              x: at.x,
+              y: at.y,
+              device_pixel_ratio: at.dpr,
+            });
+          try {
+            await mouse("down", drag.from);
+            for (let step = 1; step <= 8; step++)
+              await mouse("drag", {
+                x: Math.round(
+                  drag.from.x + ((drag.to.x - drag.from.x) * step) / 8,
+                ),
+                y: drag.from.y,
+                dpr: drag.from.dpr,
+              });
+          } finally {
+            await mouse("up", drag.to);
+          }
+          await wd.until("Hylla folded by its resize handle", () =>
+            wd.find('button[aria-label="Show Hylla"]'),
+          );
+          await mark("pointer-folded-interval");
+          await reopen(true);
+          await wd.setSize(was.width, was.height);
+          const final = await waitExpanded();
+          expect(final.cardId).toBe(q.cardId);
+          expect(final.targets).toBeGreaterThan(0);
+          expect(
+            await wd.run<string>(
+              `return document.querySelector('[data-testid="kanban-answer-form"] textarea')?.value ?? "";`,
+            ),
+          ).toBe(reply);
+          await waitTicks("after widening");
+          await mark("after-widen");
+          await shot(`fold-transient-${mode}`);
+        } finally {
+          await cleanup(`stop ${mode} recorder and save trace`, stopTrace);
+        }
+        await wd.clear(
+          await wd.until("the retained reply to clear", () =>
+            wd.find(`${form} textarea`),
+          ),
+        );
+        await wd.click(
+          await wd.until("Back", () =>
+            wd.find('[data-testid="kanban-card-back"]'),
+          ),
+        );
+      }
+      for (const { theme, trace } of traces) {
+        expect(trace.ticks.raf, `${theme}: rAF ticks`).toBeGreaterThan(0);
+        expect(trace.ticks.resize, `${theme}: resize ticks`).toBeGreaterThan(0);
+        expect(trace.ticks.timer, `${theme}: timer ticks`).toBeGreaterThan(0);
+        expect(
+          trace.samples.some((s) => s.folded && s.affordance),
+          `${theme}: folded liveness`,
+        ).toBe(true);
+        expect(
+          trace.samples.filter((s) => s.source === "animation-0").length,
+          `${theme}: production entrance replays`,
+        ).toBe(2);
+        const faults = trace.samples.flatMap((s) =>
+          s.faults.map((fault) => ({
+            source: s.source,
+            at: s.at,
+            viewport: s.viewport,
+            panelWidth: s.panelWidth,
+            fault,
+          })),
+        );
+        expect
+          .soft(
+            faults,
+            `${theme}: every SAMPLED frame; cadence gaps are recorded, not display-frame coverage: ${JSON.stringify(trace.gaps)}`,
+          )
+          .toEqual([]);
+      }
+    } catch (cause) {
+      errors.unshift(cause);
+    } finally {
+      await cleanup("stop recorder, including partial setup", stopTrace);
+      await cleanup("restore window size", async () => {
+        await wd.setSize(was.width, was.height);
+        expect(await wd.size()).toEqual(was);
+      });
+      await cleanup("restore theme", async () => {
+        const sent = await wd.invoke("plugin:event|emit", {
+          event: "hylla://prefs-changed",
+          payload: { key: "theme", value: originalTheme },
+        });
+        if (!("ok" in sent)) throw new Error(String(sent.err));
+        await wd.until("the original theme restored", async () =>
+          (await wd.run<boolean>(
+            `return document.documentElement.classList.contains(arguments[0]);`,
+            originalTheme,
+          ))
+            ? true
+            : null,
+        );
+      });
+      await cleanup("clear this test's unsent reply", async () => {
+        await showBoard({ keepCard: true });
+        const here = await state();
+        if (here.cardId !== transientCardId || transientCardId === null) return;
+        const form = '[data-testid="kanban-answer-form"]';
+        const toggle = `${form} [data-testid="composer-fold"]`;
+        if (
+          await wd.run<boolean>(
+            `return document.querySelector(arguments[0])?.getAttribute('aria-expanded') === 'false';`,
+            toggle,
+          )
+        )
+          await wd.click(
+            await wd.until("reply fold for cleanup", () => wd.find(toggle)),
+          );
+        const box = await wd.find(`${form} textarea`);
+        if (box) {
+          await wd.clear(box);
+          await wd.until("the transient reply cleared", async () =>
+            (await wd.run<string | null>(
+              `return document.querySelector(arguments[0])?.value ?? null;`,
+              `${form} textarea`,
+            )) === ""
+              ? true
+              : null,
+          );
+        }
+      });
+      await cleanup("restore original board/card state", async () => {
+        await showBoard();
+        if (original.cardId !== null) {
+          await wd.click(
+            await wd.until("the original card", () =>
+              wd.find(`[data-board-card-id="${original.cardId}"]`),
+            ),
+          );
+          await wd.until("the original card restored", async () =>
+            (await state()).cardId === original.cardId ? true : null,
+          );
+          const head = '[data-testid="kanban-card-head-toggle"]';
+          if (
+            await wd.run<boolean>(
+              `return document.querySelector('[data-testid="kanban-card-detail"]')?.getAttribute('data-card-head') !== arguments[0];`,
+              original.head,
+            )
+          )
+            await wd.click(
+              await wd.until("original header toggle", () => wd.find(head)),
+            );
+          for (const fold of original.folds) {
+            const selector = `[data-testid="kanban-card-detail"] button[aria-label="Show ${fold.label}"], [data-testid="kanban-card-detail"] button[aria-label="Hide ${fold.label}"]`;
+            if (
+              await wd.run<boolean>(
+                `return document.querySelector(arguments[0])?.getAttribute('aria-expanded') !== arguments[1];`,
+                selector,
+                fold.expanded,
+              )
+            )
+              await wd.click(
+                await wd.until(`original ${fold.label} fold`, () =>
+                  wd.find(selector),
+                ),
+              );
+            await wd.until(`original ${fold.label} state restored`, async () =>
+              (await wd.run<string | null>(
+                `return document.querySelector(arguments[0])?.getAttribute('aria-expanded') ?? null;`,
+                selector,
+              )) === fold.expanded
+                ? true
+                : null,
+            );
+          }
+        }
+      });
+      for (const sidebar of original.sidebars) {
+        await cleanup(`restore ${sidebar.label} sidebar`, async () => {
+          const panel = `aside[data-sidebar-group="${sidebar.label}"]`;
+          const folded = () =>
+            wd.run<boolean>(
+              `return document.querySelector(arguments[0])?.getAttribute('data-folded') === 'true';`,
+              panel,
+            );
+          if (await folded()) {
+            if (sidebar.folded) return;
+            await wd.click(
+              await wd.until(`Show ${sidebar.label}`, () =>
+                wd.find(`${panel} button[aria-label="Show ${sidebar.label}"]`),
+              ),
+            );
+          }
+          if (sidebar.active !== null) {
+            const active = `${panel} [data-sidebar-rail] button[aria-label="${sidebar.active}"]`;
+            if (
+              await wd.run<boolean>(
+                `return document.querySelector(arguments[0])?.getAttribute('aria-pressed') !== 'true';`,
+                active,
+              )
+            )
+              await wd.click(
+                await wd.until(`original ${sidebar.active} panel`, () =>
+                  wd.find(active),
+                ),
+              );
+          }
+          if (sidebar.folded) {
+            await wd.click(
+              await wd.until(`fold ${sidebar.label}`, () =>
+                wd.find(
+                  `${panel} [data-sidebar-rail] button[aria-pressed="true"]`,
+                ),
+              ),
+            );
+          }
+          await wd.until(`original ${sidebar.label} fold restored`, async () =>
+            (await folded()) === sidebar.folded ? true : null,
+          );
+        });
+      }
+    }
+    if (errors.length)
+      throw new AggregateError(
+        errors,
+        "Fold transient test or required cleanup failed; see all causes",
+      );
   }, 120_000);
 
   /**
