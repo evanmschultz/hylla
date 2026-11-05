@@ -265,13 +265,14 @@ not match under an offset. `a11y.spec.ts` reads `HYLLA_FE_API_ADDR`, which the c
 `fixtures/e2e-seed-board.json` declares into `work.db` — one per viewport project, because a
 question takes one answer and `board-card.spec.ts` answers it — plus one card per viewport size
 holding a single long question, which specs such as `board-answer-header.spec.ts` read and never
-answer. `e2e-measure-<case>-<project>` cards are for the layout cases that type: a typed draft
-follows the person across browsers, and a card the test makes itself has a different shape from
-the seed's, so each project and each case gets its own. `board-long-question.spec.ts` makes its own long question instead, sized from the window it
-runs in, so the thread scrolls however tall the window is. Specs in the `webkit-*` projects, the
+answer. A typed draft follows the person across browsers, so each layout case that types gets
+its own seeded card per project, in the seed's shape: `e2e-owned-long-<spec>-<case>-<project>`
+for a long question (declared in `owned-long-card.ts`, `LONG_CARD_PROJECTS`), and
+`e2e-measure-wrap-<project>` for the short question under a title that wraps.
+`board-long-question.spec.ts` makes its own long question instead, sized from the window it runs
+in, so the thread scrolls however tall the window is. Specs in the `webkit-*` projects, the
 desktop app's engine, need Playwright's WebKit browser installed (`pnpm exec playwright install
-webkit`). Specs
-that deep-link `/graph.html` with no scope take the largest artifact and run against that.
+webkit`). Specs that deep-link `/graph.html` with no scope take the largest artifact and run against that.
 
 That fixture is a committed, dependency-free crate carrying its own `[workspace]`, and it has
 to be. Ingest is language-server-first and the server reads a COPY of the ingest root alone,

@@ -5,7 +5,8 @@ import { BACKEND_URL } from "./backend";
  * The person's drafts live on the server and follow them to every device, so
  * a clear reaches any test holding the same card, in any engine: its saved
  * words leave its box too. A test that types therefore makes its own card
- * (`ownSeedCopy`, or `measureCard` where the card's shape is measured).
+ * (`ownedLongCard` in `owned-long-card.ts` for a long question, or
+ * `measureCard` in `board-own-card.ts` for a short one under a wrapping title).
  * {@link clearCardDrafts} is for a test that needs a seeded card's box empty:
  * one that only measures a card the whole run shares, or one holding a seeded
  * card no other test types on.
