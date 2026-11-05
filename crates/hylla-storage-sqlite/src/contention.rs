@@ -3,7 +3,7 @@
 //!
 //! Storage compiles NO number here. The caller resolves the policy from its
 //! own declaration (`hylla_config`'s `storage.write.*` keys) and hands it in;
-//! this crate never depends on `hylla-config`. An unconfigured store neither
+//! an unconfigured store neither
 //! waits nor retries, and reports a rival's lock as
 //! [`SqliteError::WriteContentionUndeclared`], naming the absent declaration
 //! rather than inventing a bound.
@@ -13,7 +13,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use hylla_sqlite::LockPolicy;
-use hylla_sqlite::contention::{Refusal, Stopped, retry_on_lock};
+use hylla_sqlite::contention::{Refusal, RetryCounters, Stopped, retry_on_lock_observed};
 
 use crate::SqliteError;
 
@@ -108,6 +108,12 @@ fn invalid(refused: hylla_sqlite::InvalidLockPolicy) -> SqliteError {
 /// family. A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing
 /// in for a failed step's real one names no failure at all, so only a fresh
 /// attempt can learn it.
+/// Whether [`with_lock_retry`] would try `err` again: a held lock or a lost
+/// result code, never a fault in the data.
+pub(crate) fn retries(err: &SqliteError) -> bool {
+    !matches!(classify(err), Refusal::Final)
+}
+
 fn classify(err: &SqliteError) -> Refusal {
     match err {
         SqliteError::Backend(source) => match source.code().map(|code| code.primary) {
@@ -131,6 +137,7 @@ fn classify(err: &SqliteError) -> Refusal {
 pub(crate) async fn with_lock_retry<T, F, Fut>(
     policy: Option<&WriteContention>,
     database: &str,
+    counters: Option<&RetryCounters>,
     attempt: F,
 ) -> Result<T, SqliteError>
 where
@@ -141,7 +148,7 @@ where
         SqliteError::Backend(source) => source,
         other => unreachable!("only a backend failure classifies as a lock: {other:?}"),
     };
-    match retry_on_lock(policy.map(|p| &p.0), classify, attempt).await {
+    match retry_on_lock_observed(policy.map(|p| &p.0), counters, classify, attempt).await {
         Ok(value) => Ok(value),
         Err(Stopped::Final(err)) => Err(err),
         Err(Stopped::Exhausted { attempts, last }) => Err(SqliteError::WriteContention {
@@ -154,6 +161,69 @@ where
             source: lock_backend(last),
         }),
     }
+}
+
+/// Synchronous acquisition for a paired turn that already owns both connections.
+pub(crate) fn begin_immediate(
+    conn: &rusqlite::Connection,
+    policy: Option<LockPolicy>,
+    database: &str,
+    counters: Option<&RetryCounters>,
+) -> Result<(), SqliteError> {
+    conn.busy_timeout(policy.map_or(Duration::ZERO, |p| p.busy_timeout()))?;
+    let attempts = policy.map_or(1, |p| p.max_attempts().get());
+    for attempt in 1..=attempts {
+        let error = match conn.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => return Ok(()),
+            Err(error) => SqliteError::from(error),
+        };
+        let refusal = classify(&error);
+        if refusal == Refusal::Final {
+            return Err(error);
+        }
+        if attempt == attempts || policy.is_none() {
+            let stopped = match policy {
+                Some(_) => Stopped::Exhausted {
+                    attempts: attempt,
+                    last: error,
+                },
+                None => Stopped::Undeclared(error),
+            };
+            if let Some(counters) = counters {
+                counters.record_stop(&stopped);
+            }
+            return Err(match stopped {
+                Stopped::Exhausted {
+                    attempts,
+                    last: SqliteError::Backend(source),
+                } if refusal == Refusal::Lock => SqliteError::WriteContention {
+                    database: database.into(),
+                    attempts,
+                    source,
+                },
+                Stopped::Undeclared(SqliteError::Backend(source)) if refusal == Refusal::Lock => {
+                    SqliteError::WriteContentionUndeclared {
+                        database: database.into(),
+                        source,
+                    }
+                }
+                Stopped::Exhausted { last, .. }
+                | Stopped::Undeclared(last)
+                | Stopped::Final(last) => last,
+            });
+        }
+        if let Some(policy) = policy {
+            std::thread::sleep(hylla_sqlite::contention::backoff_after(
+                policy.base_backoff(),
+                policy.max_backoff(),
+                attempt,
+            ));
+        }
+        if let Some(counters) = counters {
+            counters.record_retry(refusal);
+        }
+    }
+    unreachable!("a nonzero acquisition budget returns on its final attempt")
 }
 
 #[cfg(test)]
@@ -230,7 +300,7 @@ mod tests {
         for lost in [0, 100, 101] {
             let p = policy(0, 0);
             let mut calls = 0_u32;
-            let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
+            let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", None, || {
                 calls += 1;
                 let first = calls == 1;
                 async move { Err(if first { failure(lost) } else { drift() }) }
@@ -249,7 +319,7 @@ mod tests {
     async fn a_code_still_lost_at_exhaustion_is_returned_raw_never_called_contention() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", None, || {
             calls += 1;
             async { Err(failure(100)) }
         })
@@ -265,7 +335,7 @@ mod tests {
     #[tokio::test]
     async fn a_lost_code_on_an_undeclared_store_is_returned_raw_after_one_attempt() {
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(None, "x.db", || {
+        let err = with_lock_retry::<(), _, _>(None, "x.db", None, || {
             calls += 1;
             async { Err(failure(101)) }
         })
@@ -283,7 +353,7 @@ mod tests {
     async fn a_genuine_failure_behind_a_lost_code_surfaces_on_the_retry() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", None, || {
             calls += 1;
             let first = calls == 1;
             async move { Err(failure(if first { 100 } else { 19 })) }
@@ -313,7 +383,7 @@ mod tests {
     async fn exhaustion_reports_the_declared_attempt_count_and_the_database() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), "/data/hylla.db", || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "/data/hylla.db", None, || {
             calls += 1;
             async { Err(failure(5)) }
         })
@@ -334,7 +404,7 @@ mod tests {
     #[tokio::test]
     async fn an_undeclared_policy_makes_one_attempt_and_names_the_missing_declaration() {
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(None, "/data/work.db", || {
+        let err = with_lock_retry::<(), _, _>(None, "/data/work.db", None, || {
             calls += 1;
             async { Err(failure(5)) }
         })
@@ -355,7 +425,7 @@ mod tests {
     async fn a_deterministic_failure_returns_at_once() {
         let p = policy(0, 0);
         let mut calls = 0_u32;
-        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", || {
+        let err = with_lock_retry::<(), _, _>(Some(&p), "x.db", None, || {
             calls += 1;
             async { Err(failure(19)) }
         })

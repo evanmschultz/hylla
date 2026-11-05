@@ -1,8 +1,10 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
-import { BACKEND_ADDR, BACKEND_URL } from "./backend";
+import type { Page, TestInfo } from "@playwright/test";
+import { BACKEND_ADDR } from "./backend";
+import { ownedLongCard } from "./owned-long-card";
 import { openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { expect, test } from "./strict-page";
 import { installTauriShellBridge } from "./tauri-shell-bridge";
 
 /**
@@ -22,9 +24,8 @@ import { installTauriShellBridge } from "./tauri-shell-bridge";
  * Those are seen on the simulator; this is the gate that keeps the page from
  * refusing them.
  *
- * SEED CONTRACT — `fixtures/e2e-seed-board.json` writes one card per viewport
- * size keyed `e2e-long-<device>-<width>x<height>`. This spec only reads it and
- * never answers, so every engine at that size, and a retry, finds it as seeded.
+ * The card-copy case owns its long-question card so its pasted draft cannot
+ * collide with another case. It never sends an answer.
  */
 
 const KANBAN_URL = "/kanban.html";
@@ -36,20 +37,7 @@ interface FreeCard {
 }
 
 async function longCard(page: Page, testInfo: TestInfo): Promise<FreeCard> {
-  const viewport = testInfo.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as { free_cards: FreeCard[] };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  return card;
+  return ownedLongCard(page, testInfo, "select-copy", "card-copy");
 }
 
 /** Loaded as the phone entry loads them; Vite serves the modules as source. */

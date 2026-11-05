@@ -1,15 +1,10 @@
-import {
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
-} from "@playwright/test";
+import type { Locator, Page, TestInfo } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import { foldBarFaults } from "./fold-bars";
 import { pressOn } from "./press-on";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -19,12 +14,14 @@ import { threadBesideNewComment, typedLineFaults } from "./typed-line";
 import { workWrite, workWrites } from "./work-writes";
 
 /**
- * THE LINE BEING TYPED AND SEND STAY IN SIGHT, in the board sidebar of the
- * app's own window sizes, against the live devserver: however many lines are
- * typed into the card's pinned box, with the card's header open, the line
- * with the caret and the Send button are inside the card, inside the pinned
- * area and on top. The sidebar is where the narrow windows put the board,
- * and where the desktop app showed typed text running off the card.
+ * THE LINE BEING TYPED AND SEND STAY IN SIGHT, for a card opened from the
+ * board sidebar at the app's own window sizes, against the live devserver:
+ * however many lines are typed into the card's pinned box, with the card's
+ * header open, the line with the caret and the Send button are inside the
+ * card, inside the pinned area and on top. The sidebar is where the narrow
+ * windows put the board, and where the desktop app showed typed text running
+ * off the card. Below 768 px the open card leaves the sidebar and takes the
+ * window's full width.
  *
  * Window sizes are set by the test, so it runs in the 1280x800 projects only,
  * Chromium and WebKit, the engine the desktop app renders with.
@@ -85,8 +82,14 @@ function mint(info: TestInfo, ask: boolean): string {
   return card.node_id;
 }
 
-/** The app at `width`x`height`, its board in the Hylla sidebar, a card open there. */
-async function cardInSidebar(
+/** Below this width an open card takes the window's full width (`COMPACT_QUERY`). */
+const FULL_WIDTH_CARD_BELOW = 768;
+
+/**
+ * The app at `width`x`height`, its board in the Hylla sidebar, a card opened
+ * there: in the sidebar, or across the full width below 768 px.
+ */
+async function openFromSidebar(
   page: Page,
   id: string,
   width: number,
@@ -111,7 +114,11 @@ async function cardInSidebar(
   await expect(opener).toBeAttached({ timeout: 60_000 });
   await opener.scrollIntoViewIfNeeded();
   await opener.click();
-  const detail = side.getByTestId("kanban-card-detail");
+  const home =
+    width < FULL_WIDTH_CARD_BELOW
+      ? page.locator("main [data-full-width-card]")
+      : side;
+  const detail = home.getByTestId("kanban-card-detail");
   await expect(detail).toBeVisible();
   // These cases write in the box, which the person opens first (DL-605).
   await openPinnedBox(detail);
@@ -161,7 +168,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     }, info) => {
       test.setTimeout(120_000);
       const errors = collectBrowserErrors(page);
-      const detail = await cardInSidebar(
+      const detail = await openFromSidebar(
         page,
         mint(info, false),
         width,
@@ -185,7 +192,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
     }, info) => {
       test.setTimeout(120_000);
       const errors = collectBrowserErrors(page);
-      const detail = await cardInSidebar(
+      const detail = await openFromSidebar(
         page,
         mint(info, false),
         width,
@@ -234,7 +241,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
         ],
         { cardKey: key, agentId: builder },
       );
-    const detail = await cardInSidebar(page, card.node_id, 800, 600);
+    const detail = await openFromSidebar(page, card.node_id, 800, 600);
     const body = detail.getByTestId("kanban-card-body");
     await expect(detail.locator("[data-entry-id]")).toHaveCount(6, {
       timeout: 30_000,
@@ -280,7 +287,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
   }, info) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const detail = await cardInSidebar(page, mint(info, true), 360, 640);
+    const detail = await openFromSidebar(page, mint(info, true), 360, 640);
     const form = detail.getByTestId("kanban-answer-form");
     const box = form.getByRole("textbox", { name: `Your reply to: ${ASKED}` });
     await box.click();
@@ -302,7 +309,7 @@ test.describe("the typed line and Send stay in sight (live devserver)", () => {
   }, info) => {
     test.setTimeout(120_000);
     const errors = collectBrowserErrors(page);
-    const detail = await cardInSidebar(page, mint(info, false), 800, 900);
+    const detail = await openFromSidebar(page, mint(info, false), 800, 900);
     await openCardHeader(detail);
     await expect(detail).toHaveAttribute("data-card-head", "shown");
     const form = detail.getByTestId("kanban-comment-form");

@@ -127,6 +127,7 @@ fn definition(id: &str, name: &str, gate_timeout_ms: u64) -> WorkflowDefinition 
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![
                 step(
@@ -551,6 +552,99 @@ async fn a_finished_run_whose_audit_fails_still_hands_back_its_report() {
             .await
             .expect("read"),
         Some(existing)
+    );
+}
+
+/// A capability nobody minted is refused by `run_declared`, the one entry the MCP
+/// `hylla_workflow_run` and the fe-api start both delegate to, BEFORE the declaration is read or
+/// anything is written. The refusal is the same `NotAdmitted` whether the workflow is declared or
+/// not, so it tells a caller nothing about which ids exist; and no event row, no admission and no
+/// `work.db` follow it. A minted grant on the same fixture is the positive control: it drives, and
+/// the same three observables then show the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unminted_capability_is_refused_before_the_declaration_is_read_or_anything_written() {
+    const UNDECLARED: &str = "wf-dev-never-declared-5c1e";
+    const ADMITTED_RUN: &str = "run-dev-admit-order-5c1e";
+    let fixture = Fixture::declare(HOUR_MS).await;
+    let minted = mint_and_record_root(
+        &fixture.audit().await,
+        ADMITTED_RUN,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        1,
+    )
+    .await
+    .expect("mint the control's grant");
+    let never = "00000000-0000-4000-8000-000000000000";
+    assert_ne!(never, minted.token);
+    let work_db = fixture.dirs.work_db().path;
+    assert!(
+        !work_db.exists(),
+        "control: work.db exists before any run, so its absence would grade nothing"
+    );
+
+    for workflow in [WF_ID, UNDECLARED] {
+        let err = run_declared(
+            &fixture.host().await,
+            never,
+            workflow,
+            ARTIFACT,
+            BRANCH,
+            SNAPSHOT,
+            HOOK_SEED,
+        )
+        .await
+        .expect_err("a capability nobody minted must be refused");
+        assert!(
+            matches!(
+                err,
+                DeclaredRunError::Admission(AdmissionError::NotAdmitted)
+            ),
+            "{workflow}: the refusal is not the admission's own NotAdmitted: {err:?}"
+        );
+    }
+    let events = fixture
+        .settings()
+        .await
+        .events_after(None, None, None)
+        .await
+        .expect("read the event log");
+    assert!(
+        events.items.is_empty(),
+        "a refused run wrote events: {:?}",
+        events.items
+    );
+    assert!(!work_db.exists(), "a refused run opened work.db");
+    fixture.assert_nothing_minted(ADMITTED_RUN).await;
+
+    let report = run_declared(
+        &fixture.host().await,
+        &minted.token,
+        WF_ID,
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+        HOOK_SEED,
+    )
+    .await
+    .expect("CONTROL: the minted grant drives");
+    assert_eq!(report.run_id, ADMITTED_RUN);
+    assert!(
+        !fixture
+            .settings()
+            .await
+            .events_after(None, Some(ADMITTED_RUN), None)
+            .await
+            .expect("read the event log")
+            .items
+            .is_empty(),
+        "CONTROL: the driven run left no event"
+    );
+    assert!(
+        work_db.exists(),
+        "CONTROL: the driven run never opened work.db"
     );
 }
 

@@ -755,7 +755,7 @@ export function EmbeddingRoutePanel() {
                 hint="Skipping is the only one that runs today."
               >
                 <Select
-                  value={draft.fallback_policy || undefined}
+                  value={draft.fallback_policy}
                   onValueChange={(v) => set("fallback_policy", v)}
                 >
                   <SelectTrigger

@@ -12,7 +12,8 @@ use hylla_settings::{SettingsDb, SettingsError};
 use hylla_storage::StorageError;
 use hylla_work::{
     AddressError, Author, CopyOf, DEVELOPER, EntryMeta, ItemLinks, LineRange, NewAttachment,
-    NewCard, NewLink, NewLinkTarget, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind,
+    NewCard, NewLink, NewLinkTarget, NewWorkNode, Reader, Sight, Subject, WorkError, WorkGraph,
+    WorkNode, WorkNodeKind,
 };
 
 use crate::attachment_save::{
@@ -59,6 +60,8 @@ pub enum CardWriteError {
         what: &'static str,
         /// The key as given.
         key: String,
+        /// The node saved under the key.
+        node_id: String,
     },
     /// A file was refused, before anything was written.
     #[error(transparent)]
@@ -109,11 +112,11 @@ pub enum RecipientError {
         /// The person's own name.
         name: String,
     },
-    /// Names no session or person on the board has, picked or typed as
-    /// `@name`, so nothing would ever read them (DL-534 item 7, DL-619).
+    /// Picked names no session or person on the board has, so nothing would
+    /// ever read them (DL-534 item 7).
     #[error("no session or person on this board is called {}", names.join(", "))]
     Unknown {
-        /// Every such name as given, picked first; a typed one carries `@`.
+        /// Every such name as given, in the order picked.
         names: Vec<String>,
     },
 }
@@ -146,14 +149,8 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         RecipientError::ToSelf { name } => {
             format!("You cannot send this to yourself. Remove {name}.")
         }
-        RecipientError::Unknown { names } if names.iter().all(|n| !n.starts_with('@')) => {
-            format!(
-                "No one here is called {}. Pick from the list.",
-                either_of(names)
-            )
-        }
         RecipientError::Unknown { names } => format!(
-            "No one here is called {}. Fix the name or pick from the list. Nothing was sent.",
+            "No one here is called {}. Pick from the list.",
             either_of(names)
         ),
     };
@@ -163,6 +160,7 @@ pub fn recipient_refusal(e: &RecipientError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -187,28 +185,38 @@ pub(crate) async fn known_others(
     Ok(names)
 }
 
-/// Who an item goes to when its client names no one: what the composer
-/// holds before the person changes it (`defaultRecipients` and
-/// `replyRecipients` in `app/src/features/kanban/recipients.ts`). That is
-/// `asker` first when it is a reply, then the declared default recipients,
-/// each by its current name, once, and never `person`. The result is still
-/// checked as a pick is, so a board whose defaults leave no one refuses
-/// rather than reaching no one.
+/// Who an item on `card` (a new card when `None`) goes to when its client
+/// names no one: what the composer holds before the person changes it
+/// (`defaultRecipients` and `replyRecipients` in
+/// `app/src/features/kanban/recipients.ts`). That is `asker` first when it is
+/// a reply, then the declared default recipients less any `card` took off
+/// (DL-694 item 1), each by its current name, once, and never `person`. The
+/// result is still checked as a pick is, so a board whose defaults leave no
+/// one refuses rather than reaching no one.
 ///
 /// # Errors
-/// A malformed `board.recipients` or `board.aliases` row, or a settings read
-/// failure.
+/// A malformed `board.recipients` or `board.aliases` row, a settings read
+/// failure, or a work-graph read failure.
 pub(crate) async fn unpicked_recipients(
+    work: &WorkGraph,
     settings: &SettingsDb,
     person: &Author,
     asker: Option<&str>,
+    card: Option<&WorkNode>,
 ) -> Result<Vec<String>, KanbanBoardError> {
-    Ok(hylla_work::settings_request::declared_recipients(settings, person.as_str(), asker).await?)
+    let off = match card {
+        Some(card) => work.taken_off(card, &settings.board_names().await?).await?,
+        None => Vec::new(),
+    };
+    Ok(
+        hylla_work::settings_request::declared_recipients(settings, person.as_str(), asker, &off)
+            .await?,
+    )
 }
 
 /// The current names a write by `person` on `card_id` (a new card when
-/// `None`) goes to: each of `picked`, then each `@name` typed in `text`
-/// (DL-619 item 1). Every name must be a bound session, the person, a
+/// `None`) goes to: each of `picked`, and nothing read out of the text
+/// (DL-681 item 2). Every name must be a bound session, the person, a
 /// declared default or a writer on the card, through its aliases.
 ///
 /// # Errors
@@ -221,7 +229,6 @@ pub(crate) async fn addressed<E>(
     person: &Author,
     card_id: Option<&str>,
     picked: &[String],
-    text: &str,
 ) -> Result<Vec<String>, E>
 where
     E: From<KanbanBoardError> + From<RecipientError>,
@@ -231,7 +238,7 @@ where
         .await
         .map_err(KanbanBoardError::from)?;
     let others = known_others(work, settings, card_id).await?;
-    let to = hylla_work::address(&names, &others, person.as_str(), picked, text)
+    let to = hylla_work::address(&names, &others, person.as_str(), picked)
         .map_err(RecipientError::from)?;
     if to.is_empty() {
         return Err(RecipientError::NoneChosen.into());
@@ -249,6 +256,7 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     };
     match e {
         CardWriteError::BlankText => words("Write something first.", None),
@@ -266,10 +274,14 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             "This card is no longer on the board, so nothing was saved.",
             Some(e.to_string()),
         ),
-        CardWriteError::AlreadySaved { .. } => words(
-            "This was already saved. Check the board before sending it again.",
-            None,
-        ),
+        CardWriteError::AlreadySaved { node_id, .. } => AttachmentSaveRefusal {
+            already_saved: true,
+            node_id: Some(node_id.clone()),
+            ..words(
+                "This was already saved. Check the board before sending it again.",
+                None,
+            )
+        },
         CardWriteError::Attachment(inner) => attachment_save_refusal(inner),
         CardWriteError::Recipients(inner) => recipient_refusal(inner),
         CardWriteError::Work(WorkError::EmptyTitle) => words("Give the card a title.", None),
@@ -296,6 +308,12 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
             Some(e.to_string()),
         ),
         CardWriteError::Work(WorkError::Link(link)) => link_refusal(link, e),
+        // A file picked or named may have gone, or be refused, since it was
+        // offered: the words name the file's fault, not a failed save.
+        CardWriteError::Work(WorkError::AttachmentPath { reason, .. }) => words(
+            &format!("Hylla cannot use this file: {reason}."),
+            Some(e.to_string()),
+        ),
         CardWriteError::Board(_) | CardWriteError::Settings(_) | CardWriteError::Work(_) => {
             words("Hylla could not save this.", Some(e.to_string()))
         }
@@ -307,7 +325,9 @@ pub fn card_write_refusal(e: &CardWriteError) -> AttachmentSaveRefusal {
 fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentSaveRefusal {
     use hylla_work::LinkError as L;
     let error = match link {
-        L::NotOnCard { .. } => "Only someone already on this card can be tagged. Nothing was sent.",
+        L::NotOnCard { .. } => {
+            "Only someone on this card, or someone this goes to, can be mentioned. Nothing was sent."
+        }
         L::LinesOutOfRange { .. } | L::LinesPastPin { .. } | L::BadLines { .. } => {
             "Those lines are not all in the file. Pick the lines again."
         }
@@ -326,6 +346,7 @@ fn link_refusal(link: &hylla_work::LinkError, e: &CardWriteError) -> AttachmentS
         choose_folder_for: None,
         open_folder: None,
         choose_project: false,
+        ..Default::default()
     }
 }
 
@@ -381,6 +402,10 @@ async fn resolve_item_links(
             .collect(),
         None => Vec::new(),
     };
+    // Every target passes the one access check, keyed on the person writing,
+    // before it is resolved (DL-691 item 3).
+    let sight = Sight::of(Reader::Person, &hylla_work::board_columns(settings).await?);
+    let head = work.head().await?;
     let mut made = Vec::new();
     for LinkRequest { key, target } in links {
         let bad = |reason: String| CardWriteError::BadLink {
@@ -390,17 +415,49 @@ async fn resolve_item_links(
         let node = |id: &str| {
             crate::parse_node_id(id).map_err(|e| bad(format!("{id:?} is not a node id: {e}")))
         };
+        // Said as an id that names nothing, so a refusal shows nothing of
+        // what the writer may not see.
+        let seen = |subject: Subject<'_>, id: &str| -> Result<(), CardWriteError> {
+            if sight.sees(&head, None, subject)? {
+                Ok(())
+            } else {
+                Err(bad(format!("nothing on the board has the id {id:?}")))
+            }
+        };
         let target = match target {
-            LinkRequestTarget::Card { id } => NewLinkTarget::Card(node(&id)?),
-            LinkRequestTarget::Comment { id } => NewLinkTarget::Comment(node(&id)?),
-            LinkRequestTarget::Person { id } => {
-                NewLinkTarget::person(&id).map_err(|e| bad(e.to_string()))?
+            LinkRequestTarget::Card { id } => {
+                let card = node(&id)?;
+                seen(Subject::Card(&card), &id)?;
+                NewLinkTarget::Card(card)
+            }
+            LinkRequestTarget::Comment { id } => {
+                let entry = node(&id)?;
+                seen(Subject::Entry(&entry), &id)?;
+                NewLinkTarget::Comment(entry)
+            }
+            LinkRequestTarget::Person { name, id } => {
+                seen(Subject::Person, &name)?;
+                let found = hylla_work::mention_id(settings, &names, &name)
+                    .await?
+                    .ok_or_else(|| bad(format!("no one on this board is called {name:?}")))?;
+                if let Some(given) = id {
+                    match NewLinkTarget::person(&given).map_err(|e| bad(e.to_string()))? {
+                        NewLinkTarget::Person(same) if same == found => {}
+                        _ => {
+                            return Err(bad(format!(
+                                "{name:?} writes under {found}, not {given}; pick them again"
+                            )));
+                        }
+                    }
+                }
+                NewLinkTarget::Person(found)
             }
             LinkRequestTarget::File {
                 path,
                 lines,
                 branch,
             } => {
+                seen(Subject::ProjectFile, &path)?;
                 let lines = lines
                     .map(|l| LineRange::new(l.start, l.end))
                     .transpose()
@@ -429,6 +486,8 @@ async fn resolve_item_links(
         };
         made.push(NewLink { key, target });
     }
+    // Read again: a mention may have made the id its person writes under.
+    let names = settings.board_names().await?;
     Ok(ItemLinks { links: made, names })
 }
 
@@ -563,13 +622,12 @@ pub async fn card_create(
     let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
-        None => unpicked_recipients(settings, author, None).await?,
+        None => unpicked_recipients(work, settings, author, None, None).await?,
     };
-    let text = format!("{}\n{}", request.title, request.body);
-    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&text).is_empty() {
+    let to = if private && picked.is_empty() {
         Vec::new()
     } else {
-        addressed::<CardWriteError>(work, settings, author, None, &picked, &text).await?
+        addressed::<CardWriteError>(work, settings, author, None, &picked).await?
     };
     let files = attachment_save::probe(work, settings, request.attachments).await?;
     let (links, copies) = item_links(work, settings, None, request.links).await?;
@@ -662,21 +720,12 @@ pub(crate) async fn card_comment_at(
     let picked = match request.to {
         Some(to) => to,
         None if private => Vec::new(),
-        None => unpicked_recipients(settings, author, None).await?,
+        None => unpicked_recipients(work, settings, author, None, Some(&card)).await?,
     };
-    let to = if private && picked.is_empty() && hylla_work::typed_mentions(&request.text).is_empty()
-    {
+    let to = if private && picked.is_empty() {
         Vec::new()
     } else {
-        addressed::<CardWriteError>(
-            work,
-            settings,
-            author,
-            Some(&request.card_id),
-            &picked,
-            &request.text,
-        )
-        .await?
+        addressed::<CardWriteError>(work, settings, author, Some(&request.card_id), &picked).await?
     };
     hylla_work::check_entry_label(settings, request.label.as_deref()).await?;
     // Sent to someone, so it notifies them (DL-582 item 1).
@@ -684,6 +733,14 @@ pub(crate) async fn card_comment_at(
         label: request.label,
         notify: Some(!to.is_empty()),
     };
+    let key = request.key;
+    // Never this send, wherever the sweep runs: a refused write is tried again
+    // from the open sheet with the copy it already uploaded, so that copy must
+    // outlive the refusal, and the skip is what keeps it. Before the files are
+    // checked, because a file saved for another send can be one this send names:
+    // gone, it refuses here with the words still in the box, and never becomes a
+    // comment pointing at a file that cannot open.
+    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let mut files: Vec<NewAttachment> = attachment_save::probe(work, settings, request.attachments)
         .await?
         .into_iter()
@@ -696,11 +753,6 @@ pub(crate) async fn card_comment_at(
         markup_files(work, settings, markup, &mut files).await?;
     }
     let (links, copies) = item_links(work, settings, Some(&card.id), request.links).await?;
-    let key = request.key;
-    // Never this send, wherever the sweep runs: a refused write is tried again
-    // from the open sheet with the copy it already uploaded, so that copy must
-    // outlive the refusal, and the skip is what keeps it.
-    crate::unsent_upload::sweep_others_logged(work, settings, now, &key).await;
     let written = work
         .entry_with_links(
             NewWorkNode {
@@ -768,9 +820,10 @@ async fn markup_files(
 
 fn already_saved(what: &'static str, key: &str, e: WorkError) -> CardWriteError {
     match e {
-        WorkError::AlreadyExists { .. } => CardWriteError::AlreadySaved {
+        WorkError::AlreadyExists { id } => CardWriteError::AlreadySaved {
             what,
             key: key.to_owned(),
+            node_id: id.as_str().to_owned(),
         },
         WorkError::ColumnGoing { column } => CardWriteError::ColumnGoing { column },
         other => other.into(),
@@ -871,6 +924,163 @@ mod tests {
             markups: Vec::new(),
             label: None,
             links: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn saved_comment_retry_can_fail_attachment_validation_before_saved_key_check() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("work limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        let card = card_create(
+            &work,
+            &settings,
+            &person(),
+            create("retry-validation", "Retry", &column, vec![]),
+        )
+        .await
+        .expect("card");
+        let uploads = tempfile::tempdir().expect("owned external attachment folder");
+        let attachment = file(uploads.path(), "retry.png", b"\x89PNG\r\n\x1a\ncomment");
+        let mut request = comment_to(&card.card_id, "same-attempt", &[DEFAULT]);
+        request.attachments = vec![attachment];
+        let saved = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect("first write commits");
+        let id = crate::parse_node_id(&saved.node_id).expect("comment id");
+        let original = work.node(&id).await.expect("persisted first write");
+        let limits = settings
+            .attachment_limits()
+            .await
+            .expect("limits read")
+            .expect("declared limits");
+        settings
+            .attachment_limits_set(&hylla_settings::AttachmentLimits {
+                max_bytes: std::num::NonZeroU64::new(1).expect("positive"),
+            })
+            .await
+            .expect("edit limit");
+        let refused = card_comment(&work, &settings, &person(), request.clone())
+            .await
+            .expect_err("retry validation refuses");
+        assert!(
+            matches!(refused, CardWriteError::Attachment(_)),
+            "{refused:?}"
+        );
+        assert_eq!(
+            work.node(&id).await.expect("first write remains").body,
+            original.body
+        );
+        settings
+            .attachment_limits_set(&limits)
+            .await
+            .expect("restore declared limit");
+        let duplicate = card_comment(&work, &settings, &person(), request)
+            .await
+            .expect_err("saved key refuses after validation passes");
+        assert!(
+            matches!(duplicate, CardWriteError::AlreadySaved { .. }),
+            "{duplicate:?}"
+        );
+    }
+
+    /// A comment send reads its own card's rows and never another card's, so a
+    /// send costs the same on a board of any size. Each size sends on a fresh
+    /// card, so the sent card's own thread is the same at every size, and both
+    /// a picked and an unpicked send are measured.
+    #[tokio::test]
+    async fn a_comment_send_reads_no_row_of_another_card() {
+        use hylla_config::{
+            Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WORK_LIMITS_DEFAULTS_TOML,
+        };
+        let dir = tempfile::tempdir().expect("owned work database");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("work.db")).expect("path");
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("write policy"));
+        cascade.push(Layer::defaults(WORK_LIMITS_DEFAULTS_TOML).expect("limits"));
+        let work = WorkGraph::open_at(&path, &cascade)
+            .await
+            .expect("file work graph");
+        let settings = settings().await;
+        let column = a_column(&settings).await;
+        // (other cards, picked send rows, unpicked send rows, both sends' time)
+        let mut measured: Vec<(usize, u64, u64, std::time::Duration)> = Vec::new();
+        let mut created = 0;
+        for unrelated in [0, 16, 64] {
+            for index in created..unrelated {
+                let other = card_create(
+                    &work,
+                    &settings,
+                    &person(),
+                    create(&format!("other-{index}"), "Other", &column, vec![]),
+                )
+                .await
+                .expect("other card");
+                let other_id = crate::parse_node_id(&other.card_id).expect("other id");
+                for entry in 0..2 {
+                    work.create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Comment,
+                            key: format!("other-thread-{index}-{entry}"),
+                            author: Author::new(format!("writer-{index}")).expect("writer"),
+                            body: "Another card's thread. ".repeat(32),
+                            to: vec![DEFAULT.to_owned()],
+                        },
+                        &[(WorkEdgeKind::On, other_id.clone())],
+                    )
+                    .await
+                    .expect("other thread entry");
+                }
+            }
+            created = unrelated;
+            let made = card_create(
+                &work,
+                &settings,
+                &person(),
+                create(&format!("sent-on-{unrelated}"), "Sent on", &column, vec![]),
+            )
+            .await
+            .expect("card sent on");
+            let started = std::time::Instant::now();
+            let mut rows = Vec::new();
+            for (send, picked) in [("picked", Some(to(&[DEFAULT]))), ("unpicked", None)] {
+                let key = format!("send-{unrelated}-{send}");
+                let mut request = comment_to(&made.card_id, &key, &[]);
+                request.to = picked;
+                let before = work
+                    .reader_payload_row_count()
+                    .expect("real adapter observer");
+                let outcome = card_comment(&work, &settings, &person(), request)
+                    .await
+                    .expect("comment committed");
+                rows.push(work.reader_payload_row_count().expect("rows") - before);
+                let persisted = work
+                    .node(&crate::parse_node_id(&outcome.node_id).expect("id"))
+                    .await
+                    .expect("independent persisted read");
+                assert_eq!(persisted.body, format!("comment {key}"));
+                assert_eq!(persisted.to, to(&[DEFAULT]), "{send} send");
+            }
+            measured.push((unrelated, rows[0], rows[1], started.elapsed()));
+        }
+        let (_, picked, unpicked, _) = measured[0];
+        for &(unrelated, p, u, _) in &measured {
+            assert_eq!(
+                (p, u),
+                (picked, unpicked),
+                "beside {unrelated} other cards a send read (picked, unpicked) = ({p}, {u}) \
+                 rows; beside none it read ({picked}, {unpicked}): {measured:?}"
+            );
         }
     }
 
@@ -1011,48 +1221,43 @@ mod tests {
         assert_eq!(mine.to, to(&["orch"]));
     }
 
-    /// A typed `@name` addresses that session beside the picked names; a
-    /// typed name nobody has refuses the write, with nothing written.
+    /// Nothing is read out of the text (DL-681 item 2): an `@` the person
+    /// typed and did not pick is plain text. A known name typed after `@`
+    /// adds no one, an unknown one refuses nothing, and an email address
+    /// saves exactly as typed, in a card and in a comment alike. Only the
+    /// picked names are sent to.
     #[tokio::test]
-    async fn a_typed_mention_addresses_its_session() {
+    async fn an_at_sign_in_the_text_never_addresses_or_refuses() {
         let (work, settings) = (work().await, settings().await);
         settings
             .board_identity_bind("valv", "u-valv")
             .await
             .expect("valv bound");
         let column = a_column(&settings).await;
-        let made = card_create(
-            &work,
-            &settings,
-            &person(),
-            create("k-at", "Mentions", &column, vec![]),
-        )
-        .await
-        .expect("card");
+        let typed = "Mail evan@example.com or @valv, cc @ghost and @valvé; see @types/node";
+        let mut request = create("k-at", "Ask @valv", &column, vec![]);
+        request.body = typed.to_owned();
+        request.to = Some(to(&[DEFAULT]));
+        let made = card_create(&work, &settings, &person(), request)
+            .await
+            .expect("an unpicked @ refuses nothing");
         let mut request = comment_to(&made.card_id, "c-at", &[DEFAULT]);
-        request.text = "@valv can you look?".to_owned();
+        request.text = typed.to_owned();
         let said = card_comment(&work, &settings, &person(), request)
             .await
-            .expect("a typed known name is sent");
-        let mut request = comment_to(&made.card_id, "c-ghost", &[DEFAULT]);
-        request.text = "@ghost can you look?".to_owned();
-        let e = card_comment(&work, &settings, &person(), request)
-            .await
-            .expect_err("nobody has that name");
-        assert!(matches!(e, CardWriteError::Recipients(_)), "{e:?}");
+            .expect("an unpicked @ refuses nothing");
 
         let card = kanban_card(&work, &made.card_id)
             .await
             .expect("read")
             .free_card
             .expect("card");
-        assert_eq!(
-            card.comments.len(),
-            1,
-            "the refused comment was not written"
-        );
+        assert_eq!(card.title, "Ask @valv");
+        assert_eq!(card.body, typed, "the text saves untouched");
+        assert_eq!(card.to, to(&[DEFAULT]), "only the picked names");
         assert_eq!(card.comments[0].id, said.node_id);
-        assert_eq!(card.comments[0].to, to(&[DEFAULT, "valv"]));
+        assert_eq!(card.comments[0].body, typed);
+        assert_eq!(card.comments[0].to, to(&[DEFAULT]), "only the picked names");
     }
 
     /// A client built before `to` existed sends none. Its card and comment go
@@ -1103,6 +1308,87 @@ mod tests {
             .find(|c| c.id == said.node_id)
             .expect("the comment");
         assert_eq!(mine.to, to(&[DEFAULT, "builder"]));
+    }
+
+    /// A default taken off a card hears nothing more from it (DL-694 item 1):
+    /// a comment on that card that names no one goes where the composer
+    /// starts, the defaults less that one. Another card still goes to it
+    /// (item 2), and so does a comment there.
+    #[tokio::test]
+    async fn a_write_that_names_no_one_leaves_out_a_default_taken_off_its_card() {
+        let (work, settings) = (work().await, settings().await);
+        settings
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: to(&[DEFAULT, "builder"]),
+            })
+            .await
+            .expect("recipients");
+        let column = a_column(&settings).await;
+        let unpicked = |key: &str| -> CardCreateRequest {
+            serde_json::from_value(serde_json::json!({
+                "key": key, "title": "Names no one", "column": column,
+            }))
+            .expect("a create with no `to` decodes")
+        };
+        let comment = |card_id: &str, key: &str| -> CardCommentRequest {
+            serde_json::from_value(serde_json::json!({
+                "card_id": card_id, "key": key, "text": "unpicked",
+            }))
+            .expect("a comment with no `to` decodes")
+        };
+        let made = card_create(&work, &settings, &person(), unpicked("k-off"))
+            .await
+            .expect("card");
+        let node = work
+            .node(&crate::parse_node_id(&made.card_id).expect("id"))
+            .await
+            .expect("the card");
+        hylla_work::Board::new(&work, &settings)
+            .set_recipients(&node, &person(), to(&[DEFAULT]))
+            .await
+            .expect("builder taken off the card");
+        let said = card_comment(&work, &settings, &person(), comment(&made.card_id, "c-off"))
+            .await
+            .expect("comment");
+        let card = kanban_card(&work, &made.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        let mine = card
+            .comments
+            .iter()
+            .find(|c| c.id == said.node_id)
+            .expect("the comment");
+        assert_eq!(mine.to, to(&[DEFAULT]), "builder hears nothing more here");
+
+        let other = card_create(&work, &settings, &person(), unpicked("k-other"))
+            .await
+            .expect("another card");
+        let there = card_comment(
+            &work,
+            &settings,
+            &person(),
+            comment(&other.card_id, "c-other"),
+        )
+        .await
+        .expect("comment");
+        let card = kanban_card(&work, &other.card_id)
+            .await
+            .expect("read")
+            .free_card
+            .expect("card");
+        assert_eq!(card.to, to(&[DEFAULT, "builder"]));
+        let theirs = card
+            .comments
+            .iter()
+            .find(|c| c.id == there.node_id)
+            .expect("the comment");
+        assert_eq!(
+            theirs.to,
+            to(&[DEFAULT, "builder"]),
+            "every other card still"
+        );
     }
 
     /// A card the person makes in a column that is theirs alone, and a
@@ -1801,6 +2087,7 @@ mod tests {
                 CardWriteError::AlreadySaved {
                     what: "card",
                     key: "k".to_owned(),
+                    node_id: "hylla.work@main/card/k".to_owned(),
                 },
                 "This was already saved. Check the board before sending it again.",
             ),
@@ -1816,15 +2103,9 @@ mod tests {
             ),
             (
                 CardWriteError::Recipients(RecipientError::Unknown {
-                    names: vec!["@stranger".to_owned()],
+                    names: vec!["ghost".to_owned(), "media".to_owned(), "valvé".to_owned()],
                 }),
-                "No one here is called @stranger. Fix the name or pick from the list. Nothing was sent.",
-            ),
-            (
-                CardWriteError::Recipients(RecipientError::Unknown {
-                    names: vec!["ghost".to_owned(), "@media".to_owned(), "@valvé".to_owned()],
-                }),
-                "No one here is called ghost, @media or @valvé. Fix the name or pick from the list. Nothing was sent.",
+                "No one here is called ghost, media or valvé. Pick from the list.",
             ),
             (
                 CardWriteError::Recipients(RecipientError::ToSelf {

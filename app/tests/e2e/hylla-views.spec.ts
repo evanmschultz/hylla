@@ -1,12 +1,11 @@
-import {
-  type APIRequestContext,
-  expect,
-  type Locator,
-  type Page,
-  type TestInfo,
-  test,
+import type {
+  APIRequestContext,
+  Locator,
+  Page,
+  TestInfo,
 } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, test } from "./strict-page";
 import {
   GRAPH_ROUTES,
   installTauriShellBridge,
@@ -276,7 +275,83 @@ test.describe("Hylla views: sidebar, main area, and back", () => {
     await expect(hylla.getByText("Open in the main area.")).toBeVisible();
     await shot(page, testInfo, "4-board-open-in-main-sidebar-placeholder");
 
-    await hylla.getByRole("button", { name: "Move board here" }).click();
+    await page.evaluate(() => {
+      const ids = new WeakMap<Element, number>();
+      let nextId = 0;
+      const identify = (node: Element | null) => {
+        if (!node) return null;
+        if (!ids.has(node)) ids.set(node, ++nextId);
+        return ids.get(node);
+      };
+      const samples: object[] = [];
+      const sample = () => {
+        const side = document.querySelector(
+          '[aria-label="Hylla"][role="complementary"], aside[aria-label="Hylla"]',
+        );
+        const button =
+          side?.querySelector('[aria-label="Move board here"]') ?? null;
+        const ancestors: object[] = [];
+        for (let node = button; node; node = node.parentElement) {
+          const animations = node.getAnimations().map((animation) => ({
+            state: animation.playState,
+            time: animation.currentTime,
+          }));
+          ancestors.push({
+            id: identify(node),
+            tag: node.tagName,
+            folded: node.getAttribute("data-folded"),
+            animations,
+          });
+        }
+        const rect = button?.getBoundingClientRect();
+        samples.push({
+          at: Date.now(),
+          timeOrigin: performance.timeOrigin,
+          button: identify(button),
+          connected: button?.isConnected,
+          sideWidth: side?.getBoundingClientRect().width,
+          rect: rect?.toJSON(),
+          ancestors,
+        });
+      };
+      sample();
+      const timer = window.setInterval(sample, 100);
+      (
+        window as unknown as {
+          __boardMoveEvidence: { samples: object[]; timer: number };
+        }
+      ).__boardMoveEvidence = { samples, timer };
+    });
+    try {
+      await hylla.getByRole("button", { name: "Move board here" }).click();
+    } catch (error) {
+      const evidence = await page
+        .evaluate(
+          () =>
+            (
+              window as unknown as {
+                __boardMoveEvidence?: { samples: object[] };
+              }
+            ).__boardMoveEvidence?.samples ?? null,
+        )
+        .catch(() => null);
+      await testInfo.attach("board-move-actionability", {
+        body: JSON.stringify(evidence),
+        contentType: "application/json",
+      });
+      throw error;
+    } finally {
+      await page
+        .evaluate(() => {
+          const state = window as unknown as {
+            __boardMoveEvidence?: { timer: number };
+          };
+          if (state.__boardMoveEvidence)
+            window.clearInterval(state.__boardMoveEvidence.timer);
+          delete state.__boardMoveEvidence;
+        })
+        .catch(() => {});
+    }
     await expect(page.locator('[data-main-view="board"]')).toHaveCount(0);
     await expect(inSidebar(page, "kanban")).toBeVisible();
     await expectSameBoard(inSidebar(page, "kanban"));

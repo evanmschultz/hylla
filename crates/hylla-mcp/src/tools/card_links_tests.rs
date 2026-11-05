@@ -288,6 +288,7 @@ async fn card_and_comment_links_name_what_they_point_at() {
                 key: "m".into(),
                 target: LinkTargetDto::Comment {
                     node_id: first.node_id.clone(),
+                    card_id: Some(CARD.into()),
                 },
             },
         ]
@@ -461,6 +462,8 @@ async fn an_edit_replaces_the_cards_links_and_one_without_keeps_them() {
         title: None,
         body: Some(body.into()),
         links,
+        to: None,
+        editors: None,
     };
     orch.run_card_edit(edit(
         "[notes](./ref/n)",
@@ -655,6 +658,274 @@ async fn a_comment_on_a_private_card_cannot_be_linked() {
     assert!(
         w.card(&orch).await.comments.is_empty(),
         "nothing was written"
+    );
+}
+
+/// A link to a card, and to a comment on it, made while the card was open, reads back as unseen
+/// once its column is the person's alone: the link is there, and nothing of what it points at is
+/// said to an agent, not its key and not its id (DL-691 item 2).
+#[tokio::test]
+async fn a_link_to_what_turned_private_reads_as_unseen() {
+    let w = World::new().await;
+    w.settings
+        .board_column_add("mine", None)
+        .await
+        .expect("a column");
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let secret = work
+        .create_card(
+            NewCard {
+                key: "secret-card".into(),
+                author: Author::new("developer").expect("author"),
+                title: "Mine".into(),
+                column: "mine".into(),
+                body: "b".into(),
+                to: Vec::new(),
+            },
+            &hylla_work::DeclaredColumns::new(["mine"]).expect("columns"),
+        )
+        .await
+        .expect("a card in it");
+    let said = work
+        .create_entry(
+            NewWorkNode {
+                kind: WorkNodeKind::Comment,
+                key: "secret-comment".into(),
+                author: Author::new("developer").expect("author"),
+                body: "mine".into(),
+                to: Vec::new(),
+            },
+            &[(WorkEdgeKind::On, secret.id.clone())],
+            EntryMeta::default(),
+        )
+        .await
+        .expect("a comment on it");
+    let orch = w.orch().await;
+    orch.run_card_comment(comment(
+        "[that card](./ref/c) and [that comment](./ref/m) and [here](./ref/h)",
+        vec![
+            link(
+                "c",
+                LinkTargetWire::Card {
+                    card_id: "secret-card".into(),
+                },
+            ),
+            link(
+                "m",
+                LinkTargetWire::Comment {
+                    node_id: said.id.to_string(),
+                },
+            ),
+            link(
+                "h",
+                LinkTargetWire::Card {
+                    card_id: CARD.into(),
+                },
+            ),
+        ],
+    ))
+    .await
+    .expect("linked while the card was open");
+    w.settings
+        .board_column_set_private("mine", true)
+        .await
+        .expect("private");
+
+    let card = w.card(&orch).await;
+    let linked = card
+        .comments
+        .iter()
+        .find(|c| !c.links.is_empty())
+        .expect("the linking comment");
+    assert_eq!(
+        linked.links,
+        vec![
+            LinkDto {
+                key: "c".into(),
+                target: LinkTargetDto::Unseen,
+            },
+            LinkDto {
+                key: "m".into(),
+                target: LinkTargetDto::Unseen,
+            },
+            LinkDto {
+                key: "h".into(),
+                target: LinkTargetDto::Card {
+                    card_id: CARD.into(),
+                    node_id: card.node_id.clone(),
+                },
+            },
+        ]
+    );
+    let read = serde_json::to_string(&linked.links).expect("json");
+    assert!(!read.contains("secret"), "{read}");
+    assert!(!read.contains(&said.id.to_string()), "{read}");
+}
+
+impl World {
+    /// A card keyed `key` in the column `mine`, which is then made the person's alone, after
+    /// `before` has run on it while it was still open to agents.
+    async fn turned_private<F, Fut>(&self, orch: &HyllaServer, key: &str, before: F)
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        self.settings
+            .board_column_add("mine", None)
+            .await
+            .expect("a column");
+        orch.run_card_create(CardCreateParams {
+            card_id: Some(key.into()),
+            author: "orchestrator".into(),
+            column: "mine".into(),
+            title: "Mine".into(),
+            body: "b".into(),
+            ..CardCreateParams::default()
+        })
+        .await
+        .expect("a card in it");
+        before().await;
+        self.settings
+            .board_column_set_private("mine", true)
+            .await
+            .expect("private");
+    }
+}
+
+/// A file attached to a card in a column that is the person's alone reads as unseen to an agent,
+/// wherever the link to it is written: the read asks the one access check of the file's own card
+/// (DL-691 items 2-3). No write makes such a link from another card today, so the stored link is
+/// handed to the read as a visible item would carry it.
+#[tokio::test]
+async fn a_file_on_a_private_card_reads_as_unseen_from_a_visible_item() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    w.turned_private(&orch, "mine-card", || async {
+        orch.run_card_comment(CardCommentParams {
+            card_key: Some("mine-card".into()),
+            ..comment(
+                "see [the notes](./ref/r1)",
+                vec![link("r1", notes_lines(&w, 1, 2))],
+            )
+        })
+        .await
+        .expect("a file linked there while the card was open");
+    })
+    .await;
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let mine = work
+        .id_for(WorkNodeKind::Card, "mine-card")
+        .expect("the private card");
+    let [file] = work
+        .card_files(&mine)
+        .await
+        .expect("its files")
+        .try_into()
+        .unwrap_or_else(|files: Vec<WorkNode>| panic!("one file on the private card: {files:?}"));
+    let stored = [hylla_work::Link {
+        key: "f".into(),
+        target: hylla_work::LinkTarget::File {
+            attachment: file.id.clone(),
+            lines: None,
+        },
+    }];
+    let head = work.head().await.expect("head");
+    let ahead = orch
+        .decisions_ahead("test", &work, &head)
+        .await
+        .expect("decisions");
+    let read = |sight: &Sight| {
+        link_dtos(&head, None, &stored, &shows_in(&head, &ahead, sight)).expect("links read")
+    };
+
+    assert_eq!(
+        read(&orch.sight("test").await.expect("sight")),
+        vec![LinkDto {
+            key: "f".into(),
+            target: LinkTargetDto::Unseen,
+        }],
+        "an agent sees that a link is there and nothing of the file"
+    );
+    assert_eq!(
+        read(&Sight::person()),
+        vec![LinkDto {
+            key: "f".into(),
+            target: LinkTargetDto::File {
+                attachment_id: file.id.to_string(),
+                lines: None,
+            },
+        }],
+        "the person sees the file"
+    );
+}
+
+/// A card in a column that is the person's alone is not there to an agent: it cannot read it, nor
+/// write on it, whether it is pinned to it or is the orchestrator, and the refusal says the same as
+/// for a card that does not exist (DL-574 item 3, DL-691 item 3).
+#[tokio::test]
+async fn an_agent_cannot_read_or_write_a_private_card() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    w.turned_private(&orch, "mine-card", || async {}).await;
+    let pinned = w
+        .serve(Some(
+            CardPin::from_optional_parts(Some("mine-card".into()), Some("builder".into()))
+                .expect("pin")
+                .expect("bound"),
+        ))
+        .await;
+
+    // Every caller and tool is asked before any answer is judged, so a
+    // refusal missing anywhere is said with all the others.
+    let mut answers = Vec::new();
+    for (who, server) in [("pinned", &pinned), ("orchestrator", &orch)] {
+        let read = server
+            .run_card_get(CardGetParams {
+                card_id: "mine-card".into(),
+                include_threads: None,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.code());
+        answers.push((who, "get", read));
+        let wrote = server
+            .run_card_comment(CardCommentParams {
+                card_key: server.card_pin().is_none().then(|| "mine-card".into()),
+                author: server.card_pin().is_none().then(|| "orchestrator".into()),
+                body: "on your card".into(),
+                ..CardCommentParams::default()
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.code());
+        answers.push((who, "comment", wrote));
+    }
+    assert_eq!(
+        answers,
+        [
+            ("pinned", "get", Err("card-not-found")),
+            ("pinned", "comment", Err("card-not-found")),
+            ("orchestrator", "get", Err("card-not-found")),
+            ("orchestrator", "comment", Err("card-not-found")),
+        ]
+    );
+    let work = WorkGraph::open_at(&w.work_db, &cascade(STORAGE_WRITE_DEFAULTS_TOML))
+        .await
+        .expect("work.db");
+    let mine = work
+        .id_for(WorkNodeKind::Card, "mine-card")
+        .expect("the private card");
+    assert!(
+        work.head()
+            .await
+            .expect("head")
+            .sources_into(&mine, WorkEdgeKind::On)
+            .is_empty(),
+        "nothing was written on it"
     );
 }
 
@@ -948,9 +1219,21 @@ async fn line_zero_is_refused_and_the_schema_says_lines_start_at_one() {
         .find(|t| t.name == "hylla_card_comment")
         .expect("the comment tool is routed");
     let schema = serde_json::Value::Object((*tool.input_schema).clone());
-    let span = &schema["$defs"]["LinkSpan"]["properties"];
-    assert_eq!(span["start"]["minimum"], 1, "{schema:#}");
-    assert_eq!(span["end"]["minimum"], 1, "{schema:#}");
+    let targets = schema["properties"]["links"]["items"]["properties"]["target"]["oneOf"]
+        .as_array()
+        .expect("tagged link targets");
+    let file = targets
+        .iter()
+        .find(|target| target["properties"]["kind"]["const"] == "file")
+        .expect("file target");
+    let span = file["properties"]["lines"]["anyOf"]
+        .as_array()
+        .expect("optional line span")
+        .iter()
+        .find(|span| span["type"] == "object")
+        .expect("line span object");
+    assert_eq!(span["properties"]["start"]["minimum"], 1, "{schema:#}");
+    assert_eq!(span["properties"]["end"]["minimum"], 1, "{schema:#}");
 
     let w = World::new().await;
     let orch = w.orch().await;
@@ -1240,6 +1523,123 @@ async fn a_linked_untracked_file_reads_back_pinned_by_its_bytes() {
     assert_eq!(
         card.comments[0].attachments[0].pin,
         Some(AttachmentPinDto::Content)
+    );
+}
+
+/// A file inside a declared attachments folder, hidden or not, is a project file like any
+/// other: an agent that names it by path links and attaches it.
+#[tokio::test]
+async fn an_agents_link_by_path_to_a_file_in_an_attachments_folder_attaches_it() {
+    let w = World::new().await;
+    let project = w.project.to_str().expect("utf8");
+    w.settings
+        .attachment_folder_default_set(&hylla_settings::AttachmentFolderDefault {
+            in_repo: "shared".to_owned(),
+        })
+        .await
+        .expect("a default folder that is not hidden");
+    let own = w.project.join(".hylla/attachments");
+    std::fs::create_dir_all(&own).expect("own folder");
+    w.settings
+        .attachment_folder_for_set(project, Some(own.to_str().expect("utf8")))
+        .await
+        .expect("the project's own folder");
+    std::fs::create_dir_all(w.project.join("shared")).expect("shared");
+    let saved = [w.project.join("shared/plan.md"), own.join("sketch.md")];
+    for file in &saved {
+        std::fs::write(file, b"saved for a card\n").expect("a saved file");
+    }
+    let orch = w.orch().await;
+    for file in &saved {
+        orch.run_card_comment(comment(
+            "[it](./ref/r1)",
+            vec![link(
+                "r1",
+                LinkTargetWire::File {
+                    path: file.display().to_string(),
+                    lines: None,
+                    branch: None,
+                },
+            )],
+        ))
+        .await
+        .unwrap_or_else(|e| panic!("{file:?} links: {e:?}"));
+    }
+    let card = w.card(&orch).await;
+    let attached: Vec<Vec<String>> = card
+        .comments
+        .iter()
+        .map(|c| c.attachments.iter().map(|a| a.path.clone()).collect())
+        .collect();
+    let want: Vec<Vec<String>> = saved
+        .iter()
+        .map(|f| vec![f.display().to_string()])
+        .collect();
+    assert_eq!(attached, want, "each comment holds the file it linked");
+    let links: Vec<usize> = card.comments.iter().map(|c| c.links.len()).collect();
+    assert_eq!(links, vec![1, 1], "each comment holds its link");
+}
+
+/// A file from outside is copied into the attachments folder; an agent that links that copy
+/// again by its path gets the copy itself, and no second copy is made.
+#[tokio::test]
+async fn an_agents_link_to_a_copy_by_its_path_attaches_the_copy_itself() {
+    let w = World::new().await;
+    let orch = w.orch().await;
+    let outside = w.outside().await;
+    let own = w.project.join(".hylla").join("attachments");
+    let file = |path: String| {
+        link(
+            "r1",
+            LinkTargetWire::File {
+                path,
+                lines: None,
+                branch: None,
+            },
+        )
+    };
+    orch.run_card_comment(comment("[outside](./ref/r1)", vec![file(outside)]))
+        .await
+        .expect("a file from outside is copied in");
+    let copied = w
+        .card(&orch)
+        .await
+        .comments
+        .iter()
+        .flat_map(|c| c.attachments.iter().map(|a| a.path.clone()))
+        .find(|p| std::path::Path::new(p).starts_with(&own))
+        .expect("the copy, in the attachments folder");
+    let before = files_under(&w.project);
+    orch.run_card_comment(comment("[again](./ref/r1)", vec![file(copied.clone())]))
+        .await
+        .expect("the copy links again by its path");
+    assert_eq!(files_under(&w.project), before, "no second copy");
+    let card = w.card(&orch).await;
+    let path_of: std::collections::BTreeMap<String, String> = card
+        .attachments
+        .iter()
+        .chain(card.comments.iter().flat_map(|c| c.attachments.iter()))
+        .map(|a| (a.attachment_id.clone(), a.path.clone()))
+        .collect();
+    let linked: Vec<Vec<Option<String>>> = card
+        .comments
+        .iter()
+        .map(|c| {
+            c.links
+                .iter()
+                .map(|l| match &l.target {
+                    LinkTargetDto::File { attachment_id, .. } => {
+                        path_of.get(attachment_id).cloned()
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        linked,
+        vec![vec![Some(copied.clone())], vec![Some(copied)]],
+        "both links reach the one copy"
     );
 }
 

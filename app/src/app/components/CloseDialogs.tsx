@@ -27,6 +27,7 @@ type Props = {
   onCancelDeleteClose: () => void;
   onConfirmDeleteClose: () => void;
   pendingAppClose: AppCloseBlocker | null;
+  appCloseError: string | null;
   onCancelAppClose: () => void;
   onConfirmAppClose: () => void;
 };
@@ -93,6 +94,7 @@ export function CloseDialogs({
   onCancelDeleteClose,
   onConfirmDeleteClose,
   pendingAppClose,
+  appCloseError,
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
@@ -232,13 +234,16 @@ export function CloseDialogs({
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {appCloseError !== null && (
+            <p role="alert" data-tone="error" className="break-words text-body">
+              Hylla did not quit. {appCloseError}
+            </p>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel data-ask-cancel="" onClick={onCancelAppClose}>
               Cancel
             </AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmAppClose}>
-              Quit
-            </AlertDialogAction>
+            <Button onClick={onConfirmAppClose}>Quit</Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

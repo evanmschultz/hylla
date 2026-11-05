@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { type APIRequestContext, expect, test } from "./protocol-capture";
 
 /**
  * The devserver CORS gate, at REQUEST level against the LIVE backend on

@@ -393,7 +393,7 @@ function LinkEntry({
   const gone =
     target.kind === "file"
       ? "That file is no longer on this card."
-      : target.kind === "person"
+      : target.kind === "person" || target.kind === "unseen"
         ? null
         : `That ${linkTargetWhat(target)} left the board.`;
   useLayoutEffect(() => {
@@ -446,6 +446,13 @@ function LinkEntry({
         <li className="flex items-center gap-1 font-bold text-label">
           <Mark icon={UserIcon} />
           {target.name ?? "Someone with no name on this board"}
+        </li>
+      );
+    case "unseen":
+      // The link is there; nothing of what it points at is said.
+      return (
+        <li className="flex items-center gap-2 text-label">
+          <span className={WORDS}>A link you cannot open</span>
         </li>
       );
   }

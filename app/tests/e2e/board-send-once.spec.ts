@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { openPinnedBox } from "./card-box";
@@ -8,6 +8,7 @@ import {
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, test } from "./strict-page";
 import { workWrite } from "./work-writes";
 
 /**
@@ -30,6 +31,436 @@ const KANBAN_URL = "/kanban.html";
 const ORCH = "e2e-orchestrator";
 const ASKED = "Ship the board today?";
 const SENT = "Sent. Your reply is on the board.";
+
+test("uncertain send safety scrolls by keyboard without hiding its title", async ({
+  page,
+}, info) => {
+  const key = `keyboard-safety-${info.project.name}-${Date.now().toString(36)}`;
+  const card = workWrite("hylla_card_create", {
+    card_id: key,
+    author: ORCH,
+    column: "backlog",
+    title: key,
+    body: "Owned keyboard safety fixture.",
+  }) as { node_id: string };
+  // This standalone board has no sidebar: match the native narrow panel's
+  // content width, rather than giving the fixture the entire desktop width.
+  await page.setViewportSize({ width: 220, height: 480 });
+  await page.goto(KANBAN_URL);
+  await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+  const detail = page.getByTestId("kanban-card-detail");
+  await openPinnedBox(detail);
+  const form = detail.getByTestId("kanban-comment-form");
+  const box = form.locator("textarea");
+  await box.fill(key);
+  // Only the transport fails; card and draft handling use the real backend.
+  await page.route(`${BACKEND_URL}/card_comment`, (route) =>
+    route.abort("failed"),
+  );
+  try {
+    await form
+      .getByRole("button", { name: "Send comment", exact: true })
+      .click();
+    await expect(form.getByText("No reply yet", { exact: true })).toBeVisible();
+    const safety = form.getByRole("region", {
+      name: "Send safety guidance; scroll for more",
+    });
+    await expect(safety).toHaveAttribute("tabindex", "0");
+    console.log(
+      "keyboard safety before keys",
+      JSON.stringify(
+        await safety.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          rect: el.getBoundingClientRect().toJSON(),
+          maxHeight: getComputedStyle(el).maxHeight,
+          overflow: getComputedStyle(el).overflowY,
+        })),
+      ),
+    );
+    await expect
+      .poll(() => safety.evaluate((el) => el.scrollHeight - el.clientHeight), {
+        message:
+          "the keyboard fixture must exercise an overflowing safety region",
+      })
+      .toBeGreaterThan(0);
+    const keyGeometry = async (phase: string) => {
+      console.log(
+        "keyboard safety geometry",
+        JSON.stringify({
+          phase,
+          measure: await safety.evaluate((el) => {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            const ranges = [];
+            while (walker.nextNode()) {
+              if (
+                !walker.currentNode.textContent?.includes(
+                  "Retry unchanged: saved once.",
+                )
+              )
+                continue;
+              const range = document.createRange();
+              range.selectNodeContents(walker.currentNode);
+              ranges.push({
+                text: walker.currentNode.textContent,
+                rects: [...range.getClientRects()].map((r) => r.toJSON()),
+              });
+            }
+            return {
+              scrollTop: el.scrollTop,
+              clientHeight: el.clientHeight,
+              scrollHeight: el.scrollHeight,
+              region: el.getBoundingClientRect().toJSON(),
+              clientTop: el.clientTop,
+              active: {
+                tag: document.activeElement?.tagName,
+                label: document.activeElement?.getAttribute("aria-label"),
+              },
+              ranges,
+            };
+          }),
+        }),
+      );
+    };
+    const press = async (key: string) => {
+      await keyGeometry(`before ${key}`);
+      await safety.press(key);
+      await keyGeometry(`after ${key}`);
+    };
+    await page.evaluate(() => {
+      const events: unknown[] = [];
+      Object.assign(window, { safetyKeyEvents: events });
+      for (const kind of ["keydown", "keyup"]) {
+        document.addEventListener(kind, (event) => {
+          const e = event as KeyboardEvent;
+          const target = e.target as HTMLElement;
+          queueMicrotask(() =>
+            events.push({
+              kind,
+              key: e.key,
+              code: e.code,
+              prevented: e.defaultPrevented,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+              target: target?.tagName,
+              label: target?.getAttribute("aria-label"),
+            }),
+          );
+        });
+      }
+    });
+    await safety.focus();
+    await expect(safety).toBeFocused();
+    await press("Home");
+    await expect.poll(() => safety.evaluate((el) => el.scrollTop)).toBe(0);
+    await press("End");
+    await expect
+      .poll(() =>
+        safety.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBe(0);
+    console.log(
+      "keyboard safety after End",
+      JSON.stringify(
+        await safety.evaluate((el) => ({
+          clientHeight: el.clientHeight,
+          scrollHeight: el.scrollHeight,
+          scrollTop: el.scrollTop,
+          text: el.textContent,
+        })),
+      ),
+    );
+    // End reaches the later More control; use line navigation to read the
+    // retry statement in the middle, rather than requiring it at the foot.
+    await press("Home");
+    await expect.poll(() => safety.evaluate((el) => el.scrollTop)).toBe(0);
+    await keyGeometry("Home reached zero");
+    await press("ArrowDown");
+    try {
+      await expect
+        .poll(() => safety.evaluate((el) => el.scrollTop), {
+          message:
+            "one ArrowDown must scroll the focused safety region after Home settles",
+        })
+        .toBeGreaterThan(0);
+    } finally {
+      console.log(
+        "safety key events",
+        JSON.stringify(
+          await page.evaluate(
+            () =>
+              (window as unknown as { safetyKeyEvents: unknown[] })
+                .safetyKeyEvents,
+          ),
+        ),
+      );
+    }
+    await expect
+      .poll(async () => {
+        const visible = await safety.evaluate((el) => {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            if (
+              !walker.currentNode.textContent?.includes(
+                "Retry unchanged: saved once.",
+              )
+            )
+              continue;
+            const range = document.createRange();
+            range.selectNodeContents(walker.currentNode);
+            const outer = el.getBoundingClientRect();
+            return [...range.getClientRects()].every(
+              (r) => r.top >= outer.top && r.bottom <= outer.bottom,
+            );
+          }
+          return false;
+        });
+        await keyGeometry("single ArrowDown visibility observation");
+        return visible;
+      })
+      .toBe(true);
+    await expect(
+      form.getByText("No reply yet", { exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(box).toHaveValue(key);
+    await expect(
+      form.getByRole("button", { name: "Send comment", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await page.screenshot({
+      path: info.outputPath("uncertain-safety-keyboard.png"),
+    });
+  } finally {
+    await page.unroute(`${BACKEND_URL}/card_comment`);
+  }
+});
+
+for (const keyboard of [false, true]) {
+  test(`phone landscape uncertainty keeps safety and controls visible, keyboard ${keyboard ? "up" : "down"}`, async ({
+    page,
+    browserErrors,
+  }, info) => {
+    const key = `landscape-safety-${keyboard}-${Date.now().toString(36)}`;
+    const card = workWrite("hylla_card_create", {
+      card_id: key,
+      author: ORCH,
+      column: "backlog",
+      title: key,
+      body: "Owned landscape safety fixture.",
+    }) as { node_id: string };
+    const names = Array.from(
+      { length: 80 },
+      (_, i) => `missing-phone-person-${i}`,
+    );
+    const text = `Retained phone text ${key}`;
+    const saved = await page.request.post(`${BACKEND_URL}/draft_save`, {
+      data: { card_id: card.node_id, text, to: names, links: [] },
+    });
+    expect(saved.ok(), `draft setup: ${saved.status()}`).toBe(true);
+    expect((await saved.json()).outcome).toBe("saved");
+    await page.setViewportSize({ width: 874, height: 402 });
+    await page.addInitScript(fakeKeyboard);
+    await page.goto(KANBAN_URL);
+    await page.locator(`[data-board-card-id="${card.node_id}"]`).click();
+    await mountPhoneHandling(page);
+    await page.addScriptTag({
+      type: "module",
+      content: [
+        'import { mountTabBar } from "/tests/e2e/mount/tabBar.tsx";',
+        'import { mountKeyboardBar } from "/tests/e2e/mount/keyboardBar.tsx";',
+        "mountTabBar(21); mountKeyboardBar();",
+      ].join("\n"),
+    });
+    await expect(page.getByTestId("phone-tab-bar")).toBeVisible();
+    // The simulator's denied-notification band remains present. This fixture
+    // reserves its observed landscape height; it does not test push permission.
+    await page.addStyleTag({
+      content: `#kanban-root { top: 54px; height: calc(var(--vv-height, 100dvh) - 54px - var(--phone-tab-bar-height, 0px) - min(var(--safe-bottom, 0px), var(--phone-tab-bar-height, 0px) * 1000)); left: 62px; right: 62px; }`,
+    });
+    const detail = page.getByTestId("kanban-card-detail");
+    await openPinnedBox(detail);
+    const form = detail.getByTestId("kanban-comment-form");
+    const box = form.locator("textarea");
+    const send = form.getByRole("button", {
+      name: "Send comment",
+      exact: true,
+    });
+    await expect(box).toHaveValue(text);
+    await page.route(`${BACKEND_URL}/card_comment`, (route) =>
+      route.abort("failed"),
+    );
+    await send.click();
+    await expect(form.getByText("No reply yet", { exact: true })).toBeVisible();
+    await page.unroute(`${BACKEND_URL}/card_comment`);
+    browserErrors.expect(
+      /^Failed to load resource: the server responded with a status of 400 \(Bad Request\)$/,
+    );
+    const refusalResponse = page.waitForResponse(
+      (response) =>
+        response.url() === `${BACKEND_URL}/card_comment` &&
+        response.status() === 400,
+    );
+    await send.click();
+    await refusalResponse;
+    await expect(form.locator("[data-composer-long-reason]")).toContainText(
+      "Retry refused:",
+    );
+    await expect(form.locator("[data-composer-long-reason]")).toContainText(
+      names[79],
+    );
+    if (keyboard) {
+      await box.focus();
+      await showKeyboard(page, 224);
+      await expect(
+        page.getByRole("button", { name: "Hide keyboard", exact: true }),
+      ).toBeVisible();
+    } else {
+      await box.blur();
+      await showKeyboard(page, 0);
+    }
+    await page.evaluate(() => document.fonts.ready);
+    // Keep failure captures: the simultaneous oracle runs after the picture.
+    await page.screenshot({
+      path: info.outputPath(`landscape-safety-${keyboard ? "up" : "down"}.png`),
+    });
+    const measure = () =>
+      form.evaluate((node) => {
+        const vv = window.visualViewport;
+        const bar = document
+          .querySelector("[data-phone-tab-bar]")
+          ?.getBoundingClientRect();
+        const ceiling = 54;
+        const floor = Math.min(
+          vv?.height ?? innerHeight,
+          bar && bar.height > 0 ? bar.top : Infinity,
+        );
+        const visible = (el: Element | null) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.height <= 0 || r.top < ceiling - 1 || r.bottom > floor + 1)
+            return false;
+          const hit = document.elementFromPoint(
+            r.left + r.width / 2,
+            r.top + r.height / 2,
+          );
+          return hit !== null && (el.contains(hit) || hit.contains(el));
+        };
+        const to = [
+          ...node.querySelectorAll(
+            '[data-testid="composer-to"], [data-testid="composer-to-line"]',
+          ),
+        ].filter((el) => el.getBoundingClientRect().height > 0);
+        const title = [
+          ...node.querySelectorAll('[data-slot="alert-title"]'),
+        ][0];
+        const safety = node.querySelector("[data-composer-safety]");
+        const first = node.querySelector("[data-composer-first-safety]");
+        const range = document.createRange();
+        if (first !== null) range.selectNodeContents(first);
+        const line = [...range.getClientRects()][0];
+        const region = safety?.getBoundingClientRect();
+        const geometry = (el: Element | null | undefined) =>
+          el?.getBoundingClientRect().toJSON();
+        return {
+          floor,
+          geometry: {
+            form: geometry(node),
+            area: geometry(node.parentElement),
+            areaStyle:
+              node.parentElement === null
+                ? null
+                : {
+                    paddingTop: getComputedStyle(node.parentElement).paddingTop,
+                    paddingBottom: getComputedStyle(node.parentElement)
+                      .paddingBottom,
+                    scrollTop: node.parentElement.scrollTop,
+                    scrollHeight: node.parentElement.scrollHeight,
+                    clientHeight: node.parentElement.clientHeight,
+                  },
+            formGap: getComputedStyle(node).rowGap,
+            bodyGap: getComputedStyle(
+              node.querySelector("[data-composer-body]")!,
+            ).rowGap,
+            held: [...node.querySelectorAll("[data-composer-held]")].map(
+              geometry,
+            ),
+            alert: geometry(node.querySelector("[data-composer-alerts]")),
+            title: geometry(title),
+            to: to.map(geometry),
+            safety: geometry(safety),
+            editor: geometry(node.querySelector("textarea")),
+            send: geometry(node.querySelector('button[type="submit"]')),
+            keyboardBar: geometry(
+              document.querySelector("[data-keyboard-bar]"),
+            ),
+          },
+          title: visible(title),
+          to: to.some(visible),
+          editor: visible(node.querySelector("textarea")),
+          send: visible(node.querySelector('button[type="submit"]')),
+          safety:
+            visible(safety) &&
+            line !== undefined &&
+            region !== undefined &&
+            line.top >= region.top - 1 &&
+            line.bottom <= region.bottom + 1,
+        };
+      });
+    const measured = await measure();
+    console.log(
+      "landscape safety simultaneous",
+      JSON.stringify({ keyboard, measured }),
+    );
+    if (keyboard) {
+      expect(measured).toMatchObject({ title: true, to: true, safety: true });
+      const hide = page.getByRole("button", {
+        name: "Hide keyboard",
+        exact: true,
+      });
+      await expect(hide).toBeInViewport({ ratio: 1 });
+      const expand = page.getByRole("button", {
+        name: "Show formatting tools",
+        exact: true,
+      });
+      await expect(expand).toBeInViewport({ ratio: 1 });
+      await expect(expand).toHaveAttribute("aria-expanded", "false");
+      await expand.click();
+      await expect(expand).toHaveAttribute("aria-expanded", "true");
+      await expect(
+        page
+          .getByRole("toolbar", { name: "Keyboard keys" })
+          .getByRole("button", { name: "Bold", exact: true }),
+      ).toBeVisible();
+      await expand.click();
+      await expect(expand).toHaveAttribute("aria-expanded", "false");
+      await expect(hide).toBeInViewport({ ratio: 1 });
+      await hide.click();
+      await showKeyboard(page, 0);
+      await expect
+        .poll(async () => {
+          const down = await measure();
+          console.log("landscape safety after hide", JSON.stringify(down));
+          return { editor: down.editor, send: down.send };
+        })
+        .toEqual({ editor: true, send: true });
+      await page.screenshot({
+        path: info.outputPath("landscape-safety-after-hide.png"),
+      });
+    } else {
+      expect(measured).toMatchObject({
+        title: true,
+        to: true,
+        editor: true,
+        send: true,
+        safety: true,
+      });
+    }
+    await expect(box).toHaveValue(text);
+  });
+}
 
 interface Minted {
   nodeId: string;

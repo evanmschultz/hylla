@@ -230,8 +230,8 @@ function FontSettings({ phone }: { phone: boolean }) {
       {phone && <PhoneTextSizeMaxSetting />}
       <FontFamilyInput
         title="Interface font"
-        description="Blank uses Inter."
-        placeholder="Inter"
+        description="Blank uses the system font."
+        placeholder="System font"
         testId="ui-font-family"
         value={uiFontFamily}
         onCommit={(v) => void setUiFontFamily(v)}

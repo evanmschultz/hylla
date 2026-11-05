@@ -1,7 +1,7 @@
 {
   "artifact_id": "hylla-fixture/e2e-seed",
   "branch": "main",
-  "honesty": "DECLARED VERDICTS, NOT MODEL-DERIVED. A real concept group is an embeddings prefilter plus an LLM pairwise verdict over grounded summaries. These groups were written by hand and are seeded through the production submission handler, so the STORAGE SHAPE, the identity rules and the read-back are the product's. The DECISION is not: nothing here evidences extraction quality, prefilter recall, verdict agreement, or grounded summaries. It exists so a test can rely on concepts being present. The `summary` text below is also NOT served: no summary predicate is persisted on a concept node, so every read-back reports the slug (crates/hylla-search/src/analytics/concept_group.rs). The summaries are here to say what a verdict was about, and a surface must not read them as product data.",
+  "honesty": "DECLARED VERDICTS, NOT MODEL-DERIVED. A real concept group is an embeddings prefilter plus an LLM pairwise verdict over grounded summaries. These groups were written by hand and are seeded through the production submission handler, so the STORAGE SHAPE, the identity rules and the read-back are the product's. The DECISION is not: nothing here evidences extraction quality, prefilter recall, verdict agreement, or grounded summaries. It exists so a test can rely on concepts being present. Each `summary` below is minted into its concept node and served as that group's summary (crates/hylla-search/src/analytics/concept_group.rs). It was written by hand, like the verdicts, so it is not a grounded summary of the members.",
   "concepts": [
     {
       "name": "Money in minor units",

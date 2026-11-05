@@ -17,6 +17,9 @@ import focus  # noqa: E402
 
 # The machine's own window hook is never reached from here: every case declares its stand-in.
 os.environ.pop(focus.PARK_HOOK_VAR, None)
+# Many cases watch a fake pid another process may hold on this host. Nothing here is over a limit,
+# so no host's guards can record or stop anything; memguard_test owns the real reader and the stop.
+focus.read_app_footprint = lambda pid: 0
 
 checks = []
 
@@ -368,12 +371,34 @@ hook = Hook({98446: [(14777, "S")]})
 got, err = do_park(hook, wait_s=5)
 check("park FIRES: an app the hook never finds a window of is a failure, not a pass",
       isinstance(err, focus.FocusError) and "no window" in str(err), f"{got} {err}")
+# The failure carries what tells "slow under load" from "never showed one" (card 495c8c64).
+check("park: no window says how often the hook was asked and the load at the deadline",
+      re.search(r"\d+s waited in all, asked \d+ times; load1 [\d.]+ at the deadline", str(err)),
+      f"{err}")
+
+
+# A lane window measured under load arrived well after 30 s: one 40 s late is slow, not missing.
+hook = Hook({LANE_PID: [(15195, "S")]}, no_window_calls=40)
+got, err = do_park(hook)
+check("park: a window that first appears 40 s after launch is parked within the default wait",
+      err is None and hook.ws(LANE_PID, 15195) == PARKED, f"{got} {err}")
+
+hook = Hook({98446: [(14777, "S")]})
+got, err = do_park(hook)
+check("park FIRES: a window that never appears still fails loud at the default wait",
+      isinstance(err, focus.FocusError) and "no window" in str(err)
+      and f"within {focus.PARK_WAIT_S:g}s" in str(err), f"{got} {err}")
+# The gate re-runs a load timeout alone (DL-600), and reads one only by its type, never its words.
+check("park: a window that never came is a WaitExpired, the one park failure that is the clock's",
+      isinstance(err, focus.WaitExpired), f"{type(err).__name__}: {err}")
 
 hook = Hook({LANE_PID: [(15195, "S")]}, fail=[str(LANE_PID)])
 got, err = do_park(hook)
 check("park FIRES: a hook that fails is a failure, and its own words are said",
       isinstance(err, focus.FocusError) and "cannot reach the window manager" in str(err),
       f"{got} {err}")
+check("park: a hook that fails is no WaitExpired", not isinstance(err, focus.WaitExpired),
+      f"{type(err).__name__}: {err}")
 
 # An app that refuses its launch exits within seconds. A park that kept asking about its dead pid
 # for the whole wait would blame a window that never existed. This call names no `alive`, so the
@@ -386,6 +411,8 @@ got, err = attempt(lambda: focus.park(gone, LANE_ID, sleep=lambda s: None, clock
 check("park FIRES: an app that exited before it showed a window is said to have EXITED, at once",
       isinstance(err, focus.FocusError) and "exited" in str(err) and "no window" not in str(err)
       and len(hook.calls()) <= 1, f"{got} {err} calls={len(hook.calls())}")
+check("park: an app that exited is no WaitExpired", not isinstance(err, focus.WaitExpired),
+      f"{type(err).__name__}: {err}")
 
 life = iter([True, True, False])
 got, err = do_park(Hook({98446: [(14777, "S")]}), alive=lambda: next(life))
@@ -906,7 +933,13 @@ for name, argv in (("owner watch", focus.owner_watch_argv(4321, 99, "dock", "/r"
           f"argv0={argv[0]} ps={now}")
 
 
-def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
+def no_strays(job, root=None, spare=None):
+    return {"killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
+            "notes": []}
+
+
+def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None,
+              strays=no_strays):
     """quit_with_owner_cli with the app watch, the owner check, the job's release and the newer
     watch check replaced. The watch returns at once, having called the stop or not
     (`watch_stops`); the owner lives for `owner_for` checks after it; a newer watch is recorded for
@@ -914,7 +947,8 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
     checks made before each release); `polls`, when given, gets the total owner checks."""
     ticks, releases = {"owner": 0}, []
     saved = (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
-             getattr(focus, "superseded", None))
+             getattr(focus, "superseded", None), focus.lanetest.stop_strays)
+    focus.lanetest.stop_strays = strays
     focus.superseded = lambda j, root=None: (newer_after is not None
                                              and ticks["owner"] >= newer_after)
 
@@ -930,7 +964,7 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
             return "quit"
         return "ended"
 
-    def job_stop(job, root=None):
+    def job_stop(job, root=None, leftovers=False):
         return lambda pid, ident: releases.append(ticks["owner"]) or {
             "killed": [], "gone": [], "sims": [], "deleted": [], "kept": [], "failed": [],
             "notes": []}
@@ -945,7 +979,7 @@ def watch_cli(watch_stops, owner_for, job="dock", newer_after=None, polls=None):
                 sys.stdout = saved_out
     finally:
         (focus.quit_with_owner, focus.job_stop, focus.same_process, focus.ALIVE_POLL_S,
-         focus.superseded) = saved
+         focus.superseded, focus.lanetest.stop_strays) = saved
     if polls is not None:
         polls.append(ticks["owner"])
     return got, err, releases
@@ -981,6 +1015,43 @@ check("owner watch A/B: it exits on the newer watch while its own owner still li
 got, err, releases = watch_cli(watch_stops=False, owner_for=5, newer_after=None)
 check("owner watch A/B: with no newer watch, it still releases the job when its owner ends",
       err is None and releases == [6], f"{got} {err} {releases}")
+
+
+def strays_stopped(**kw):
+    """watch_cli, recording each time the watch stops the job's strays, with the owner checks
+    made by then."""
+    stops = []
+
+    def stop_strays(job, root=None, spare=None):
+        stops.append(job)
+        return {"killed": ["pid 7 (unrecorded, hylla-sessions)"], "gone": [], "sims": [],
+                "deleted": [], "kept": [], "failed": [], "notes": []}
+    got, err, releases = watch_cli(strays=stop_strays, **kw)
+    return got, err, releases, stops
+
+
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=5)
+check("owner watch: a lane app that ends while its owner lives takes its sessions daemon with it "
+      "at once, and the job is still released when the owner ends",
+      err is None and got == 0 and stops == ["dock"] and releases == [6],
+      f"{got} {err} {releases} {stops}")
+got, err, releases, stops = strays_stopped(watch_stops=True, owner_for=5)
+check("owner watch: a job its release ends is not stopped twice", err is None and not stops,
+      f"{got} {err} {releases} {stops}")
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=10_000, job=None)
+check("owner watch: a Tauri suite's watch (no job) stops no lane strays",
+      err is None and not stops, f"{got} {err} {releases} {stops}")
+def strays_refused(job, root=None, spare=None):
+    raise focus.reap.ReapError("the scratch root is refused")
+
+
+got, err, releases = watch_cli(watch_stops=False, owner_for=5, strays=strays_refused)
+check("owner watch: a daemon stop that fails is said and fails the exit, and the job is still "
+      "released when the owner ends", err is None and got == 1 and releases == [6],
+      f"{got} {err} {releases}")
+got, err, releases, stops = strays_stopped(watch_stops=False, owner_for=8, newer_after=0)
+check("owner watch A/B: a newer launch's daemon is never stopped by the old watch",
+      err is None and not stops and not releases, f"{got} {err} {releases} {stops}")
 
 
 def owner_box():
@@ -1073,6 +1144,36 @@ attempt(lambda: focus.quit_with_owner(98446, lambda: False, runner=fake, sleep=l
                                       identity=lambda p: ("s", "e"), ready=lambda: armed.append(1)))
 check("owner ARMS NEVER for an app it refuses to watch", armed == [], str(armed))
 
+# A slow `ps` mid-watch says nothing of the app or its owner: the watch asks again at its next
+# poll, and still quits the app once its owner ends. One ps call times out, by a stand-in that
+# hangs on its fourth call only (the watch's first look after reading the app's identity).
+hang_box = tempfile.mkdtemp(prefix="focus-slow-ps-")
+slow_ps = os.path.join(hang_box, "ps")
+with open(slow_ps, "w", encoding="utf-8") as fh:
+    fh.write("#!/bin/sh\nn=0\n[ -f \"$0.n\" ] && read n < \"$0.n\"\nn=$((n+1))\n"
+             "echo $n > \"$0.n\"\n[ \"$n\" -eq 4 ] && exec /bin/sleep 5\nexec /bin/ps \"$@\"\n")
+os.chmod(slow_ps, 0o755)
+watched = subprocess.Popen(["/bin/sleep", "30"])
+fake = FakeApps(None)
+fake.apps[watched.pid] = "app.hylla.test.slot9"
+owner_polls = []
+stopped = []
+saved_ps = focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S
+focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S = slow_ps, 0.3
+try:
+    got, err = attempt(lambda: focus.quit_with_owner(
+        watched.pid, lambda: owner_polls.append(1) or len(owner_polls) < 3, runner=fake,
+        sleep=lambda s: None,
+        stop=lambda p, i: stopped.append(p) or {"killed": [p], "gone": [], "kept": [],
+                                                "failed": []}))
+finally:
+    focus.lanetest.PS, focus.lanetest.PS_TIMEOUT_S = saved_ps
+    watched.kill()
+    watched.wait()
+    shutil.rmtree(hang_box)
+check("owner SLOW PS: a ps that times out mid-watch is asked again, and the app is still quit "
+      "when its owner ends", err is None and stopped == [watched.pid], f"{got!r} {err!r} {stopped}")
+
 # The job's stop: its owner ended, so the whole job goes, every process but the watch itself.
 seen, saved_release = {}, focus.lanetest.release
 focus.lanetest.release = lambda job, root=None, **kw: seen.update(job=job, root=root, **kw) or {
@@ -1094,6 +1195,99 @@ finally:
     focus.lanetest.release = saved_release
 check("owner RELEASE that kept the dir is reported, never silent",
       err is None and got["kept"], f"{got} {err}")
+
+
+class PollsRanOut(Exception):
+    """The test's own bound on a watch that would otherwise poll forever."""
+
+
+def bounded_sleep(polls):
+    def sleep(s):
+        polls.append(s)
+        if len(polls) > 200:
+            raise PollsRanOut(f"still polling after {len(polls)} polls")
+    return sleep
+
+
+def quiet(fn):
+    """`attempt(fn)` with its stdout kept; returns (result, error, the lines it printed)."""
+    import io
+    import contextlib
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        got, err = attempt(fn)
+    return got, err, said.getvalue().splitlines()
+
+
+# The owner ended; the job's release ended the app, then a slow `ps` interrupted it before the
+# daemon, the simulators, the test dir and the slot. The watch must finish the release, never
+# read the app's end as "ended while its owner lived".
+world = {"app": True, "releases": 0}
+
+
+def interrupted_once(job, root=None, **kw):
+    world["releases"] += 1
+    world["app"] = False
+    if world["releases"] == 1:
+        raise focus.lanetest.PsTimeout("fixture: ps timed out inside the release")
+    return {"killed": ["pid 7 (unrecorded, hylla-sessions)"], "gone": [], "sims": [],
+            "deleted": ["/r/x"], "kept": [], "failed": [], "notes": []}
+
+
+focus.lanetest.release = interrupted_once
+try:
+    polls = []
+    got, err, said = quiet(lambda: focus.quit_with_owner(
+        LANE_PID, lambda: False, runner=FakeApps(None), sleep=bounded_sleep(polls),
+        identity=lambda p: ("s", "e") if world["app"] else None,
+        stop=focus.job_stop("dock", "/r")))
+finally:
+    focus.lanetest.release = saved_release
+check("owner RELEASE INTERRUPTED by a slow ps is run again, never read as the app ending while "
+      "its owner lived", err is None and world["releases"] == 2
+      and "while its owner lived" not in (got or "") and "quit" in (got or ""),
+      f"{got!r} {err!r} releases={world['releases']} {said}")
+
+focus.lanetest.release = lambda job, root=None, **kw: (_ for _ in ()).throw(
+    focus.lanetest.PsTimeout("fixture: ps never answers"))
+try:
+    got, err, said = quiet(lambda: focus.job_stop("dock", "/r")(LANE_PID, ("s", "e")))
+finally:
+    focus.lanetest.release = saved_release
+check("owner RELEASE that a slow ps interrupts every time is a failed report, said, never raised",
+      err is None and got and got["failed"] and "ps never answers" in str(got["failed"]),
+      f"{got} {err!r} {said}")
+
+# A Tauri suite's watch (no job): its quit interrupted by a slow ps fails loud, never polls on.
+polls = []
+got, err, said = quiet(lambda: focus.quit_with_owner(
+    LANE_PID, lambda: False, runner=FakeApps(None), sleep=bounded_sleep(polls),
+    identity=lambda p: ("s", "e"),
+    stop=lambda p, i: (_ for _ in ()).throw(focus.lanetest.PsTimeout("fixture: ps hung"))))
+check("owner QUIT interrupted by a slow ps fails loud, never reads as asked again",
+      isinstance(err, focus.FocusError) and "ps hung" in str(err), f"{got!r} {err!r}")
+
+# A `ps` that never answers: the watch says each miss, and gives up loud after its bound.
+reads = []
+
+
+def never_answers(pid):
+    reads.append(pid)
+    if len(reads) == 1:
+        return ("s", "e")
+    raise focus.lanetest.PsTimeout("fixture: ps never answers")
+
+
+polls = []
+got, err, said = quiet(lambda: focus.quit_with_owner(
+    LANE_PID, lambda: True, runner=FakeApps(None), sleep=bounded_sleep(polls),
+    identity=never_answers, stop=lambda p, i: {"killed": [p], "gone": [], "kept": [],
+                                                "failed": []}))
+missed = [line for line in said if "ps never answers" in line]
+check("owner WATCH on a ps that never answers stops at its bound, loud, saying every miss",
+      isinstance(err, focus.FocusError) and "ps never answers" in str(err)
+      and len(missed) >= len(polls) and 0 < len(polls) < 200,
+      f"{got!r} {err!r} polls={len(polls)} said={len(missed)}")
 
 
 def armed_after(lines, pid, alive=True, timeout=0.3):
@@ -1470,6 +1664,8 @@ try:
     for k, v in patched.items():
         setattr(focus, k, v)
     focus.lanetest.record = lambda *a, **kw: None
+    # Guarding open-binary is memguard_test's: this case's subject starts past it.
+    saved_guards, focus.lanetest.run_guards = focus.lanetest.run_guards, lambda root=None: {}
     try:
         with open(os.devnull, "w") as null:
             saved_out, saved_err = sys.stdout, sys.stderr
@@ -1483,6 +1679,7 @@ try:
         for k, v in saved.items():
             setattr(focus, k, v)
         focus.lanetest.record = saved_record
+        focus.lanetest.run_guards = saved_guards
     check("open-binary: a failed owner watch fails the launch and quits the app",
           isinstance(err, focus.FocusError) and quits == [31337], f"{err!r} {quits}")
     check("open-binary: a launch retires the job's earlier owner watch (the A/B relaunch)",

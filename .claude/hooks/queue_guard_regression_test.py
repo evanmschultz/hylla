@@ -11,11 +11,18 @@ class Bypasses(unittest.TestCase):
         for action in ('cli', 'app', 'gate-backend', 'gate-tier', 'sim', 'pair'):
             with self.subTest(action=action):
                 self.assertIsNotNone(queue_guard.reason(f'python3 -B {RUNNER} {action} job', True))
+        # It compiles main's e2e binaries when main moved or one is missing.
+        for command in (f'python3 -B {RUNNER} shared-e2e',
+                        f'python3 -B {RUNNER} shared-e2e --base x'):
+            with self.subTest(command=command):
+                self.assertIn('run queue', queue_guard.reason(command, True) or '')
+                queued = f'python3 -B {RUNNER} run job -- ' + command
+                self.assertIsNone(queue_guard.reason(queued, True))
 
     def test_actual_run_syntax_requires_background(self):
         for prefix in ('', '--repo /some/repo ', '--repo=/some/repo ', '--rep=/some/repo '):
-            for separator in ('', '-- '):
-                command = f'python3 -B {RUNNER} {prefix}run job {separator}cargo test'
+            for separator, flag in (('', ''), ('-- ', ''), ('-- ', '--main ')):
+                command = f'python3 -B {RUNNER} {prefix}run {flag}job {separator}cargo test'
                 with self.subTest(command=command):
                     self.assertIsNotNone(queue_guard.reason(command, False))
                     self.assertIsNone(queue_guard.reason(command, True))

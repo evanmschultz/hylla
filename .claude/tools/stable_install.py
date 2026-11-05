@@ -5,6 +5,9 @@
 
 What it does, in order, and the one thing it never does:
 
+0. Backs up the data directory, before anything is asked to quit: an APFS clone beside it,
+   `<name>-backup-<UTC stamp>`, without the control token or any socket. A failed backup stops
+   here with nothing changed; `--backup-only` makes the backup, prints its path and stops.
 1. Reads which daemon holds the terminals and every desktop shell it holds, through the NEW
    install's own daemon program (`identify`, `list`), which starts nothing.
 2. Asks the running app to "update now" over its own socket, with this launch's token. The app
@@ -13,7 +16,10 @@ What it does, in order, and the one thing it never does:
    asks the person and waits, and so does this (`--unsaved-wait-s`); the person may say not now,
    which stops this with nothing changed. A running app with no such socket is an older build:
    this stops and says to quit it by hand.
-3. Waits for the app to be gone, then checks the daemon and every shell are still there.
+3. Waits for the app to be gone, then checks the daemon and every shell are still there, and
+   backs up the data directory again. With the app quit nothing writes mid-copy, so this second
+   backup is the consistent one. If it fails, the old app is opened again unchanged (unless
+   `--no-launch`) and nothing is installed.
 4. Swaps the bundle whole: the new one is copied beside the old with `ditto`, the old renamed
    aside, the new renamed in. A file a running process maps is never written over: macOS kills
    a process whose code is overwritten in place, and the daemon is such a process.
@@ -32,22 +38,31 @@ nothing of the developer's.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import getpass
+import hashlib
 import json
 import os
 import plistlib
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 DAEMON_PROGRAM = "hylla-sessions"
 SESSIONS_SOCKET = "sessions.sock"
 CONTROL_SOCKET = "app-control.sock"
 CONTROL_TOKEN = "app-control.token"
+# `CLONE_NOFOLLOW` in <sys/clonefile.h>: a link is cloned as a link, never what it points at.
+CLONE_NOFOLLOW = 0x0001
+# `RENAME_EXCL` in <sys/stdio.h>: the rename fails with EEXIST rather than replace the target.
+RENAME_EXCL = 0x00000004
 
 
 class InstallError(Exception):
@@ -174,14 +189,16 @@ def update_now(data_dir: Path, notice_ms: int, timeout_s: float,
     return answer
 
 
-def app_running(exe: Path) -> list[int]:
-    """Pids running exactly `exe`, the old app's own executable."""
-    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,comm="], capture_output=True,
+def app_running(exe: Path, besides: frozenset[int] = frozenset()) -> list[int]:
+    """Pids running exactly `exe`, the old app's own executable, but for `besides`: an older
+    build runs its terminal service from that same executable, and the service is no app."""
+    import lanetest  # the system tools' declared paths; only this check needs them
+    out = subprocess.run([lanetest.PS, "-A", "-ww", "-o", "pid=,comm="], capture_output=True,
                          text=True, check=True, timeout=10).stdout
     pids = []
     for line in out.splitlines():
         pid, _, comm = line.strip().partition(" ")
-        if pid.isdigit() and comm.strip() == str(exe):
+        if pid.isdigit() and comm.strip() == str(exe) and int(pid) not in besides:
             pids.append(int(pid))
     return pids
 
@@ -241,6 +258,191 @@ def check_moved(before: list[Shell], old: Daemon, now: Daemon | None, listing,
     return problems
 
 
+def _libc_call(name: str, *argtypes):
+    """A libc function by name, or None where libc has no such call."""
+    call = getattr(ctypes.CDLL(None, use_errno=True), name, None)
+    if call is not None:
+        call.argtypes = argtypes
+        call.restype = ctypes.c_int
+    return call
+
+
+def _clonefile():
+    """libc's `clonefile(2)`: an APFS copy-on-write clone, so a backup costs no space until either
+    side changes."""
+    return _libc_call("clonefile", ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32)
+
+
+def _renamex_np():
+    """libc's `renamex_np(2)`. With `RENAME_EXCL` the check that a target is free and the rename
+    onto it are one step, so nothing made in between is ever replaced."""
+    return _libc_call("renamex_np", ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+
+
+def clone(src: Path, dst: Path, clonefile) -> None:
+    if clonefile(os.fsencode(src), os.fsencode(dst), CLONE_NOFOLLOW) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"clonefile {src}: {os.strerror(err)}")
+
+
+def rename_excl(src: Path, dst: Path, renamex_np) -> None:
+    if renamex_np(os.fsencode(src), os.fsencode(dst), RENAME_EXCL) != 0:
+        err = ctypes.get_errno()
+        if err == errno.EEXIST:
+            raise InstallError(f"the backup: {dst} already exists; nothing was changed")
+        raise OSError(err, f"renamex_np {src}: {os.strerror(err)}")
+
+
+@dataclass(frozen=True)
+class CopyManifest:
+    entries: dict[str, tuple]
+    excluded: dict[str, str]
+
+
+def inventory(root: Path) -> CopyManifest:
+    """Read independently of the copier so omitted or changed bytes cannot pass publication."""
+    entries, excluded = {}, {}
+
+    def failed(error):
+        raise error
+
+    for here, dirs, files, fd in os.fwalk(root, onerror=failed, follow_symlinks=False):
+        relative = Path(here).relative_to(root)
+        folder = os.fstat(fd)
+        if not folder.st_mode & 0o444 or not folder.st_mode & 0o111:
+            raise InstallError(f"the backup: unreadable directory {here}; nothing was changed")
+        if Path(here).resolve(strict=True) != Path(here):
+            raise InstallError(f"the backup: directory changed at {here}; nothing was changed")
+        entries[str(relative)] = ("directory", stat.S_IMODE(folder.st_mode))
+        for name in sorted(dirs + files):
+            path = Path(here) / name
+            key = str(relative / name)
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            mode = info.st_mode
+            if key == CONTROL_TOKEN and stat.S_ISREG(mode):
+                excluded[key] = "launch control credential; reminted at launch"
+            elif stat.S_ISSOCK(mode):
+                excluded[key] = "live socket; reminted at launch"
+            elif stat.S_ISDIR(mode):
+                continue
+            elif stat.S_ISLNK(mode):
+                link = os.readlink(name, dir_fd=fd)
+                try:
+                    resolved = path.resolve(strict=True)
+                except (OSError, RuntimeError) as error:
+                    raise InstallError(f"the backup: invalid link {path}: {error}") from error
+                if Path(link).is_absolute() or not resolved.is_relative_to(root):
+                    raise InstallError(f"the backup: external or absolute link {path}")
+                if info != os.stat(name, dir_fd=fd, follow_symlinks=False):
+                    raise InstallError(f"the backup: link changed at {path}")
+                entries[key] = ("link", link)
+            elif stat.S_ISREG(mode):
+                opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(opened, "rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    if (before.st_dev, before.st_ino) != (info.st_dev, info.st_ino):
+                        raise InstallError(f"the backup: file changed at {path}")
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    after = os.fstat(stream.fileno())
+                    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        raise InstallError(f"the backup: file changed while reading {path}")
+                entries[key] = ("file", stat.S_IMODE(mode), before.st_size, digest)
+            else:
+                raise InstallError(f"the backup: {path} is neither a file, a folder nor a "
+                                   "link, and a backup does not skip what it cannot copy; "
+                                   "nothing was changed")
+    # Links to an omitted endpoint would become dangling in the published copy.
+    for key, entry in entries.items():
+        if entry[0] == "link":
+            resolved = (root / key).resolve(strict=True)
+            if str(resolved.relative_to(root)) not in entries:
+                raise InstallError(f"the backup: link {root / key} points to excluded runtime data")
+    return CopyManifest(entries, excluded)
+
+
+def checked_copy(data_dir: Path, target: Path) -> CopyManifest:
+    """Publish only a checked tree; this does not establish database consistency."""
+    source_arg, target_arg = Path(data_dir).absolute(), Path(target).absolute()
+    try:
+        data_dir = source_arg.resolve(strict=True)
+        target = target_arg.parent.resolve(strict=True) / target_arg.name
+    except OSError as error:
+        raise InstallError(f"the backup: cannot resolve copy roots: {error}") from error
+    if source_arg != data_dir or target_arg != target:
+        raise InstallError("the backup: aliased copy roots are refused; nothing was changed")
+    if target.is_relative_to(data_dir) or data_dir.is_relative_to(target):
+        raise InstallError("the backup: source and destination overlap; nothing was changed")
+    if os.path.lexists(target):
+        raise InstallError(f"the backup: {target} already exists; nothing was changed")
+    if not data_dir.is_dir():
+        raise InstallError(f"the backup: {data_dir} is not a folder; nothing was changed")
+    clonefile, renamex_np = _clonefile(), _renamex_np()
+    if clonefile is None or renamex_np is None:
+        raise InstallError("the backup: this system has no clonefile(2) or renamex_np(2); "
+                           "nothing was changed")
+    staged = target.with_name(f"{target.name}.partial-{os.getpid()}")
+    try:
+        os.mkdir(staged, 0o700)
+    except OSError as error:
+        raise InstallError(f"the backup could not start ({error}); existing partial stage "
+                           f"{staged} is not reused or removed; nothing was changed") from error
+    try:
+        manifest = inventory(data_dir)
+        for key, entry in manifest.entries.items():
+            if key == ".":
+                continue
+            src, dst = data_dir / key, staged / key
+            if entry[0] == "directory":
+                os.mkdir(dst, 0o700)
+                os.chmod(dst, 0o700)
+            else:
+                clone(src, dst, clonefile)
+        # Population needs owner write access even when the source tree is read-only.
+        directories = [(key, entry[1]) for key, entry in manifest.entries.items()
+                       if entry[0] == "directory"]
+        for key, mode in sorted(directories, key=lambda row: len(Path(row[0]).parts),
+                                reverse=True):
+            os.chmod(staged / key, mode)
+        if inventory(data_dir) != manifest:
+            raise InstallError("the backup: source manifest changed; nothing was published")
+        copied = inventory(staged)
+        if copied.entries != manifest.entries or copied.excluded:
+            raise InstallError("the backup: staged manifest differs; nothing was published")
+        rename_excl(staged, target, renamex_np)
+    except (InstallError, OSError) as error:
+        try:
+            shutil.rmtree(staged)
+        except OSError as cleanup:
+            raise InstallError(f"the backup failed ({error}); partial stage remains at "
+                               f"{staged}: {cleanup}; nothing was published") from error
+        raise InstallError(f"the backup failed ({error}); nothing was changed") from error
+    return manifest
+
+
+def backup(data_dir: Path, now: datetime | None = None, label: str = "backup") -> Path:
+    """Clones `data_dir` to a sibling `<name>-backup-<UTC stamp>` and returns it.
+
+    The control token and every socket stay behind: the token is this launch's key to quitting
+    the app, and a socket is a live endpoint, not data. Any other file that is neither a regular
+    file, a folder nor a link is refused, since a backup that silently skips it is not one. The
+    clone is built under a `.partial-<pid>` name and renamed in only when whole, and never over
+    anything at the target, so a failure leaves no backup and nothing else changed."""
+    original = Path(data_dir).absolute()
+    data_dir = Path(os.path.realpath(data_dir))
+    # macOS exposes /var through /private/var; a named data-root link is not that platform alias.
+    if original.is_symlink():
+        raise InstallError("the backup: aliased source root is refused; nothing was changed")
+    if not data_dir.is_dir():
+        raise InstallError(f"the backup: {data_dir} is not a folder; nothing was changed")
+    stamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%S%fZ")
+    target = data_dir.with_name(f"{data_dir.name}-backup-{stamp}")
+    manifest = checked_copy(data_dir, target)
+    log(f"{label}: {target}")
+    log(f"left out of the backup: {', '.join(manifest.excluded) or 'nothing'}")
+    return target
+
+
 def install(args) -> int:
     app, new, data = Path(args.app), Path(args.new), Path(args.data_dir)
     old_exe = main_executable(app)
@@ -248,6 +450,8 @@ def install(args) -> int:
     new_program = program_of(new)
     if not new_program.is_file():
         raise InstallError(f"{new} carries no {DAEMON_PROGRAM}; it cannot hold the terminals")
+    # Before anything asks the app to quit: a failed backup stops here, with nothing changed.
+    backup(data)
 
     identity = ask_daemon(new_program, "identify", data, args.ask_ms)
     old = daemon_of(identity) if identity else None
@@ -262,7 +466,7 @@ def install(args) -> int:
     answer = update_now(data, args.notice_ms, args.ask_ms / 1000 + args.notice_ms / 1000 + 5,
                         args.unsaved_wait_s)
     if answer is None:
-        running = app_running(old_exe)
+        running = app_running(old_exe, frozenset() if old is None else frozenset({old.pid}))
         if running:
             raise InstallError(
                 f"{app} is running (pid {', '.join(map(str, running))}) and has no update "
@@ -283,6 +487,18 @@ def install(args) -> int:
         lost = sorted(set(before) - set(still), key=lambda s: s.session)
         if lost:
             raise InstallError(f"the quit ended {lost}; nothing was changed")
+
+    # The app has quit, so nothing writes its databases mid-copy: this is the consistent backup.
+    try:
+        backup(data, label="backup (consistent, app quit)")
+    except InstallError as e:
+        log(f"FAILED: {e}")
+        if args.launch:
+            subprocess.run(["open", "-g", str(app)], check=True, timeout=60)
+            log(f"opened the old app again, unchanged, at {app}; nothing was installed")
+        else:
+            log("the old app is left closed (--no-launch); nothing was installed")
+        return 1
 
     aside = swap(app, new)
     log(f"installed {new} at {app}; the old bundle is at {aside} until the check passes")
@@ -320,9 +536,12 @@ def install(args) -> int:
 
 def parse(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--app", required=True, help="the installed bundle to replace")
-    p.add_argument("--new", required=True, help="the new bundle to install")
+    p.add_argument("--app", help="the installed bundle to replace")
+    p.add_argument("--new", help="the new bundle to install")
     p.add_argument("--data-dir", required=True, help="the installed app's data directory")
+    p.add_argument("--backup-only", action="store_true",
+                   help="make the data backup, print its path, and stop: nothing is asked to "
+                        "quit and nothing is installed")
     p.add_argument("--notice-ms", type=int, default=3000,
                    help="how long the app may wait to show its notice; the app refuses more "
                         "than 10000 (`NOTICE_MAX_MS` in update_now.rs)")
@@ -334,12 +553,18 @@ def parse(argv):
                         "past it the update is called off and nothing is changed")
     p.add_argument("--no-launch", dest="launch", action="store_false",
                    help="leave the new app closed (a lane relaunches through lanes.py)")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not args.backup_only and not (args.app and args.new):
+        p.error("--app and --new are required, unless --backup-only")
+    return args
 
 
 def main(argv=None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     try:
+        if args.backup_only:
+            backup(Path(args.data_dir))
+            return 0
         return install(args)
     except (InstallError, subprocess.CalledProcessError, OSError) as e:
         log(f"FAILED: {e}")

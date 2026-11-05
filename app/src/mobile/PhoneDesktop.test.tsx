@@ -2,6 +2,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { usePhoneLaunchMirror } from "@/app/hooks/useTerminalTargets";
 import { FakeDesktop } from "@/lib/remote/fakeDesktop.test-support";
 import { CLOSE } from "@/lib/remote/frames";
 import {
@@ -19,6 +20,7 @@ import {
 } from "@/lib/remote/linkStatus";
 import { PhoneLinkSection } from "@/lib/remote/PhoneLinkSection";
 import { encodeDesktopFrame } from "@/lib/remote/rpcFrames";
+import { SESSIONS_UNREADABLE } from "@/modules/sidebar/lib/desktopSession";
 import { markLeafScreen } from "@/modules/terminal/lib/leafScreen";
 import {
   LinkLiveCover,
@@ -218,6 +220,25 @@ function detail(): string {
 let dialMs = 0;
 
 /**
+ * While set, every dial waits on it before the desktop answers. A spec that
+ * reads the screen DURING a dial holds it: a clock-bounded dial can end first
+ * on a loaded machine, and the spec then reads the screen after the dial.
+ */
+let dialHold: Promise<void> | null = null;
+
+/** Holds every dial from now on; the returned call lets them all answer. */
+function holdDials(): () => void {
+  let release: () => void = () => {};
+  dialHold = new Promise<void>((r) => {
+    release = r;
+  });
+  return () => {
+    dialHold = null;
+    release();
+  };
+}
+
+/**
  * What the phone shell answers for its Apple push token. By default a shell
  * with no native push side, which the phone stays quiet about.
  */
@@ -226,7 +247,7 @@ let pushToken: () => Promise<unknown> = () =>
 
 /**
  * Every command the phone sent its shell, as it was sent: a dial shows here
- * the moment it starts, before `dialMs` lets the desktop count it.
+ * the moment it starts, before `dialMs` or a hold lets the desktop count it.
  */
 let shellCalls: ShellCall[] = [];
 const dialsAsked = () => shellCalls.filter((c) => c.cmd === "link_open").length;
@@ -260,6 +281,7 @@ beforeEach(() => {
   resetPushDismissal();
   desktop = new FakeDesktop();
   dialMs = 0;
+  dialHold = null;
   storeDown = false;
   declare();
   pushToken = () =>
@@ -269,6 +291,9 @@ beforeEach(() => {
     delayMs: (cmd) => (cmd === "link_open" ? dialMs : 0),
     answer: (cmd, args) => {
       if (cmd === "push_device_token") return pushToken();
+      if (cmd === "link_open" && dialHold !== null) {
+        return dialHold.then(() => desktop.link.handle(cmd, args));
+      }
       if (storeDown && cmd === "plugin:store|get") {
         throw new Error("store unavailable");
       }
@@ -1292,7 +1317,7 @@ describe("the phone reconnects by itself", () => {
     );
     await waitFor(expectStopped, { timeout: 2000 });
     const spent = desktop.dials;
-    dialMs = 200;
+    const release = holdDials();
 
     fireEvent.click(button(/^try again$/i) as HTMLElement);
     const trying = await screen.findByRole("button", {
@@ -1308,6 +1333,7 @@ describe("the phone reconnects by itself", () => {
       fireEvent.click(trying);
       await sleep(40);
     }
+    release();
 
     await waitFor(() => expect(button(/^try again$/i)).not.toBe(null));
     await sleep(POLICY.maxMs * 4);
@@ -1436,7 +1462,7 @@ describe("the phone reconnects by itself", () => {
     await live();
     const booted = desktop.dials;
     desktop.link.unreachable = true;
-    dialMs = 150;
+    const release = holdDials();
 
     act(() => desktop.link.end({ kind: "error", message: "no signal" }));
     for (let i = 0; i < 8; i += 1) {
@@ -1445,6 +1471,7 @@ describe("the phone reconnects by itself", () => {
       });
       await sleep(40);
     }
+    release();
 
     await waitFor(
       () =>
@@ -1798,15 +1825,16 @@ describe("the phone reconnects by itself", () => {
   // dial in flight is not a link, so a line about checking one sits over
   // nothing, and its button's only act is the dial already running.
   it("a dial still in flight carries no alive-check band and no reconnect button", async () => {
-    dialMs = 300;
+    const release = holdDials();
     boot(stored(NO_ALIVE));
-    // Long enough for the declaration to land, far short of the dial.
+    // Long enough for the declaration to land; the dial waits on the hold.
     await sleep(60);
 
     expect(dot()).toContain("Connecting");
     expect(bands()).toBe("");
     // Anchored: the dot's own button is named "Reconnecting".
     expect(button(/^reconnect$/i)).toBe(null);
+    release();
 
     // The same declaration does raise the band once there is a link to check,
     // so the absence above is the gate and not an unread declaration.
@@ -2043,14 +2071,6 @@ describe("the phone reconnects by itself", () => {
   it("says a terminal list it cannot read, at launch, in an alert on screen", async () => {
     desktop.sessions = { not: "a list" } as unknown as typeof desktop.sessions;
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    // Loaded once the shell is mocked: the terminal modules it pulls in
-    // listen for desktop events as they load.
-    const { usePhoneLaunchMirror } = await import(
-      "@/app/hooks/useTerminalTargets"
-    );
-    const { SESSIONS_UNREADABLE } = await import(
-      "@/modules/sidebar/lib/desktopSession"
-    );
     function MirroringApp() {
       usePhoneLaunchMirror(
         true,
@@ -2494,7 +2514,7 @@ describe("a held link says what is true, and what to do about it", () => {
 
   // The same shape one state over: the user's own hold runs no dial either.
   it("a link the user held says it is on hold, not that it is connecting", async () => {
-    dialMs = 200;
+    const release = holdDials();
     boot();
     await waitFor(() => expect(screen.getByText(DIALLING)).toBeTruthy());
 
@@ -2504,6 +2524,7 @@ describe("a held link says what is true, and what to do about it", () => {
     await waitFor(() => expect(dot()).toContain("Paused"));
     expect(screen.queryByText(DIALLING)).toBe(null);
     expect(screen.getByText(/on hold/i)).toBeTruthy();
+    release();
   });
 });
 
@@ -2514,6 +2535,21 @@ describe("a held link says what is true, and what to do about it", () => {
  * the user holds it lifts the hold, as Resume does. It never dials a phone that
  * is locked: a dial does not get a phone out of its lock.
  */
+describe("cold locked startup", () => {
+  it("starts exactly one dial when the mounted phone unlocks", async () => {
+    declare();
+    const view = render(phone(true));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(0);
+    view.rerender(phone(false));
+    await live();
+    expect(desktop.dials).toBe(1);
+    view.rerender(phone(false));
+    await sleep(POLICY.maxMs * 2);
+    expect(desktop.dials).toBe(1);
+  });
+});
+
 describe("a terminal's Reconnect", () => {
   // The spec above leaves a slow dial in flight, and the one IPC handler
   // answers it from whichever desktop is current: it would open, then close,

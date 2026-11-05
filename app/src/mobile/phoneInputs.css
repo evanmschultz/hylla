@@ -235,7 +235,8 @@ html[data-keyboard="open"] [data-card-tight] [data-card-head-toggle] {
   text-overflow: ellipsis;
 }
 
-html[data-keyboard="open"] [data-card-tight] [data-card-head-extra] {
+html[data-keyboard="open"] [data-card-tight] [data-card-head-extra],
+html[data-keyboard="open"] [data-card-tight] [data-card-head-routing] {
   display: none;
 }
 
@@ -260,7 +261,7 @@ html[data-keyboard="open"]
  * the list would hang from a button no longer drawn.
  */
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer-box] :focus)
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to],
 [data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to] {
@@ -268,11 +269,38 @@ html[data-keyboard="open"]
 }
 
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer-box] :focus)
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to-summary],
 [data-card-panel]:has([data-composer-to-summary] [aria-expanded="true"])
   [data-composer-to-summary] {
   display: block;
+}
+
+/* The keyboard bar holds the preview switch. Whole routing names get their
+ * own row, so neither the reply heading nor a name must give up its width. */
+html[data-keyboard="open"] [data-card-tight] [data-composer-head] [data-markdown-view] {
+  display: none;
+}
+
+html[data-keyboard="open"] [data-card-panel] [data-composer-to-summary] {
+  order: 2;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+html[data-keyboard="open"] [data-card-panel] [data-testid="composer-to-line"] {
+  width: 100%;
+}
+
+html[data-keyboard="open"] [data-card-tight] [data-composer-head] [data-fold-controls] {
+  margin-right: 0;
+}
+
+/* The author comes back when typing ends; the question needs this row's room. */
+html[data-keyboard="open"]
+  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-card-made-by] {
+  display: none;
 }
 
 /*
@@ -282,9 +310,46 @@ html[data-keyboard="open"]
  * files waiting to be added, stay: those are not said anywhere else.
  */
 html[data-keyboard="open"]
-  [data-card-panel]:has([data-composer-box] :focus)
-  [data-composer-note]:not(:has([data-add-files-why], [data-testid="add-files-held"])) {
+  [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-composer-note]:not(:has([data-add-files-why], [data-add-files-error], [data-testid="add-files-held"])) {
   display: none;
+}
+
+/* The attachment button opens the project choice and keeps this explanation
+ * as its description. Only this information gives way while typing tight. */
+html[data-keyboard="open"]
+  [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
+  [data-add-files-why] {
+  @apply sr-only;
+}
+
+@container card-panel (max-height: 24rem) {
+  html[data-keyboard="open"] [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"]) [data-card-made-by] {
+    display: none;
+  }
+
+  html[data-keyboard="open"] [data-card-panel] [data-card-dock] {
+    padding-bottom: 0;
+  }
+
+  html[data-keyboard="open"] [data-card-panel] [data-composer],
+  html[data-keyboard="open"] [data-card-panel] [data-composer-top],
+  html[data-keyboard="open"] [data-card-panel] [data-composer-body] {
+    row-gap: calc(var(--spacing) / 2);
+  }
+}
+
+@media (orientation: landscape) {
+  html[data-keyboard="open"] [data-card-tight] [data-composer-to-summary] {
+    order: 0;
+    flex: 0 1 auto;
+  }
+}
+
+/* Keep one readable line as the floor, with room to grow as text wraps. */
+html[data-keyboard="open"] [data-card-tight] [data-composer-box] textarea {
+  padding-block: var(--spacing);
+  min-height: calc(1lh + 2.5 * var(--spacing));
 }
 
 /*
@@ -322,6 +387,34 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * visual viewport, so the media orientation is the screen's, keyboard or not.
  */
 @media (orientation: landscape) {
+  /* The kept editor retains focus; the warning owns the short visible strip. */
+  [data-phone-send-warning] [data-composer-body] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  [data-phone-send-warning] [data-composer-head] {
+    padding-right: 15rem;
+  }
+
+  [data-phone-send-warning] [data-composer-head] label,
+  [data-phone-send-warning] [data-fold-controls] {
+    display: none;
+  }
+
+  [data-phone-send-warning] [data-composer-to-summary] {
+    display: flex;
+  }
+
+  [data-phone-send-warning] [data-composer-alerts] {
+    max-height: none;
+  }
+}
+
+@media (orientation: landscape) {
 @container card-panel (max-height: 260px) {
   html[data-keyboard="open"] [data-card-panel] [data-slot="card-header"] {
     position: absolute;
@@ -344,6 +437,7 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
    * The box's label line stays: it says who the text goes to (DL-641).
    */
   html[data-keyboard="open"] [data-card-panel] [data-card-head-extra],
+  html[data-keyboard="open"] [data-card-panel] [data-card-head-routing],
   html[data-keyboard="open"] [data-card-panel] [data-card-head-bar],
   html[data-keyboard="open"] [data-card-panel] [data-composer-hint] {
     display: none;
@@ -410,6 +504,16 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * sight.
  */
 @container card-panel (max-height: 20rem) {
+  /* Empty space yields before a kept warning, editor or touch target. */
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]),
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]) [data-composer-body] {
+    row-gap: calc(var(--spacing) / 2);
+  }
+
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer-safety]:has([data-composer-long-reason]) {
+    --composer-safety-room: 1lh !important;
+  }
+
   html:not([data-keyboard="open"])
     [data-card-panel]
     [data-testid="kanban-card-body"] {

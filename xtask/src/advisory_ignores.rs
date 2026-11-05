@@ -2,7 +2,7 @@
 //!
 //! Both scanners read the same three lockfiles in `deps-security`, so an advisory silenced in one and
 //! not the other is silenced by whichever runs — and cargo-deny's `IgnoreId` carries `id` and `reason`
-//! only, with no expiry field, so a deny-side "until <date>" is prose no program reads. The expiry
+//! only, with no expiry field, so a deny-side `until <date>` is prose no program reads. The expiry
 //! that IS machine-read lives in osv-scanner's `ignoreUntil`; requiring every deny id to have one, and
 //! requiring it to be in the future, is what makes an ignore a dated decision rather than a permanent
 //! silence.

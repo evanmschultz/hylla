@@ -1,6 +1,7 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { collectConsoleErrors } from "./console-collectors";
 import { openCommandPalette, paletteMenu } from "./palette";
+import { expect, test } from "./strict-page";
 import {
   installTauriShellBridge,
   SHIPPED_DEFAULTS_ROUTES,

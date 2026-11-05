@@ -1,7 +1,7 @@
 //! Declarative typed-DAG workflow definition (INV-209).
 //!
 //! The definition is the FE-renderable, serde-JSON skeleton persisted in
-//! `settings.db` and statically validated ([`crate::validate`]) before a run.
+//! `settings.db` and statically validated ([`fn@crate::validate`]) before a run.
 //! It is a *nested* graph: container nodes (`parallel`/`pipeline`/`conditional`/
 //! `loop`) carry a sub-[`Graph`] body, so nesting depth + loop-scoped cycles are
 //! structural properties the validator can enforce.
@@ -72,7 +72,7 @@ impl PromptKey {
 /// about who is asked, how long the run waits or what expiry does is compiled
 /// in.
 ///
-/// Every field is `Option` at the serde layer ONLY so [`crate::validate`] can
+/// Every field is `Option` at the serde layer ONLY so [`fn@crate::validate`] can
 /// refuse an absent one BY NAME, the way `loop.max_iterations` is refused,
 /// instead of serde defaulting a gate that waits forever.
 ///
@@ -150,6 +150,9 @@ pub struct WorkflowDefinition {
     /// none keeps its [`Self::content_hash`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_kinds: Vec<HookKindDecl>,
+    /// Board semantics are pinned and hashed with the workflow that declares them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<crate::board_decl::BoardDeclaration>,
 }
 
 /// A definition-supplied subscriber: when one of `on`'s DECLARED event names is
@@ -460,7 +463,7 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
 /// (`tag = "kind"`, snake_case) as a `oneOf` of `kind`-const subschemas.
 ///
 /// PUBLICATION-ONLY: runtime raw-JSON validation stays serde `deny_unknown_fields`
-/// plus [`crate::validate`] (W1b-1) — NO `jsonschema` runtime dep. `schema_for!`
+/// plus [`fn@crate::validate`] (W1b-1) — NO `jsonschema` runtime dep. `schema_for!`
 /// walks the derives, so adding a `Node` variant / field auto-extends the schema.
 pub fn definition_json_schema() -> schemars::Schema {
     schemars::schema_for!(WorkflowDefinition)
@@ -987,6 +990,7 @@ pub(crate) fn locate_workflow(def: &Value) -> String {
         "graph",
         "subscriptions",
         "hook_kinds",
+        "board",
     ];
     if let Some(p) = unknown_key(map, &allowed, "") {
         return p;
@@ -1006,6 +1010,13 @@ pub(crate) fn locate_workflow(def: &Value) -> String {
     graph
         .or_else(|| first_bad::<Subscription>(map.get("subscriptions"), "/subscriptions"))
         .or_else(|| first_bad::<HookKindDecl>(map.get("hook_kinds"), "/hook_kinds"))
+        .or_else(|| {
+            map.get("board").and_then(|board| {
+                serde_json::from_value::<Option<crate::board_decl::BoardDeclaration>>(board.clone())
+                    .err()
+                    .map(|_| "/board".to_owned())
+            })
+        })
         .unwrap_or_default()
 }
 
@@ -1243,6 +1254,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
             graph: Graph {
                 nodes: vec![
                     Node::Agent {
@@ -1460,6 +1472,7 @@ mod tests {
             schema_version: DEFINITION_SCHEMA_VERSION,
             subscriptions: Vec::new(),
             hook_kinds: Vec::new(),
+            board: None,
             graph: Graph {
                 nodes: vec![Node::Conditional {
                     id: "c".into(),

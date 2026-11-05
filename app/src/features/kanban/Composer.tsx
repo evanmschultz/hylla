@@ -32,8 +32,11 @@ import { RemovableChip } from "@/components/ui/removable-chip";
 import { GROW_SHARE, Textarea } from "@/components/ui/textarea";
 import { AddFiles } from "@/features/attachments/AddFiles";
 import {
+  alreadySavedAs,
   type HyllaClient,
   HyllaClientError,
+  type KanbanLink,
+  type LinkRequest,
   type LinkRequestTarget,
   type SavedAttachment,
 } from "@/lib/hylla";
@@ -75,22 +78,39 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { formatSize, LinkMark } from "./Attachments";
-import { useBoardSessions } from "./boardNames";
+import { useBoardNames, useBoardSessions } from "./boardNames";
 import { CardText, ShownAsSwitch } from "./CardText";
 import { HELD_SEND } from "./heldSend";
 import {
   type ComposerLinking,
   LinkPicker,
   linkMarkdown,
+  linksInText,
   nextKey,
   opensPicker,
   putInBox,
 } from "./LinkPicker";
+import { MentionMirror } from "./MentionMirror";
+import {
+  MentionList,
+  mentionMatches,
+  mentionOptionId,
+  mentionQuery,
+  opensMention,
+} from "./MentionPicker";
+import {
+  fromShown,
+  mentionWords,
+  putMention,
+  relinkRestored,
+  viewMentions,
+} from "./mentionView";
 
 /** Marks every composer, so the card treats typing in any of them alike. */
 export const COMPOSER = "[data-composer]";
@@ -240,7 +260,7 @@ export function heldFoot(box: HTMLElement, area: HTMLElement): number {
  * the line under it: the room the line has is counted from where the row
  * stops, not from where it is drawn.
  */
-function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
+export function stuckHeldFoot(box: HTMLElement, area: HTMLElement): number {
   const areaTop = area.getBoundingClientRect().top + area.clientTop;
   const stuckAt = areaTop + px(getComputedStyle(area).paddingTop);
   let foot = areaTop;
@@ -269,12 +289,16 @@ export function revealTyping(
   send: HTMLElement | null,
   area: HTMLElement,
 ): void {
+  if (box.closest("[data-phone-send-warning]") !== null) return;
   const style = getComputedStyle(box);
   const r = box.getBoundingClientRect();
-  const lineTop =
-    r.bottom -
-    (Number.parseFloat(style.paddingBottom) || 0) -
-    (Number.parseFloat(style.lineHeight) || 0);
+  const lineHeight = Number.parseFloat(style.lineHeight) || 0;
+  const oneLine = lineHeight + edgeAt(box, "Top") + edgeAt(box, "Bottom");
+  // A one-line editor needs its whole target, not only its painted caret line.
+  const wholeTarget = r.bottom - r.top <= oneLine + 1;
+  const lineTop = wholeTarget
+    ? r.top
+    : r.bottom - (Number.parseFloat(style.paddingBottom) || 0) - lineHeight;
   const foot = Math.max(r.bottom, send?.getBoundingClientRect().bottom ?? 0);
   const top = heldFoot(box, area);
   const bottom =
@@ -287,7 +311,10 @@ export function revealTyping(
   if (foot > bottom)
     area.scrollTop += Math.min(
       foot - bottom,
-      lineTop - stuckHeldFoot(box, area),
+      lineTop -
+        (wholeTarget
+          ? Math.max(top, stuckHeldFoot(box, area))
+          : stuckHeldFoot(box, area)),
     );
   else if (lineTop < top) area.scrollTop -= top - lineTop;
 }
@@ -339,6 +366,26 @@ export function revealRefusal(
         : top - saidTop;
   else if (foot > bottom)
     area.scrollTop += Math.min(foot - bottom, saidTop - top);
+  // A revealed editor keeps its whole target clear when Send leaves room.
+  const boxRect = box.getBoundingClientRect();
+  const clearance = heldFoot(box, area) - boxRect.top;
+  const shownFoot = Math.max(
+    boxRect.bottom,
+    send !== null && send.offsetHeight > 0
+      ? send.getBoundingClientRect().bottom
+      : 0,
+  );
+  const oneLine =
+    px(getComputedStyle(box).lineHeight) +
+    edgeAt(box, "Top") +
+    edgeAt(box, "Bottom");
+  if (
+    boxRect.height <= oneLine + 1 &&
+    boxRect.bottom > heldFoot(box, area) &&
+    clearance > 0 &&
+    bottom > shownFoot
+  )
+    area.scrollTop -= Math.min(clearance, bottom - shownFoot);
 }
 
 /**
@@ -362,6 +409,12 @@ export interface PinnedParts {
   /** The box at one line. */
   boxLeast: number;
   send: number;
+  /**
+   * The area's own padding under its last part. Counted only where all is
+   * to show unscrolled: left out there, the area scrolled by it, and the
+   * held "To" row covered the top of what is said.
+   */
+  foot?: number;
 }
 
 export interface PinnedFit {
@@ -373,6 +426,46 @@ export interface PinnedFit {
   boxMax: number | null;
   /** Not even the least of each part fits: the thread above gives way. */
   squeeze: boolean;
+}
+
+/**
+ * The least of what is said over a pinned box that may show. Something the
+ * person must read whole to choose (`whole`, as the draft clash) takes all
+ * of its room, so the thread gives way rather than it scrolling in a small
+ * box. A refusal keeps its title and Dismiss with a little of what follows,
+ * which says what went wrong and that there is more; unmeasured, as much as
+ * the "To" row takes.
+ */
+export function saidLeastOf(m: {
+  whole: boolean;
+  said: number;
+  titleFoot: number;
+  edgeTop: number;
+  gap: number;
+  lastBottom: number;
+  edgeBottom: number;
+  whoRoom: number;
+}): number {
+  if (m.whole) return Math.ceil(m.said);
+  return Math.ceil(
+    m.titleFoot > 0
+      ? m.edgeTop + m.titleFoot + m.gap + m.lastBottom + m.edgeBottom
+      : m.whoRoom,
+  );
+}
+
+/** Optional detail yields room to the kept text and send controls first. */
+export function detailRoom(p: {
+  room: number;
+  reserved: number;
+  essential: number;
+  detail: number;
+  least: number;
+}): number {
+  return Math.min(
+    p.detail,
+    Math.max(p.least, p.room - p.reserved - p.essential),
+  );
 }
 
 /**
@@ -389,12 +482,12 @@ export interface PinnedFit {
  * brought into view as the box takes focus.
  */
 export function fitPinned(p: PinnedParts): PinnedFit {
-  const whole = p.row + p.said + p.gap + p.box + p.send;
+  const whole = p.row + p.said + p.gap + p.box + p.send + (p.foot ?? 0);
   if (p.room >= p.head + whole)
     return { held: "both", saidMax: null, boxMax: null, squeeze: false };
   if (p.room >= whole)
     return { held: "row", saidMax: null, boxMax: null, squeeze: false };
-  const left = p.room - p.row - p.gap - p.send;
+  const left = p.room - p.row - p.gap - p.send - (p.foot ?? 0);
   if (left >= p.saidLeast + p.boxLeast) {
     const extra = left - p.saidLeast - p.boxLeast;
     let box = Math.min(p.box, p.boxLeast + Math.floor(extra / 2));
@@ -423,11 +516,14 @@ export function fitPinned(p: PinnedParts): PinnedFit {
 const RESIZE_SETTLE_MS = 200;
 
 /**
- * From the foot of a form's box to the foot of the row Send is on, past what
- * lies between, as files waiting to go: what must show under the box for
- * Send and the words beside it to. The row, not Send alone: where files go
- * wraps to two lines beside Send on a phone, and its second went under the
- * tab bar. 0 where Send is not drawn.
+ * From the foot of a form's box to the foot of the last part laid out under
+ * it: what lies between, as files waiting to go, the row Send is on, and
+ * what is said under Send, as why it is held. All of it must show under the
+ * box with a refusal over it: left out, the area scrolled to show it, and
+ * the held "To" row covered the refusal. The row, not Send alone: where
+ * files go wraps to two lines beside Send on a phone, and its second went
+ * under the tab bar. A part taken out of the flow, as words kept for a
+ * screen reader alone, takes no room. 0 where Send is not drawn.
  */
 function sendFoot(form: HTMLElement, gap: number): number {
   const body = form.querySelector<HTMLElement>("[data-composer-body]");
@@ -435,6 +531,7 @@ function sendFoot(form: HTMLElement, gap: number): number {
   if (body == null || send == null || send.offsetHeight === 0) return 0;
   let foot = 0;
   let past = false;
+  let sendIn = false;
   for (const part of body.children) {
     if (!(part instanceof HTMLElement)) continue;
     if (part.matches("[data-composer-box]")) {
@@ -442,11 +539,15 @@ function sendFoot(form: HTMLElement, gap: number): number {
       continue;
     }
     if (!past || part.offsetHeight === 0) continue;
-    if (part.contains(send)) return foot + gap + part.offsetHeight;
+    if (part.contains(send)) sendIn = true;
+    else if (OUT_OF_FLOW.has(getComputedStyle(part).position)) continue;
     foot += gap + part.offsetHeight;
   }
-  return 0;
+  return sendIn ? foot : 0;
 }
+
+/** Positions that take a part out of the flow, so it takes no room. */
+const OUT_OF_FLOW = new Set(["absolute", "fixed"]);
 
 /**
  * How far the foot of the row Send is on lies below `shown`'s, the box or
@@ -503,18 +604,30 @@ export interface SendFailure {
   detail?: string;
   /** No reply came, so it may have been saved. */
   unsure: boolean;
+  /**
+   * The desktop refused the key because it already holds this node. Whether
+   * that means this content was saved only the sender can tell.
+   */
+  savedAs?: string;
+  retryRefused?: string;
 }
 
 export function sendFailure(err: unknown): SendFailure {
   if (err instanceof HyllaClientError) {
     const detail = err.body?.detail;
     const unsure =
-      err.timeoutMs !== undefined ||
-      (isLinkFailure(err.cause) && !neverSent(err.cause));
+      err.beforeSend !== true &&
+      !neverSent(err.cause) &&
+      (err.timeoutMs !== undefined ||
+        err.kind === "network" ||
+        err.kind === "decode" ||
+        isLinkFailure(err.cause));
+    const savedAs = alreadySavedAs(err);
     return {
       message: err.message,
       ...(typeof detail === "string" ? { detail } : {}),
       unsure,
+      ...(savedAs !== null ? { savedAs } : {}),
     };
   }
   return {
@@ -528,6 +641,32 @@ export function sendFailure(err: unknown): SendFailure {
  * what was sent: "Comment", "Card". `kept` says what is still there to send
  * again, where more than the text is.
  */
+export function scrollSafetyLine(e: KeyboardEvent<HTMLElement>): void {
+  const region = e.currentTarget;
+  if (
+    e.target !== region ||
+    e.defaultPrevented ||
+    e.nativeEvent.isComposing ||
+    e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey ||
+    (e.key !== "ArrowDown" && e.key !== "ArrowUp") ||
+    region.scrollHeight <= region.clientHeight
+  )
+    return;
+  const line = px(getComputedStyle(region).lineHeight);
+  if (line <= 0) return;
+  e.preventDefault();
+  region.scrollTop = Math.max(
+    0,
+    Math.min(
+      region.scrollHeight - region.clientHeight,
+      region.scrollTop + (e.key === "ArrowDown" ? line : -line),
+    ),
+  );
+}
+
 export function SendRefused({
   what,
   failure,
@@ -539,12 +678,18 @@ export function SendRefused({
   onDismiss: () => void;
   kept?: string;
 }): ReactElement {
-  const more = failure.unsure ? failure.message : failure.detail;
+  const more = failure.unsure
+    ? [...new Set([failure.message, failure.detail].filter(Boolean))].join(
+        "\n",
+      ) || undefined
+    : failure.detail;
   const dismissTap = useTap(onDismiss);
   return (
     <Alert
       variant="destructive"
       data-tone="error"
+      data-composer-whole={failure.unsure ? "" : undefined}
+      data-composer-uncertain={failure.unsure ? "" : undefined}
       className="flex flex-col gap-0.5"
     >
       {/* Dismiss beside the title only, so the words below take the alert's
@@ -568,13 +713,48 @@ export function SendRefused({
           <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
         </Button>
       </div>
-      <div className="min-w-0">
+      <section
+        data-composer-safety={failure.unsure ? "" : undefined}
+        aria-label={
+          failure.unsure ? "Send safety guidance; scroll for more" : undefined
+        }
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
+        tabIndex={failure.unsure ? 0 : undefined}
+        onKeyDown={failure.unsure ? scrollSafetyLine : undefined}
+        style={
+          failure.unsure
+            ? { maxHeight: "var(--composer-safety-room)" }
+            : undefined
+        }
+        className={
+          failure.unsure
+            ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain border-b border-dashed border-current focus-visible:outline-2 focus-visible:outline-ring"
+            : "min-w-0"
+        }
+      >
         <AlertDescription>
           {failure.unsure ? (
             <>
-              Hylla cannot tell if it was saved.
-              <br />
-              {kept} Sending again never saves it twice.
+              {failure.retryRefused !== undefined ? (
+                <>
+                  <span
+                    data-composer-first-safety=""
+                    data-composer-long-reason=""
+                  >
+                    Retry refused: {failure.retryRefused}
+                  </span>
+                  <br />
+                  Earlier try may be saved. Check before editing.
+                </>
+              ) : (
+                <>
+                  <span data-composer-first-safety="">
+                    Edit first: both may be saved.
+                  </span>
+                  <br />
+                  Retry unchanged: saved once.
+                </>
+              )}
             </>
           ) : (
             <>
@@ -583,16 +763,43 @@ export function SendRefused({
               {kept}
             </>
           )}
-          {more !== undefined && <More title="More">{more}</More>}
+          {more !== undefined && (
+            <More title="More">
+              {failure.unsure ? (
+                <section
+                  aria-label="Send confirmation details"
+                  data-composer-detail=""
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take keyboard focus to scroll
+                  tabIndex={0}
+                  className="max-h-24 overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {kept}
+                  <br />
+                  {more}
+                </section>
+              ) : (
+                more
+              )}
+            </More>
+          )}
         </AlertDescription>
-      </div>
+      </section>
+      {failure.unsure && (
+        <span
+          data-composer-scroll-cue=""
+          hidden
+          className="text-small text-muted-foreground"
+        >
+          Scroll for more
+        </span>
+      )}
     </Alert>
   );
 }
 
 /**
- * Who a composer's text goes to (DL-554, DL-619 item 1): picked in the
- * interface, and anyone the text names as `@name`, which the desktop adds.
+ * Who a composer's text goes to (DL-554, DL-681): picked in the "To" row, or
+ * with "@" in the box. Nothing is read out of the text.
  */
 export interface ComposerRecipients {
   /** Who it goes to now, in the order picked. */
@@ -609,20 +816,61 @@ const NO_RECIPIENTS: ComposerRecipients = {
   onChange: () => {},
 };
 
-/**
- * Says, beside the "To" row, why Send waits when no one is picked, and the
- * other way to address it (DL-619 item 1).
- */
-export const PICK_RECIPIENT = "Pick who gets this, or type @name.";
+const NO_NAMES: readonly string[] = [];
+
+/** A draft's mentions, as its preview draws them. */
+function draftMentions(linking: ComposerLinking | undefined): KanbanLink[] {
+  return (linking?.links ?? []).flatMap((l): KanbanLink[] =>
+    l.target.kind === "person"
+      ? [
+          {
+            key: l.key,
+            target: {
+              kind: "person",
+              id: l.target.id ?? "",
+              name: l.target.name,
+            },
+          },
+        ]
+      : [],
+  );
+}
 
 /**
- * Whether `text` types an `@name` the desktop may address it to: an `@` at
- * the start of a word, before a letter or digit. Only lets Send wake; the
- * desktop alone decides who a name is, and refuses one nobody has.
+ * `text` with each mention `links` holds of a name in `names` back to plain
+ * words, and the links that are left: a name taken off "To" is no longer
+ * mentioned, so no highlight stands for someone it does not go to.
  */
-export function typesAName(text: string): boolean {
-  return /(^|[\s(["'])@[A-Za-z0-9]/.test(text);
+export function unmention(
+  text: string,
+  links: readonly LinkRequest[],
+  names: readonly string[],
+): { text: string; links: LinkRequest[] } {
+  let out = text;
+  const kept: LinkRequest[] = [];
+  for (const link of links) {
+    const t = link.target;
+    if (t.kind !== "person" || !names.includes(t.name)) {
+      kept.push(link);
+      continue;
+    }
+    const end = `](./ref/${link.key})`;
+    const at = out.indexOf(end);
+    const open = at < 0 ? -1 : out.lastIndexOf("[", at);
+    if (open >= 0)
+      out =
+        out.slice(0, open) +
+        out.slice(open + 1, at) +
+        out.slice(at + end.length);
+  }
+  return { text: out, links: kept };
 }
+
+/**
+ * Says, beside the "To" row, why Send waits when no one is picked, and the
+ * other way to pick (DL-681 item 1).
+ */
+export const PICK_RECIPIENT = "Pick who gets this, or type @ to pick a name.";
 
 /** Every name, in words: "a", "a and b", "a, b and c". */
 export function namesInWords(names: readonly string[]): string {
@@ -1081,7 +1329,13 @@ function ToRow({
   useLayoutEffect(() => {
     const r = row.current;
     if (!oneLine || r === null || typeof ResizeObserver === "undefined") return;
+    // Only a new visible width can change whether these names fit. A row
+    // hidden for the picker must not render the composer inside its resize.
+    let width = r.clientWidth;
     const observer = new ResizeObserver(() => {
+      const nextWidth = r.clientWidth;
+      if (nextWidth === 0 || nextWidth === width) return;
+      width = nextWidth;
       if (r.dataset.composerToFolded === undefined) remeasure((n) => n + 1);
       else if (r.clientWidth >= needs.current) setFoldedFor(null);
     });
@@ -1314,8 +1568,23 @@ function ToLine({
   disabled: boolean;
 }): ReactElement {
   const { picked } = recipients;
+  const button = useRef<HTMLButtonElement>(null);
+  const [warning, setWarning] = useState(false);
+  useLayoutEffect(() => {
+    const form = button.current?.closest("form");
+    if (form === null || form === undefined) return;
+    const read = () => setWarning(form.hasAttribute("data-phone-send-warning"));
+    const observer = new MutationObserver(read);
+    observer.observe(form, {
+      attributes: true,
+      attributeFilter: ["data-phone-send-warning"],
+    });
+    read();
+    return () => observer.disconnect();
+  }, []);
   return picker.menu(
     <Button
+      ref={button}
       type="button"
       variant="outline"
       size="touch"
@@ -1329,9 +1598,20 @@ function ToLine({
       data-recipients={JSON.stringify(picked)}
       // Every name for a pointer resting on it too.
       title={picked.length === 0 ? undefined : namesInWords(picked)}
-      className={TO_NAMES_BUTTON}
+      className="h-auto min-h-(--touch-target) min-w-0 max-w-full shrink justify-start gap-1 px-2 py-1 whitespace-normal"
     >
-      <ToNames picked={picked} said />
+      <span
+        data-composer-to-words=""
+        className="min-w-0 flex-1 text-left [overflow-wrap:anywhere]"
+      >
+        {picked.length === 0 ? (
+          "To: no one yet"
+        ) : warning ? (
+          <ToNames picked={picked} said />
+        ) : (
+          toWords(picked)
+        )}
+      </span>
       <HugeiconsIcon
         icon={ArrowDown01Icon}
         aria-hidden="true"
@@ -1481,9 +1761,9 @@ export interface ComposerProps {
   boxRef?: Ref<HTMLTextAreaElement>;
   className?: string;
   /**
-   * The key the comment or card is sent under: its files are saved for it,
-   * so one taken out before sending is removed from the project once it
-   * lands.
+   * The key this box's files are saved for, which its first send goes under:
+   * one taken out before sending is removed from the project once that send
+   * lands, or once its keep has passed. Stays the same while the person types.
    */
   sendKey?: string;
   /**
@@ -1534,17 +1814,14 @@ export function Composer({
   linking,
 }: ComposerProps): ReactElement {
   const boxId = useId();
-  // A typed @name addresses too (DL-619 item 1); the desktop resolves it and
-  // refuses one nobody has, keeping the text.
-  // Never while a send is on its way: Send stays pressable then
+  // Only who is picked is sent to: nothing is read out of the text (DL-681
+  // item 2). Never while a send is on its way: Send stays pressable then
   // (`aria-disabled`), and a second press must send nothing.
   const sendable =
     callerSendable &&
     heldWhy === undefined &&
     !sending &&
-    (recipients === undefined ||
-      recipients.picked.length > 0 ||
-      typesAName(text));
+    (recipients === undefined || recipients.picked.length > 0);
   const workingFolder = useWorkingFolder((s) => s.folder);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const phone = isPhoneBuild();
@@ -1583,6 +1860,7 @@ export function Composer({
     tap.onClick(e);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (mentionKey(e)) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       if (sendable && !closed) onSend();
@@ -1636,8 +1914,18 @@ export function Composer({
     }
     wasSending.current = sending;
   }, [sending, text, phone]);
+  // The box shows each picked mention as its name; `text` keeps its link
+  // (`mentionView.ts`). Every place in the box is a place in `view.shown`.
+  const linkList = linking?.links;
+  const view = useMemo(
+    () => viewMentions(text, linkList ?? []),
+    [text, linkList],
+  );
+  const fromBox = (value: string): string => fromShown(text, view, value);
+  // The names' highlight lies under the box, so the box goes clear.
+  const highlighted = view.spans.length > 0 && !previewing;
   const mark = (m: MarkdownMark) => (): void => {
-    if (box.current !== null) setText(applyMark(box.current, m));
+    if (box.current !== null) setText(fromBox(applyMark(box.current, m)));
   };
   // Where the `[[` that opened the picker starts, while it is open.
   const [linkAt, setLinkAt] = useState<number | null>(null);
@@ -1645,23 +1933,186 @@ export function Composer({
   // An input method's text is never a typed `[`: held until the input that
   // commits it has passed, which WebKit sends after `compositionend`.
   const composing = useRef(false);
+  // The "@" picker (DL-681): where its "@" is and where the caret was last,
+  // while it is open, and which of its names is chosen.
+  const [mention, setMention] = useState<{ at: number; caret: number } | null>(
+    null,
+  );
+  const [mentionActive, setMentionActive] = useState(0);
+  // The names a pick put on "To" that were not on it before: a mention of
+  // one edited into plain words takes it off again, while a name on "To" by
+  // default or by hand stays (DL-681).
+  const pickAdded = useRef(new Set<string>());
+  const mentionChoices = recipients?.choices ?? NO_NAMES;
+  // Older names find the one they lead to, as the "To" list's names do.
+  const mentionAliases = useBoardNames().aliases;
+  const mentionQueryNow =
+    mention === null
+      ? null
+      : mentionQuery(view.shown, mention.at, mention.caret);
+  const mentionNames =
+    mentionQueryNow === null
+      ? NO_NAMES
+      : mentionMatches(mentionChoices, mentionAliases, mentionQueryNow);
+  const mentionOpen =
+    mention !== null && mentionNames.length > 0 && !closed && !previewing;
+  const mentionListId = `${boxId}-mention`;
+  const mentionChosen = Math.min(mentionActive, mentionNames.length - 1);
+  // Follows the caret: the list is the "@" word's, and goes once the caret
+  // leaves it, or once what is typed there matches no one. It never takes
+  // the key that does that: the box already has it.
+  const followMention = (value: string, caret: number): void => {
+    if (mention === null) return;
+    const q = mentionQuery(value, mention.at, caret);
+    if (
+      q === null ||
+      mentionMatches(mentionChoices, mentionAliases, q).length === 0
+    ) {
+      setMention(null);
+      return;
+    }
+    if (q !== mentionQueryNow) setMentionActive(0);
+    setMention({ at: mention.at, caret });
+  };
   const onBoxChange = (e: {
     target: HTMLTextAreaElement;
     nativeEvent: Event;
   }) => {
     if (sending) return;
     const next = e.target.value;
+    const caret = e.target.selectionStart;
+    const typedKey =
+      !closed &&
+      !composing.current &&
+      (e.nativeEvent as Partial<InputEvent>).isComposing !== true;
     if (
       linking !== undefined &&
       linkAt === null &&
-      !closed &&
-      !composing.current &&
-      (e.nativeEvent as Partial<InputEvent>).isComposing !== true &&
-      opensPicker(text, next, e.target.selectionStart)
+      typedKey &&
+      opensPicker(view.shown, next, caret)
     ) {
-      setLinkAt(e.target.selectionStart - 2);
+      setMention(null);
+      setLinkAt(caret - 2);
+    } else if (
+      linking !== undefined &&
+      recipients !== undefined &&
+      linkAt === null &&
+      typedKey &&
+      opensMention(view.shown, next, caret) &&
+      mentionChoices.length > 0
+    ) {
+      setMention({ at: caret - 1, caret });
+      setMentionActive(0);
+    } else {
+      followMention(next, caret);
     }
-    setText(next);
+    // An Undo or Redo that writes a pick's name back brings its link back
+    // with it (DL-681 item 6); typing the same name is typed text.
+    const step = (e.nativeEvent as Partial<InputEvent>).inputType;
+    const { text: nextText, names: back } =
+      linking !== undefined &&
+      (step === "historyUndo" || step === "historyRedo")
+        ? relinkRestored(fromBox(next), linking.links, view.shown, next)
+        : { text: fromBox(next), names: NO_NAMES };
+    setText(nextText);
+    dropUnmentioned(nextText, back);
+  };
+  // Each name a pick added whose every mention `nextText` no longer holds
+  // comes off "To". One whose pick is gone from the links, sent or
+  // discarded, is forgotten: "To" may hold it again by hand. Each name in
+  // `back`, linked again by an Undo or Redo, is on "To" again: one not on
+  // it lost its place only to the edit the step took back.
+  const dropUnmentioned = (
+    nextText: string,
+    back: readonly string[] = NO_NAMES,
+  ): void => {
+    if (recipients === undefined || linking === undefined) return;
+    const named = (held: readonly LinkRequest[]) =>
+      new Set(
+        held.flatMap((l) =>
+          l.target.kind === "person" ? [l.target.name] : [],
+        ),
+      );
+    const picked = named(linking.links);
+    const still = named(linksInText(nextText, linking.links));
+    const gone: string[] = [];
+    for (const name of pickAdded.current) {
+      if (still.has(name)) continue;
+      pickAdded.current.delete(name);
+      if (picked.has(name)) gone.push(name);
+    }
+    const next = recipients.picked.filter((n) => !gone.includes(n));
+    let changed = next.length !== recipients.picked.length;
+    for (const name of back) {
+      if (next.includes(name)) continue;
+      pickAdded.current.add(name);
+      next.push(name);
+      changed = true;
+    }
+    if (changed) recipients.onChange(next);
+  };
+  const onBoxSelect = (e: { currentTarget: HTMLTextAreaElement }): void => {
+    const b = e.currentTarget;
+    if (mention !== null && b.selectionStart !== mention.caret)
+      followMention(b.value, b.selectionStart);
+  };
+  const pickMention = (name: string): void => {
+    const b = box.current;
+    if (b === null || mention === null || linking === undefined) return;
+    const from = mention.at;
+    const to = Math.max(from + 1, mention.caret);
+    setMention(null);
+    const key = nextKey(linking.links, text);
+    const spaced = /\s/.test(b.value[to] ?? "") ? "" : " ";
+    const words = mentionWords(name);
+    b.focus();
+    // The box takes the name as one typed edit, so one Undo takes it out;
+    // the text keeps the link the name stands for.
+    putInBox(b, from, to, `${words}${spaced}`);
+    setText(putMention(text, view, from, to, linkMarkdown(words, key), spaced));
+    linking.setLinks((was) => [
+      ...was,
+      { key, target: { kind: "person", name } },
+    ]);
+    if (recipients !== undefined && !recipients.picked.includes(name)) {
+      pickAdded.current.add(name);
+      recipients.onChange([...recipients.picked, name]);
+    }
+  };
+  // The keys the "@" list uses while it is open; any other goes to the box.
+  // Answers whether the key was the list's.
+  const mentionKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!mentionOpen || e.nativeEvent.isComposing) return false;
+    const step = (by: number) => {
+      e.preventDefault();
+      setMentionActive(
+        (mentionChosen + by + mentionNames.length) % mentionNames.length,
+      );
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        step(1);
+        return true;
+      case "ArrowUp":
+        step(-1);
+        return true;
+      case "Enter":
+      case "Tab": {
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+        e.preventDefault();
+        const name = mentionNames[mentionChosen];
+        if (name !== undefined) pickMention(name);
+        return true;
+      }
+      case "Escape":
+        // The card closes on Escape too; this one is the list's.
+        e.preventDefault();
+        e.stopPropagation();
+        setMention(null);
+        return true;
+      default:
+        return false;
+    }
   };
   // The `[[` still where it was, or the box's end when the text moved under
   // the picker.
@@ -1672,15 +2123,26 @@ export function Composer({
   const pickLink = (label: string, target: LinkRequestTarget): void => {
     const b = box.current;
     if (b === null || linking === undefined || linkAt === null) return;
-    const key = nextKey(linking.links, b.value);
+    const key = nextKey(linking.links, text);
     const [from, to] = linkSpan(b, linkAt);
     // Where the `[[` went, the link starts a word of its own: run on to the
     // text before it, its label read as part of that word.
     const apart = from > 0 && from === to && !/\s/.test(b.value[from - 1]);
+    const lead = apart ? " " : "";
     setLinkAt(null);
     b.focus();
+    // The box takes the link's words as one typed edit, so one Undo takes
+    // them out; the text keeps the link they stand for (`mentionView.ts`).
+    putInBox(b, from, to, `${lead}${label}`);
     setText(
-      putInBox(b, from, to, `${apart ? " " : ""}${linkMarkdown(label, key)}`),
+      putMention(
+        text,
+        view,
+        from,
+        to,
+        `${lead}${linkMarkdown(label, key)}`,
+        "",
+      ),
     );
     linking.setLinks((was) => [...was, { key, target }]);
   };
@@ -1692,7 +2154,7 @@ export function Composer({
     b.focus();
     const [, after] = linkSpan(b, at);
     if (query === "") b.setSelectionRange(after, after);
-    else setText(putInBox(b, after, after, query));
+    else setText(fromBox(putInBox(b, after, after, query)));
   };
   // Declared on the box and its preview only: a field beside them, such as a
   // new card's title, is plain text and gets no Markdown keys.
@@ -1732,6 +2194,12 @@ export function Composer({
   // A compact "+" says on the line under Send where files go and how to
   // change it, or why it is held back, never squeezed to a word a line.
   const [note, setNote] = useState<HTMLDivElement | null>(null);
+  const [detailHelp, setDetailHelp] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setDetailHelp(
+      alerts?.querySelector<HTMLElement>("[data-composer-detail]") ?? null,
+    );
+  }, [alerts, refused]);
   const addFiles = withoutFiles ? null : (
     <AddFiles
       client={client}
@@ -1741,6 +2209,7 @@ export function Composer({
       compact={!filesInFull}
       alertsIn={alerts}
       noteIn={note}
+      helpIn={detailHelp}
       dropRegion={dropRegion === undefined ? formEl : dropRegion}
       dropSays={`Drop files to send with ${previewOf}`}
       send={sendKey}
@@ -1755,10 +2224,31 @@ export function Composer({
   );
 
   const pinned = fold !== undefined;
-  const picker = useToPicker(recipients ?? NO_RECIPIENTS, box);
-  const toRow = recipients !== undefined && !closed && (
+  // A name taken off "To" is mentioned no more: its mentions go back to
+  // plain words, so a highlight never stands for someone it does not go to.
+  const toRecipients: ComposerRecipients | undefined =
+    recipients === undefined
+      ? undefined
+      : {
+          ...recipients,
+          onChange: (next) => {
+            const gone = recipients.picked.filter((n) => !next.includes(n));
+            // Taken off by hand: put back, it is on "To" by hand.
+            for (const n of gone) pickAdded.current.delete(n);
+            if (gone.length > 0 && linking !== undefined) {
+              const left = unmention(text, linking.links, gone);
+              if (left.links.length !== linking.links.length) {
+                setText(left.text);
+                linking.setLinks(left.links);
+              }
+            }
+            recipients.onChange(next);
+          },
+        };
+  const picker = useToPicker(toRecipients ?? NO_RECIPIENTS, box);
+  const toRow = toRecipients !== undefined && !closed && (
     <ToRow
-      recipients={recipients}
+      recipients={toRecipients}
       picker={picker}
       disabled={sending}
       oneLine={pinned}
@@ -1912,20 +2402,92 @@ export function Composer({
         const edgeTop = edgeAt(said.parentElement, "Top");
         const edgeBottom = edgeAt(said.parentElement, "Bottom");
         const lastBottom = edgeAt(said.lastElementChild, "Bottom");
+        const detail = said.querySelector<HTMLElement>(
+          "[data-composer-detail]",
+        );
+        if (detail !== null && detail.offsetHeight > 0) {
+          const essential =
+            said.scrollHeight + edgeTop + edgeBottom - detail.offsetHeight;
+          const reserved =
+            whoRoom +
+            gap +
+            (boxRoom.current - gap) +
+            sendFoot(form, gap) +
+            px(getComputedStyle(area).paddingBottom);
+          const least = Math.ceil(px(getComputedStyle(detail).lineHeight));
+          const available = detailRoom({
+            room,
+            reserved,
+            essential,
+            detail: detail.scrollHeight,
+            least,
+          });
+          detail.style.maxHeight = `${available}px`;
+        }
+        const safety = said.querySelector<HTMLElement>(
+          "[data-composer-safety]",
+        );
+        if (safety !== null) {
+          const first = safety.querySelector<HTMLElement>(
+            "[data-composer-first-safety]",
+          );
+          const firstHeight =
+            first === null
+              ? 0
+              : first.hasAttribute("data-composer-long-reason")
+                ? px(getComputedStyle(first).lineHeight)
+                : first.getBoundingClientRect().height;
+          const cue = said.querySelector<HTMLElement>(
+            "[data-composer-scroll-cue]",
+          );
+          const cueWas = cue !== null && !cue.hidden ? cue.offsetHeight + 2 : 0;
+          const chrome =
+            said.scrollHeight +
+            edgeTop +
+            edgeBottom -
+            safety.offsetHeight -
+            cueWas;
+          const reserved =
+            whoRoom +
+            gap +
+            (boxRoom.current - gap) +
+            sendFoot(form, gap) +
+            px(getComputedStyle(area).paddingBottom);
+          let available = Math.max(firstHeight, room - reserved - chrome);
+          if (cue !== null) {
+            cue.hidden = safety.scrollHeight <= available;
+            if (!cue.hidden)
+              available = Math.max(
+                firstHeight,
+                available - cue.offsetHeight - 2,
+              );
+          }
+          safety.style.setProperty(
+            "--composer-safety-room",
+            `${Math.floor(available)}px`,
+          );
+        }
+        const saidWhole = said.scrollHeight + edgeTop + edgeBottom;
         fit = fitPinned({
           room,
           gap,
           head: restRoom,
           row: whoRoom,
-          said: said.scrollHeight + edgeTop + edgeBottom,
-          saidLeast: Math.ceil(
-            titleFoot > 0
-              ? edgeTop + titleFoot + gap + lastBottom + edgeBottom
-              : whoRoom,
-          ),
+          said: saidWhole,
+          saidLeast: saidLeastOf({
+            whole: said.querySelector("[data-composer-whole]") !== null,
+            said: saidWhole,
+            titleFoot,
+            edgeTop,
+            gap,
+            lastBottom,
+            edgeBottom,
+            whoRoom,
+          }),
           box: Math.max(box?.offsetHeight ?? 0, boxTall.current),
           boxLeast: boxRoom.current - gap,
           send: sendFoot(form, gap),
+          foot: Number.parseFloat(getComputedStyle(area).paddingBottom) || 0,
         });
       } else {
         // The box at its shortest, so a box that grows as text is typed
@@ -1974,6 +2536,12 @@ export function Composer({
           boxMax: null,
           squeeze: false,
         };
+        // The folded heading and Send keep their measured room. Only the
+        // editor gives way as its text grows, including a kept draft.
+        if (!onPhone && heldNow.current === "line" && shown !== null) {
+          const remaining = room - headRoom - gap - sendBelow(shown, form);
+          fit.boxMax = Math.max(boxRoom.current - gap, Math.floor(remaining));
+        }
       }
       // Holding "the row" holds the label line where that line says who.
       if (lineSaysWho && fit.held === "row") fit = { ...fit, held: "both" };
@@ -2124,10 +2692,12 @@ export function Composer({
   useLayoutEffect(() => {
     const form = top?.parentElement;
     const area = form?.parentElement;
-    const shown = form?.querySelector<HTMLElement>("[data-link-picker]");
+    const shown = form?.querySelector<HTMLElement>(
+      "[data-link-picker], [data-mention-picker]",
+    );
     if (
       !pinned ||
-      !linkOpen ||
+      !(linkOpen || mentionOpen) ||
       form == null ||
       area == null ||
       shown == null ||
@@ -2137,7 +2707,9 @@ export function Composer({
       return;
     }
     const fitList = () => {
-      const list = shown.querySelector<HTMLElement>("[cmdk-list]");
+      const list = shown.querySelector<HTMLElement>(
+        "[cmdk-list], [role=listbox]",
+      );
       if (list === null || list.offsetHeight === 0) return;
       const ceiling = heldFoot(shown, area);
       const floor =
@@ -2161,8 +2733,13 @@ export function Composer({
     const observer = new ResizeObserver(fitList);
     observer.observe(shown);
     observer.observe(area);
-    return () => observer.disconnect();
-  }, [pinned, linkOpen, top, held, heldHeight]);
+    // A scroll can move the picker under the keyboard without resizing it.
+    area.addEventListener("scroll", fitList);
+    return () => {
+      area.removeEventListener("scroll", fitList);
+      observer.disconnect();
+    };
+  }, [pinned, linkOpen, mentionOpen, top, held, heldHeight]);
   // A refused send is said over the box: in the pinned area both show, or
   // the box with the kept text is pushed out of sight under the words. Again
   // as either changes size, as the refusal's own lines settle.
@@ -2178,7 +2755,13 @@ export function Composer({
       saidMax !== null && alerts.parentElement !== null
         ? alerts.parentElement
         : alerts;
-    const reveal = () => revealRefusal(b, shown, area, sendRow);
+    const reveal = () => {
+      if (b.closest("[data-phone-send-warning]") !== null) {
+        area.scrollTop = 0;
+        return;
+      }
+      revealRefusal(b, shown, area, sendRow);
+    };
     reveal();
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
@@ -2220,10 +2803,8 @@ export function Composer({
       of={previewOf}
     />
   );
-  // The "To" row folded into the label line (DL-641): who it goes to takes
-  // the room it needs first, and the label the rest. The switch goes beside
-  // Send, so the names are read whole: sharing the line, they would be cut to
-  // their first letter.
+  // The switch sits beside Send so the compact routing control and the
+  // heading can both stay visible in a narrow panel.
   const lineShown = held === "line" && fold?.folded !== true;
   // Where the switch shares Send's row: only Send's short words fit beside it.
   const sendShort =
@@ -2237,14 +2818,9 @@ export function Composer({
         {labelExtra}
       </>
     );
-  // Drawn the same whichever way who it goes to is shown, as it is beside
-  // the line over a phone's keyboard: no basis of its own, so it takes only
-  // the room the names leave, and gives way to them first.
+  // Whole headings and recipient names take another line when needed.
   const labelLine = (
-    <Label
-      htmlFor={boxId}
-      className="block min-w-0 flex-1 truncate leading-normal [&_*]:whitespace-nowrap!"
-    >
+    <Label htmlFor={boxId} className="block min-w-max flex-1 leading-normal">
       {label}
     </Label>
   );
@@ -2255,10 +2831,14 @@ export function Composer({
     <span
       data-composer-to-summary=""
       className={
-        lineShown ? "flex min-w-0 shrink" : "hidden max-w-[55%] min-w-0 shrink"
+        lineShown ? "flex min-w-0 shrink" : "hidden max-w-full min-w-0 shrink"
       }
     >
-      <ToLine recipients={recipients} picker={picker} disabled={sending} />
+      <ToLine
+        recipients={toRecipients ?? recipients}
+        picker={picker}
+        disabled={sending}
+      />
     </span>
   );
   // Every name, the box's description, so a screen reader hears who it goes
@@ -2270,7 +2850,10 @@ export function Composer({
   );
   const head =
     fold === undefined ? (
-      <div data-composer-head="" className="flex min-w-0 items-center gap-2">
+      <div
+        data-composer-head=""
+        className="flex min-w-0 flex-wrap items-center gap-2"
+      >
         {labelLine}
         {toSummary}
         {headExtra}
@@ -2285,8 +2868,9 @@ export function Composer({
         foldsTo="bottom"
         bodyId={`${boxId}-body`}
         controls={headExtra}
+        compactArrow={lineShown}
         pressTestId="composer-fold"
-        className="flex-nowrap gap-x-2"
+        className="gap-x-2"
       >
         {labelLine}
         {toSummary}
@@ -2318,7 +2902,7 @@ export function Composer({
         );
       }}
       // Positioned: the sign for files dragged over it covers it.
-      className={`relative flex flex-col gap-1.5 ${className}`}
+      className={`group/composer relative flex flex-col gap-1.5 ${className}`}
       style={
         stuck
           ? ({ "--composer-top": `${heldHeight}px` } as CSSProperties)
@@ -2402,14 +2986,19 @@ export function Composer({
         hidden={fold?.folded === true}
         className="flex flex-col gap-1.5"
       >
-        <div ref={declareKeys} data-composer-box="" className="flex flex-col">
+        <div
+          ref={declareKeys}
+          data-composer-box=""
+          className="relative flex flex-col"
+        >
+          {highlighted && <MentionMirror box={box} view={view} />}
           <Textarea
             id={boxId}
             ref={attachBox}
             aria-labelledby={
               namedBy === undefined ? undefined : `${boxId}-to ${namedBy.id}`
             }
-            value={text}
+            value={view.shown}
             // Held while its text is sent, never disabled: WebKit moves focus
             // off a focused box that is disabled, to the page, and enabling
             // it again brings none back, so on the phone the keyboard and the
@@ -2425,9 +3014,18 @@ export function Composer({
                 composing.current = false;
               }, 0);
             }}
-            // The list is the picker's own combobox; a textbox may carry
-            // no `aria-expanded` (axe `aria-allowed-attr`).
+            // The `[[` list is the picker's own combobox; a textbox may carry
+            // no `aria-expanded` (axe `aria-allowed-attr`). The "@" list is
+            // the box's: it keeps focus, and names the chosen name.
             aria-haspopup={linking === undefined ? undefined : "listbox"}
+            aria-autocomplete={mentionOpen ? "list" : undefined}
+            aria-controls={mentionOpen ? mentionListId : undefined}
+            aria-activedescendant={
+              mentionOpen
+                ? mentionOptionId(mentionListId, mentionChosen)
+                : undefined
+            }
+            onSelect={onBoxSelect}
             onKeyDown={onKeyDown}
             aria-readonly={sending || undefined}
             aria-busy={sending || undefined}
@@ -2447,7 +3045,7 @@ export function Composer({
             // Brought into view clear of the pinned label line and "To" row.
             // Held, its words are not faded: they stay readable at AA while
             // they send, and Send's own label already says it is sending.
-            className="min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress"
+            className={`min-h-0 scroll-mt-[var(--composer-top,0px)] px-4 aria-busy:cursor-progress ${highlighted ? "relative bg-transparent" : ""}`}
             hidden={previewing}
           />
           {previewing && (
@@ -2485,11 +3083,27 @@ export function Composer({
               {text.trim() === "" ? (
                 <p className="text-muted-foreground">Nothing to preview yet.</p>
               ) : (
-                <CardText text={text} shownAs="rendered" under={previewUnder} />
+                // Its mentions drawn as the card will draw them.
+                <CardText
+                  text={text}
+                  shownAs="rendered"
+                  under={previewUnder}
+                  links={draftMentions(linking)}
+                />
               )}
             </section>
           )}
         </div>
+        {mentionOpen && (
+          <MentionList
+            id={mentionListId}
+            names={mentionNames}
+            active={mentionChosen}
+            phone={phone}
+            listMax={linkListMax}
+            onPick={pickMention}
+          />
+        )}
         {/* Beside the box, not in it: the phone's bar of Markdown keys is
             declared on the box and has nothing to do in the picker. */}
         {linking !== undefined && linkAt !== null && !closed && (
@@ -2529,8 +3143,12 @@ export function Composer({
             data-composer-send-row=""
             className={`flex flex-wrap items-center gap-x-3 gap-y-1 ${pinned ? SEND_ROW_AWAY_AT_REST : ""}`}
           >
+            {/* Its own part of the row, so in a narrow pane it takes a line
+                above Send rather than pushing Send past the pane's edge. */}
+            {beforeSend ? (
+              <span className="flex shrink-0 items-center">{beforeSend}</span>
+            ) : null}
             <span className="flex shrink-0 items-center gap-x-3">
-              {beforeSend}
               <Button
                 ref={setSendButton}
                 type="submit"
@@ -2542,7 +3160,12 @@ export function Composer({
                 // press acts on nothing then (`onSend` waits on `sendable`).
                 aria-disabled={!sendable || undefined}
                 aria-describedby={
-                  heldWhy === undefined ? undefined : `${boxId}-held`
+                  [
+                    heldWhy !== undefined && `${boxId}-held`,
+                    shortcutHint && `${boxId}-hint`,
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
                 }
                 // A press keeps focus where it is, in the box being written
                 // in: taken, the bar over the keyboard went from under the
@@ -2571,14 +3194,25 @@ export function Composer({
               <div
                 ref={setNote}
                 data-composer-note=""
-                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full"
+                className="flex min-w-0 flex-[1_1_8rem] flex-wrap items-center gap-x-1 empty:hidden has-[[data-add-files-change]]:basis-full group-data-[composer-line]/composer:[&:not(:has([data-add-files-error],[data-testid=add-files-held]))]:sr-only group-data-[composer-line]/composer:[&_[data-add-files-change]]:hidden"
               />
             )}
-            {shortcutHint && (
+            {shortcutHint &&
+              detailHelp !== null &&
+              createPortal(
+                <p
+                  id={`${boxId}-hint`}
+                  className={squeezed ? "sr-only" : undefined}
+                >
+                  {shortcutLine}
+                </p>,
+                detailHelp,
+              )}
+            {shortcutHint && detailHelp === null && (
               <p
                 id={`${boxId}-hint`}
                 data-composer-hint=""
-                className="min-w-0 flex-[1_1_10rem] text-small text-muted-foreground"
+                className={`min-w-0 flex-[1_1_10rem] text-small text-muted-foreground group-data-[composer-line]/composer:sr-only ${squeezed ? "sr-only" : ""}`}
               >
                 {shortcutLine}
               </p>

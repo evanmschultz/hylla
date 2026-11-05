@@ -24,6 +24,12 @@ use crate::dto::{
     KanbanQuestion, KanbanReceipt, KanbanRun,
 };
 
+/// The links the person reads: they see every target, which the batched
+/// read asks of the one access check, and this oracle is held equal to it.
+fn person_links(links: Vec<hylla_work::Link>) -> Result<Vec<crate::dto::KanbanLink>, WorkError> {
+    kanban_links(links, |_| Ok(true))
+}
+
 async fn head_rows(
     work: &WorkGraph,
     scope: &Scope,
@@ -90,7 +96,7 @@ async fn entry(work: &WorkGraph, node: WorkNode) -> Result<KanbanEntry, KanbanBo
         to: node.to,
         sent_at: node.sent_at,
         settings_decision: crate::work_board::settings_decision(node.settings_approval.as_ref()),
-        links: kanban_links(node.links),
+        links: person_links(node.links)?,
     })
 }
 
@@ -155,8 +161,14 @@ async fn card_thread(
             WorkNodeKind::Outcome => thread.outcomes.push(entry(work, node).await?),
             WorkNodeKind::Question => {
                 let mut answers = Vec::new();
+                let mut answered_at = None;
                 for answer in incoming(work, scope, &node.id, WorkEdgeKind::Answers).await? {
                     let read = work.node_version(&answer).await?;
+                    answered_at = Some(
+                        answered_at.map_or(read.window.version_start, |at: Snapshot| {
+                            at.min(read.window.version_start)
+                        }),
+                    );
                     latest = latest.max(Some(read.window.version_start));
                     touched = touched.max(Some(
                         own_touched(work, scope, &answer, read.window.version_start).await?,
@@ -164,7 +176,47 @@ async fn card_thread(
                     answers.push(entry(work, read.node).await?);
                 }
                 let caused_by = followed_up(work, &node.id).await?;
+                let edges = work.edges_from(&node.id).await?;
+                let causes: Vec<_> = edges
+                    .iter()
+                    .filter(|edge| edge.kind == WorkEdgeKind::CausedBy)
+                    .collect();
+                if causes.len() > 1 {
+                    return Err(corrupt(&node.id, "question has more than one cause"));
+                }
+                let automatic = causes.first().is_some_and(|edge| edge.to == *card);
+                if automatic
+                    && !edges
+                        .iter()
+                        .any(|edge| edge.kind == WorkEdgeKind::On && edge.to == *card)
+                {
+                    return Err(corrupt(
+                        &node.id,
+                        "automatic question is not on its causing card",
+                    ));
+                }
+                let (title, body) = if automatic {
+                    let current = match answered_at {
+                        Some(at) => {
+                            let before = at
+                                .value()
+                                .checked_sub(1)
+                                .filter(|value| *value >= 0)
+                                .ok_or_else(|| {
+                                    corrupt(&node.id, "answer has no preceding snapshot")
+                                })?;
+                            work.head_at(Snapshot::new(before)).await?.node(card)?
+                        }
+                        None => work.node(card).await?,
+                    };
+                    let (title, body) =
+                        hylla_work::card_question_text(current.title.as_deref(), &current.body)?;
+                    (Some(title), body)
+                } else {
+                    (node.title, node.body)
+                };
                 thread.questions.push(KanbanQuestion {
+                    error: None,
                     settings_request: crate::work_board::settings_request(
                         node.settings_approval.as_ref(),
                     ),
@@ -172,15 +224,15 @@ async fn card_thread(
                     receipts: receipts(work, &node.id).await?,
                     id: node.id.as_str().to_owned(),
                     author: node.author.as_str().to_owned(),
-                    title: node.title,
-                    body: node.body,
+                    title,
+                    body,
                     label: node.label,
                     notify: node.notify,
                     caused_by,
                     answers,
                     to: node.to,
                     sent_at: node.sent_at,
-                    links: kanban_links(node.links),
+                    links: person_links(node.links)?,
                 });
             }
             other => return Err(corrupt(&node.id, format!("{other:?} node is `on` a card"))),
@@ -303,7 +355,7 @@ async fn read_board_entry(
             let free = KanbanFreeCard {
                 touched_seq,
                 thread_held: true,
-                links: kanban_links(card.links),
+                links: person_links(card.links)?,
                 parent,
                 position: if archived {
                     None
@@ -322,7 +374,7 @@ async fn read_board_entry(
                     &thread.questions,
                     &thread.outcomes,
                 ),
-                to: origin.node.to.clone(),
+                to: card.to.clone(),
                 sent_at: origin.node.sent_at.clone(),
                 id: id.as_str().to_owned(),
                 title,

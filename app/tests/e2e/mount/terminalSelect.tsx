@@ -8,7 +8,7 @@
  */
 import "@xterm/xterm/css/xterm.css";
 import "@/mobile/phoneSelect.css";
-import { ensureMonoFontsLoaded } from "@/lib/fonts";
+import { ensureMonoFontsLoaded, resolveFontFamily } from "@/lib/fonts";
 import { installDomCharMeasure } from "@/modules/terminal/lib/charMeasure";
 import {
   holdWordAt,
@@ -67,7 +67,7 @@ export async function mountTerminalSelect(lines: string[]): Promise<void> {
     rows: 20,
     scrollback: 1000,
     fontSize: 14,
-    fontFamily: '"JetBrains Mono", monospace',
+    fontFamily: resolveFontFamily(""),
     allowProposedApi: true,
   });
   term.open(host);

@@ -1,8 +1,8 @@
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { ORCH, ownCard } from "./board-own-card";
 import { openCardHeader, openPinnedBox } from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**

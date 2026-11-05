@@ -21,6 +21,8 @@ pub struct Pass {
     pub gate: String,
     pub tiers: BTreeSet<String>,
     pub scope: serde_json::Value,
+    /// The tests that timed out and then passed alone twice (DL-600), which `land.py pr` names.
+    pub flakes: Vec<String>,
 }
 
 /// Every passing run recorded against one tree.
@@ -111,11 +113,24 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
             .map(|t| t.as_str().map(str::to_owned))
             .collect::<Option<BTreeSet<String>>>()
             .with_context(|| format!("{}: a tier that is not a string", path.display()))?;
+        // A pass without the field names no flake; one that cannot be read is an error, so a
+        // pull request never says "no flakes" over a list nobody could read.
+        let flakes = match p.get("flakes") {
+            None => Vec::new(),
+            Some(f) => f
+                .as_array()
+                .with_context(|| format!("{}: `flakes` is not a list", path.display()))?
+                .iter()
+                .map(|t| t.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .with_context(|| format!("{}: a flake that is not a string", path.display()))?,
+        };
         passes.push(Pass {
             head: field("head")?,
             gate: field("gate")?,
             tiers,
             scope: p.get("scope").context("gate-stamp: missing scope")?.clone(),
+            flakes,
         });
     }
     Ok(Some(Stamp {
@@ -142,15 +157,17 @@ pub fn current(root: &Path) -> Result<(Result<String, String>, Option<Stamp>)> {
 /// recorded and the line says so.
 #[cfg(test)]
 pub fn record(root: &Path, tree: &str, gate: &str, tiers: &[String]) -> Result<Option<PathBuf>> {
-    record_scoped(root, tree, gate, tiers, &serde_json::Value::Null)
+    record_scoped(root, tree, gate, tiers, &serde_json::Value::Null, &[])
 }
 
+/// `record` with the plan's scope, and the load flakes the run re-ran and passed.
 pub fn record_scoped(
     root: &Path,
     tree: &str,
     gate: &str,
     tiers: &[String],
     scope: &serde_json::Value,
+    flakes: &[String],
 ) -> Result<Option<PathBuf>> {
     if tree.is_empty() {
         println!(
@@ -191,6 +208,7 @@ pub fn record_scoped(
         gate: gate.to_owned(),
         tiers,
         scope: scope.clone(),
+        flakes: flakes.to_vec(),
     });
     let doc = serde_json::json!({
         "schema": 2,
@@ -200,6 +218,7 @@ pub fn record_scoped(
             "gate": p.gate,
             "tiers": p.tiers,
             "scope": p.scope,
+            "flakes": p.flakes,
         })).collect::<Vec<_>>(),
     });
     let parent = stamp.path.parent().expect("a stamp path has a directory");
@@ -211,10 +230,15 @@ pub fn record_scoped(
     std::fs::rename(&tmp, &stamp.path)
         .with_context(|| format!("renaming {} into place", tmp.display()))?;
     println!(
-        "gate-stamp: recorded {} tier(s) against tree {} in {}",
+        "gate-stamp: recorded {} tier(s) against tree {} in {}{}",
         stamp.passes.last().map_or(0, |p| p.tiers.len()),
         &tree[..12],
-        stamp.path.display()
+        stamp.path.display(),
+        if flakes.is_empty() {
+            String::new()
+        } else {
+            format!(", {} flakes re-run: {}", flakes.len(), flakes.join(", "))
+        }
     );
     Ok(Some(stamp.path))
 }
@@ -341,9 +365,44 @@ mod tests {
             land.contains(&format!("ROLLUP_CHECK = \"{}\"", ci_job::ROLLUP_JOB)),
             "land.py waits for another roll-up check"
         );
-        for field in ["\"tree\"", "\"passes\"", "\"head\""] {
+        for field in ["\"tree\"", "\"passes\"", "\"head\"", "\"flakes\""] {
             assert!(land.contains(field), "land.py no longer reads {field}");
         }
+    }
+
+    /// The load flakes a pass re-ran are recorded with it and read back; a pass without the
+    /// field names none; a list that is not strings is an error, never "no flakes".
+    #[test]
+    fn a_pass_records_the_flakes_it_re_ran() {
+        let d = repo();
+        let root = d.path();
+        let tree = clean_tree(root).unwrap().unwrap();
+        let flake = "e2e [desktop-1280x800] › a.spec.ts › t".to_owned();
+        record_scoped(
+            root,
+            &tree,
+            "g",
+            &tiers(&["e2e,e2e-full"]),
+            &serde_json::json!({"merge_base": "m"}),
+            std::slice::from_ref(&flake),
+        )
+        .unwrap();
+        record(root, &tree, "g", &tiers(&["lint"])).unwrap();
+        let s = load(root, &tree).unwrap().unwrap();
+        assert_eq!(s.passes[0].flakes, vec![flake]);
+        assert!(s.passes[1].flakes.is_empty());
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc["passes"][1].as_object_mut().unwrap().remove("flakes");
+        std::fs::write(&s.path, doc.to_string()).unwrap();
+        assert!(
+            load(root, &tree).unwrap().unwrap().passes[1]
+                .flakes
+                .is_empty()
+        );
+        doc["passes"][0]["flakes"] = serde_json::json!([1]);
+        std::fs::write(&s.path, doc.to_string()).unwrap();
+        assert!(load(root, &tree).is_err());
     }
 
     #[test]

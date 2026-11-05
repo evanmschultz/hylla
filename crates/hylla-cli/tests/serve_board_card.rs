@@ -7,7 +7,7 @@
 //! test asserting on `CardDto` would pass with the fields dropped on the way out.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
@@ -64,7 +64,7 @@ fn serve_one_response(
     name: &str,
     args: Value,
 ) -> (Value, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .args(pin)
@@ -280,6 +280,9 @@ async fn an_orchestrator_card_is_asked_answered_and_read_back_over_stdio() {
     assert_eq!(cards.len(), 1, "{slim}");
     assert_eq!(cards[0]["questions"], json!([]), "{slim}");
     assert_eq!(cards[0]["counts"]["questions"], json!(1), "{slim}");
-    assert_eq!(slim["filtered"]["not_named"], json!(1), "{slim}");
+    // No other card was read, so the wire holds no count of the board.
+    for absent in ["on_board", "archived", "not_named"] {
+        assert!(slim["filtered"].get(absent).is_none(), "{absent}: {slim}");
+    }
     assert_eq!(slim["filtered"]["threads_omitted"], json!(true), "{slim}");
 }

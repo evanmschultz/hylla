@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 import { expectInsideScroller } from "./steady";
 
 /**
@@ -568,7 +568,7 @@ test.describe("board card linked files (live devserver)", () => {
   });
 });
 
-test("serves pdf.js its data files from the app, and never the GPL font it carries", async ({
+test("serves pdf.js its data files from the app, and no font file at all", async ({
   page,
 }) => {
   const head = async (path: string) => {
@@ -578,26 +578,32 @@ test("serves pdf.js its data files from the app, and never the GPL font it carri
       start: (await res.body()).subarray(0, 4).toString("latin1"),
     };
   };
-  // A Foxit font, a character map and the no-WebAssembly image decoder.
-  const foxit = await head("/pdfjs/standard_fonts/FoxitSymbol.pfb");
-  expect(foxit.type).toBe("application/octet-stream");
+  // A character map and the no-WebAssembly image decoder.
   expect((await head("/pdfjs/cmaps/UniJIS-UTF16-H.bcmap")).type).toBe(
     "application/octet-stream",
   );
   expect((await head("/pdfjs/wasm/openjpeg_nowasm_fallback.js")).type).toBe(
     "text/javascript",
   );
-  // Liberation Sans is GPL. A TrueType file starts with these four bytes;
-  // whatever answers at its path must not be one.
-  for (const gpl of [
+  // Hylla ships no font files (DL-729 item 1): a PDF that leaves a standard
+  // font out is drawn with the device's own. pdf.js carries the Foxit Type 1
+  // fonts and the GPL Liberation Sans; whatever answers at their paths must
+  // be neither. A Type 1 font starts with 0x80 0x01, a TrueType one with
+  // these four bytes.
+  for (const font of [
+    "/pdfjs/standard_fonts/FoxitSymbol.pfb",
+    "/pdfjs/standard_fonts/FoxitDingbats.pfb",
+    "/pdfjs/standard_fonts/FoxitSans.pfb",
+    "/pdfjs/standard_fonts/LICENSE_FOXIT",
     "/pdfjs/standard_fonts/LiberationSans-Regular.ttf",
     "/pdfjs/standard_fonts/LiberationSans-Bold.ttf",
     "/pdfjs/standard_fonts/LICENSE_LIBERATION",
   ]) {
-    const got = await head(gpl);
-    expect(got.type, gpl).not.toMatch(/font|octet-stream/);
-    expect(got.start, gpl).not.toBe("\x00\x01\x00\x00");
-    expect(got.start, gpl).not.toBe("LICE");
+    const got = await head(font);
+    expect(got.type, font).not.toMatch(/font|octet-stream/);
+    expect(got.start.slice(0, 2), font).not.toBe("\x80\x01");
+    expect(got.start, font).not.toBe("\x00\x01\x00\x00");
+    expect(got.start, font).not.toBe("LICE");
   }
   // Nothing outside the declared folders is reachable through the route.
   const outside = await head("/pdfjs/wasm/..%2Fpackage.json");

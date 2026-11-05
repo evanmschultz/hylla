@@ -32,6 +32,25 @@ async fn settings() -> SettingsDb {
     settings
 }
 
+#[tokio::test]
+async fn board_sync_decl_returns_the_edited_comment_timeout() {
+    let settings = settings().await;
+    settings.seed_default_board_sync().await.expect("seed");
+    for timeout in [73_000, 1, 91_234] {
+        let mut declared = settings
+            .board_sync()
+            .await
+            .expect("read")
+            .expect("declaration");
+        declared.comment_timeout_ms = std::num::NonZeroU64::new(timeout).expect("positive");
+        settings.board_sync_set(&declared).await.expect("edit");
+        let actual = board_sync_decl(&settings)
+            .await
+            .expect("frontend declaration");
+        assert_eq!(actual.comment_timeout_ms, timeout);
+    }
+}
+
 fn evan() -> Author {
     Author::new("evan").expect("author")
 }
@@ -300,7 +319,17 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
     let work = work_on_disk(dir.path()).await;
     let settings = settings().await;
     let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
-    let a = work.create_card(new_card("a"), &cols).await.unwrap();
+    // The person's own card: only a card's maker edits its words.
+    let a = work
+        .create_card(
+            hylla_work::NewCard {
+                author: evan(),
+                ..new_card("a")
+            },
+            &cols,
+        )
+        .await
+        .unwrap();
     let b = work.create_card(new_card("b"), &cols).await.unwrap();
     let c = work.create_card(new_card("c"), &cols).await.unwrap();
     let said = work
@@ -376,6 +405,8 @@ async fn only_what_changed_since_arrives_and_rebuilds_the_board() {
             title: Some("a, retitled".into()),
             body: None,
             links: None,
+            to: None,
+            editors: None,
         },
         evan(),
     )
@@ -1254,6 +1285,7 @@ async fn the_archived_lane_pages_every_card_once_within_the_budget() {
         .board_sync_set(&hylla_settings::BoardSync {
             mark_poll_ms: std::num::NonZeroU64::new(1000).unwrap(),
             archived_page_bytes: std::num::NonZeroU64::new(u64::try_from(budget).unwrap()).unwrap(),
+            comment_timeout_ms: std::num::NonZeroU64::new(60_000).unwrap(),
         })
         .await
         .unwrap();

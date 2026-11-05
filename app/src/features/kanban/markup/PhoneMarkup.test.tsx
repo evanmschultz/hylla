@@ -7,6 +7,7 @@ import {
 } from "@/features/attachments/attachmentBoundary.test-support";
 import { stubDraftStorage } from "@/lib/fieldDraft.test-support";
 import type { KanbanAttachment, KanbanFreeCard } from "@/lib/hylla";
+import { RemoteError } from "@/lib/remote/rpcClient";
 import { useWorkingFolder } from "@/lib/workingFolder";
 import type { LinkedFile } from "@/modules/editor/lib/linkedFiles";
 import { clearMocks } from "@tauri-apps/api/mocks";
@@ -111,6 +112,8 @@ function card(files: KanbanAttachment[]): KanbanFreeCard {
     questions: [],
     outcomes: [],
     attachments: files,
+    // A reply starts with the card's own recipients.
+    to: [...DEFAULT_TO],
   };
 }
 
@@ -285,6 +288,65 @@ describe("marking up a file from a card on the phone", () => {
     await waitFor(() => expect(second.onOpenFile).toHaveBeenCalled());
     expect(second.onOpenFile.mock.calls[0][1].card).toBeUndefined();
     expect(desktopOnly.phone.sent).toEqual([]);
+  });
+
+  // Wrong fix: a fresh key on the first send, so the copies saved under the
+  // markup's id are never settled by it.
+  it("sends first under the markup's own id", async () => {
+    vi.stubEnv("MODE", "mobile");
+    const d = desk();
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    await markUp("shot.png");
+    const sheet = await screen.findByTestId("markup-sheet");
+    const [id] = [...d.phone.kept.keys()];
+    const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Fix this" } });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(d.calls("hylla_card_comment")).toHaveLength(1));
+    const [sent] = d.calls("hylla_card_comment");
+    expect((sent?.request as { key: string }).key).toBe(id);
+  });
+
+  // Wrong fix: the words left out of the compare, the bug a comment had.
+  it("takes a new key for changed words, and the same key for the same words", async () => {
+    vi.stubEnv("MODE", "mobile");
+    let tries = 0;
+    const d = desk(() => {
+      tries += 1;
+      if (tries <= 2) {
+        throw new RemoteError("disconnected", "reply lost after commit");
+      }
+      return {
+        node_id: "hylla.work@main/comment/m",
+        card_id: CARD,
+        attached: 1,
+      };
+    });
+    d.phone.viewer = () => [{ name: "shot-markup.png", bytes: INKED }];
+    open(d, [file("shot.png", "image/png")]);
+    await markUp("shot.png");
+    const sheet = await screen.findByTestId("markup-sheet");
+    const box = within(sheet).getByRole("textbox") as HTMLTextAreaElement;
+    const button = (): HTMLButtonElement =>
+      within(sheet).getByRole("button", { name: "Send" }) as HTMLButtonElement;
+    const sendAs = async (words: string, nth: number): Promise<void> => {
+      fireEvent.change(box, { target: { value: words } });
+      await waitFor(() => expect(button().disabled).toBe(false));
+      fireEvent.click(button());
+      await waitFor(() =>
+        expect(d.calls("hylla_card_comment")).toHaveLength(nth),
+      );
+    };
+    await sendAs("Fix this", 1);
+    await within(sheet).findByText("No reply yet");
+    await sendAs("Fix that", 2);
+    await sendAs("Fix this", 3);
+    const keys = d
+      .calls("hylla_card_comment")
+      .map((c) => (c.request as { key: string }).key);
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
   });
 
   it("keeps the words and the copy when a send fails, and sending again saves the copy once", async () => {

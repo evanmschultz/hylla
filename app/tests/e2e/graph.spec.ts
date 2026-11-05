@@ -1,7 +1,11 @@
-import { expect, type Page, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
 import { pickCandidateNode } from "./hover-sweep";
-import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
+import { expect, type Page, test } from "./protocol-capture";
+import {
+  ingestStandalone,
+  makeStandaloneRepo,
+  type StandaloneRepo,
+} from "./standalone-repo";
 
 /**
  * FE1e — the DURABLE graph e2e suite: locks the full FE1a–d lifecycle end to
@@ -41,9 +45,12 @@ const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
 
 /** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
  * ingest root, and why this tree is smaller than the seeded fixture. */
-const growthRepo = makeStandaloneRepo("graph-growth");
+let growthRepo: StandaloneRepo;
 
-test.afterAll(() => growthRepo.remove());
+test.beforeAll(() => {
+  growthRepo = makeStandaloneRepo("graph-growth");
+});
+test.afterAll(() => growthRepo?.remove());
 
 /**
  * Narrow, data-only DEV seam. Renderer methods and point coordinates remain
@@ -177,66 +184,112 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     ).not.toBeNull();
     if (!pick) return;
 
-    await page.mouse.click(pick.sx, pick.sy);
-    await expect(page.getByTestId("graph-selection")).toHaveText(
-      `selected: ${pick.id}`,
-      { timeout: 8_000 },
-    );
+    // Hold a real successful reply so loading cannot disappear before we see it.
+    function holdNodeResponse(id: string) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { id, gate, release, claimed: false, responseHeld: false };
+    }
+    let heldDetail = holdNodeResponse(pick.id);
+    try {
+      await page.route(/\/node(?:\?|$)/, async (route) => {
+        const request = route.request();
+        const hold = heldDetail;
+        if (
+          request.method() !== "GET" ||
+          new URL(request.url()).searchParams.get("id") !== hold.id ||
+          hold.claimed
+        ) {
+          await route.continue();
+          return;
+        }
+        hold.claimed = true;
+        const response = await route.fetch();
+        expect(response.ok()).toBe(true);
+        hold.responseHeld = true;
+        await hold.gate;
+        await route.fulfill({ response });
+      });
 
-    // Selection wired → FE1d panel opens + fetches node_detail (live 200).
-    const panel = page.getByTestId("node-detail-panel");
-    await expect(panel).toBeVisible({ timeout: 8_000 });
-    const idNode = page.getByTestId("node-detail-id");
-    await expect(idNode).toBeVisible({ timeout: 8_000 });
-    const firstId = (await idNode.textContent())?.trim() ?? "";
-    expect(firstId).toBe(pick.id);
-    // Panel identity matches the store selection (no cross-wire).
-    expect(
-      (await page.getByTestId("graph-selection").textContent()) ?? "",
-    ).toContain(firstId);
-    expect(
-      ((await page.getByTestId("node-detail-kind").textContent()) ?? "").trim()
-        .length,
-    ).toBeGreaterThan(0);
+      await page.mouse.click(pick.sx, pick.sy);
+      await expect(page.getByTestId("graph-selection")).toHaveText(
+        `selected: ${pick.id}`,
+        { timeout: 8_000 },
+      );
 
-    await page.screenshot({
-      path: `.playwright-mcp/fe1e-detail-${testInfo.project.name}.png`,
-      fullPage: true,
-    });
+      const panel = page.getByTestId("node-detail-panel");
+      const idNode = page.getByTestId("node-detail-id");
+      const loading = panel.getByRole("status", {
+        name: "Loading node detail",
+      });
+      await expect.poll(() => heldDetail.responseHeld).toBe(true);
+      await expect(panel).toBeVisible({ timeout: 8_000 });
+      await expect(loading).toBeVisible();
+      await expect(idNode).toHaveCount(0);
+      heldDetail.release();
 
-    // Edge-row nav: clicking a peer row re-selects it (panel doubles as a nav
-    // surface, no second GraphCanvas round-trip). A container must expose at
-    // least one outgoing `contains` row; absence is a contract failure.
-    const outgoingEdgeRows = page
-      .getByTestId("node-detail-outgoing")
-      .locator("button");
-    expect(
-      await outgoingEdgeRows.count(),
-      "container detail must expose an outgoing edge row",
-    ).toBeGreaterThan(0);
-    await outgoingEdgeRows.first().click();
-    await expect
-      .poll(async () => (await idNode.textContent())?.trim() ?? firstId, {
-        timeout: 8_000,
-      })
-      .not.toBe(firstId);
-    const navigatedId = (await idNode.textContent())?.trim() ?? "";
-    expect(navigatedId.length).toBeGreaterThan(0);
-    await expect(page.getByTestId("graph-selection")).toHaveText(
-      `selected: ${navigatedId}`,
-    );
+      // Selection wired → FE1d panel opens + fetches node_detail (live 200).
+      await expect(idNode).toBeVisible({ timeout: 8_000 });
+      const firstId = (await idNode.textContent())?.trim() ?? "";
+      expect(firstId).toBe(pick.id);
+      // Panel identity matches the store selection (no cross-wire).
+      expect(
+        (await page.getByTestId("graph-selection").textContent()) ?? "",
+      ).toContain(firstId);
+      expect(
+        (
+          (await page.getByTestId("node-detail-kind").textContent()) ?? ""
+        ).trim().length,
+      ).toBeGreaterThan(0);
 
-    // Esc closes the inspector (selection cleared).
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0, { timeout: 8_000 });
-    await expect(page.getByTestId("graph-selection")).toHaveText(
-      "selected: none",
-      { timeout: 8_000 },
-    );
-    await expect(
-      page.locator('[role="alert"], [data-tone="error"]'),
-    ).toHaveCount(0);
-    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+      await page.screenshot({
+        path: `.playwright-mcp/fe1e-detail-${testInfo.project.name}.png`,
+        fullPage: true,
+      });
+
+      // Edge-row nav: clicking a peer row re-selects it (panel doubles as a nav
+      // surface, no second GraphCanvas round-trip). A container must expose at
+      // least one outgoing `contains` row; absence is a contract failure.
+      const outgoingEdgeRows = page
+        .getByTestId("node-detail-outgoing")
+        .locator("button");
+      expect(
+        await outgoingEdgeRows.count(),
+        "container detail must expose an outgoing edge row",
+      ).toBeGreaterThan(0);
+      const peerId = await outgoingEdgeRows.first().getAttribute("title");
+      expect(peerId).toBeTruthy();
+      if (!peerId) throw new Error("outgoing edge row has no peer id");
+      heldDetail = holdNodeResponse(peerId);
+      await outgoingEdgeRows.first().click();
+      await expect.poll(() => heldDetail.responseHeld).toBe(true);
+      await expect(loading).toBeVisible();
+      await expect(idNode).toHaveCount(0);
+      heldDetail.release();
+      await expect(idNode).toHaveText(peerId, { timeout: 8_000 });
+      const navigatedId = (await idNode.textContent())?.trim() ?? "";
+      expect(navigatedId.length).toBeGreaterThan(0);
+      await expect(page.getByTestId("graph-selection")).toHaveText(
+        `selected: ${navigatedId}`,
+      );
+
+      // Esc closes the inspector (selection cleared).
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0, { timeout: 8_000 });
+      await expect(page.getByTestId("graph-selection")).toHaveText(
+        "selected: none",
+        { timeout: 8_000 },
+      );
+      await expect(
+        page.locator('[role="alert"], [data-tone="error"]'),
+      ).toHaveCount(0);
+      expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    } finally {
+      heldDetail.release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 
   // Historical DL-29 FC2: the former docked inspector resized the canvas between

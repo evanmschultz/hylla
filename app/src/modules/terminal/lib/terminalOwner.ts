@@ -5,11 +5,18 @@
  */
 
 import { onLinkStatus } from "@/lib/remote/linkStatus";
+import {
+  ListenRefused,
+  sayListenRefused,
+} from "@/modules/notices/listenRefused";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export const TERMINAL_OWNER_EVENT = "hylla:terminal-owner";
+
+/** Whether this page has said its owner listen was refused. */
+let ownerRefusalSaid = false;
 
 /** `share.rs`: connection ids start at 1, so 0 can only be the machine itself. */
 export const DESKTOP_CONNECTION = 0;
@@ -267,9 +274,29 @@ export function watchOwnership(
     if (status === "live") read();
   });
 
+  // A refused listen is said at once: a rejection left until cleanup is an
+  // unhandled one. The reads above still keep the owner current.
   const stop = listen<unknown>(TERMINAL_OWNER_EVENT, (event) => {
     const next = ownershipOf(event.payload);
     if (next !== null) heard(next);
+  }).catch((e: unknown) => {
+    // Once a page: every watcher asks, and a notice the person closed stays
+    // closed.
+    if (!ownerRefusalSaid) {
+      ownerRefusalSaid = true;
+      sayListenRefused(
+        new ListenRefused(
+          TERMINAL_OWNER_EVENT,
+          "a change of who holds this terminal will not be heard",
+          {
+            title: "Hylla cannot hear who holds a terminal.",
+            body: "If someone else takes a terminal, this screen may show it late.",
+          },
+          e,
+        ),
+      );
+    }
+    return () => {};
   });
 
   return () => {

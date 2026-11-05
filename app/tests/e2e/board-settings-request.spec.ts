@@ -1,16 +1,20 @@
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder, WCAG_TAGS } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
-import { openPinnedBox } from "./card-box";
+import {
+  openPinnedBox,
+  type RecipientWordsSight,
+  recipientWordsSight,
+} from "./card-box";
 import { collectBrowserErrors } from "./console-collectors";
 import {
   fakeKeyboard,
   mountPhoneHandling,
   showKeyboard,
 } from "./fake-keyboard";
+import { expect, type Locator, type Page, test } from "./protocol-capture";
 import { workResults, workWrite, workWrites } from "./work-writes";
 
 /**
@@ -375,13 +379,10 @@ test.describe("a settings request on the board (live devserver)", () => {
   });
 
   /**
-   * On a phone, the answer box's folded "To" on its Reason line reads
-   * "To: builder +n" with no gap before "+n", keyboard up and down. That line
-   * is drawn hidden until the keyboard comes up, by a style alone: "builder",
-   * measured while hidden, was never measured again once shown, and kept the
-   * room of a longer name, a gap before "+n" (seen on the simulator).
+   * Every recipient stays whole with the keyboard up and down. A real,
+   * unbroken name forces wrapping instead of letting a short-name case pass.
    */
-  test("the answer box's folded To reads 'builder +n' with no gap, keyboard up and down", async ({
+  test("the answer box's folded To shows whole names that wrap, keyboard up and down", async ({
     page,
   }, testInfo) => {
     test.skip(
@@ -401,6 +402,20 @@ test.describe("a settings request on the board (live devserver)", () => {
       ],
       { cardKey, agentId: "builder" },
     );
+    const longName = "wholeunbrokendispatchrecipient".repeat(5);
+    workWrites(
+      [
+        [
+          "hylla_card_comment",
+          {
+            card_id: cardKey,
+            agent_id: longName,
+            body: "A long recipient is available.",
+          },
+        ],
+      ],
+      { cardKey, agentId: longName },
+    );
     const errors = collectBrowserErrors(page);
     await page.addInitScript(fakeKeyboard);
     // A width settled a frame late reaches the page as a window error alone.
@@ -417,7 +432,13 @@ test.describe("a settings request on the board (live devserver)", () => {
       await page.emulateMedia({ colorScheme: scheme });
       Object.assign(
         seen,
-        await answerToRoom(page, asked, scheme, testInfo.outputPath(".")),
+        await answerToRoom(
+          page,
+          asked,
+          scheme,
+          testInfo.outputPath("."),
+          longName,
+        ),
       );
       expect(
         await page.evaluate(
@@ -428,11 +449,9 @@ test.describe("a settings request on the board (live devserver)", () => {
     }
     for (const [at, r] of Object.entries(seen)) {
       const said = `${project} ${at}: ${JSON.stringify(r)}`;
-      expect.soft(r.name, said).toBe("builder");
-      expect.soft(r.cut, said).toBe(false);
-      expect
-        .soft(r.after, `room after "builder", ${said}`)
-        .toBeLessThanOrEqual(1);
+      expect.soft(r.whole, said).toBe(true);
+      expect.soft(r.ellipsis, said).toBe(false);
+      expect.soft(r.lines, said).toBeGreaterThan(1);
     }
     // Seen with the keyboard up in both modes; down, where the line shows.
     testInfo.annotations.push({
@@ -446,16 +465,7 @@ test.describe("a settings request on the board (live devserver)", () => {
   });
 });
 
-/** Where the answer box's first name ends, against its box and the "+n". */
-interface Room {
-  name: string | null;
-  more: string;
-  least: string;
-  whole: number;
-  cut: boolean;
-  after: number;
-  toPlus: number;
-}
+type Room = RecipientWordsSight;
 
 /**
  * Opens the request on a phone, picks builder first and the rest after with
@@ -467,6 +477,7 @@ async function answerToRoom(
   asked: Asked,
   scheme: "light" | "dark",
   outDir: string,
+  longName: string,
 ): Promise<Record<string, Room>> {
   const detail = await openRequest(page, asked);
   await mountPhoneHandling(page);
@@ -511,6 +522,7 @@ async function answerToRoom(
   ) as string[];
   const rest = before.filter((n) => n !== "builder");
   if (rest.length === 0) rest.push(ASKER);
+  if (!rest.includes(longName)) rest.push(longName);
   for (const name of before) await tick(name);
   await tick("builder");
   for (const name of rest) await tick(name);
@@ -522,36 +534,21 @@ async function answerToRoom(
   );
 
   const line = form.getByTestId("composer-to-line");
-  const room = () =>
-    line.evaluate((b): Room => {
-      const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
-      const more = name.nextElementSibling as HTMLElement | null;
-      const range = document.createRange();
-      range.selectNodeContents(name);
-      const text = range.getBoundingClientRect();
-      const moreRange = document.createRange();
-      if (more !== null) moreRange.selectNodeContents(more);
-      return {
-        name: name.textContent,
-        more: more?.textContent ?? "",
-        least: getComputedStyle(name).minWidth,
-        whole: name.scrollWidth,
-        cut: name.scrollWidth > name.clientWidth,
-        // Past the name's last letter, inside its own box.
-        after: name.getBoundingClientRect().right - text.right,
-        // From the name's last letter to the "+": one space's width.
-        toPlus:
-          more === null
-            ? -1
-            : moreRange.getBoundingClientRect().left - text.right,
-      };
-    });
+  const expectedWords = `To ${["builder", ...rest].slice(0, -1).join(", ")} and ${rest.at(-1)}`;
+  const room = async () => {
+    await expect(line.locator("[data-composer-to-words]")).toHaveText(
+      expectedWords,
+    );
+    return recipientWordsSight(line);
+  };
 
   const seen: Record<string, Room> = {};
   await reason.click();
   await showKeyboard(page, 300);
   await expect(line).toBeVisible();
-  await expect(line).toContainText(`To: builder +${rest.length}`);
+  await expect(line.locator("[data-composer-to-words]")).toHaveText(
+    expectedWords,
+  );
   await transitionsDone(page);
   seen[`${scheme}-up`] = await room();
   await line.screenshot({

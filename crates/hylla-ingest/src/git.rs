@@ -22,7 +22,7 @@
 //! repo. The old `git status` subprocess did exactly that — a repo-local
 //! `.git/config core.fsmonitor=<script>` or a `.gitattributes` `filter=evil` +
 //! `[filter "evil"] clean=<script>` let the untrusted repo run arbitrary
-//! commands during a provenance probe (RCE). [`gix`](gix) reads objects, refs,
+//! commands during a provenance probe (RCE). [`gix`] reads objects, refs,
 //! and the worktree DIRECTLY — no `git` process is ever spawned by this module.
 //!
 //! ## The one linked filter that must stay DEAD ([`open_worktree`])
@@ -76,7 +76,7 @@ pub struct CommitProvenance {
 ///
 /// Variant SHAPES are stable API (re-exported via `lib.rs`, wrapped by
 /// `IngestError::Git`). Since V1c-gix replaced the `git` subprocess with in-
-/// process [`gix`](gix), the process-only variants
+/// process [`gix`], the process-only variants
 /// ([`Spawn`](Self::Spawn)/[`Wait`](Self::Wait)/[`Timeout`](Self::Timeout)/
 /// [`NonUtf8`](Self::NonUtf8)/[`ParseOrdinal`](Self::ParseOrdinal)) are retained
 /// for that stability but are no longer produced; live gix failures surface as
@@ -111,7 +111,7 @@ pub enum GitError {
         args: String,
     },
     /// `repo_root` is not inside a usable git work tree — no ordinal exists.
-    /// [`gix`](gix) could not open a worktree repo there (absent/corrupt `.git`,
+    /// [`gix`] could not open a worktree repo there (absent/corrupt `.git`,
     /// or a bare repo with no work tree). The open cause is intentionally
     /// dropped: this mirrors the old `--is-inside-work-tree` boolean contract,
     /// where any non-`true` answer is uniformly "not a git repo".
@@ -153,7 +153,7 @@ pub enum GitError {
     },
 }
 
-/// Wrap any [`gix`](gix) error as [`GitError::Command`] with a stable operation
+/// Wrap any [`gix`] error as [`GitError::Command`] with a stable operation
 /// description. Centralizes the gix→typed mapping so callers branch on the
 /// VARIANT, never on the stringified cause.
 fn op_failed(args: impl Into<String>, err: impl std::fmt::Display) -> GitError {
@@ -176,7 +176,7 @@ fn deny_repo_local_config(meta: &gix::config::file::Metadata) -> bool {
     meta.source.kind() != gix::config::source::Kind::Repository
 }
 
-/// Open `repo_root` as an in-process [`gix`](gix) worktree repo hardened against
+/// Open `repo_root` as an in-process [`gix`] worktree repo hardened against
 /// executing ingested code: [`isolated`](gix::open::Options::isolated) drops all
 /// env-borne config (`GIT_DIR` retarget, `GIT_CONFIG_*` injection), and
 /// [`deny_repo_local_config`] empties the external filter-driver set. A bare or

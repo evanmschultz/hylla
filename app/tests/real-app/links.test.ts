@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cliEnv, serveFolder, workWrite, workWrites } from "../e2e/work-writes";
 import { withLinksDiagnostic } from "./links-diagnostic";
 import { openScratchFile } from "./scratch-file";
+import { terminalTypingSurface } from "./terminal-typing";
 import { OPEN_PALETTE, WebDriver } from "./webdriver";
 
 /**
@@ -401,7 +402,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     const comment = workWrite("hylla_card_comment", {
       card_key: key,
       author: "realapp-builder",
-      body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). @${ORCH} please check the size limit.`,
+      // A mention is its person link; the typed `@${ORCH}` is only words.
+      body: `The read refuses a file that changed: see [attachment.rs L540–585](./ref/r1). [@${REVIEWER}](./ref/p1) and @${ORCH}, please check the size limit.`,
       links: [
         {
           key: "r1",
@@ -500,7 +502,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
         ],
         people: [REVIEWER],
         note: true,
-        marked: [`@${ORCH}`],
+        marked: [`@${REVIEWER}`],
       });
 
       // The file tree off, so a narrow window gives the card most of its room.
@@ -846,9 +848,11 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
     await wd.press(""); // Return
     return wd.until("the link in the box", () =>
       wd.run<string | null>(
+        // The box shows the link as its words, marked; the text keeps it.
         `const b = document.querySelector(arguments[0]);
-         return b && b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
+         return b && document.querySelector(arguments[1] + " [data-link-shown]") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
         box,
+        form,
       ),
     );
   }
@@ -922,12 +926,12 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       ),
     );
     expect(await linkCard(reply, "That one: ", `Sent target ${stamp}`)).toBe(
-      `That one: [Sent target ${stamp}](./ref/r1)`,
+      `That one: Sent target ${stamp}`,
     );
     await wd.click(
       await pick(
         "Send reply",
-        `return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
+        `return [...document.querySelectorAll(arguments[0] + ' button:not([aria-disabled="true"])')].find((b) => b.textContent.trim() === "Send reply" || b.getAttribute("aria-label") === "Send reply") ?? null;`,
         reply,
       ),
     );
@@ -961,7 +965,7 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       title,
     );
     expect(await linkCard(newForm, "After ", `Sent target ${stamp}`)).toBe(
-      `After [Sent target ${stamp}](./ref/r1)`,
+      `After Sent target ${stamp}`,
     );
     await shot("sent-2-new-card");
     await wd.click(
@@ -1084,6 +1088,17 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       expect(await axeAll(form)).toEqual([]);
       await looks("picker-open", "[data-link-picker]");
 
+      // Files are one of the picker's modes (DL-687): its File tab.
+      await wd.click(
+        await wd.until("the File tab", () =>
+          wd.find('[data-link-picker] [role="tab"][data-link-mode-tab="file"]'),
+        ),
+      );
+      await wd.until("the File tab chosen", () =>
+        wd.run<boolean | null>(
+          `return document.querySelector('[data-link-picker]')?.getAttribute("data-link-mode") === "file" || null;`,
+        ),
+      );
       await wd.type(
         await wd.until("the query", () => wd.find(query)),
         "attachment",
@@ -1170,7 +1185,14 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
             box,
           ),
       );
-      expect(linked).toBe("See [attachment.rs L540–585](./ref/r1)");
+      // The box shows the link as its words, marked; the text keeps the link.
+      expect(linked).toBe("See attachment.rs L540–585");
+      expect(
+        await wd.run<string[]>(
+          `return [...document.querySelectorAll(arguments[0] + " [data-link-shown]")].map((m) => m.textContent);`,
+          form,
+        ),
+      ).toEqual(["attachment.rs L540–585"]);
 
       await wd.click(
         await pick(
@@ -1213,11 +1235,16 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       const again = await wd.until("the card linked", () =>
         wd.run<string | null>(
           `const b = document.querySelector(arguments[0]);
-           return b.value.includes("](./ref/") ? b.value : null;`,
+           const m = document.querySelector(arguments[1] + " [data-link-shown]");
+           return m && !document.querySelector("[data-link-picker]") ? b.value + "|" + m.textContent : null;`,
           box,
+          form,
         ),
       );
-      expect(again).toMatch(/^x \[.+\]\(\.\/ref\/r1\)$/);
+      // The box shows "x " then the card's words, and nothing of its link.
+      const [shown, words] = again.split("|");
+      expect(words).not.toBe("");
+      expect(shown).toBe(`x ${words}`);
     } finally {
       await wd.setSize(before.width, before.height);
       await wd.invoke("plugin:event|emit", {
@@ -1451,16 +1478,25 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       COMMENT_QUERY,
     );
     await wd.press(""); // Return
-    const box = await wd.until("the link in the box", () =>
-      wd.run<string | null>(
-        `const b = document.querySelector(arguments[0]);
-         return b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
-        COMMENT_BOX,
-      ),
-    );
-    expect(box).toBe(`PASTED over all [${title}](./ref/r1)`);
+    const box = await wd.until("the link in the box", () => linkInBox());
+    expect(box).toEqual({ box: `PASTED over all ${title}`, words: [title] });
     await shot("paste-1-spaced");
   }, 240_000);
+
+  /**
+   * The comment box's text and the words of each link it shows marked, once
+   * a link is in and the picker is closed; null until then. The box shows a
+   * link as its words; the text sent keeps the link.
+   */
+  function linkInBox(): Promise<{ box: string; words: string[] } | null> {
+    return wd.run<{ box: string; words: string[] } | null>(
+      `const marks = [...document.querySelectorAll(arguments[1] + " [data-link-shown]")];
+       if (marks.length === 0 || document.querySelector("[data-link-picker]")) return null;
+       return { box: document.querySelector(arguments[0]).value, words: marks.map((m) => m.textContent) };`,
+      COMMENT_BOX,
+      COMMENT,
+    );
+  }
 
   /** Return on the row chosen, and the picker closed by the pick. */
   async function returnAndClose(): Promise<void> {
@@ -1522,14 +1558,8 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       );
       await returnAndClose();
     }
-    const box = await wd.until("the link in the box", () =>
-      wd.run<string | null>(
-        `const b = document.querySelector(arguments[0]);
-         return b.value.includes("](./ref/") && !document.querySelector("[data-link-picker]") ? b.value : null;`,
-        COMMENT_BOX,
-      ),
-    );
-    expect(box).toBe(`Q [${title}](./ref/r1)`);
+    const box = await wd.until("the link in the box", () => linkInBox());
+    expect(box).toEqual({ box: `Q ${title}`, words: [title] });
     await shot("quick-1-right-card");
   }, 240_000);
 
@@ -1585,6 +1615,15 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       }
     }
     await wd.setSize(before.width, before.height);
+    await wd.until("the visual tour's original viewport restored", async () =>
+      (await wd.run<boolean>(
+        "return innerWidth === arguments[0] && innerHeight === arguments[1];",
+        before.width,
+        before.height,
+      ))
+        ? true
+        : null,
+    );
   }
 
   /** AppKit's virtual key for Tab. */
@@ -1694,10 +1733,6 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
           LINK,
         );
       expect(await focusLink()).toBe(true);
-      const scrolled = await wd.run<number>(
-        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
-        LINK,
-      );
 
       // T7: Space on the focused link asks first; no code is drawn.
       await key(" ", KVK_SPACE);
@@ -1776,7 +1811,25 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
 
       // T6: Space on the focused link: one preview, focus on the code, the
       // page not scrolled; Space closes it, focus back on the link.
+      let beforeLayout: string | null = null;
+      await wd.until(
+        "the window and sidebar settled after the visual tour",
+        async () => {
+          const now = await wd.run<string>(`
+          const b = document.querySelector('[data-testid="kanban-card-body"]');
+          const r = b.getBoundingClientRect();
+          return JSON.stringify([innerWidth,innerHeight,r.left,r.top,r.width,r.height,b.scrollHeight]);
+        `);
+          const settled = now === beforeLayout;
+          beforeLayout = now;
+          return settled ? true : null;
+        },
+      );
       expect(await focusLink()).toBe(true);
+      const scrolled = await wd.run<number>(
+        `return document.querySelector(arguments[0]).getBoundingClientRect().top;`,
+        LINK,
+      );
       await key(" ", KVK_SPACE);
       await wd.until("focus on the code", async () =>
         (await focusIs()) === "Lines 540 to 585 of attachment.rs, highlighted"
@@ -1920,7 +1973,10 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
            link.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
            el.focus();
            if (document.activeElement !== el)
-             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable };
+             return { missing: "focus", at: document.activeElement?.outerHTML.slice(0, 120), inert: !!el.closest("[inert]"), editable: el.isContentEditable,
+               disabled: 'disabled' in el ? el.disabled : null, connected: el.isConnected,
+               visibility: getComputedStyle(el).visibility, display: getComputedStyle(el).display,
+               clientRects: el.getClientRects().length, pageVisibility: document.visibilityState };
            return { text: el.value ?? el.textContent ?? "", expanded: el.getAttribute("aria-expanded") };`,
           LINK,
           SPACED,
@@ -2103,18 +2159,23 @@ describe.skipIf(!declared)("links in card text on the real desktop app", () => {
       };
       const before = new Set(await sessions());
       await wd.press(RETURN);
+      const terminal = await wd.until("the new terminal session", async () => {
+        const fresh = (await sessions()).filter((id) => !before.has(id));
+        for (const id of fresh) if (!terminals.includes(id)) terminals.push(id);
+        return fresh.length === 1 ? fresh[0] : null;
+      });
+      const typing = `(${terminalTypingSurface.toString()})(${terminal})`;
       await wd.until(
-        "the terminal",
+        "the active terminal's visible typing surface",
         () =>
           wd.run<boolean | null>(
-            `return [...document.querySelectorAll(".xterm-helper-textarea")].some((t) => t.closest(".xterm")?.offsetParent !== null) || null;`,
+            `if (document.querySelector(arguments[0])) return null;
+           return ${typing} !== null || null;`,
+            OPEN_PALETTE,
           ),
         30_000,
       );
-      terminals.push(...(await sessions()).filter((id) => !before.has(id)));
-      await focusUnderHover(
-        `return [...document.querySelectorAll(".xterm-helper-textarea")].find((t) => t.closest(".xterm")?.offsetParent !== null) ?? null;`,
-      );
+      await focusUnderHover(`return ${typing};`);
       expect(await afterSpace()).toMatchObject({ previews: 0, kept: true });
     } finally {
       // The terminal ends with the test, so no later step types into it.

@@ -63,6 +63,38 @@ pub(super) fn opener_of(pty: u32) -> Option<u64> {
     opened_by().get(&pty).copied()
 }
 
+/// No view and no opener waiting to attach, as a launch finds them.
+/// `NEXT_TOKEN` stays: a token only tells one view from another.
+#[cfg(test)]
+pub(crate) fn reset() {
+    attached().clear();
+    opened_by().clear();
+}
+
+/// Names each of these statics a launch would not find as it is now.
+#[cfg(test)]
+pub(crate) fn touched(found: &mut Vec<&'static str>) {
+    if !attached().is_empty() {
+        found.push("rpc::pty::ATTACHED");
+    }
+    if !opened_by().is_empty() {
+        found.push("rpc::pty::OPENED_BY");
+    }
+}
+
+/// A view of `pty` on `connection`, which that connection also opened, with
+/// no terminal behind it: the state a live attach leaves, with no shell.
+#[cfg(test)]
+pub(crate) fn viewed_without_a_shell(pty: u32, connection: u64) {
+    attached().push(Attached {
+        pty,
+        token: NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
+        me: Holder::of_connection("a phone".to_owned(), connection, None),
+        session: RemoteSession::closed(pty),
+    });
+    opened_by().insert(pty, connection);
+}
+
 /// True once, for the connection that opened `pty`, on its first attach.
 fn first_view_of_opener(pty: u32, connection: u64) -> bool {
     let mut opened = opened_by();
@@ -604,6 +636,7 @@ mod tests {
     /// change of size moves that change earlier.
     #[test]
     fn a_phone_attach_carries_the_size_each_part_was_drawn_at() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let wide = b"0123456789";
         let clipboard = b"\x1b]52;c;aGk=\x07";
         let narrow = b"abcdefghij";
@@ -658,12 +691,70 @@ mod tests {
         (sizes, messages, largest)
     }
 
+    #[test]
+    fn huge_source_offsets_are_rebased_before_a_truncated_replay_is_sent() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        use crate::modules::pty::fanout::{Fanout, FanoutLimits};
+
+        let mut sizes: Vec<_> = (0..512)
+            .map(|i| size(i * 8, 60 + (i % 140) as u16, 24))
+            .collect();
+        sizes.extend(
+            [(1_u64 << 53) - 1, 1_u64 << 53, (1_u64 << 53) + 1, u64::MAX]
+                .into_iter()
+                .enumerate()
+                .map(|(i, at)| size(at, 100 + i as u16, 24)),
+        );
+        let source = Replay {
+            bytes: b"output!\n".repeat(512),
+            truncated: true,
+            sizes,
+        };
+        let fanout = Fanout::new(FanoutLimits {
+            ring_bytes: 2048,
+            broadcast_chunks: 1,
+        });
+        fanout.seed(&source.bytes, source.truncated, &source.sizes);
+        let (seeded, _subscriber) = fanout.attach();
+        assert!(seeded.truncated);
+        assert!(seeded.sizes.len() > 200);
+        for replay in [&source, &seeded] {
+            let expected: Vec<_> = replay
+                .sizes
+                .iter()
+                .map(|s| size(s.at.min(replay.bytes.len() as u64), s.cols, s.rows))
+                .collect();
+            for bound in [max_frame(), 1024] {
+                let sent = replay_sent(replay, bound);
+                let (got, messages, _) = sizes_framed(&sent, bound);
+                let bytes: Vec<u8> = sent
+                    .iter()
+                    .filter_map(|s| match s {
+                        Sent::Raw(bytes) => Some(bytes.as_slice()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect();
+                assert_eq!(bytes, replay.bytes);
+                assert_eq!(got, expected);
+                assert!(got.iter().all(|s| s.at <= bytes.len() as u64));
+                assert!(got.iter().all(|s| s.at < (1_u64 << 53)));
+                assert!(got.windows(2).all(|s| s[0].at <= s[1].at));
+                if bound == 1024 {
+                    assert!(messages > 1);
+                }
+            }
+        }
+    }
+
     /// A window dragged for a while leaves a size every few lines of a large
     /// ring. Every size reaches the phone, and no message outgrows the frame
     /// bound: at the shipped bound, and at one so tight the sizes need many
     /// messages (DL-628).
     #[test]
     fn a_phone_replay_carries_every_size_within_the_frame_bound() {
+        let _fresh = crate::modules::remote::testing::fresh();
         const RING: usize = 1 << 20;
         const EVERY: usize = 128;
         let line = b"a long line of output that a shell wraps at the width it has\r\n";

@@ -69,7 +69,7 @@ type SearchResult = {
  * Hits asked of the desktop at a time. A page, never a cap: the rest come a
  * page more at each "Show more".
  */
-const PAGE = 200;
+export const SEARCH_PAGE = 200;
 
 /**
  * A line the search says to the reader. It is read, not glanced at, so it is
@@ -157,6 +157,8 @@ type Props = {
    * and the hits can be filtered and sorted.
    */
   touch?: boolean;
+  /** Hits asked of the desktop at a time; omitted, {@link SEARCH_PAGE}. */
+  pageSize?: number;
 };
 
 export type ExplorerSearchHandle = {
@@ -177,6 +179,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       onRevealInTerminal,
       onAttachToAgent,
       touch = false,
+      pageSize = SEARCH_PAGE,
     }: Props,
     ref,
   ) {
@@ -236,7 +239,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
       invoke<SearchResult>("fs_search", {
         root: searchRoot,
         query: searchPattern(query.trim(), match),
-        limit: PAGE,
+        limit: pageSize,
         offset,
         showHidden,
         workspace: currentWorkspaceEnv(),
@@ -288,7 +291,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(
         alive = false;
         clearTimeout(handle);
       };
-    }, [query, searchRoot, showHidden, match]);
+    }, [query, searchRoot, showHidden, match, pageSize]);
 
     const showMore = async () => {
       const asked = generation.current;

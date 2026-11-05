@@ -310,6 +310,11 @@ pub struct Attached {
     /// when the daemon does not know: the replay then parses at `cols`.
     #[serde(default)]
     pub sizes: Vec<SizeAt>,
+    /// How long this daemon waits on a shell that takes no input before it
+    /// drops that input: the bound it started with, which may not be what
+    /// the client declares now. `None` from a daemon that does not say.
+    #[serde(default)]
+    pub input_timeout_ms: Option<u64>,
 }
 
 /// Attach to `session` only if it exists: a client restoring what it had
@@ -537,6 +542,19 @@ mod tests {
     #[test]
     fn the_protocol_tested_is_the_one_shipped() {
         assert_eq!(PROTOCOL, 1);
+    }
+
+    /// An older daemon's attach answer, which says nothing of its input
+    /// bound, still reads: the bound is unknown, never a parse error.
+    #[test]
+    fn an_attach_answer_without_the_input_bound_reads_as_unknown() {
+        let older =
+            br#"{"pid":7,"created":false,"truncated":false,"replay_bytes":0,"cols":80,"rows":24}"#;
+        let attached: Attached = parse(Tag::Attached, older).unwrap();
+        assert_eq!((attached.pid, attached.input_timeout_ms), (7, None));
+        let newer = br#"{"pid":7,"created":false,"truncated":false,"replay_bytes":0,"cols":80,"rows":24,"input_timeout_ms":4333}"#;
+        let attached: Attached = parse(Tag::Attached, newer).unwrap();
+        assert_eq!(attached.input_timeout_ms, Some(4333));
     }
 
     #[test]

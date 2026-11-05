@@ -15,8 +15,8 @@
 
 use anyhow::Context;
 use hylla_settings::{
-    LspCandidate, LspDeclaration, LspQueryBounds, LspReadyFailure, LspReadySignal, LspWorkspace,
-    SettingsDb,
+    LspCandidate, LspDeclaration, LspMissingExecutablePattern, LspQueryBounds, LspReadyFailure,
+    LspReadySignal, LspWorkspace, SettingsDb,
 };
 use serde::Serialize;
 
@@ -112,6 +112,10 @@ pub enum LspAction {
         /// those.
         #[arg(long = "query-bounds")]
         query_bounds: Option<String>,
+        /// Missing-tool delimiters as JSON {"prefix": "…", "suffix": "…"}.
+        /// Repeat for more; omit to disable this classification.
+        #[arg(long = "missing-executable-pattern")]
+        missing_executable_patterns: Vec<String>,
     },
     /// Removes the registration for a language.
     Remove {
@@ -158,6 +162,8 @@ pub struct LspEntry {
     /// The server's own query limits; `null` when it keeps the session-wide
     /// ones.
     pub query_bounds: Option<LspQueryBounds>,
+    /// Declared missing-tool delimiters; empty disables classification.
+    pub missing_executable_patterns: Vec<LspMissingExecutablePattern>,
 }
 
 /// `hylla lsp`'s typed result, tagged by `action` so `--json` self-describes.
@@ -236,7 +242,15 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
             private_home,
             workspace,
             query_bounds,
+            missing_executable_patterns,
         } => {
+            let missing_executable_patterns = missing_executable_patterns
+                .iter()
+                .map(|raw| {
+                    serde_json::from_str(raw)
+                        .with_context(|| format!("--missing-executable-pattern {raw}: expected {{\"prefix\", \"suffix\"}}"))
+                })
+                .collect::<anyhow::Result<Vec<LspMissingExecutablePattern>>>()?;
             // Parsed before any write, so a typo in a blob refuses the whole
             // registration instead of persisting half of it.
             let query_bounds: Option<LspQueryBounds> = query_bounds
@@ -296,6 +310,7 @@ async fn dispatch(db: &SettingsDb, action: LspAction) -> anyhow::Result<LspRepor
                     private_home,
                     workspace,
                     query_bounds,
+                    missing_executable_patterns,
                     ..LspCandidate::new(command, args)
                 }],
                 Some(root_markers),
@@ -351,6 +366,7 @@ fn to_entry(decl: &LspDeclaration) -> LspEntry {
         private_home: primary.private_home,
         workspace: primary.workspace.clone(),
         query_bounds: primary.query_bounds.clone(),
+        missing_executable_patterns: primary.missing_executable_patterns.clone(),
     }
 }
 
@@ -361,6 +377,41 @@ mod tests {
     use super::*;
     use crate::cmd::{Cli, Commands};
     use clap::Parser;
+
+    #[tokio::test]
+    async fn missing_tool_pattern_flag_round_trips_through_registration_and_list() {
+        let parsed = Cli::try_parse_from([
+            "hylla",
+            "lsp",
+            "add",
+            "custom",
+            "--command",
+            "custom-server",
+            "--arg",
+            "--root-marker",
+            "--missing-executable-pattern",
+            r#"{"prefix":"needed [","suffix":"] missing"}"#,
+        ])
+        .expect("parse");
+        let Commands::Lsp(LspArgs { action }) = parsed.command else {
+            panic!("expected lsp");
+        };
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        dispatch(&db, action).await.expect("register");
+        let LspReport::List { entries, .. } = dispatch(&db, LspAction::List { limit: None })
+            .await
+            .expect("list")
+        else {
+            panic!("expected list");
+        };
+        assert_eq!(
+            entries[0].missing_executable_patterns,
+            [LspMissingExecutablePattern {
+                prefix: "needed [".into(),
+                suffix: "] missing".into(),
+            }]
+        );
+    }
 
     /// Round trip through a REAL `SettingsDb`: add persists the exact
     /// declaration, list surfaces it, remove reports removal then a miss.
@@ -383,6 +434,7 @@ mod tests {
                 private_home: false,
                 workspace: None,
                 query_bounds: None,
+                missing_executable_patterns: Vec::new(),
             },
         )
         .await
@@ -534,6 +586,7 @@ mod tests {
                 private_home: true,
                 workspace: None,
                 query_bounds: None,
+                missing_executable_patterns: Vec::new(),
             },
         )
         .await
@@ -701,6 +754,7 @@ mod tests {
                 private_home: false,
                 workspace: None,
                 query_bounds: None,
+                missing_executable_patterns: Vec::new(),
             },
         )
         .await
@@ -736,6 +790,7 @@ mod tests {
                 private_home: false,
                 workspace: None,
                 query_bounds: None,
+                missing_executable_patterns: Vec::new(),
             },
         )
         .await
@@ -767,6 +822,7 @@ mod tests {
                 private_home: false,
                 workspace: None,
                 query_bounds: None,
+                missing_executable_patterns: Vec::new(),
             },
         )
         .await
@@ -796,6 +852,7 @@ mod tests {
             private_home: false,
             workspace: Some(workspace.to_owned()),
             query_bounds: None,
+            missing_executable_patterns: Vec::new(),
         };
         let declared = r#"{"linked_dirs":["node_modules"],"projects":{"locate":["cargo","locate-project","--workspace","--message-format","plain"],"option":"/linkedProjects"}}"#;
         let LspReport::Registered(entry) = dispatch(&db, add(declared)).await.expect("add") else {
@@ -845,6 +902,7 @@ mod tests {
             private_home: false,
             workspace: None,
             query_bounds: Some(bounds.to_owned()),
+            missing_executable_patterns: Vec::new(),
         };
         let declared =
             r#"{"call_timeout_ms":600000,"query_deadline_ms":700000,"why":"slow macro"}"#;
@@ -948,11 +1006,13 @@ mod tests {
                         private_home,
                         workspace,
                         query_bounds,
+                        missing_executable_patterns,
                     },
             }) => {
                 assert!(!private_home);
                 assert_eq!(workspace, None);
                 assert_eq!(query_bounds, None);
+                assert!(missing_executable_patterns.is_empty());
                 assert_eq!(install_hint, None);
                 assert_eq!(experimental_capabilities, None);
                 assert!(ready_signals.is_empty() && ready_failures.is_empty());

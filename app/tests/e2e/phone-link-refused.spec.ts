@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator, type Page, test } from "@playwright/test";
-import { answerCommands } from "./a11y-ipc";
+import type { Locator, Page } from "@playwright/test";
+import { answerCommands, BACKEND } from "./a11y-ipc";
 import { phoneOrigin, stopPhoneVite } from "./phone-vite";
+import { expect, test } from "./strict-page";
+import { installTauriShellBridge, KANBAN_ROUTES } from "./tauri-shell-bridge";
 import { installTauriStub } from "./tauri-stub";
 
 /**
@@ -416,6 +418,16 @@ for (const scheme of ["light", "dark"] as const) {
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile-375x667", PHONE_ONLY);
+    await installTauriShellBridge(page, BACKEND, KANBAN_ROUTES);
+    await answerCommands(page, {
+      remote_sessions: {
+        __reject: {
+          name: "RemoteError",
+          kind: "protocol",
+          message: "device removed",
+        },
+      },
+    });
     await page.emulateMedia({ colorScheme: scheme });
     await page.goto("/kanban.html", { waitUntil: "load" });
     await page.addScriptTag({

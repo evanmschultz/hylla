@@ -22,10 +22,10 @@ name = "hylla_app_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "=2.7.0", features = [] }
+tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.0", features = ["protocol-asset"] }
+tauri = { version = "=2.12.5", features = ["protocol-asset"] }
 tauri-plugin-opener = "=2.5.4"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
@@ -53,7 +53,7 @@ bytes = "=1.12.1"
 futures-util = "=0.3.34"
 # rt-multi-thread + sync: `block_on` a real SQLite-backed FeApi at startup
 # (see src/hylla.rs), on top of the terminal shell's own `rt` use.
-tokio = { version = "=1.53.1", default-features = false, features = [
+tokio = { version = "=1.53.3", default-features = false, features = [
 	"rt",
 	"rt-multi-thread",
 	"sync",
@@ -102,7 +102,7 @@ qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
 # WHY optional: this plugin embeds an HTTP automation server that can drive the
 # real WKWebView. Off by default so it cannot reach a shipped binary; the
 # real-app test tier turns it on explicitly.
-tauri-plugin-wdio-webdriver = { version = "=1.4.0", optional = true }
+tauri-plugin-wdio-webdriver = { version = "=1.5.1", optional = true }
 
 [features]
 # The real-app test tier: a WebDriver server inside the running app, which is the
@@ -125,7 +125,7 @@ hylla-work = { path = "../../crates/hylla-work" }
 proptest = "=1.11.0"
 tempfile = "=3.27.0"
 tokio-tungstenite = "=0.29.0"
-tauri = { version = "=2.12.0", features = ["test"] }
+tauri = { version = "=2.12.5", features = ["test"] }
 # The phone's own client, so desktop tests drive the handshake the phone ships.
 hylla-remote-link = { path = "../../crates/hylla-remote-link", features = ["client"] }
 # WHY: the lock tests hold a database file from a second, raw connection, as a rival process
