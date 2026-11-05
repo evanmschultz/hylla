@@ -498,6 +498,16 @@ impl OpenLockBudget {
         self.max_attempts
     }
 
+    pub(crate) fn publication_policy(&self) -> hylla_sqlite::LockPolicy {
+        hylla_sqlite::LockPolicy::new(
+            self.busy_timeout,
+            self.max_attempts,
+            self.base_backoff,
+            self.max_backoff,
+        )
+        .expect("validated settings lock budget")
+    }
+
     fn backoff_after(&self, attempt: u32) -> Duration {
         hylla_sqlite::contention::backoff_after(self.base_backoff, self.max_backoff, attempt)
     }

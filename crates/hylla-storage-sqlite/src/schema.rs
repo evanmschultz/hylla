@@ -581,6 +581,20 @@ CREATE TABLE IF NOT EXISTS activation "#,
 CREATE TABLE IF NOT EXISTS ingest_checkpoints "#,
     ingest_checkpoints_columns!(),
     r#";
+
+CREATE TABLE IF NOT EXISTS summary_replacements_due (
+    scope_kind TEXT NOT NULL CHECK (scope_kind = 'artifact'),
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    version_start INTEGER NOT NULL,
+    generation_uuid TEXT NOT NULL,
+    invalidated_at INTEGER NOT NULL CHECK (invalidated_at > version_start),
+    uuid TEXT NOT NULL UNIQUE "#,
+    hylla_sqlite::uuid_v4_default!(),
+    r#",
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start, invalidated_at)
+);
 "#
 );
 
@@ -754,7 +768,12 @@ impl SqliteStorage {
 
 impl SqliteStorage {
     pub async fn ensure_work_receipt_schema(&self) -> Result<(), SqliteError> {
-        self.conn.with_conn(ensure_work_receipt_projection).await?;
+        self.conn
+            .with_conn(|conn| {
+                ensure_work_receipt_projection(conn)?;
+                crate::work_embedding_jobs::ensure_schema(conn)
+            })
+            .await?;
         self.work_projection_schema
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())

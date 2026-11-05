@@ -53,6 +53,25 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
 
+fn node_pairs_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+         CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
+         AND node_id = json_extract(requested.value, '$[0]') \
+         AND version_start <= json_extract(requested.value, '$[1]') \
+         AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
+           (version_start < ?5 OR version_start % ?5 = 0) AND \
+           (version_end IS NULL OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
+            OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
+              (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
+               AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
+               AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
+               AND succ.version_start > nodes.version_start \
+               AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
+         ELSE version_end IS NULL OR version_end > json_extract(requested.value, '$[1]') END"
+    )
+}
+
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
 ///
@@ -872,6 +891,63 @@ impl SqliteStorage {
                 })?;
                 count_payload(&payload_rows);
                 row_to_node(row)
+            })
+            .await
+    }
+
+    /// A JSON request table avoids SQL variable limits without dropping or chunking pairs.
+    pub async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, SqliteError>>, SqliteError> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = serde_json::to_string(pairs)?;
+        let pairs = pairs.to_vec();
+        let scope = scope.clone();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut statement = conn.prepare(&node_pairs_sql())?;
+                let mut rows = statement.query(rusqlite::params![
+                    request,
+                    kind,
+                    artifact,
+                    branch,
+                    Snapshot::SCALE
+                ])?;
+                let mut found: Vec<Option<Result<Node, SqliteError>>> =
+                    (0..pairs.len()).map(|_| None).collect();
+                while let Some(row) = rows.next()? {
+                    let index = usize::try_from(row.get::<_, i64>(16)?)
+                        .map_err(|_| SqliteError::CorruptRow("negative pair index".into()))?;
+                    let slot = found.get_mut(index).ok_or_else(|| {
+                        SqliteError::CorruptRow("pair index outside request".into())
+                    })?;
+                    if slot.is_some() {
+                        *slot = Some(Err(SqliteError::CorruptRow(format!(
+                            "more than one version for pair {index}"
+                        ))));
+                    } else {
+                        count_payload(&payload_rows);
+                        *slot = Some(row_to_node(row));
+                    }
+                }
+                Ok(found
+                    .into_iter()
+                    .zip(&pairs)
+                    .map(|(row, (id, _))| {
+                        row.unwrap_or_else(|| {
+                            Err(SqliteError::NodeNotFound {
+                                scope: scope.clone(),
+                                id: id.clone(),
+                            })
+                        })
+                    })
+                    .collect())
             })
             .await
     }
@@ -7075,6 +7151,116 @@ mod tests {
         assert_eq!(facts[0].step_column.as_deref(), Some("running"));
         assert!(facts[0].archived);
         assert!(facts[0].pinned);
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_preserves_every_requested_result() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut first = make_node(&artifact, "pair-target", 1);
+        first.core.name = "first".into();
+        let mut unrelated = make_many_nodes(&artifact, 24, 1);
+        unrelated.push(first.clone());
+        apply(&storage, make_changeset(scope.clone(), unrelated)).await;
+        let mut second = make_node(&artifact, "pair-target", 2);
+        second.core.name = "second".into();
+        apply(&storage, make_changeset(scope.clone(), vec![second])).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        let pairs = vec![
+            (first.core.id.clone(), Snapshot::new(2)),
+            (first.core.id.clone(), Snapshot::new(0)),
+            (first.core.id.clone(), Snapshot::new(1)),
+            (first.core.id.clone(), Snapshot::new(1)),
+        ];
+        let before = storage.reader_payload_row_count();
+        let rows = port.get_node_pairs(&scope, &pairs).await.expect("batch");
+        assert_eq!(rows.len(), pairs.len());
+        assert_eq!(rows[0].as_ref().unwrap().core.name.as_str(), "second");
+        assert!(
+            matches!(&rows[1], Err(hylla_storage::StorageError::NodeNotFound { id, .. }) if *id == first.core.id)
+        );
+        assert_eq!(rows[2].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(rows[3].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        assert!(port.get_node_pairs(&scope, &[]).await.unwrap().is_empty());
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        let foreign = port.get_node_pairs(&Scope::Corpus, &pairs).await.unwrap();
+        assert_eq!(foreign.len(), pairs.len());
+        assert!(
+            foreign
+                .iter()
+                .all(|row| matches!(row, Err(hylla_storage::StorageError::NodeNotFound { .. })))
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_query_uses_identity_indexes() {
+        let storage = store().await;
+        storage.conn.with_read(|conn| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql());
+            let mut statement = conn.prepare(&sql)?;
+            let plan = statement.query_map(rusqlite::params!["[]", "artifact", "test", "main", Snapshot::SCALE], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start<?")), "{plan:?}");
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH succ USING COVERING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start>? AND version_start<?")), "{plan:?}");
+            assert!(!plan.iter().any(|line| line.starts_with("SCAN nodes") || line.starts_with("SCAN succ")), "{plan:?}");
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_matches_single_reads_across_temporal_shapes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+        let mut rows = Vec::new();
+        for key in ["overlay", "superseded"] {
+            let mut first = make_node(&artifact, key, c1.value());
+            first.version.version_end = Some(w1);
+            rows.push(first);
+        }
+        rows.push(make_node(&artifact, "overlay", w1.value()));
+        rows.push(make_node(&artifact, "superseded", c3.value()));
+        let mut deleted = make_node(&artifact, "deleted", c1.value());
+        deleted.version.version_end = Some(c3);
+        rows.push(deleted);
+        storage
+            .seed_raw(make_changeset(scope.clone(), rows))
+            .await
+            .unwrap();
+        let mut pairs = Vec::new();
+        for key in ["overlay", "superseded", "deleted"] {
+            let id = make_node(&artifact, key, c1.value()).core.id;
+            for at in [
+                Snapshot::new(0),
+                c1,
+                w1,
+                Snapshot::committed(2).unwrap(),
+                c3,
+                Snapshot::working(3, 1).unwrap(),
+            ] {
+                pairs.push((id.clone(), at));
+            }
+        }
+        let port: &dyn hylla_storage::Storage = &storage;
+        let batch = port.get_node_pairs(&scope, &pairs).await.unwrap();
+        assert_eq!(batch.len(), pairs.len());
+        for ((id, at), result) in pairs.iter().zip(batch) {
+            let single = port.get_node_at(&scope, id, *at).await;
+            match (result, single) {
+                (Ok(batch), Ok(single)) => assert_eq!(batch, single),
+                (
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: a, id: x }),
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: b, id: y }),
+                ) => assert_eq!((a, x), (b, y)),
+                (batch, single) => {
+                    panic!("pair {id} at {at:?}: batch {batch:?}, single {single:?}")
+                }
+            }
+        }
     }
 
     #[tokio::test]

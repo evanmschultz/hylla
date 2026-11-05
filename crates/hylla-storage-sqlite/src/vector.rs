@@ -1818,6 +1818,17 @@ impl VectorIndex for SqliteStorage {
             .await
             .map_err(StorageError::from)
     }
+
+    async fn apply_embedding_outcomes_before(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: std::time::Instant,
+    ) -> Result<Option<EmbeddingApplyReport>, StorageError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, Some(deadline))
+            .await
+            .map_err(StorageError::from)
+    }
 }
 
 impl SqliteStorage {
@@ -1839,8 +1850,19 @@ impl SqliteStorage {
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, SqliteError> {
+        self.apply_embedding_outcomes_admitting(scope, writes, None)
+            .await
+            .map(|report| report.expect("an unbounded batch is always admitted"))
+    }
+
+    async fn apply_embedding_outcomes_admitting(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<EmbeddingApplyReport>, SqliteError> {
         if writes.is_empty() {
-            return Ok(EmbeddingApplyReport::default());
+            return Ok(Some(EmbeddingApplyReport::default()));
         }
 
         let this = self.clone();
@@ -1849,7 +1871,15 @@ impl SqliteStorage {
             .with_conn(move |conn| {
                 // Validation reads the schema, so it runs in the same operation.
                 this.prevalidate_embedding_outcomes(conn, &writes)?;
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // BEGIN IMMEDIATE may wait on another connection. Only the
+                // actual write-lock holder can admit publication safely.
+                if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+                    return Ok(None);
+                }
                 let artifact = match &scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -1862,7 +1892,7 @@ impl SqliteStorage {
                     bump_mutation_epoch(&tx, artifact)?;
                 }
                 tx.commit()?;
-                Ok(report)
+                Ok(Some(report))
             })
             .await
     }
@@ -2103,8 +2133,20 @@ impl SqliteStorage {
             vector_heads.push(vector_head);
         }
 
+        let coverage_present: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_embedding_coverage')",
+            [], |row| row.get(0),
+        )?;
         let mut report = EmbeddingApplyReport::default();
         for (write, vector_head) in writes.iter().zip(vector_heads) {
+            // A same-window overwrite may change the model without changing the
+            // vector UUID. Only the publishing transaction can certify its config.
+            if coverage_present {
+                tx.execute(
+                    "DELETE FROM work_embedding_coverage WHERE artifact_id=? AND branch=? AND node_id=? AND facet=?",
+                    (artifact_id, branch, write.node_id.as_str(), write.facet.as_str()),
+                )?;
+            }
             match &write.outcome {
                 EmbeddingOutcome::Embedded(embedding) => {
                     let stored = embedding_bytes(embedding);

@@ -272,7 +272,7 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
-        name: "frontend-unit",
+        name: FRONTEND_UNIT,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
@@ -320,7 +320,7 @@ pub const JOBS: &[Job] = &[
         ],
     },
     Job {
-        name: "test",
+        name: TEST,
         workflow: CI_WORKFLOW,
         host: Host::Any,
         hosted: Hosted::EntryPoint,
@@ -514,14 +514,19 @@ enum E2eScope {
 /// gate's `GATE_HEAVY=e2e` want: there the run has no job time limit to fit.
 pub const E2E_SHARD_ENV: &str = "XTASK_CI_E2E_SHARD";
 
-/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded. A value that is not
+/// The shard [`E2E_SHARD_ENV`]'s value names: `Ok(None)` runs unsharded.
+fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+    shard_value(E2E_SHARD_ENV, value)
+}
+
+/// The shard a sharded job's variable `var` names: `Ok(None)` runs unsharded. A value that is not
 /// `<index>/<total>` with `1 <= index <= total` is an error, never the whole run: a typo running
 /// every test on every shard would blow each shard's time limit and say nothing about why.
-fn e2e_shard(value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
+fn shard_value(var: &str, value: Option<&str>) -> std::result::Result<Option<(u32, u32)>, String> {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let bad = || format!("{E2E_SHARD_ENV}={v:?} is not `<index>/<total>` with 1 <= index <= total");
+    let bad = || format!("{var}={v:?} is not `<index>/<total>` with 1 <= index <= total");
     let (i, n) = v.split_once('/').ok_or_else(bad)?;
     let (i, n): (u32, u32) = (i.parse().map_err(|_| bad())?, n.parse().map_err(|_| bad())?);
     if i == 0 || i > n {
@@ -536,6 +541,100 @@ fn e2e_shard_refused(_: &Path) -> Result<()> {
         Err(why) => bail!("{why}"),
         Ok(_) => bail!("{E2E_SHARD_ENV} changed while the job ran"),
     }
+}
+
+/// The test job's entry point.
+pub const TEST: &str = "test";
+
+/// How many hosted jobs the test tier's run is split across. Unsplit, the workspace's nextest run
+/// on a 4-core hosted runner passed `.config/nextest.toml`'s 20-minute global timeout: 7122 of
+/// 8552 tests ran in 1200 s, so the whole run needs about 1440 s. Three shards put each near
+/// 480 s, well inside the timeout; a shard that nears it takes another shard, never a larger
+/// timeout. `workflow_drift` holds ci.yml's shard list and each shard's [`TEST_SHARD_ENV`] to
+/// this number.
+pub const TEST_SHARDS: u32 = 3;
+
+/// The one shard a hosted test job runs, as `<index>/<total>`; nextest gets it as
+/// `--partition hash:<index>/<total>`. Unset or empty runs every test unsharded, as a local
+/// `ci-job test` and the gate want.
+pub const TEST_SHARD_ENV: &str = "XTASK_CI_TEST_SHARD";
+
+/// The step a malformed [`TEST_SHARD_ENV`] runs instead of the tests.
+fn test_shard_refused(_: &Path) -> Result<()> {
+    match shard_value(
+        TEST_SHARD_ENV,
+        std::env::var(TEST_SHARD_ENV).ok().as_deref(),
+    ) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{TEST_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The test job's steps from its two variables' values: a malformed shard runs only the refusal.
+fn test_job_steps(root: &Path, packages: Option<&str>, shard: Option<&str>) -> Vec<Step> {
+    match shard_value(TEST_SHARD_ENV, shard) {
+        Ok(shard) => test_steps(root, test_scope(packages), shard),
+        Err(_) => vec![task("test shard", test_shard_refused)],
+    }
+}
+
+/// The frontend unit job's entry point.
+pub const FRONTEND_UNIT: &str = "frontend-unit";
+
+/// How many hosted jobs the frontend unit tier is split across. Unsplit, app's vitest alone ran
+/// past the job's 35-minute limit on a 4-core hosted runner, so mobile's suite and the lanes suites
+/// never started. Each shard runs a third of app's spec files (vitest splits by file); the first
+/// also runs mobile's suite and the lanes suites. `workflow_drift` holds ci.yml's shard list and
+/// each shard's [`FRONTEND_UNIT_SHARD_ENV`] to this number.
+pub const FRONTEND_UNIT_SHARDS: u32 = 3;
+
+/// The one shard a hosted frontend unit job runs, as `<index>/<total>` (vitest's `--shard` form).
+/// Unset or empty runs every suite unsharded, as a local `ci-job frontend-unit` and the gate want.
+pub const FRONTEND_UNIT_SHARD_ENV: &str = "XTASK_CI_FRONTEND_UNIT_SHARD";
+
+/// The vitest project whose spec files every shard splits. The rest run whole, on the first shard.
+const FRONTEND_UNIT_SPLIT_PROJECT: &str = "app";
+
+/// The step a malformed [`FRONTEND_UNIT_SHARD_ENV`] runs instead of the suites.
+fn frontend_unit_shard_refused(_: &Path) -> Result<()> {
+    match shard_value(
+        FRONTEND_UNIT_SHARD_ENV,
+        std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+    ) {
+        Err(why) => bail!("{why}"),
+        Ok(_) => bail!("{FRONTEND_UNIT_SHARD_ENV} changed while the job ran"),
+    }
+}
+
+/// The frontend unit job's steps for `shard`; `None` runs every suite whole.
+///
+/// `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run from each
+/// project dir so vitest finds that project's config. `--allowOnly=false` because vitest's default
+/// is `!process.env.CI`: unset locally, a stray `.only` narrows the suite to itself and the local
+/// verdict disagrees with the hosted one. Independent, so a red project cannot hide another's
+/// verdict. vitest refuses a shard count above the file count, so a shard can never run nothing.
+fn frontend_unit_steps(root: &Path, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let first = shard.is_none_or(|(i, _)| i == 1);
+    let vitest = VITEST_PROJECTS.iter().filter_map(|p| {
+        let split = *p == FRONTEND_UNIT_SPLIT_PROJECT;
+        let mut args = vec!["run".to_owned(), "--allowOnly=false".to_owned()];
+        match shard {
+            Some((i, n)) if split => args.push(format!("--shard={i}/{n}")),
+            Some(_) if !first => return None,
+            _ => {}
+        }
+        let dir = root.join(p);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Some(in_dir(
+            cmd(root, dir.join("node_modules/.bin/vitest"), &args),
+            dir,
+        ))
+    });
+    std::iter::once(task("vitest projects", vitest_projects_check))
+        .chain(vitest)
+        .chain(first.then(|| task("lanes declare and pair suites", lanes_suites_check)))
+        .map(independent)
+        .collect()
 }
 
 /// The script the hosted e2e job mirrors without the pnpm indirection.
@@ -1028,7 +1127,7 @@ fn lint_build_steps(root: &Path) -> Vec<Step> {
 /// The remaining guards' suites: each refusal is one no other gate re-checks. The first proves a
 /// crashing PreToolUse guard denies, since Claude Code runs a call whose hook exits 1. The
 /// `.githooks/` suites drive the commit hook through real `git commit`s.
-const HOOK_GUARD_SUITES: [&str; 14] = [
+const HOOK_GUARD_SUITES: [&str; 15] = [
     ".claude/hooks/fail_closed_test.py",
     ".claude/hooks/app_control_guard_test.py",
     ".claude/hooks/subagent_gate_test.py",
@@ -1040,6 +1139,9 @@ const HOOK_GUARD_SUITES: [&str; 14] = [
     ".claude/hooks/interpreter_heredoc_guard_test.py",
     ".claude/hooks/tcc_guard_test.py",
     ".claude/hooks/signal_guard_test.py",
+    // The shared shell reader itself: one parser eight hooks import, so a
+    // defect here is a defect in eight hooks at once.
+    ".claude/hooks/shell_words_test.py",
     ".githooks/commit_fmt_guard_test.py",
     ".githooks/image_location_guard_test.py",
     ".githooks/image_location_guard_e2e_test.py",
@@ -1124,29 +1226,13 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
                 task("licence lists current", licences::check),
             ]
         }
-        // `vitest run`, never watch mode: watch waits for input and a CI step would hang. Run
-        // from each project dir so vitest finds that project's config. `--allowOnly=false`
-        // because vitest's default is `!process.env.CI`: unset locally, a stray `.only` narrows the
-        // suite to itself and the local verdict disagrees with the hosted one. Independent, so a red
-        // project cannot hide another's verdict.
-        "frontend-unit" => std::iter::once(task("vitest projects", vitest_projects_check))
-            .chain(VITEST_PROJECTS.iter().map(|p| {
-                let dir = root.join(p);
-                in_dir(
-                    cmd(
-                        root,
-                        dir.join("node_modules/.bin/vitest"),
-                        &["run", "--allowOnly=false"],
-                    ),
-                    dir,
-                )
-            }))
-            .chain(std::iter::once(task(
-                "lanes declare and pair suites",
-                lanes_suites_check,
-            )))
-            .map(independent)
-            .collect(),
+        FRONTEND_UNIT => match shard_value(
+            FRONTEND_UNIT_SHARD_ENV,
+            std::env::var(FRONTEND_UNIT_SHARD_ENV).ok().as_deref(),
+        ) {
+            Ok(shard) => frontend_unit_steps(root, shard),
+            Err(_) => vec![task("frontend unit shard", frontend_unit_shard_refused)],
+        },
         // `--all-vulns` so nothing is filtered as unimportant: any finding, a MAL- malicious-package
         // entry included, is red until fixed or ignored with a dated reason in osv-scanner.toml.
         // An explicit `--config` applies that one file to every lockfile; without it osv-scanner
@@ -1189,9 +1275,10 @@ fn steps(job: &Job, root: &Path) -> Vec<Step> {
             out.into_iter().map(independent).collect()
         }
         // Build and run are separate steps so a log localizes a build-phase death from a hang.
-        "test" => test_steps(
+        TEST => test_job_steps(
             root,
-            test_scope(std::env::var(TEST_PACKAGES_ENV).ok().as_deref()),
+            std::env::var(TEST_PACKAGES_ENV).ok().as_deref(),
+            std::env::var(TEST_SHARD_ENV).ok().as_deref(),
         ),
         CACHE_WARM => [&TEST_BUILD[..], &FOUNDATION_BUILD[..], &XTASK_BUILD[..]]
             .into_iter()
@@ -1339,7 +1426,27 @@ fn e2e_steps(root: &Path, shard: Option<(u32, u32)>, scope: E2eScope) -> Vec<Ste
 /// The test job's steps for `scope` (`None`: the whole workspace). A narrowed scope builds the
 /// whole workspace and runs its packages alone, a package without tests being a warning rather
 /// than a failure, and the foundation ratchet only when the scope names its package.
-fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
+///
+/// `shard` (`None`: unsharded) runs that hashed partition of the selected tests. nextest assigns
+/// each test to one bucket by a hash of its binary id and name, after the filters, so the shards
+/// together run every selected test exactly once. Each shard builds the whole workspace, as the
+/// cache-warm job does, so each restores the same cached units. The foundation ratchet is no
+/// nextest partition, so it runs whole on the first shard only.
+fn test_steps(root: &Path, scope: Option<Vec<String>>, shard: Option<(u32, u32)>) -> Vec<Step> {
+    let partition = shard.map(|(i, n)| format!("hash:{i}/{n}"));
+    let partitioned = |args: &[&str]| -> Vec<String> {
+        let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        if let Some(p) = &partition {
+            a.push("--partition".to_owned());
+            a.push(p.clone());
+        }
+        a
+    };
+    let run = |args: Vec<String>| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        cmd(root, "cargo", &args)
+    };
+    let first = shard.is_none_or(|(i, _)| i == 1);
     let mut out = Vec::new();
     let (packages, foundation_runs): (Vec<String>, bool) = match &scope {
         None => (Vec::new(), true),
@@ -1354,41 +1461,34 @@ fn test_steps(root: &Path, scope: Option<Vec<String>>) -> Vec<Step> {
     };
     if scope.is_none() {
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(cmd(
-            root,
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--locked",
-                "--all-features",
-                "--workspace",
-                "--exclude",
-                foundation::PACKAGE,
-                "--no-fail-fast",
-            ],
-        ));
+        out.push(run(partitioned(&[
+            "nextest",
+            "run",
+            "--locked",
+            "--all-features",
+            "--workspace",
+            "--exclude",
+            foundation::PACKAGE,
+            "--no-fail-fast",
+        ])));
     } else if let Some(filter) = gate_map::package_filterset(&packages) {
         // The build is the whole workspace's, as the cache-warm job makes it, so a pull request
-        // reuses main's cached units; the filterset runs only the selected packages.
+        // reuses main's cached units; the filterset runs only the selected packages. A small
+        // selection can leave a shard no test, which `--no-tests=warn` already allows.
         out.push(cmd(root, "cargo", &TEST_BUILD));
-        out.push(cmd(
-            root,
-            "cargo",
-            &[
-                "nextest",
-                "run",
-                "--locked",
-                "--all-features",
-                "--workspace",
-                "-E",
-                &filter,
-                "--no-tests=warn",
-                "--no-fail-fast",
-            ],
-        ));
+        out.push(run(partitioned(&[
+            "nextest",
+            "run",
+            "--locked",
+            "--all-features",
+            "--workspace",
+            "-E",
+            &filter,
+            "--no-tests=warn",
+            "--no-fail-fast",
+        ])));
     }
-    if foundation_runs {
+    if foundation_runs && first {
         // Red by design until the founding ingest lands; the verdict is the known-red ratchet.
         out.push(task("foundation known-red ratchet", foundation_locked));
     }
@@ -2064,10 +2164,126 @@ pub(crate) mod tests {
     ];
 
     fn test_labels(scope: Option<&str>) -> Vec<String> {
-        test_steps(&root(), test_scope(scope))
+        sharded_test_labels(scope, None)
+    }
+
+    fn sharded_test_labels(scope: Option<&str>, shard: Option<(u32, u32)>) -> Vec<String> {
+        test_steps(&root(), test_scope(scope), shard)
             .into_iter()
             .map(|s| s.label)
             .collect()
+    }
+
+    /// Unset, the test job is the unsharded run a local `ci-job test` and the gate make, word
+    /// for word.
+    #[test]
+    fn an_unset_test_shard_runs_the_whole_workspace_unsharded() {
+        assert_eq!(shard_value(TEST_SHARD_ENV, None), Ok(None));
+        assert_eq!(shard_value(TEST_SHARD_ENV, Some("  ")), Ok(None));
+        assert_eq!(
+            test_labels(None),
+            [
+                format!("cargo {}", TEST_BUILD.join(" ")),
+                "cargo nextest run --locked --all-features --workspace --exclude \
+                 hylla-foundation --no-fail-fast"
+                    .to_owned(),
+                "foundation known-red ratchet".to_owned(),
+                "tree leaks".to_owned(),
+            ]
+        );
+        assert!(!test_labels(None).iter().any(|s| s.contains("--partition")));
+        for unset in [None, Some(""), Some(" ")] {
+            let l: Vec<String> = test_job_steps(&root(), None, unset)
+                .into_iter()
+                .map(|s| s.label)
+                .collect();
+            assert_eq!(l, test_labels(None), "{unset:?}");
+        }
+    }
+
+    /// Each shard builds the whole workspace, then runs its own hashed partition of the run the
+    /// unsharded job makes; the foundation ratchet runs once, on the first shard. Together the
+    /// shards are the unsharded job, for the whole workspace and for a narrowed scope.
+    #[test]
+    fn the_test_shards_together_run_every_test_once() {
+        assert_eq!(TEST_SHARDS, 3);
+        let n = TEST_SHARDS;
+        for scope in [None, Some("mapeq hylla-search hylla-foundation")] {
+            let unsharded = test_labels(scope);
+            let run = unsharded
+                .iter()
+                .find(|s| s.starts_with("cargo nextest run") && !s.ends_with("--no-run"))
+                .expect("the unsharded job runs nextest")
+                .clone();
+            let mut ratchets = 0;
+            for i in 1..=n {
+                let l = sharded_test_labels(scope, Some((i, n)));
+                assert_eq!(l[0], format!("cargo {}", TEST_BUILD.join(" ")), "{l:?}");
+                let want = format!("{run} --partition hash:{i}/{n}");
+                assert_eq!(
+                    l.iter()
+                        .filter(|s| s.contains("--partition"))
+                        .collect::<Vec<_>>(),
+                    [&want],
+                    "shard {i}: {l:?}"
+                );
+                assert!(!l.contains(&run), "shard {i} runs the whole set: {l:?}");
+                let ratchet = l.iter().any(|s| s == "foundation known-red ratchet");
+                assert_eq!(ratchet, i == 1, "shard {i}: {l:?}");
+                ratchets += usize::from(ratchet);
+                assert_eq!(l.last().map(String::as_str), Some("tree leaks"), "{l:?}");
+                // Beside the partition, a shard runs exactly the unsharded job's steps.
+                let rest: Vec<&String> = l
+                    .iter()
+                    .filter(|s| !s.contains("--partition") && *s != "foundation known-red ratchet")
+                    .collect();
+                let want_rest: Vec<&String> = unsharded
+                    .iter()
+                    .filter(|s| **s != run && *s != "foundation known-red ratchet")
+                    .collect();
+                assert_eq!(rest, want_rest, "shard {i}");
+            }
+            assert_eq!(ratchets, 1, "{scope:?}");
+        }
+        // The foundation alone has no nextest run to partition: its ratchet is on shard 1 only.
+        assert_eq!(
+            sharded_test_labels(Some("hylla-foundation"), Some((1, n))),
+            ["foundation known-red ratchet", "tree leaks"]
+        );
+        assert_eq!(
+            sharded_test_labels(Some("hylla-foundation"), Some((2, n))),
+            ["tree leaks"]
+        );
+    }
+
+    /// A malformed shard value fails the job naming it, never runs the whole set on every shard,
+    /// and the job then runs only the refusal.
+    #[test]
+    fn a_malformed_test_shard_is_refused() {
+        assert_eq!(shard_value(TEST_SHARD_ENV, Some(" 3/3 ")), Ok(Some((3, 3))));
+        for bad in ["0/3", "4/3", "3", "/3", "a/3", "1/b", "-1/3", "1/3/3"] {
+            let e = shard_value(TEST_SHARD_ENV, Some(bad)).unwrap_err();
+            assert!(e.starts_with(TEST_SHARD_ENV), "{bad}: {e}");
+            assert!(e.contains(&format!("{bad:?}")), "{bad}: {e}");
+            let s = test_job_steps(&root(), None, Some(bad));
+            assert_eq!(s.len(), 1, "{bad}: the job runs only the refusal");
+            assert!(
+                matches!(s[0].action, Action::Task(f) if std::ptr::fn_addr_eq(
+                    f,
+                    test_shard_refused as fn(&Path) -> Result<()>
+                )),
+                "{bad}"
+            );
+        }
+        // The refusal step fails whatever the variable now holds, naming it.
+        let e = test_shard_refused(&root()).unwrap_err().to_string();
+        assert!(e.contains(TEST_SHARD_ENV), "{e}");
+        // A well-formed value runs the tests, the refusal nowhere.
+        let good: Vec<String> = test_job_steps(&root(), None, Some("2/3"))
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(good, sharded_test_labels(None, Some((2, 3))));
     }
 
     /// The selection narrows the hosted test job to its packages; no selection, an empty one or
@@ -2784,6 +3000,62 @@ pub(crate) mod tests {
             assert!(root().join(suite).is_file(), "{suite}");
         }
         assert!(LANES_SUITES_UNSET.contains(&crate::tool_suites::REQUIRE_VAR));
+    }
+
+    /// Across the shards, app's vitest runs once per shard with that shard's slice, and every
+    /// other suite runs exactly once, on the first shard. Together they are the unsharded job.
+    #[test]
+    fn the_frontend_unit_shards_together_run_every_suite_once() {
+        assert_eq!(FRONTEND_UNIT_SHARDS, 3);
+        let unsharded: Vec<String> = frontend_unit_steps(&root(), None)
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels(FRONTEND_UNIT), unsharded, "unset runs unsharded");
+        let n = FRONTEND_UNIT_SHARDS;
+        let mut every: Vec<String> = Vec::new();
+        for i in 1..=n {
+            let s = frontend_unit_steps(&root(), Some((i, n)));
+            assert!(s.iter().all(|x| x.independent), "shard {i}");
+            let l: Vec<String> = s.into_iter().map(|s| s.label).collect();
+            assert_eq!(l[0], "vitest projects", "shard {i}: {l:?}");
+            let app = format!("app/node_modules/.bin/vitest run --allowOnly=false --shard={i}/{n}");
+            assert_eq!(
+                l.iter().filter(|s| s.ends_with(&app)).count(),
+                1,
+                "shard {i}: {l:?}"
+            );
+            let runs = l.iter().filter(|s| s.contains("/vitest ")).count();
+            let want = if i == 1 { VITEST_PROJECTS.len() } else { 1 };
+            assert_eq!(runs, want, "shard {i}: {l:?}");
+            assert_eq!(
+                l.iter().any(|s| s == "lanes declare and pair suites"),
+                i == 1,
+                "shard {i}: {l:?}"
+            );
+            every.extend(l.into_iter().skip(1));
+        }
+        // Beside app's slices, the shards run exactly the unsharded job's other steps.
+        let unsplit = |l: &[String]| -> Vec<String> {
+            l.iter()
+                .filter(|s| !s.contains("app/node_modules/.bin/vitest "))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(unsplit(&every), unsplit(&unsharded[1..]));
+        assert_eq!(every.len() - unsplit(&every).len(), n as usize);
+    }
+
+    /// A malformed shard value fails the job naming it, never runs every suite on every shard.
+    #[test]
+    fn a_malformed_frontend_unit_shard_is_refused() {
+        let var = FRONTEND_UNIT_SHARD_ENV;
+        assert_eq!(shard_value(var, None), Ok(None));
+        assert_eq!(shard_value(var, Some(" 2/3 ")), Ok(Some((2, 3))));
+        for bad in ["0/3", "4/3", "1", "a/3", "1/b"] {
+            let e = shard_value(var, Some(bad)).unwrap_err();
+            assert!(e.starts_with(var), "{bad}: {e}");
+        }
     }
 
     /// Each suite runs without the scratch root, the build dir, or the gate's demand for its real

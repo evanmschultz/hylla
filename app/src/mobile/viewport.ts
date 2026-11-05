@@ -294,6 +294,23 @@ export function revealField(
   whole = true,
   send = whole,
 ): void {
+  if (field.closest("[data-phone-send-warning]") !== null) return;
+  // An open picker's choice takes the room its owner fitted for it. Revealing
+  // the text box instead can push that choice past the pane's foot.
+  const activeId = field.getAttribute("aria-activedescendant");
+  const active = activeId ? document.getElementById(activeId) : null;
+  const controls = (field.getAttribute("aria-controls") ?? "")
+    .split(/\s+/)
+    .some((id) => document.getElementById(id)?.contains(active) === true);
+  const choice =
+    active instanceof HTMLElement &&
+    controls &&
+    active.getAttribute("role") === "option" &&
+    active.closest("[data-link-picker], [data-mention-picker]") !== null &&
+    active.closest('[hidden], [aria-hidden="true"]') === null &&
+    active.getBoundingClientRect().height > 0
+      ? active
+      : null;
   const box = field instanceof HTMLTextAreaElement ? field : null;
   if (box) keepCaretInBox(box, box.getBoundingClientRect());
   // A field in a form is typed to be sent: its Send comes up with it when
@@ -326,6 +343,16 @@ export function revealField(
       top: Math.max(heldFoot, band.top),
       bottom: Math.min(shown.bottom, band.bottom),
     };
+    if (choice !== null && pane.contains(choice)) {
+      scrollInto(
+        pane,
+        choice,
+        choice.getBoundingClientRect(),
+        edge.top,
+        edge.bottom,
+      );
+      continue;
+    }
     // A pane that holds lines over its top fits what it holds under them to
     // its own edges (`fitPinned`): its owner keeps Send at its foot. Kept
     // clear of those edges by a margin too, every key typed moved it by the
