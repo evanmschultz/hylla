@@ -237,6 +237,17 @@ describe("the board's finder (DL-517, DL-557)", () => {
       "Choose how to search, order and narrow the cards. Changes apply as you choose.",
     );
     expect(dialog.contains(screen.getByTestId("kanban-sort"))).toBe(true);
+    for (const id of [
+      "kanban-sort",
+      "kanban-filter-column",
+      "kanban-filter-author",
+    ]) {
+      const select = within(dialog).getByTestId(id);
+      expect([...select.classList]).toContain("shrink-0");
+      expect([...select.classList]).toContain(
+        "data-[size=default]:min-h-(--touch-target)",
+      );
+    }
     // Under the field, never beside it in its row.
     const field = screen.getByTestId("kanban-search");
     expect(

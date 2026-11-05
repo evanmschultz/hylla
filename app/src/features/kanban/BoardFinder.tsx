@@ -92,7 +92,7 @@ const TOGGLE = `${WRAPS} ${NARROW_PAD} flex-wrap`;
 
 /** The same for a select, whose own height and one-line value are keyed to
  * its `data-size` and its value slot. */
-const TALL_SELECT = `${WRAPS} ${NARROW_PAD} @max-[10rem]:gap-0.5 @max-[10rem]:pr-1 data-[size=default]:h-auto data-[size=default]:min-h-(--touch-target) *:data-[slot=select-value]:line-clamp-none`;
+const TALL_SELECT = `${WRAPS} ${NARROW_PAD} shrink-0 @max-[10rem]:gap-0.5 @max-[10rem]:pr-1 data-[size=default]:h-auto data-[size=default]:min-h-(--touch-target) *:data-[slot=select-value]:line-clamp-none`;
 
 /** The words each search mode is offered by. */
 export const MODE_LABEL: Readonly<Record<BoardSearchMode, string>> = {

@@ -1,5 +1,6 @@
 import { assertClean, scanWithTargets } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
+import { assertOptionsDialogContrast } from "./options-dialog-contrast";
 import { collectBrowserErrors } from "./console-collectors";
 import { expect, type Page, test } from "./protocol-capture";
 
@@ -221,19 +222,43 @@ test.describe("board sort and filter (live devserver)", () => {
       .getByRole("button", { name: "Remove filter Waiting on you" });
     await expect(chip).toBeVisible();
     await toggle.click();
+    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog).toHaveCSS("transform", "none");
+    // An opaque modal must own the painted space under its description.
+    // Scanning only the dialog must not conceal a stacking defect.
+    expect(
+      await dialog.evaluate((el) => {
+        const description = el.querySelector(
+          '[data-slot="dialog-description"]',
+        );
+        if (description === null) throw new Error("dialog has no description");
+        const box = description.getBoundingClientRect();
+        const top = document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        );
+        return top !== null && el.contains(top);
+      }),
+      "dialog paints above the board",
+    ).toBe(true);
     await page.screenshot({
       path: testInfo.outputPath(`board-sort-empty-${project}.png`),
     });
 
-    const scanned = await scanWithTargets(
-      page,
-      '[data-testid="kanban-options-dialog"]',
-    );
-    assertClean(scanned.violations, `finder ${project}`);
-    expect(scanned.unjudged, "finder contrast undecided").toEqual([]);
+    await page.locator('[data-slot="dialog-overlay"]').evaluate(async (el) => {
+      const animations = el.getAnimations();
+      await Promise.all(animations.map((animation) => animation.finished));
+    });
+    await assertOptionsDialogContrast(page);
 
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+    expect(
+      await page
+        .locator('[data-slot="dialog-overlay"][data-state="closed"]')
+        .count(),
+      "a closed options dialog leaves no scrim above the board",
+    ).toBe(0);
     const resting = await scanWithTargets(
       page,
       '[data-testid="kanban-finder"]',
@@ -478,6 +503,10 @@ test.describe("board sort and filter (live devserver)", () => {
       page.getByTestId("kanban-filter-author"),
       page.getByTestId("kanban-filter-waiting"),
       page.getByTestId("kanban-filter-files"),
+      page.getByTestId("kanban-filter-unreceived"),
+      page
+        .getByRole("dialog", { name: "Sort and filter" })
+        .getByRole("button", { name: "Close" }),
     ]) {
       const box = await target.boundingBox();
       expect(box, String(target)).not.toBeNull();

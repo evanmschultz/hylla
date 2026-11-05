@@ -483,8 +483,23 @@ test.describe("the board's search, sort and filters in a narrow panel", () => {
         await expect(dialog).toHaveAccessibleDescription(
           "Choose how to search, order and narrow the cards. Changes apply as you choose.",
         );
+        // A portal belongs to the viewport, not the narrow panel behind it.
+        // Its children must still fit its own box, measured at the same rest.
+        await expect(dialog).toHaveCSS("opacity", "1");
+        await expect(dialog).toHaveCSS("transform", "none");
         const dialogBox = await dialog.boundingBox();
         if (dialogBox === null) throw new Error("options dialog has no box");
+        const viewport = page.viewportSize();
+        if (viewport === null)
+          throw new Error("options dialog needs a viewport");
+        expect(dialogBox.x).toBeGreaterThanOrEqual(0);
+        expect(dialogBox.y).toBeGreaterThanOrEqual(0);
+        expect(dialogBox.x + dialogBox.width).toBeLessThanOrEqual(
+          viewport.width,
+        );
+        expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(
+          viewport.height,
+        );
         expect(
           await cuts(dialog, dialogBox.x, dialogBox.x + dialogBox.width),
         ).toEqual([]);
