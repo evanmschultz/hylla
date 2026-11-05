@@ -598,6 +598,7 @@ fn shards(id: &str) -> Option<Shards> {
             "FRONTEND_UNIT_SHARDS",
             ci_job::FRONTEND_UNIT_SHARD_ENV,
         ),
+        ci_job::TEST => (ci_job::TEST_SHARDS, "TEST_SHARDS", ci_job::TEST_SHARD_ENV),
         _ => return None,
     };
     Some(Shards { n, constant, env })
@@ -613,6 +614,8 @@ fn shard_name(id: &str, n: u32) -> String {
     let shard = format!("shard ${{{{ matrix.shard }}}}/{n}");
     if id == ci_job::FRONTEND_UNIT {
         format!("name: frontend unit (app vitest · mobile vitest · {shard})")
+    } else if id == ci_job::TEST {
+        format!("name: test (nextest · {shard})")
     } else {
         format!("name: {id} (Playwright · {shard})")
     }
@@ -3000,6 +3003,26 @@ mod tests {
         assert!(
             p.iter()
                 .any(|m| m.contains("`ci-result` must `needs: frontend-unit`")),
+            "{p:?}"
+        );
+    }
+
+    /// The test tier's nextest run is split in `TEST_SHARDS` shards, held to the same rule, and
+    /// the roll-up needs it, which is every shard's result.
+    #[test]
+    fn every_test_shard_counts_toward_the_roll_up() {
+        assert_eq!(ci_job::TEST_SHARDS, 3);
+        every_way_a_shard_drops_out_is_red(
+            CI_WORKFLOW,
+            ci_job::TEST,
+            ci_job::TEST_SHARDS,
+            "XTASK_CI_TEST_SHARD",
+            "test (nextest",
+        );
+        let p = mutated(CI_WORKFLOW, "            - test\n", "");
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`ci-result` must `needs: test`")),
             "{p:?}"
         );
     }
