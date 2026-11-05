@@ -219,11 +219,22 @@ jobs:
     # Test tier: plain nextest, no coverage instrumentation — the BLOCKING
     # correctness gate. Light enough (one debug graph, no profraw) for the
     # 2-core hosted runner.
+    #
+    # THREE SHARDS (TEST_SHARDS): unsplit, the nextest run passed nextest's
+    # 20-minute global timeout and the tests after it never ran. Each shard
+    # builds the whole workspace from the same restored cache, then runs its
+    # `--partition hash:<i>/3` of the tests; shard 1 also runs the foundation
+    # ratchet. `ci-result` needs `test`, which is every shard's result. The
+    # shard list and the total in the env line are held to TEST_SHARDS.
     test:
-        name: test (nextest)
+        name: test (nextest · shard ${{ matrix.shard }}/3)
         needs: changes
         if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
         runs-on: ubuntu-24.04
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2, 3]
         # 90min: a FULLY cold build+test of this 567-dep workspace on 2 cores
         # exceeds 60min (observed 07-14: 58min build, timed out mid-test). This
         # ceiling only bites the FIRST cold run — cache-on-failure persists its
@@ -318,6 +329,7 @@ jobs:
             # map's; empty runs the whole workspace.
             - name: Checks
               env:
+                  XTASK_CI_TEST_SHARD: ${{ matrix.shard }}/3
                   XTASK_CI_TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
               run: cargo xtask ci-job test
 
