@@ -50,7 +50,6 @@ pub enum Tier {
     MobileTest,
     RealApp,
     E2e,
-    BrowserGuard,
     TreeLeaks,
 }
 
@@ -78,7 +77,6 @@ impl Tier {
         Tier::MobileTest,
         Tier::RealApp,
         Tier::E2e,
-        Tier::BrowserGuard,
         Tier::TreeLeaks,
     ];
 
@@ -106,7 +104,6 @@ impl Tier {
             Tier::MobileTest => "mobile-test",
             Tier::RealApp => "real-app",
             Tier::E2e => "e2e",
-            Tier::BrowserGuard => "browser-guard",
             Tier::TreeLeaks => "tree-leaks",
         }
     }
@@ -141,7 +138,6 @@ impl Tier {
                 "no changed path reaches app/src-tauri, the app front end or the real-app specs"
             }
             Tier::E2e => "no changed path reaches hylla-fe-api, the app front end or its specs",
-            Tier::BrowserGuard => "no non-prose app/ path changed",
             Tier::TreeLeaks => "no suite ran",
         }
     }
@@ -590,11 +586,6 @@ pub const RULES: &[Rule] = &[
         why: "app tests run by vitest",
     },
     Rule {
-        pat: Pat::UnderExt("app/", ".md"),
-        effects: &[Prose],
-        why: "app documentation outside source and test inputs",
-    },
-    Rule {
         pat: Pat::Under("app/"),
         effects: &[
             T(Tier::FrontendStatic),
@@ -946,24 +937,8 @@ const CLI: &str = "hylla-cli";
 const FE_API: &str = "hylla-fe-api";
 const XTASK: &str = "xtask";
 
-pub fn browser_guard_argv() -> Vec<String> {
-    [
-        "pnpm",
-        "exec",
-        "playwright",
-        "test",
-        "--project=desktop-1280x800",
-        "tests/e2e/settled-summary.spec.ts",
-        "tests/e2e/text-roles.spec.ts",
-        "tests/e2e/console-errors.spec.ts",
-        "tests/e2e/board-way-back.spec.ts",
-    ]
-    .map(str::to_owned)
-    .to_vec()
-}
-
 /// The tiers that run a suite. Tree-leaks runs after them, since any could write into the tree.
-const SUITES: [Tier; 13] = [
+const SUITES: [Tier; 12] = [
     Tier::Tests,
     Tier::GateTests,
     Tier::Doctests,
@@ -976,7 +951,6 @@ const SUITES: [Tier; 13] = [
     Tier::MobileTest,
     Tier::RealApp,
     Tier::E2e,
-    Tier::BrowserGuard,
 ];
 
 /// Each hosted CI job the map selects, and the tiers whose selection runs it. A pull request runs
@@ -1096,10 +1070,6 @@ pub const LOCAL_ONLY: &[(Tier, &str)] = &[
         "they drive this Mac's lanes and devices (DL-533 item 5)",
     ),
     (Tier::RealApp, REAL_APP_LOCAL),
-    (
-        Tier::BrowserGuard,
-        "cheap desktop browser guards; full e2e stays separate",
-    ),
     (Tier::TreeLeaks, "every hosted suite job ends with its own"),
 ];
 
@@ -1403,9 +1373,6 @@ pub fn plan_with(
     };
 
     for path in changed {
-        if path.starts_with("app/") && !rule_for(path).is_some_and(is_prose) {
-            hit.insert(Tier::BrowserGuard, format!("{path}: non-prose app/ change"));
-        }
         let readers: Vec<&str> = reads
             .iter()
             .filter(|(_, f)| f == path)
@@ -1849,7 +1816,6 @@ pub fn shell(
     };
     out.push(sh_array("GATE_VITEST_APP", &vitest(&p.app)));
     out.push(sh_array("GATE_VITEST_MOBILE", &vitest(&p.mobile)));
-    out.push(sh_array("GATE_BROWSER_GUARD_ARGV", &browser_guard_argv()));
     out.push("GATE_PLAN_DONE=1".to_owned());
     out
 }
@@ -1978,10 +1944,6 @@ pub(crate) fn delta_for(root: &Path, base: &str, pkgs: &Packages, changed: &[Str
 /// exact tree unless `--no-stamps`; `--record` is how the recipe records such a pass
 /// (`gate_stamp`).
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
-    if args == ["--browser-guard-argv"] {
-        println!("{}", serde_json::to_string(&browser_guard_argv())?);
-        return Ok(());
-    }
     let mut base_arg: Option<String> = None;
     let mut paths: Vec<String> = Vec::new();
     let mut shell_out = false;
@@ -2262,7 +2224,6 @@ pub(crate) fn stamp_scope(pkgs: &Packages, p: &Plan, merge_base: &str) -> serde_
                 || line.starts_with("GATE_DOC_SCOPE=")
                 || line.starts_with("GATE_VITEST_")
                 || line.starts_with("GATE_PARTITIONS=")
-                || line.starts_with("GATE_BROWSER_GUARD_ARGV=")
         })
         .collect();
     let config: BTreeMap<&str, Option<String>> = [
@@ -2345,83 +2306,6 @@ mod tests {
             .filter(|(_, r)| r.is_ok())
             .map(|(t, _)| t.name())
             .collect()
-    }
-
-    #[test]
-    fn browser_guard_is_local_for_every_non_prose_app_path() {
-        let pkgs = real();
-        for file in [
-            "app/src/App.tsx",
-            "app/tests/e2e/other.spec.ts",
-            "app/src-tauri/src/main.rs",
-            "app/package.json",
-            "app/new-kind.bin",
-        ] {
-            let p = of(&pkgs, &[file]);
-            let local = local_decisions(&p, &BTreeSet::new(), None);
-            assert!(
-                local
-                    .iter()
-                    .any(|(t, r)| t.name() == "browser-guard" && r.is_ok()),
-                "{file}"
-            );
-            let args = shell(&root(), &pkgs, &p, &local, &Err(String::new()));
-            assert!(
-                args.iter()
-                    .any(|a| a.starts_with("GATE_BROWSER_GUARD_ARGV=")
-                        && a.contains("--project=desktop-1280x800"))
-            );
-        }
-        let docs = of(&pkgs, &["app/README.md"]);
-        assert!(
-            docs.decisions
-                .iter()
-                .any(|(t, r)| t.name() == "browser-guard"
-                    && r.as_ref().is_err_and(|w| !w.is_empty()))
-        );
-    }
-
-    #[test]
-    fn browser_guard_consumers_and_scope_share_only_the_declared_argv() {
-        let pkgs = real();
-        let p = of(&pkgs, &["app/src/App.tsx"]);
-        let scope = stamp_scope(&pkgs, &p, "base");
-        assert!(
-            scope["arguments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|a| a.as_str().unwrap().starts_with("GATE_BROWSER_GUARD_ARGV="))
-        );
-        assert!(!HEAVY.contains(&Tier::BrowserGuard));
-        assert_ne!(Tier::BrowserGuard.name(), "e2e-full");
-        let full = stamp_of(&["e2e", "e2e-full"]);
-        assert!(
-            local_decisions(&p, &BTreeSet::new(), Some(&full))
-                .iter()
-                .any(|(t, r)| *t == Tier::BrowserGuard && r.is_ok())
-        );
-        let guard = stamp_of(&["browser-guard"]);
-        assert!(
-            local_decisions(&p, &BTreeSet::new(), Some(&guard))
-                .iter()
-                .any(|(t, r)| *t == Tier::BrowserGuard && r.is_err())
-        );
-        let argv = browser_guard_argv();
-        assert_eq!(argv.iter().filter(|a| a.ends_with(".spec.ts")).count(), 4);
-        for spec in argv.iter().filter(|a| a.ends_with(".spec.ts")) {
-            assert!(root().join("app").join(spec).is_file(), "{spec}");
-        }
-        assert!(!argv.iter().any(|a| a.contains("pass-with-no-tests")));
-        let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
-        let runner = std::fs::read_to_string(root().join(".claude/tools/lanes.py")).unwrap();
-        assert!(recipe.contains("\"${GATE_BROWSER_GUARD_ARGV[@]}\""));
-        assert!(runner.contains("\"--browser-guard-argv\""));
-        for spec in argv.iter().filter(|a| a.ends_with(".spec.ts")) {
-            assert!(!recipe.contains(spec) && !runner.contains(spec));
-        }
-        let local = local_decisions(&p, &BTreeSet::new(), None);
-        assert!(local.iter().any(|(t, r)| *t == Tier::E2e && r.is_err()));
     }
 
     fn ws_names(pkgs: &Packages, p: &Plan) -> BTreeSet<String> {
