@@ -3463,6 +3463,55 @@ impl HyllaServer {
     /// [`run_card_get`](Self::run_card_get), with `between` run once the
     /// card's view is taken and before anything is read from it: where a
     /// read from a second view would see a change the first did not.
+    #[cfg(test)]
+    pub(crate) async fn card_get_broad_measurement(
+        &self,
+        key: &str,
+    ) -> Result<CardDto, CardToolError> {
+        const TOOL: &str = "hylla_card_get";
+        let work_err = |source| CardToolError::work(TOOL, source);
+        let work = self.work_for(TOOL)?;
+        let keys = card_keys(work).await.map_err(work_err)?;
+        let key = resolve_key(TOOL, keys.iter().map(String::as_str), key)?;
+        let card = self.existing_card(work, TOOL, &key).await?;
+        let head = work.head().await.map_err(work_err)?;
+        let created = work
+            .first_versions(WorkNodeKind::Card)
+            .await
+            .map_err(work_err)?;
+        let first = created
+            .get(&card.id)
+            .ok_or_else(|| {
+                work_err(WorkError::Corrupt {
+                    id: card.id.clone(),
+                    reason: "missing origin".into(),
+                })
+            })?
+            .window
+            .version_start;
+        let ahead = self.decisions_ahead(TOOL, work, &head).await?;
+        let mut order = head.board_order(&created).map_err(work_err)?;
+        ahead.reorder(&head, &mut order).map_err(work_err)?;
+        let position = card
+            .column
+            .as_deref()
+            .and_then(|column| order.position(column, &card.id));
+        let names = self.names_for_links(TOOL).await?;
+        let sight = self.sight(TOOL).await?;
+        let mut view = card_view(
+            &head,
+            names.as_ref(),
+            &key,
+            &card.id,
+            first,
+            position,
+            &shows_in(&head, &ahead, &sight),
+        )
+        .map_err(work_err)?;
+        lay_decisions(&mut view, &card.id, &ahead, &order);
+        Ok(view)
+    }
+
     async fn card_get_after_view<F, Fut>(
         &self,
         params: CardGetParams,
