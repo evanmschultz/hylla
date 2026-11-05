@@ -4420,7 +4420,7 @@ mod tests {
         let answer = work
             .answer_addressed(
                 &question,
-                author("reviewer"),
+                author("orchestrator"),
                 "yes",
                 vec!["reviewer".to_owned()],
             )
