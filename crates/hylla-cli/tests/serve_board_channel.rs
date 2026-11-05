@@ -167,7 +167,13 @@ async fn delivery_policy_column_excluded_prefix_keeps_pagination_and_move_restor
         .expect("policy");
     let mut serve = Serve::spawn(&fixture.data_dir, true);
     serve.initialize();
-    let pending = serve.call("hylla_board_pending", json!({"limit":1}));
+    let (pending, events) = serve.call_with_events("hylla_board_pending", json!({"limit":1}));
+    assert!(
+        events
+            .iter()
+            .all(|event| event["meta"]["item_id"] == visible.id.to_string()),
+        "only the visible item is due: {events:?}"
+    );
     let output = &pending["result"]["structuredContent"];
     assert_eq!(
         output["items"].as_array().expect("items").len(),
