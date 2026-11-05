@@ -1927,6 +1927,7 @@ impl AssignmentOutput {
             note: read.record.note,
             held_by: read.record.held_by,
             handed_over: read.record.offer.map(|offer| QueueOfferDto {
+                // A second event system's names; card refactor-one-core-after-dogfood-2026-11-05.
                 cause: match offer.cause {
                     hylla_settings::QueueTrigger::Assigned => "assigned",
                     hylla_settings::QueueTrigger::Available => "available",

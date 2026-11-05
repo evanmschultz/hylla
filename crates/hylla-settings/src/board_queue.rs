@@ -22,6 +22,7 @@ const SEED_BOARD_QUEUE: &str = include_str!("../seed/board_queue.json");
 
 /// What a declared state means to the queue. The names are the user's; these
 /// are the only distinctions the queue's reads act on.
+// A compiled list beside the declared workflow events; card refactor-one-core-after-dogfood-2026-11-05.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueStateMeans {
@@ -46,6 +47,7 @@ pub struct QueueState {
 }
 
 /// An event that hands an agent its next work.
+// A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueTrigger {

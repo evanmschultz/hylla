@@ -477,6 +477,7 @@ pub struct QueueStateDto {
 }
 
 /// An event that can hand out the next work.
+// A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueTriggerDto {
@@ -546,6 +547,7 @@ impl From<BoardQueueDto> for hylla_settings::BoardQueue {
             owed_check_seconds,
             triggers: triggers
                 .into_iter()
+                // A second event system's mapping; card refactor-one-core-after-dogfood-2026-11-05.
                 .map(|trigger| match trigger {
                     QueueTriggerDto::Assigned => hylla_settings::QueueTrigger::Assigned,
                     QueueTriggerDto::Available => hylla_settings::QueueTrigger::Available,

@@ -140,6 +140,7 @@ pub enum WorkNodeKind {
     Assignment,
     /// One event that handed work over: what happened, recorded so a handover's
     /// line can name it. It hangs on nothing, so it holds nothing open.
+    // A second event system beside workflow events; card refactor-one-core-after-dogfood-2026-11-05.
     QueueEvent,
 }
 
