@@ -428,17 +428,14 @@ STEPS = {
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
     ],
-    # `ios-sim` is mobile/package.json's `ios:build:sim:dev`, unsigned: signing is Xcode's step, and
-    # switching the identity (dev to `ios:build:sim`'s) was measured to rebuild hylla-mobile alone,
-    # so it warms every simulator build a lane makes. It rewrites the tracked gen/apple project,
-    # which in a seed's throwaway checkout is nobody's.
+    # The unsigned simulator seed keeps the tracked production identity so its materialized
+    # inputs stay valid for publication. Lane builds apply their own identity.
     "mobile": [
         ("tests", ["cargo", "nextest", "run", "--locked", "--no-run"]),
         ("check", ["cargo", "check", "--locked", "--all-targets"]),
         ("doc", ["cargo", "doc", "--locked", "--no-deps"]),
         ("ios-sim", ["pnpm", "tauri", "ios", "build", "--debug", "--target", "aarch64-sim",
-                     "--no-sign", "--config", "src-tauri/tauri.dev.conf.json", "--config",
-                     "{override}"]),
+                     "--no-sign", "--config", "{override}"]),
     ],
 }
 
@@ -967,6 +964,9 @@ def _refresh_one(root, src, set_name, commit, steps, pid, log):
         inputs = materialized_inputs(src)
         _placeholder_frontend(src, set_name)
         env = cargo_env(build)
+        if set_name == "mobile":
+            # Unsigned seeds must not bake a caller's signing team into tracked Xcode inputs.
+            env.pop("APPLE_DEVELOPMENT_TEAM", None)
         override = os.path.join(src, f".seed-override-{set_name}.json")
         with open(override, "w", encoding="utf-8") as fh:
             json.dump(SEED_OVERRIDES.get(set_name, {}), fh)
@@ -1836,17 +1836,19 @@ def build_graph(lane, job):
 
 def env_lines(job, root=None, repo=None, foreign=False):
     root = reap._root(root)
-    shared = " ".join(f"{k}={v}" for k, v in lane_env().items())
+    shared = " ".join(f"{k}={v}" for k, v in PROFILE_ENV.items())
     if foreign:
         return [f"export PATH={CARGO_BIN}:$PATH CARGO_TARGET_DIR={foreign_target(root, job, repo)} "
                 f"{shared}",
-                "# cold build: no seed for another repository; the job bound keeps it a share",
+                "# cold build: no seed for another repository; lanes.py run sets the job budget",
                 "# " + lanegraph.query_line(_lane_path(repo, job))]
     def pairs(set_name):
-        return " ".join(f"{k}={v}" for k, v in lane_vars(job, set_name, root, repo).items())
+        return " ".join(f"{k}={v}" for k, v in
+                        lane_vars(job, set_name, root, repo, jobs=False).items())
     lines = [f"export PATH={CARGO_BIN}:$PATH {pairs('workspace')}"]
     for s in ("tauri", "mobile"):
         lines.append(f"# {s}: {pairs(s)}")
+    lines.append("# lanes.py run sets the job budget at admission")
     lines.append(f"# test data: HYLLA_DATA_DIR={os.path.join(lanetest.testdir(job, root), lanetest.DATA)}")
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
@@ -3022,6 +3024,16 @@ class WebDriver:
             self.call("DELETE", f"/session/{self.sid}")
             self.sid = None
 
+    def window_label(self):
+        value = self.call("POST", f"/session/{self.sid}/execute/async", {
+            "script": "const done=arguments[arguments.length-1];"
+                      "done(window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label);",
+            "args": ["__lane_window_label", {}],
+        })
+        if not isinstance(value, str) or not value:
+            raise LaneError("the desktop did not identify the invoking window")
+        return value
+
     def invoke(self, cmd, args=None):
         """The command's answer; a rejection raises naming it."""
         value = self.call("POST", f"/session/{self.sid}/execute/async",
@@ -3901,28 +3913,37 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
     accepted = lane_identities(job, root, pid, PairRefused)
     ident = accepted[0]
     declared = None
-    if declare_list is not None:
-        # Before the link admits the phone: an unlocked phone starts its first terminal at once,
-        # and a list saved after that is too late for it. `declare` proves the desktop again on
-        # its own session, which ends before pairing opens one.
-        declared = declare(checkout, job, declare_list, port, root)
     wd = lane_session(port, accepted, PairRefused)
     out(f"ok desktop {ident} (pid {pid}, {data}); simulator {sim['udid']} ({sim['name']})")
-    if declared is not None:
-        out(f"declared {declare_list} on {declared['identifier']}: "
-            f"{len(declared['commands'])} commands")
     phone = Phone(sim["udid"], sleep=sleep)
     link = None
     # Whether the desktop was told a code is shown and not yet told it stopped: left set, it
     # listens on the pairing networks for as long as the app runs.
     offered = False
+    prior_offering = False
+    prior = None
+    changed = False
     try:
         view = wd.invoke("remote_link_settings_show")
-        base = (view.get("settings") or view.get("shipped")) if isinstance(view, dict) else None
-        if not isinstance(base, dict):
-            raise LaneError(f"the desktop shows no phone link row to turn on: {view!r}")
+        prior = view.get("settings") if isinstance(view, dict) else None
+        if not isinstance(prior, dict) or view.get("unreadable"):
+            raise PairRefused(
+                "a restorable phone-link declaration is required; create it with "
+                f"python3 -B {checkout}/.claude/tools/lanes.py declare {job} full-app "
+                f"--port {port} --lane {checkout}")
+        window_label = wd.window_label()
+        # Opening the paste form proves pairing is available before any desktop write.
+        for label in PAIR_LABELS:
+            phone.wait_tap(label)
+        if declare_list is not None:
+            changed = True
+            declared = declare(checkout, job, declare_list, port, root)
+            out(f"declared {declare_list} on {declared['identifier']}: "
+                f"{len(declared['commands'])} commands")
+        base = {**prior, **({"commands": declared["commands"]} if declared else {})}
         link_port = _free_port()
         listen = f"127.0.0.1:{link_port}"
+        changed = True
         saved = wd.invoke("remote_link_settings_save",
                           {"settings": {**base, "enabled": True, "listen": listen}})
         row = saved.get("settings") if isinstance(saved, dict) else None
@@ -3945,12 +3966,17 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
         out(f"ok pairing link minted (fingerprint {shown.get('fingerprint')})")
         # The desktop listens on the next pairing's networks only while a code is on screen, as
         # the Pairing panel says once it draws one; nothing else opens them.
+        try:
+            prior_offering = wd.invoke("remote_pairing_offering", {"shown": True})
+            if not isinstance(prior_offering, bool):
+                raise LaneError("the desktop returned no boolean prior state")
+        except LaneError as offering_error:
+            raise LaneError(
+                f"unresolved cleanup: offering state for window `{window_label}` unknown; "
+                f"it may still be on: {offering_error}") from None
         offered = True
-        wd.invoke("remote_pairing_offering", {"shown": True})
         out("ok the code counts as shown: the desktop listens for the phone")
 
-        for label in PAIR_LABELS:
-            phone.wait_tap(label)
         # The field masks the link and it is a one-time secret, so nothing else on the phone holds
         # it, and nothing here prints it.
         phone.text(link)
@@ -3974,10 +4000,10 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
                        lambda: wd.invoke("remote_pairing_show"),
                        lambda v: isinstance(v, dict) and bool(_device_ids(v) - before), sleep)
         out(f"ok paired: {len(_device_ids(paired) - before)} new device(s) on the desktop")
-        # Paired, the panel stops showing the code; the phone keeps its own networks.
-        wd.invoke("remote_pairing_offering", {"shown": False})
+        # Another pairing panel's listener lifetime must survive this helper.
+        wd.invoke("remote_pairing_offering", {"shown": prior_offering})
         offered = False
-        out("ok the code no longer counts as shown")
+        out("ok the prior pairing-offering state is restored")
 
         phone.notify("-s", FACEID_ENROLLED, "1")
         phone.notify("-p", FACEID_ENROLLED)
@@ -3995,12 +4021,29 @@ def pair(checkout, job, port, declare_list=None, udid=None, shot=None, root=None
             how = phone.screenshot(shot, sim.get("type"))
             out(f"READ THIS SCREENSHOT: {shot}" + (f" ({how})" if how else ""))
     except LaneError as e:
-        raise LaneError(_redact(str(e), link) if link else str(e)) from None
+        reason = _redact(str(e), link) if link else str(e)
+        if changed:
+            cleanup = []
+            if offered:
+                try:
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
+                    offered = False
+                except LaneError as clear_error:
+                    cleanup.append(f"clearing the shown code failed: {clear_error}")
+            try:
+                restored = wd.invoke("remote_link_settings_save", {"settings": prior})
+                if not isinstance(restored, dict) or restored.get("settings") != prior:
+                    raise LaneError("the restore did not return the prior declaration")
+                cleanup.append("prior phone-link declaration restored")
+            except LaneError as restore_error:
+                cleanup.append(f"restoring the prior phone-link declaration failed: {restore_error}")
+            reason = reason + "; " + "; ".join(cleanup)
+        raise LaneError(_redact(reason, link) if link else reason) from None
     finally:
         try:
             if offered:
                 try:
-                    wd.invoke("remote_pairing_offering", {"shown": False})
+                    wd.invoke("remote_pairing_offering", {"shown": prior_offering})
                 except LaneError as e:
                     print(f"lanes: WARN the desktop on port {port} may still listen for a "
                           f"pairing: clearing the shown code failed: {e}", file=sys.stderr)
@@ -5699,7 +5742,7 @@ def queue_order(state, policy=None):
     return sorted(state["waiters"], key=lambda w: -priorities.get(w["job"], 0))
 
 
-def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None):
+def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=None, cores=None):
     """Apply `changes` to the queue's settings and policy, `guards` to the run guards and
     `sim_boot_limit` to a boot's load1 limit, then print the queue. Guards and the limit are checked
     before anything is touched and written last, so a refused flag beside them leaves every file as
@@ -5735,6 +5778,10 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
         capacity_change = "budget_capacity" in changes
         capacity = (_positive_capacity(changes.pop("budget_capacity")) if capacity_change else
                     budget_capacity(root))
+        all_cores = cores or os.cpu_count() or 1
+        if capacity_change and capacity > all_cores:
+            raise LaneError(f"budget_capacity {capacity} is more than this host's {all_cores} "
+                            f"cores; declare 1 to {all_cores}")
         if capacity_change and (state["holders"] or state["waiters"] or state.get("simulators")):
             raise LaneError("budget_capacity can change only while the queue is idle")
         no_deadline = changes.get("wait_s", False) is None
@@ -5742,6 +5789,12 @@ def show_queue(root=None, changes=None, out=_say, guards=None, sim_boot_limit=No
             changes.pop("wait_s")
         settings = {**state["settings"], **changes}
         queue_settings(settings)
+        if capacity_change or "slots" in changes:
+            max_slots = min(all_cores, capacity) // 3
+            if settings["slots"] > max_slots:
+                raise LaneError(f"slots {settings['slots']} exceed {max_slots} for "
+                                f"{all_cores} cores and budget_capacity {capacity}; "
+                                "each slot requires at least 3 cores")
         if (no_deadline or set(changes) - {"slots", "load_limit"}) and (state["holders"] or state["waiters"]):
             raise LaneError("only slots and load_limit can change while jobs hold or wait for slots")
         policy = queue_policy(root)

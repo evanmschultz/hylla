@@ -12,6 +12,7 @@
 pub mod batch;
 pub mod bounded;
 pub mod conversation;
+pub mod embedding_report;
 pub mod fallback;
 pub mod fence;
 pub mod guard;
@@ -25,6 +26,10 @@ pub use bounded::BoundedEmbedder;
 pub use conversation::{
     AssistantMessage, ConversationCompletion, ConversationMessage, ConversationRequest, ToolCall,
     ToolDefinition,
+};
+pub use embedding_report::{
+    EmbeddingHookError, EmbeddingRequestObserver, EmbeddingRequestOutcome, EmbeddingRequestReport,
+    EmbeddingUsage,
 };
 pub use fallback::{
     FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,

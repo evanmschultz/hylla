@@ -331,6 +331,7 @@ mod tests {
                     similarity_threshold: Some(0.3),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "embedding_model",
             ),
@@ -341,6 +342,7 @@ mod tests {
                     similarity_threshold: Some(2.0),
                     keyword_weight: 1.0,
                     vector_weight: 1.0,
+                    search_deadline_ms: Some(250),
                 },
                 "similarity_threshold",
             ),
@@ -416,6 +418,7 @@ mod tests {
                 similarity_threshold: Some(0.3),
                 keyword_weight: 1.0,
                 vector_weight: 1.0,
+                search_deadline_ms: Some(250),
             },
         )
         .await
