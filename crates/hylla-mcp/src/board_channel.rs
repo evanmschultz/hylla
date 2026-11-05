@@ -201,6 +201,17 @@ pub enum BoardChannelError {
         plain_cause(.0)
     )]
     Send(ServiceError),
+    /// A failed send must not hide a failure to record the successful prefix.
+    #[error(
+        "board channel could not send an event: {}; it also could not record delivered events in \
+         work.db: {}; the serve ends so the session can reconnect (/mcp)",
+        plain_cause(.send),
+        one_line(.receipt)
+    )]
+    SendAndReceipt {
+        send: ServiceError,
+        receipt: WorkError,
+    },
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
     NoWorkGraph,
@@ -838,16 +849,30 @@ impl Watcher {
         &mut self,
         event: &ChannelEvent,
     ) -> Result<(), BoardChannelError> {
-        self.delivered_batch(std::slice::from_ref(event)).await
+        Ok(self.delivered_batch(std::slice::from_ref(event)).await?)
     }
 
-    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), BoardChannelError> {
+    async fn delivered_batch(&mut self, events: &[ChannelEvent]) -> Result<(), WorkError> {
         let items: Vec<_> = events.iter().map(|event| event.item.clone()).collect();
         self.work
             .record_receipts(&items, &self.channel.author, ReceiptStage::Delivered)
             .await?;
         self.sent.extend(items);
         Ok(())
+    }
+
+    async fn finish_delivery(
+        &mut self,
+        handed: &[ChannelEvent],
+        send_error: Option<ServiceError>,
+    ) -> Result<(), BoardChannelError> {
+        let receipt = self.delivered_batch(handed).await;
+        match (send_error, receipt) {
+            (Some(send), Err(receipt)) => Err(BoardChannelError::SendAndReceipt { send, receipt }),
+            (None, Err(error)) => Err(BoardChannelError::Work(error)),
+            (None | Some(ServiceError::TransportClosed), Ok(())) => Ok(()),
+            (Some(error), Ok(())) => Err(BoardChannelError::Send(error)),
+        }
     }
 
     fn replace_pending(
@@ -887,21 +912,28 @@ impl Watcher {
             let fresh = self.poll().await?;
             self.replace_pending(&mut pending, before, fresh);
             let mut handed = Vec::new();
+            let mut send_error = None;
             let started = std::time::Instant::now();
             while !pending.is_empty() {
                 let event = pending.remove(0);
                 let replay = event.replay;
                 match peer.send_notification(event.notification()).await {
                     Ok(()) => handed.push(event),
-                    Err(ServiceError::TransportClosed) => return Ok(()),
-                    Err(other) => return Err(BoardChannelError::Send(other)),
+                    Err(error) => {
+                        send_error = Some(error);
+                        break;
+                    }
                 }
                 // Replay yields at each item so a new message gets the next poll.
                 if replay || started.elapsed() >= self.channel.poll_interval {
                     break;
                 }
             }
-            self.delivered_batch(&handed).await?;
+            let stopped = send_error.is_some();
+            self.finish_delivery(&handed, send_error).await?;
+            if stopped {
+                return Ok(());
+            }
         }
     }
 }
@@ -1076,6 +1108,183 @@ mod tests {
             pending.is_empty(),
             "private items must not remain in replay backlog"
         );
+    }
+
+    /// The client accepts one complete notification, then refuses the next write.
+    struct LateFailureTransport {
+        writes: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+        attempted: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl rmcp::transport::Transport<RoleServer> for LateFailureTransport {
+        type Error = std::io::Error;
+
+        fn send(
+            &mut self,
+            item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            let attempt = self
+                .attempted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let writes = self.writes.clone();
+            async move {
+                if attempt == 0 {
+                    writes
+                        .send(serde_json::to_value(item).expect("wire notification"))
+                        .expect("client holds its receiver");
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+                }
+            }
+        }
+
+        async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
+            std::future::pending().await
+        }
+
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn late_send_failure_keeps_only_the_successful_prefix_delivered() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let on = card(&work, "late-parent", "developer", &[]).await;
+        let mut items = Vec::new();
+        for key in ["late-a", "late-b", "late-c"] {
+            items.push(comment(&work, &on, key, "developer", &["orchestrator"]).await);
+        }
+        let watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let corpus = hylla_storage_sqlite::SqliteStorage::open_in_memory()
+            .await
+            .expect("corpus");
+        let server = crate::HyllaServer::new(crate::ScopeBinding::unrestricted(), Arc::new(corpus));
+        let (writes, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let attempted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = rmcp::service::serve_directly(
+            server,
+            LateFailureTransport {
+                writes,
+                attempted: Arc::clone(&attempted),
+            },
+            None,
+        );
+        let commits = work.cas_commit_count().expect("adapter");
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), watcher.run(running.peer().clone()))
+                .await
+                .expect("watcher terminates");
+        assert!(
+            matches!(
+                result,
+                Err(BoardChannelError::Send(ServiceError::TransportSend(_)))
+            ),
+            "{result:?}"
+        );
+        let forwarded = reads.recv().await.expect("A reached the client");
+        assert_eq!(forwarded["method"], CHANNEL_METHOD);
+        assert_eq!(forwarded["params"]["meta"]["item_id"], items[0].id.as_str());
+        assert_eq!(
+            attempted.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "C must not be attempted"
+        );
+        assert!(reads.try_recv().is_err(), "only A was forwarded");
+        running.cancel().await.expect("end owned service");
+        assert_eq!(
+            work.cas_commit_count().expect("adapter") - commits,
+            1,
+            "successful prefix is one CAS batch"
+        );
+        let mut next = Watcher::start(channel(None), Arc::clone(&work), None);
+        let events = next.poll().await.expect("reconnect");
+        assert_eq!(events.len(), 3, "Delivered is not Received");
+        for (index, item) in items.iter().enumerate() {
+            let event = events
+                .iter()
+                .find(|event| event.item == item.id)
+                .expect("still due");
+            assert_eq!(event.replay, index == 0, "only A has a Delivered receipt");
+        }
+        work.record_receipt(
+            &items[0].id,
+            &author("orchestrator"),
+            ReceiptStage::Received,
+        )
+        .await
+        .expect("ack A");
+        let mut acknowledged = Watcher::start(channel(None), work, None);
+        let events = acknowledged.poll().await.expect("after ack");
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|event| event.item != items[0].id && !event.replay)
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_send_flushes_the_successful_prefix_before_returning() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        let item = card(&work, "closed-prefix", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let handed = watcher.poll().await.expect("poll");
+        let commits = work.cas_commit_count().expect("adapter");
+        watcher
+            .finish_delivery(&handed, Some(ServiceError::TransportClosed))
+            .await
+            .expect("normal close after flush");
+        assert_eq!(work.cas_commit_count().expect("adapter") - commits, 1);
+        assert!(watcher.sent.contains(&item.id));
+        let mut next = Watcher::start(channel(None), work, None);
+        let replay = next.poll().await.expect("reconnect");
+        assert_eq!(replay.len(), 1);
+        assert!(replay[0].replay);
+    }
+
+    #[tokio::test]
+    async fn a_send_and_receipt_failure_preserve_both_typed_causes() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let work = work(&dir).await;
+        card(&work, "dual-prefix", "developer", &["orchestrator"]).await;
+        let mut watcher = Watcher::start(channel(None), Arc::clone(&work), None);
+        let mut handed = watcher.poll().await.expect("poll");
+        // A missing target exercises the real receipt writer's refusal without a storage substitute.
+        handed[0].item = handed[0].item.piece(99);
+        let BoardChannelError::Send(broken_pipe) = failed_send(Box::new(std::io::Error::from(
+            std::io::ErrorKind::BrokenPipe,
+        ))) else {
+            panic!("send fixture");
+        };
+        for send in [ServiceError::TransportClosed, broken_pipe] {
+            let result = watcher.finish_delivery(&handed, Some(send)).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(BoardChannelError::SendAndReceipt {
+                        send: ServiceError::TransportClosed | ServiceError::TransportSend(_),
+                        receipt: WorkError::Storage(
+                            hylla_storage::StorageError::NodeNotFound { .. }
+                        ),
+                    })
+                ),
+                "{result:?}"
+            );
+            assert!(
+                watcher.sent.is_empty(),
+                "failed receipts must not suppress replay"
+            );
+        }
+        assert!(matches!(
+            watcher.finish_delivery(&handed, None).await,
+            Err(BoardChannelError::Work(WorkError::Storage(
+                hylla_storage::StorageError::NodeNotFound { .. }
+            )))
+        ));
     }
 
     #[tokio::test]
