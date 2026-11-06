@@ -3053,6 +3053,65 @@ async fn corrupt_parent_card_of_a_pending_comment_fails_loud() {
     }
 }
 
+/// Only a delivery candidate can be suppressed by a reveal, so only a candidate's comment
+/// lines are read for one. A broken comment on a parent card reached only as context must
+/// not fail the reader's head; the same comment on the candidate itself still fails loud,
+/// which proves the fixture's row really is one the reveal read refuses.
+#[tokio::test]
+async fn corrupt_comment_on_a_context_card_does_not_fail_the_candidate_head() {
+    for on_candidate in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work = open(&dir).await;
+        let limits = hylla_work::WorkLimits::resolve(&cascade()).expect("limits");
+        let parent = work
+            .create_card(card("context-parent"), &columns())
+            .await
+            .expect("parent");
+        let candidate = work
+            .create_card_referencing(
+                card("candidate-child"),
+                &columns(),
+                &limits,
+                Vec::new(),
+                &[],
+                Some(&parent.id),
+            )
+            .await
+            .expect("child");
+        let target = if on_candidate { &candidate } else { &parent };
+        let comment = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Comment,
+                    key: "damaged-line".into(),
+                    author: who("developer"),
+                    body: "comment".into(),
+                    to: Vec::new(),
+                },
+                &[(WorkEdgeKind::On, target.id.clone())],
+            )
+            .await
+            .expect("comment");
+        let pin = overwrite_row(&work, &comment.id, "not a payload".into()).await;
+        let head = work
+            .recipient_items_head_at(vec![candidate.id.clone()], pin)
+            .await;
+        if on_candidate {
+            assert_corrupt(head, &comment.id, "damaged line on the candidate");
+        } else {
+            let head = head.expect("a damaged line on a context card leaves the head readable");
+            assert!(head.is_delivery_candidate(&candidate.id));
+            assert!(!head.is_delivery_candidate(&parent.id));
+            assert_eq!(
+                head.node(&parent.id)
+                    .expect("parent reached as context")
+                    .body,
+                "body"
+            );
+        }
+    }
+}
+
 /// A ready projection says a row was validated once. These rows parse as JSON and
 /// are routed to the reader, so only the decoder can refuse them; a read that trusted
 /// the projection would act on a receipt or item the decoder rejects.

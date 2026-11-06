@@ -1427,7 +1427,8 @@ impl WorkGraph {
         previous: Option<&WorkHead>,
         mut receipt_rows: HashMap<NodeId, Node>,
     ) -> Result<WorkHead, WorkError> {
-        let delivery_candidates = thread.is_none().then(|| pending.iter().cloned().collect());
+        let delivery_candidates: Option<std::collections::HashSet<NodeId>> =
+            thread.is_none().then(|| pending.iter().cloned().collect());
         let mut rows = HashMap::new();
         let mut edges = Vec::new();
         let support_decodes = previous.map_or_else(
@@ -1556,10 +1557,17 @@ impl WorkGraph {
                     .push(edge);
             }
             // A whole-card reveal suppresses the original card even after receipt filtering
-            // or pagination excludes the reveal from the delivery candidates.
+            // or pagination excludes the reveal from the delivery candidates. Only a candidate
+            // card can be suppressed, so context cards skip this read: it stays cheap, and a
+            // damaged line on an ancestor or link cannot fail the reader's view.
             let cards: Vec<_> = frontier
                 .iter()
-                .filter(|id| WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card))
+                .filter(|id| {
+                    WorkNodeKind::of_id(id) == Some(WorkNodeKind::Card)
+                        && delivery_candidates
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(*id))
+                })
                 .cloned()
                 .collect();
             let incoming: Vec<Edge> = self

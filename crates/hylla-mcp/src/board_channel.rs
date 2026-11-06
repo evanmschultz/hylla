@@ -202,7 +202,8 @@ pub enum BoardChannelError {
         plain_cause(.0)
     )]
     Send(ServiceError),
-    /// A failed send must not hide a failure to record the successful prefix.
+    /// A failed send must not hide a failure to record the successful prefix. Both causes are
+    /// boxed so this rare pair keeps every `Result` carrying the error small.
     #[error(
         "board channel could not send an event: {}; it also could not record delivered events in \
          work.db: {}; the serve ends so the session can reconnect (/mcp)",
@@ -210,8 +211,8 @@ pub enum BoardChannelError {
         one_line(.receipt)
     )]
     SendAndReceipt {
-        send: ServiceError,
-        receipt: WorkError,
+        send: Box<ServiceError>,
+        receipt: Box<WorkError>,
     },
     /// The channel is on but this serve holds no work graph to watch.
     #[error("board channel is on, but this serve has no work.db to watch")]
@@ -1054,7 +1055,10 @@ impl Watcher {
     ) -> Result<(), BoardChannelError> {
         let receipt = self.delivered_batch(handed).await;
         match (send_error, receipt) {
-            (Some(send), Err(receipt)) => Err(BoardChannelError::SendAndReceipt { send, receipt }),
+            (Some(send), Err(receipt)) => Err(BoardChannelError::SendAndReceipt {
+                send: Box::new(send),
+                receipt: Box::new(receipt),
+            }),
             (None, Err(error)) => Err(BoardChannelError::Work(error)),
             (None | Some(ServiceError::TransportClosed), Ok(())) => Ok(()),
             (Some(error), Ok(())) => Err(BoardChannelError::Send(error)),
@@ -1458,13 +1462,15 @@ mod tests {
             let result = watcher.finish_delivery(&handed, Some(send)).await;
             assert!(
                 matches!(
-                    result,
-                    Err(BoardChannelError::SendAndReceipt {
-                        send: ServiceError::TransportClosed | ServiceError::TransportSend(_),
-                        receipt: WorkError::Storage(
-                            hylla_storage::StorageError::NodeNotFound { .. }
-                        ),
-                    })
+                    &result,
+                    Err(BoardChannelError::SendAndReceipt { send, receipt })
+                        if matches!(
+                            **send,
+                            ServiceError::TransportClosed | ServiceError::TransportSend(_)
+                        ) && matches!(
+                            **receipt,
+                            WorkError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+                        )
                 ),
                 "{result:?}"
             );
