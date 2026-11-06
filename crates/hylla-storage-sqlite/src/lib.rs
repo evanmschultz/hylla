@@ -860,12 +860,16 @@ pub enum SqliteError {
     /// write's outcome relative to its rivals is UNKNOWN, which is why this is
     /// not a `CasDrift`: drift is only reported once the gate has actually read
     /// the rival's committed state.
-    #[error("{database} stayed locked by another connection after {attempts} attempt(s): {source}")]
+    #[error(
+        "{database} stayed locked by another connection after {attempts} attempt(s); holder: unknown; last observed acquisition: {last_observed}: {source}"
+    )]
     WriteContention {
         /// The database file the lock was on, or `:memory:`.
         database: String,
         /// Attempts made, equal to the declared `max_attempts`.
         attempts: u32,
+        /// Non-authoritative acquisition history, possibly stale or unavailable.
+        last_observed: String,
         /// The last lock failure SQLite reported.
         #[source]
         source: BackendError,
@@ -876,11 +880,13 @@ pub enum SqliteError {
     /// bound of its own to choose.
     #[error(
         "{database} is locked by another connection and no write contention policy is declared \
-         (configure_write_contention was never called): {source}"
+         (configure_write_contention was never called); holder: unknown; last observed acquisition: {last_observed}: {source}"
     )]
     WriteContentionUndeclared {
         /// The database file the lock was on, or `:memory:`.
         database: String,
+        /// Non-authoritative acquisition history, possibly stale or unavailable.
+        last_observed: String,
         /// The lock failure SQLite reported.
         #[source]
         source: BackendError,

@@ -24,7 +24,7 @@ use hylla_storage::{
     CasExpectation, CasIntent, ConceptRefineWrite, EmbeddingFacet, EmbeddingOutcome,
     EmbeddingWrite, VeracityAnchor,
 };
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::{
     SqliteError, SqliteStorage,
@@ -168,7 +168,7 @@ impl SqliteStorage {
         let batch_version = prevalidate_apply_batch(&cs)?;
         self.conn
             .with_conn(move |conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx = hylla_sqlite::Conn::begin_immediate(conn, "storage.apply")?;
                 let artifact = match &cs.scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,
@@ -490,7 +490,7 @@ impl SqliteStorage {
         write: &ConceptRefineWrite,
         versioned: &[Option<Snapshot>],
     ) -> Result<ApplyReport, SqliteError> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = hylla_sqlite::Conn::begin_immediate(conn, "storage.apply_concept_refine")?;
 
         for batch in &write.memberships {
             if let Scope::Artifact(artifact) = &batch.scope {
@@ -953,7 +953,7 @@ impl SqliteStorage {
                 });
             }
         }
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = hylla_sqlite::Conn::begin_immediate(conn, "storage.apply_cas")?;
         let addressed_projection_ready = addressed_routes.is_some()
             && crate::work_receipts::addressed_state(&tx, scope_kind, artifact_id, branch)?.ready;
         let receipt_projection_ready = receipt_routes.is_some()
@@ -1168,7 +1168,7 @@ impl SqliteStorage {
         self.conn
             .with_conn(move |conn| {
                 let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx = hylla_sqlite::Conn::begin_immediate(conn, "storage.apply")?;
                 let artifact = match &cs.scope {
                     Scope::Artifact(artifact) => Some(artifact),
                     Scope::Corpus => None,

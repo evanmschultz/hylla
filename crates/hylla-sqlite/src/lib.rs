@@ -28,6 +28,7 @@
 
 pub mod admission;
 pub mod contention;
+pub mod diagnostics;
 pub mod utc;
 
 pub use contention::{InvalidLockPolicy, LockPolicy};
@@ -148,6 +149,15 @@ fn elapsed_ns(start: std::time::Instant) -> u64 {
 }
 
 impl Conn {
+    /// Acquires a real write transaction with best-effort, non-authoritative history.
+    /// Call inside the connection's synchronous operation, using a fixed safe label.
+    pub fn begin_immediate<'a>(
+        conn: &'a mut Connection,
+        operation: &'static str,
+    ) -> rusqlite::Result<diagnostics::Immediate<'a>> {
+        diagnostics::Immediate::begin(conn, operation)
+    }
+
     /// Enables operation interval capture, or drains and disables an active capture.
     pub fn observe_operations(
         &self,
@@ -269,6 +279,10 @@ impl Conn {
                 }
             }
             let cleanup = [pair_cleanup(&first), pair_cleanup(&second_conn)];
+            let transactions_ended = first.is_autocommit() && second_conn.is_autocommit();
+            drop(second_conn);
+            drop(first);
+            diagnostics::deliver_after_operation(transactions_ended);
             match outcome {
                 Err(panic) => resume_unwind(panic),
                 Ok(Err(failure)) => Err(PairError::Operation(failure)),
@@ -322,6 +336,9 @@ impl Conn {
                 intervals.push((started, std::time::Instant::now()));
             }
             let cleanup = pair_cleanup(&conn);
+            let transaction_ended = conn.is_autocommit();
+            drop(conn);
+            diagnostics::deliver_after_operation(transaction_ended);
             match outcome {
                 Err(panic) => resume_unwind(panic),
                 Ok(Err(failure)) => Err(failure),
@@ -376,6 +393,9 @@ impl Conn {
                 intervals.push((started, std::time::Instant::now()));
             }
             let stray = end_stray_transaction(&conn);
+            let transaction_ended = conn.is_autocommit();
+            drop(conn);
+            diagnostics::deliver_after_operation(transaction_ended);
             match outcome {
                 // The operation's own panic or failure is the cause to report.
                 // A rollback that failed beside it leaves the transaction open;
