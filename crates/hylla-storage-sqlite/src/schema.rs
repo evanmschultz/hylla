@@ -1576,6 +1576,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn three_axes_have_integer_endpoints_open_sentinels_and_independent_indexes() {
+        use hylla_model::{ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Scope, Snapshot};
+        use hylla_test_support::fixtures::{make_changeset, make_node};
+
+        let storage = SqliteStorage::open_in_memory()
+            .await
+            .expect("open real SQLite");
+        storage.ensure_schema().await.expect("fresh schema");
+        let artifact = ArtifactRef::new("github.com/fixture/three-axes", "main").expect("artifact");
+        let snapshot = Snapshot::committed(1).expect("committed snapshot").value();
+        let from = make_node(&artifact, "from", snapshot);
+        let to = make_node(&artifact, "to", snapshot);
+        let edge = Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "fixture".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: from.version,
+            span: None,
+        };
+        let mut changes = make_changeset(Scope::Artifact(artifact), vec![from, to]);
+        changes.edges.push(edge);
+        storage
+            .apply(changes)
+            .await
+            .expect("current public apply API");
+
+        let mut defects = Vec::new();
+        let schema_version = storage.schema_version().await.expect("schema version");
+        if schema_version != 2 {
+            defects.push(format!("schema version is {schema_version}, expected 2"));
+        }
+        for (table, expected_rows) in [("nodes", 2_i64), ("edges", 1_i64)] {
+            let indexes = full_indexes(&storage, table).await;
+            let table_defects = storage.conn.with_read(move |conn| {
+                let mut defects = Vec::new();
+                let columns: Vec<(String, String, bool)> = conn
+                    .prepare("SELECT name, type, \"notnull\" FROM pragma_table_info(?1)")?
+                    .query_map([table], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                let rows: i64 = conn.query_row(
+                    &format!("SELECT count(*) FROM {table}"), (), |row| row.get(0),
+                )?;
+                assert_eq!(rows, expected_rows, "{table}: non-vacuous public write control");
+                for axis in ["version", "git", "snapshot"] {
+                    for bound in ["start", "end"] {
+                        let endpoint = format!("{axis}_{bound}");
+                        if let Some((_, ty, not_null)) = columns.iter()
+                            .find(|(name, ..)| name == &endpoint)
+                        {
+                            if !ty.eq_ignore_ascii_case("INTEGER") || !not_null {
+                                defects.push(format!("{table}.{endpoint}: expected INTEGER NOT NULL, found {ty} notnull={not_null}"));
+                            }
+                            if bound == "end" {
+                                let open: i64 = conn.query_row(
+                                    &format!("SELECT count(*) FROM {table} WHERE {endpoint} = ?1 AND typeof({endpoint}) = 'integer'"),
+                                    [i64::MAX], |row| row.get(0),
+                                )?;
+                                if open != rows {
+                                    defects.push(format!("{table}.{endpoint}: {open}/{rows} public-API rows have integer open end {}", i64::MAX));
+                                }
+                            }
+                        } else {
+                            defects.push(format!("{table}.{endpoint}: missing top-level column"));
+                        }
+                        // A range on another endpoint cannot serve an independent comparison.
+                        let indexed = indexes.iter().any(|(_, keys)| {
+                            keys.iter().position(|key| key.as_deref() == Some(endpoint.as_str()))
+                                .is_some_and(|position| keys[..position].iter().all(|key| {
+                                    matches!(key.as_deref(), Some("scope_kind" | "artifact_id" | "branch"))
+                                }))
+                        });
+                        if !indexed {
+                            defects.push(format!("{table}.{endpoint}: no independent range index (optionally scope-prefixed)"));
+                        }
+                    }
+                    let start = format!("{axis}_start");
+                    let end = format!("{axis}_end");
+                    if [start.as_str(), end.as_str()].iter().all(|endpoint| {
+                        columns.iter().any(|(name, ..)| name == endpoint)
+                    }) {
+                        conn.execute_batch("SAVEPOINT axis_constraint_probe")?;
+                        conn.execute(
+                            &format!("UPDATE {table} SET {start} = 0, {end} = 0"), (),
+                        )?;
+                        let reversed = conn.execute(
+                            &format!("UPDATE {table} SET {start} = 1, {end} = 0"), (),
+                        );
+                        conn.execute_batch("ROLLBACK TO axis_constraint_probe; RELEASE axis_constraint_probe")?;
+                        match reversed {
+                            Err(rusqlite::Error::SqliteFailure(error, _))
+                                if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK => {}
+                            outcome => defects.push(format!("{table}.{axis}: expected CHECK rejection of start > end, found {outcome:?}")),
+                        }
+                    }
+                }
+                Ok(defects)
+            }).await.expect("inspect real table columns, stored rows and range constraints");
+            defects.extend(table_defects);
+        }
+        assert!(
+            defects.is_empty(),
+            "three-axis schema defects:\n{}",
+            defects.join("\n")
+        );
+    }
+
+    #[tokio::test]
     async fn ensure_schema_is_idempotent() {
         let storage = SqliteStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("first ensure_schema");
