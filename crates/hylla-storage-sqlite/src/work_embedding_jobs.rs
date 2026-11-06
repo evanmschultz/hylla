@@ -757,6 +757,8 @@ mod tests {
             )
             .await
             .unwrap();
+        let edit = hylla_model::Snapshot::committed(1).unwrap();
+        let version = hylla_model::SnapshotWindow::open(edit);
         let node = hylla_model::Node {
             core: hylla_model::NodeCore {
                 id: hylla_model::NodeIdBuilder::new(&scope)
@@ -768,31 +770,43 @@ mod tests {
                 content: Some("real card content".into()),
                 ..Default::default()
             },
-            version: hylla_model::SnapshotWindow::open(
-                hylla_model::Snapshot::committed(1).unwrap(),
-            ),
-            axes: hylla_test_support::fixtures::fixture_axes(),
+            version,
+            axes: hylla_model::WorkEditPosition::windows(version).unwrap(),
             enrichment: None,
         };
-        hylla_storage::Storage::apply(
-            &store,
-            hylla_model::ChangeSet {
-                position: hylla_test_support::fixtures::fixture_position(),
+        store
+            .apply_work_edit(hylla_model::ChangeSet {
+                position: hylla_model::WorkEditPosition { edit },
                 scope: hylla_model::Scope::Artifact(scope),
                 nodes: vec![node.clone()],
                 edges: vec![],
                 evict_file_paths: vec![],
-            },
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
+        store
+            .conn
+            .with_conn(|conn| -> Result<(), SqliteError> {
+                let has_producer: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ingest_producer_state)",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert!(
+                    !has_producer,
+                    "WORK publication must not create corpus provenance"
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
         let batch = hylla_storage::WorkEmbeddingAcceptedBatch {
             job_uuid: job.uuid,
             attempt_uuid: ATTEMPT.into(),
             writes: vec![hylla_storage::EmbeddingWrite {
                 node_id: node.core.id.clone(),
                 facet: hylla_model::EmbeddingFacet::Content,
-                expected_version_start: hylla_model::Snapshot::committed(1).unwrap(),
+                expected_version_start: edit,
                 expected_content_fingerprint: node.core.content_fingerprint(),
                 outcome: hylla_storage::EmbeddingOutcome::Embedded(vec![0.25, 0.0, 0.75]),
             }],
@@ -906,6 +920,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(published.uuid, saved.uuid);
+        assert!(published.batch == saved.batch);
+        let control = store
+            .work_embedding_result(&fence, ATTEMPT, 12)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(control == published);
         assert_eq!(
             published.state,
             hylla_storage::WorkEmbeddingResultState::Published
