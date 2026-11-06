@@ -21704,7 +21704,7 @@ piece waits for a big batch; an edge case is turned off with no card or no code 
 3. **The graph-change count rises once per finished ingest and once per completed GDD write,
    including a small one, never through a per-row database trigger.** A failed or rolled-back write
    never raises it.
-4. **The full browser test run (e2e-full) runs weekly.** Amends DL-741 item 1 (every other night).
+4. **The full browser test run (e2e-full) runs weekly.** Amends DL-741 item 1 (every other night), item 3 and its Broken-if line: the drift lint holds `e2e-full.yml` to weekly.
 5. **Before release, no migration code.** The schema version and the names are set at release to
    what best practice then says, every migration so far is removed, and every database is ingested
    again; the old dogfood database is deleted. From release on, every schema change carries a
