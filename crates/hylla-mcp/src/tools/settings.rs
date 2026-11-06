@@ -397,6 +397,8 @@ pub struct BoardSyncDto {
     /// The most bytes of cards one page of the Archived lane carries; a page
     /// always holds at least one card. Greater than zero.
     pub archived_page_bytes: u64,
+    /// Confirmation wait for a comment send, in milliseconds. Greater than zero.
+    pub comment_timeout_ms: u64,
 }
 
 /// `hylla_settings_board_sync_get` output: the declaration, or a typed
@@ -425,6 +427,7 @@ fn board_sync_dto(s: hylla_settings::BoardSync) -> BoardSyncDto {
     BoardSyncDto {
         mark_poll_ms: s.mark_poll_ms.get(),
         archived_page_bytes: s.archived_page_bytes.get(),
+        comment_timeout_ms: s.comment_timeout_ms.get(),
     }
 }
 
@@ -872,6 +875,7 @@ impl HyllaServer {
         db.board_sync_set(&hylla_settings::BoardSync {
             mark_poll_ms: nonzero(params.mark_poll_ms, "mark_poll_ms")?,
             archived_page_bytes: nonzero(params.archived_page_bytes, "archived_page_bytes")?,
+            comment_timeout_ms: nonzero(params.comment_timeout_ms, "comment_timeout_ms")?,
         })
         .await?;
         let stored = db.board_sync().await?.ok_or_else(|| {
@@ -1303,6 +1307,7 @@ mod tests {
         let declared = BoardSyncDto {
             mark_poll_ms: 2500,
             archived_page_bytes: 65_536,
+            comment_timeout_ms: 73_000,
         };
         assert_eq!(
             server
@@ -1338,6 +1343,13 @@ mod tests {
                     ..declared
                 },
                 "archived_page_bytes",
+            ),
+            (
+                BoardSyncDto {
+                    comment_timeout_ms: 0,
+                    ..declared
+                },
+                "comment_timeout_ms",
             ),
         ] {
             let err = server

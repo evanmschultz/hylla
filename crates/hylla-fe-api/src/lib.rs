@@ -16,6 +16,9 @@ pub mod attachment_save;
 /// the board's columns and declarations; feature-gated with the board.
 #[cfg(feature = "work-board")]
 pub mod board_control;
+/// Person-facing board delivery declarations.
+#[cfg(feature = "work-board")]
+pub mod board_delivery;
 /// One search over the board, and the setting that turns board embeddings on;
 /// feature-gated with the board it searches.
 #[cfg(feature = "work-board")]

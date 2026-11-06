@@ -17,6 +17,8 @@ reasons = { "tests/fixtures/unit_rules/rust/store.rs" = "source read as data by 
 [dependencies]
 hylla-config = { path = "../hylla-config" }
 hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-storage-sqlite = { path = "../hylla-storage-sqlite" }
 # The fence rule a prompt body is judged by. Taken directly so the store refuses
 # exactly what the resolver refuses; a second spelling of the rule here is how a
 # row gets accepted that nothing can then serve.

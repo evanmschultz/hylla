@@ -45,6 +45,7 @@ import {
   sendFailure,
 } from "../Composer";
 import { linksInText } from "../LinkPicker";
+import { useSendKeys } from "../sendKeys";
 
 /** One marked copy shown in the sheet. */
 export interface SheetCopy {
@@ -249,6 +250,9 @@ export function MarkupSheet({
   const inFlight = useRef(false);
   // Uploaded once per open sheet, so a send tried again sends no second copy.
   const uploaded = useRef<MarkupCopySend[] | null>(null);
+  // The first send goes under the markup's id, which its copies are saved for,
+  // so they settle as it lands. Changed words take a key of their own.
+  const keys = useSendKeys(markupId);
   const sendable =
     ready && heldWhy === undefined && text.trim() !== "" && !sending;
   const phone = isPhoneBuild();
@@ -262,19 +266,29 @@ export function MarkupSheet({
     const sentFiles = files.map((f) => f.path);
     try {
       uploaded.current ??= await upload();
-      const made = await client.kanbanCardComment(
-        cardId,
-        markupId,
-        text,
-        [...to],
-        sentFiles,
-        uploaded.current,
-        linksInText(text, links),
+      const copies = uploaded.current;
+      const sentTo = [...to];
+      const paths = files.map((f) => f.path);
+      const sentLinks = linksInText(text, links);
+      const nodeId = await keys.send(
+        { text, to: sentTo, files: paths, links: sentLinks },
+        async (key) =>
+          (
+            await client.kanbanCardComment(
+              cardId,
+              key,
+              text,
+              sentTo,
+              paths,
+              copies,
+              sentLinks,
+            )
+          ).node_id,
       );
       // First, so nothing after the landing can skip the iPad's copy going.
       void sentWithInk(sentFiles);
       draftSent();
-      onSent(made.node_id);
+      onSent(nodeId);
     } catch (err) {
       setFailure(sendFailure(err));
     } finally {

@@ -44,6 +44,7 @@ import {
   keptOn,
   lostThread,
   refusalReason,
+  questionShown,
   threadIds,
   threadSummary,
 } from "./KanbanCardDetail";
@@ -229,6 +230,7 @@ function renderPanel(
   answer: AnswerDesk,
   shown: DetailCard = card(),
   remove: DeleteDesk = vi.fn(),
+  gone = false,
 ) {
   const onAnswered = vi.fn();
   const onClose = vi.fn();
@@ -236,6 +238,7 @@ function renderPanel(
   render(
     <KanbanCardDetail
       card={shown}
+      gone={gone}
       person={PERSON}
       recipientsDefault={DEFAULT_TO}
       client={clientWith(answer, remove)}
@@ -901,6 +904,123 @@ describe("a card shows its header and its details once", () => {
       ],
     };
   }
+
+  it("shows an unreadable question as a named alert without substitute words", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: null,
+      body: "",
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    renderPanel(vi.fn(), card);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(FIRST_Q);
+    expect(alert.textContent).not.toContain(BODY);
+    expect(screen.getByText(/Question · Unreadable/)).toBeTruthy();
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+  });
+
+  it("keeps a draft on an unreadable question without offering to send it", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      error: `Cannot read question ${FIRST_Q}.`,
+    });
+    const key = `hylla:field-draft:${answerDraftKey(card.id, FIRST_Q)}`;
+    kept.setItem(key, "Keep this answer until the question can be read.");
+    renderPanel(vi.fn(), card);
+    expect(screen.getByRole("alert").textContent).toContain(FIRST_Q);
+    expect(screen.queryByTestId("kanban-answer-form")).toBeNull();
+    expect(kept.getItem(key)).toBe(
+      "Keep this answer until the question can be read.",
+    );
+  });
+
+  it.each([
+    { unreadable: true, answered: false, otherOpen: false, canReply: false },
+    { unreadable: false, answered: true, otherOpen: false, canReply: false },
+    { unreadable: true, answered: false, otherOpen: true, canReply: true },
+  ])("names reply availability on a gone card: %j", (state) => {
+    const card = askedInItsOwnWords();
+    if (state.unreadable)
+      card.questions[0].error = "Cannot read this question.";
+    if (state.answered) {
+      card.questions[0].answers = [
+        {
+          id: "hylla.work@main/answer/done",
+          author: "developer",
+          body: "Yes.",
+        },
+      ];
+    }
+    if (state.otherOpen) {
+      card.questions.push({
+        ...card.questions[0],
+        id: "hylla.work@main/question/other-open",
+        title: "Another choice?",
+        body: "Another choice?",
+        error: undefined,
+        answers: [],
+      });
+    }
+    renderPanel(vi.fn(), card, vi.fn(), true);
+    expect(
+      screen
+        .getByTestId("kanban-card-gone")
+        .textContent?.includes("An archived card can still save a reply."),
+    ).toBe(state.canReply);
+  });
+
+  it("suppresses both words of an unreadable question even when stale words remain", () => {
+    const card = askedInItsOwnWords();
+    Object.assign(card.questions[0], {
+      title: "Unreadable old title",
+      body: "Unreadable old body",
+      error: "Cannot read this question.",
+    });
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("does not add an empty question heading when the card carries its words", () => {
+    renderPanel(vi.fn(), askedInItsOwnWords());
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`),
+    ).toBeNull();
+  });
+
+  it("suppresses an untitled question whose whole body is the card body", () => {
+    const card = askedInItsOwnWords();
+    card.questions[0].title = null;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("uses the title fallback for whitespace-only card bodies", () => {
+    const card = askedInItsOwnWords();
+    card.body = " \n\t ";
+    card.questions[0].body = TITLE;
+    expect(questionShown(card.questions[0], card)).toEqual({
+      headline: null,
+      detail: null,
+    });
+  });
+
+  it("draws a blank-body automatic question title once", async () => {
+    const card = askedInItsOwnWords();
+    card.body = "";
+    card.questions[0].body = TITLE;
+    renderPanel(vi.fn(), card);
+    const panel = screen.getByRole("region", { name: TITLE });
+    expect(within(panel).getAllByText(TITLE)).toHaveLength(1);
+    expect(within(panel).queryByText("Full question")).toBeNull();
+  });
 
   it("draws one header, one title and one Details", async () => {
     renderPanel(vi.fn(), askedInItsOwnWords());
@@ -3056,6 +3176,23 @@ describe("card text as Markdown (DL-464)", () => {
     }
   });
 
+  it("offers a title-only question's raw switch only while unfolded", async () => {
+    const c = markdownCard();
+    c.questions[0].body = "Use **Fjord**?";
+    renderPanel(vi.fn(), c);
+    expect(
+      screen.queryByRole("group", { name: "Show question by orchestrator as" }),
+    ).toBeNull();
+    unfold("question by orchestrator");
+    const sw = screen.getByRole("group", {
+      name: "Show question by orchestrator as",
+    });
+    fireEvent.click(within(sw).getByRole("button", { name: "Raw" }));
+    expect(
+      document.querySelector(`[data-question-id="${FIRST_Q}"] h3`)?.textContent,
+    ).toBe("Use **Fjord**?");
+  });
+
   it("switches one piece to its raw text and back, leaving the others rendered", async () => {
     renderPanel(vi.fn(), markdownCard());
     unfoldAll();
@@ -3133,9 +3270,26 @@ describe("card text as Markdown (DL-464)", () => {
 describe("a growing dock keeps the thread's reading place", () => {
   for (const question of [true, false]) {
     for (const away of [false, true]) {
-      it(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}`, () => {
+      it.each(
+        away
+          ? ["resize only"]
+          : [
+              "resize only",
+              "same-position resize scroll before observer",
+              "mechanical clamp with scroll event",
+              "mechanical clamp without scroll event",
+              "programmatic reveal with scroll event",
+              "programmatic reveal without scroll event",
+              "body unchanged while dock grows",
+              "body grows while dock grows",
+              "body shrinks while dock unchanged",
+              "body shrinks while dock shrinks",
+            ],
+      )(`${question ? "question" : "comment end"}, ${away ? "scrolled away" : "visible"}: %s`, (change) => {
         let height = 101;
         let dockHeight = 167;
+        let scrollHeight = 603;
+        let headingOffset = 89;
         let body: HTMLElement | null = null;
         const callbacks: (() => void)[] = [];
         vi.stubGlobal(
@@ -3169,7 +3323,7 @@ describe("a growing dock keeps the thread's reading place", () => {
             if (this.hasAttribute("data-card-dock"))
               return rect(45 + height, dockHeight);
             if (this.matches("[data-question-id] h3"))
-              return rect(134 - (body?.scrollTop ?? 0), 40);
+              return rect(45 + headingOffset - (body?.scrollTop ?? 0), 40);
             return rect(0, 0);
           });
         const client = vi
@@ -3180,7 +3334,9 @@ describe("a growing dock keeps the thread's reading place", () => {
         const scroll = vi
           .spyOn(HTMLElement.prototype, "scrollHeight", "get")
           .mockImplementation(function (this: HTMLElement) {
-            return this.dataset.testid === "kanban-card-body" ? 603 : 0;
+            return this.dataset.testid === "kanban-card-body"
+              ? scrollHeight
+              : 0;
           });
         try {
           renderPanel(vi.fn(), {
@@ -3188,20 +3344,93 @@ describe("a growing dock keeps the thread's reading place", () => {
             questions: question ? boardCard().questions : [],
           });
           body = screen.getByTestId("kanban-card-body");
+          let scrollTop = 0;
+          Object.defineProperty(body, "scrollTop", {
+            configurable: true,
+            get: () => scrollTop,
+            set: (top: number) => {
+              scrollTop = Math.max(0, Math.min(top, scrollHeight - height));
+            },
+          });
           body.scrollTop = question ? (away ? 200 : 28) : away ? 120 : 502;
           fireEvent.scroll(body);
           const before = body.scrollTop;
-          height = 81;
-          dockHeight = 187;
+          const noCorrection = change.startsWith("body ");
+          height = change.startsWith("body unchanged")
+            ? 101
+            : change.startsWith("body grows")
+              ? 121
+              : 81;
+          dockHeight = change.endsWith("dock unchanged")
+            ? 167
+            : change.endsWith("dock shrinks")
+              ? 147
+              : 187;
+          if (
+            change.startsWith("body unchanged") ||
+            change.startsWith("body grows")
+          ) {
+            // Reflow leaves room for a wrong correction, not a clamped no-op.
+            headingOffset += 40;
+            scrollHeight += 40;
+          }
+          const revealBeforeDelivery = change.startsWith("programmatic reveal");
+          const clamped = change.startsWith("mechanical clamp");
+          if (revealBeforeDelivery) {
+            body.scrollTop = 120;
+          } else if (clamped) {
+            // Reflow shortens content above and below the visible heading.
+            // The heading remains inside the content, but its first line is
+            // clipped after the browser clamps to the shorter scroll range.
+            scrollHeight = question ? 99 : 550;
+            if (question) headingOffset = 10;
+            body.scrollTop = before;
+            expect(body.scrollTop).toBe(question ? 18 : 469);
+          }
+          if (
+            change === "same-position resize scroll before observer" ||
+            ((revealBeforeDelivery || clamped) &&
+              change.endsWith("with scroll event"))
+          ) {
+            fireEvent.scroll(body);
+          }
+          const expected = noCorrection
+            ? before
+            : revealBeforeDelivery
+              ? 120
+              : clamped
+                ? question
+                  ? 10
+                  : 469
+                : away
+                  ? before
+                  : question
+                    ? 48
+                    : 522;
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
-          // A repeated resize delivery must not walk farther past the question.
+          expect(body.scrollTop).toBe(expected);
+          if (!away && !revealBeforeDelivery && !noCorrection) {
+            if (question) {
+              const heading = body.querySelector("[data-question-id] h3");
+              if (heading === null) throw new Error("no question heading");
+              const visible = body.getBoundingClientRect();
+              const accepted = heading.getBoundingClientRect();
+              expect(accepted.top).toBeGreaterThanOrEqual(visible.top);
+              expect(accepted.bottom).toBeLessThanOrEqual(visible.bottom);
+              if (clamped) expect(accepted.top).toBe(visible.top);
+            } else {
+              expect(body.scrollTop + body.clientHeight).toBe(
+                body.scrollHeight,
+              );
+            }
+          }
+          // A repeated delivery must keep the same reading place.
           act(() => {
             for (const callback of callbacks) callback();
           });
-          expect(body.scrollTop).toBe(away ? before : question ? 48 : 522);
+          expect(body.scrollTop).toBe(expected);
         } finally {
           bounds.mockRestore();
           client.mockRestore();

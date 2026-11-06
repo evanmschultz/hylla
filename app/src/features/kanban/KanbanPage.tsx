@@ -261,12 +261,14 @@ export default function KanbanPage({
   client,
   actions,
   onOpenFile,
+  onCardOpenChange,
   shown = true,
 }: {
   client?: HyllaClient;
   actions?: ReactNode;
   onOpenFile?: (path: string, linked: LinkedFile) => void;
   shown?: boolean;
+  onCardOpenChange?: (open: boolean) => void;
 } = {}): ReactElement {
   // One seam for the feeds and the answer box, so all three reach one backend.
   const [seam] = useState(() => client ?? createHyllaClient());
@@ -787,6 +789,10 @@ export default function KanbanPage({
       : board.cards.filter((c) => c.run_id === selectedRun.runId).length;
 
   const cardShown = openCard !== null;
+  useEffect(() => {
+    onCardOpenChange?.(shown && (cardShown || creating));
+    return () => onCardOpenChange?.(false);
+  }, [cardShown, creating, shown, onCardOpenChange]);
   // The board gives its place to a card shown or a card being made.
   const away = cardShown || creating;
   const closeNew = (then: "button" | "notice"): void => {

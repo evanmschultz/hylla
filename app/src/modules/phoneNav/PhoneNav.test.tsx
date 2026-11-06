@@ -297,17 +297,23 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
   const item = (name: RegExp) => within(bar()).getByRole("button", { name });
   const dot = (name: RegExp) => item(name).querySelector("[data-new-dot]");
 
-  it("puts a dot, with no number, on Terminals and Board, and says 'new' in each name", () => {
+  it("puts a dot, with no number, on Terminals and Board, and describes their news separately", () => {
     useAgentStore.setState({
       sessions: { 30: waitingIn(3, 30) },
       // A board notice is the board's, never the terminals'.
       notifications: [doneIn("n1", 3), doneIn("n2", 3, "question")],
     });
     render(<Host start={2} boardNews={4} />);
-    expect(item(/^Terminals/).getAttribute("aria-label")).toBe(
-      "Terminals, new",
-    );
-    expect(item(/^Board/).getAttribute("aria-label")).toBe("Board, new");
+    const terminals = within(bar()).getByRole("button", {
+      name: "Terminals",
+      description: "New updates",
+    });
+    expect(terminals.getAttribute("aria-label")).toBe("Terminals");
+    const board = within(bar()).getByRole("button", {
+      name: "Board",
+      description: "New updates",
+    });
+    expect(board.getAttribute("aria-current")).toBe("page");
     expect(dot(/^Terminals/)).not.toBeNull();
     expect(dot(/^Board/)).not.toBeNull();
     expect(dot(/^Sidebar/)).toBeNull();
@@ -318,7 +324,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     for (const b of within(bar()).getAllByRole("button")) {
       expect(b.getAttribute("aria-label") ?? "").not.toMatch(/\d/);
     }
-    // Drawn only: the item's name says it.
+    // The description carries the news, not the decorative dot.
     expect(dot(/^Board/)?.getAttribute("aria-hidden")).toBe("true");
   });
 
@@ -351,7 +357,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     useAgentStore.setState({ notifications: [doneIn("visit-1", 3)] });
     render(<Host start={2} />);
     expect(dot(/^Terminals/)).not.toBeNull();
-    tap("Terminals, new");
+    tap("Terminals");
     expect(dot(/^Terminals/)).toBeNull();
     expect(item(/^Terminals/).getAttribute("aria-label")).toBe("Terminals");
     // Shut again, what was there is still not new.
@@ -376,7 +382,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
   it("a wait that ends and comes again is new again", () => {
     useAgentStore.setState({ sessions: { 30: waitingIn(3, 30) } });
     render(<Host start={2} />);
-    tap("Terminals, new");
+    tap("Terminals");
     tap("Terminals");
     expect(dot(/^Terminals/)).toBeNull();
     act(() =>
@@ -399,7 +405,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
     });
     const jumped = vi.fn();
     render(<Host start={2} jumped={jumped} />);
-    tap("Terminals, new");
+    tap("Terminals");
     expect(
       screen.queryByRole("dialog", { name: "Which terminal?" }),
     ).toBeNull();
@@ -426,7 +432,7 @@ describe("what is new shows as a dot on its place, never a count (DL-612)", () =
   it("opens the list as before when only one terminal holds news, with its count on its row", () => {
     useAgentStore.setState({ notifications: [doneIn("n1", 3)] });
     render(<Host start={2} />);
-    tap("Terminals, new");
+    tap("Terminals");
     expect(
       screen.queryByRole("dialog", { name: "Which terminal?" }),
     ).toBeNull();
