@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
@@ -88,19 +88,73 @@ fn run(mut cmd: Command, stdin: &str, env: &[(&str, &str)]) -> Output {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd
+    let child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn xtask");
-    child
+    finish(child, stdin)
+}
+
+fn finish(mut child: Child, stdin: &str) -> Output {
+    let written = child
         .stdin
         .take()
         .expect("stdin")
-        .write_all(stdin.as_bytes())
-        .expect("write stdin");
-    child.wait_with_output().expect("wait xtask")
+        .write_all(stdin.as_bytes());
+    let out = child.wait_with_output().expect("wait xtask");
+    if let Err(error) = written {
+        panic!(
+            "write stdin: {error} ({:?}); child status: {}; stdout: {:?}; stderr: {:?}",
+            error.kind(),
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    out
+}
+
+#[test]
+fn subprocess_helper_preserves_accepted_input_and_exit_status() {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "IFS= read -r answer; printf '%s' \"$answer\"; exit 7"]);
+    let out = run(cmd, "accepted\n", &[]);
+    assert_eq!(out.status.code(), Some(7), "{}", text(&out));
+    assert_eq!(out.stdout, b"accepted");
+    assert!(out.stderr.is_empty(), "{}", text(&out));
+}
+
+#[test]
+fn subprocess_helper_reports_output_when_child_exits_before_input() {
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "printf 'early stdout'; printf 'early stderr' >&2; exit 7",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn early-exit child");
+    let stdin = child.stdin.take().expect("retain pipe through child exit");
+    assert_eq!(child.wait().expect("early exit").code(), Some(7));
+    child.stdin = Some(stdin);
+    let panic = std::panic::catch_unwind(move || finish(child, "unread\n"))
+        .expect_err("a failed stdin write must remain a failure");
+    let diagnostic = panic
+        .downcast_ref::<String>()
+        .expect("formatted stdin failure");
+    for expected in [
+        "BrokenPipe",
+        "child status:",
+        "7",
+        "early stdout",
+        "early stderr",
+    ] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
 }
 
 fn text(out: &Output) -> String {
@@ -287,9 +341,9 @@ fn check_reports_the_skills_share_of_the_listing_budget() {
 fn the_role_variable_changes_no_verb_but_the_hook() {
     let (_d, root) = checkout();
     sealed(&root, &document());
-    for args in [&["check"][..], &["install"][..]] {
-        let plain = xtask(&root, args, "no\n", &[]);
-        let roled = xtask(&root, args, "no\n", &[(ROLE_VAR, "orch")]);
+    for (args, stdin) in [(&["check"][..], ""), (&["install"][..], "no\n")] {
+        let plain = xtask(&root, args, stdin, &[]);
+        let roled = xtask(&root, args, stdin, &[(ROLE_VAR, "orch")]);
         assert_eq!(plain.status.code(), roled.status.code(), "{args:?}");
         assert_eq!(text(&plain), text(&roled), "{args:?}");
     }
