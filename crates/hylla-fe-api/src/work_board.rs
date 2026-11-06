@@ -1951,22 +1951,16 @@ impl BoardFacts {
     }
 
     /// Which `work.db` this is: the first version id of the earliest card it
-    /// holds. Another store (a new data dir) has another. Empty while it holds
-    /// no card.
+    /// ever held, deleted or not. Deleting a card must not make every reader
+    /// reload the whole board, so the earliest card still on the board will
+    /// not do. Another store (a new data dir) has another. Empty while no card
+    /// was ever made.
     pub(crate) async fn store_id(&self, work: &WorkGraph) -> Result<String, KanbanBoardError> {
-        let Some(first) = self
-            .facts
-            .iter()
-            .min_by(|a, b| (a.first_start, a.id.as_str()).cmp(&(b.first_start, b.id.as_str())))
-        else {
-            return Ok(String::new());
-        };
         Ok(work
-            .node_version_at(&first.id, first.first_start)
+            .first_card_at(self.at)
             .await?
-            .node
-            .uuid
-            .to_string())
+            .map(|first| first.node.uuid.to_string())
+            .unwrap_or_default())
     }
 }
 

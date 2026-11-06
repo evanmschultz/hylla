@@ -113,6 +113,67 @@ async fn node_version_at_keeps_identity_and_history_at_each_pin_after_reopen() {
     }
 }
 
+/// The earliest card first version the whole-history read holds, ties by id.
+async fn earliest_of_all(work: &WorkGraph) -> hylla_work::WorkNodeVersion {
+    work.first_versions(WorkNodeKind::Card)
+        .await
+        .unwrap()
+        .into_values()
+        .min_by(|a, b| {
+            (a.window.version_start, a.node.id.as_str())
+                .cmp(&(b.window.version_start, b.node.id.as_str()))
+        })
+        .expect("a card was made")
+}
+
+/// The board sync names its store by the first card ever made, and every reader
+/// reloads the whole board when that name moves. The one-row read must name what
+/// the whole-history read names, and keep naming it once that card is edited
+/// and deleted. Keys sort against creation order, so an id order would differ.
+#[tokio::test]
+async fn first_card_at_is_the_earliest_first_version_even_once_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = open(&dir).await;
+    let empty = work.high_water().await.unwrap();
+    assert!(work.first_card_at(empty).await.unwrap().is_none());
+
+    let oldest = work
+        .create_card(card("zz-made-first"), &columns())
+        .await
+        .unwrap();
+    let oldest_at = work.high_water().await.unwrap();
+    work.create_card(card("aa-made-second"), &columns())
+        .await
+        .unwrap();
+    let revised = work
+        .revise(&oldest, who("editor"), "Revised body")
+        .await
+        .unwrap();
+    let live = work.high_water().await.unwrap();
+    let read = work.first_card_at(live).await.unwrap().expect("first card");
+    assert_eq!(
+        read,
+        earliest_of_all(&work).await,
+        "matches the history read"
+    );
+    assert_eq!(
+        read.node.uuid, oldest.uuid,
+        "the oldest card's first version"
+    );
+    assert_eq!(read.window.version_start, oldest_at);
+
+    work.delete_card(&revised).await.unwrap();
+    let deleted = work.high_water().await.unwrap();
+    let read = work
+        .first_card_at(deleted)
+        .await
+        .unwrap()
+        .expect("first card");
+    assert_eq!(read, earliest_of_all(&work).await, "matches after delete");
+    assert_eq!(read.node.uuid, oldest.uuid, "deleting it does not move it");
+    assert_eq!(read.window.version_start, oldest_at);
+}
+
 /// The board sync's change check reads `cards_touched_at` for every card, and the
 /// card it sends carries `card_touched` from its thread: if the two ever differ, a
 /// reader's digest misses or a change never travels. Files on the card, on an

@@ -1180,6 +1180,28 @@ impl WorkGraph {
         })
     }
 
+    /// The first version of the earliest card made at or before `at`, deleted
+    /// or not: the earliest entry of [`first_versions`](Self::first_versions)
+    /// for cards, ties by id, read as one row. A delete closes a row and never
+    /// removes it, so what this names never changes once a card exists. `None`
+    /// while no card was made.
+    ///
+    /// # Errors
+    /// A malformed row or storage failure.
+    pub async fn first_card_at(&self, at: Snapshot) -> Result<Option<WorkNodeVersion>, WorkError> {
+        let Some(row) = self
+            .storage
+            .first_opened_node_at(&self.scope, WorkNodeKind::Card.as_str(), at)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(WorkNodeVersion {
+            node: decode(&row)?,
+            window: row.version,
+        }))
+    }
+
     /// Each identity's version at its own pin, in the order asked, in one read:
     /// what a reader naming many cards' first versions needs without their history.
     ///
