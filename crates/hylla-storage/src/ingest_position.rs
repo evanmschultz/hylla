@@ -59,12 +59,34 @@ pub struct IngestOwnedDate {
 }
 
 /// Absence of cleanup evidence is valid only when creation did not occur.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "state", deny_unknown_fields)]
+#[derive(Clone, Serialize)]
+#[serde(tag = "state")]
 pub enum IngestDateOutcome {
     Preexisting,
     NotCreated,
     Created { created: IngestDateIdentity },
+}
+
+impl<'de> Deserialize<'de> for IngestDateOutcome {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Empty struct variants reject evidence fields that unit variants ignore.
+        #[derive(Deserialize)]
+        #[serde(tag = "state", deny_unknown_fields)]
+        enum Outcome {
+            Preexisting {},
+            NotCreated {},
+            Created { created: IngestDateIdentity },
+        }
+
+        Ok(match Outcome::deserialize(deserializer)? {
+            Outcome::Preexisting {} => Self::Preexisting,
+            Outcome::NotCreated {} => Self::NotCreated,
+            Outcome::Created { created } => Self::Created { created },
+        })
+    }
 }
 
 /// Exact metadata prevents cleanup from deleting a replacement row.

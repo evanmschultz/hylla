@@ -5063,6 +5063,8 @@ mod tests {
             "null_outcome",
             "unknown_outcome",
             "conflicting_outcome",
+            "conflicting_preexisting_outcome",
+            "duplicate_state",
             "duplicate_outcome",
             "duplicate_ownership",
         ] {
@@ -5094,10 +5096,14 @@ mod tests {
                     "null_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::Value::Null,
                     "unknown_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::json!({"state":"Unknown"}),
                     "conflicting_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::json!({"state":"NotCreated","created":null}),
-                    "duplicate_outcome" | "duplicate_ownership" => {},
+                    "conflicting_preexisting_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::json!({"state":"Preexisting","created":null}),
+                    "duplicate_state" | "duplicate_outcome" | "duplicate_ownership" => {},
                     _ => unreachable!(),
                 }
                 let serialized = match case {
+                    "duplicate_state" => serde_json::to_string(&payload)?.replacen(
+                        "\"state\":", "\"state\":\"NotCreated\",\"state\":", 1,
+                    ),
                     "duplicate_outcome" => serde_json::to_string(&payload)?.replacen(
                         "\"outcome\":", "\"outcome\":null,\"outcome\":", 1,
                     ),
@@ -5115,41 +5121,38 @@ mod tests {
             let before = database_dump(&storage).await;
             let epoch = epoch_of(&storage, &artifact()).await;
             if case != "absent" {
+                let result = storage.ingest_checkpoint(&artifact()).await;
                 assert!(
-                    matches!(
-                        storage.ingest_checkpoint(&artifact()).await,
-                        Err(SqliteError::IngestCheckpointCorrupt { .. })
-                    ),
-                    "hydrate {case}"
+                    matches!(&result, Err(SqliteError::IngestCheckpointCorrupt { .. })),
+                    "hydrate {case}: expected corrupt checkpoint, actual error: {:?}",
+                    result.err().map(|error| error.to_string())
                 );
+                let result = storage.apply_ingest_candidate(request.clone()).await;
                 assert!(
-                    matches!(
-                        storage.apply_ingest_candidate(request.clone()).await,
-                        Err(SqliteError::IngestCheckpointCorrupt { .. })
-                    ),
-                    "replay {case}"
+                    matches!(&result, Err(SqliteError::IngestCheckpointCorrupt { .. })),
+                    "replay {case}: expected corrupt checkpoint, actual error: {:?}",
+                    result.err().map(|error| error.to_string())
                 );
+                let result = storage
+                    .finalize_ingest_candidate(finalize_request(
+                        request.candidate,
+                        request.request_digest.clone(),
+                        vec![1],
+                    ))
+                    .await;
                 assert!(
-                    matches!(
-                        storage
-                            .finalize_ingest_candidate(finalize_request(
-                                request.candidate,
-                                request.request_digest.clone(),
-                                vec![1],
-                            ))
-                            .await,
-                        Err(SqliteError::IngestCheckpointCorrupt { .. })
-                    ),
-                    "finalize {case}"
+                    matches!(&result, Err(SqliteError::IngestCheckpointCorrupt { .. })),
+                    "finalize {case}: expected corrupt checkpoint, actual error: {:?}",
+                    result.err().map(|error| error.to_string())
                 );
             }
             let error = storage
                 .abandon_ingest_candidate(&artifact(), request.candidate)
                 .await
-                .unwrap_err();
+                .expect_err(&format!("abandon {case}: expected corrupt checkpoint"));
             assert!(
                 matches!(error, SqliteError::IngestCheckpointCorrupt { .. }),
-                "{error}"
+                "abandon {case}: {error}"
             );
             let message = error.to_string();
             assert!(
