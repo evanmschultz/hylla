@@ -6422,12 +6422,42 @@ mod tests {
         for count in [16, 256, 4096] {
             let storage = store().await;
             for version in [1, 2] {
+                let history = chain_on(&artifact(), version, count, "history");
+                let nodes = history
+                    .nodes
+                    .into_iter()
+                    .map(|mut node| {
+                        node.core.kind = "work.card".into();
+                        node.axes = hylla_model::WorkEditPosition::windows(node.version)
+                            .expect("work node edit window");
+                        node
+                    })
+                    .collect();
+                let edges = history
+                    .edges
+                    .into_iter()
+                    .map(|mut edge| {
+                        edge.axes = hylla_model::WorkEditPosition::windows(edge.version)
+                            .expect("work edge edit window");
+                        edge
+                    })
+                    .collect();
                 storage
-                    .apply(chain_on(&artifact(), version, count, "history"))
+                    .apply_work_edit(ChangeSet {
+                        position: hylla_model::WorkEditPosition {
+                            edit: Snapshot::new(version),
+                        },
+                        scope: history.scope,
+                        evict_file_paths: Vec::new(),
+                        nodes,
+                        edges,
+                    })
                     .await
                     .expect("seed open and closed node and edge history");
             }
             let mut card = node_at(3);
+            card.axes = hylla_model::WorkEditPosition::windows(card.version)
+                .expect("work card edit window");
             card.core.id = NodeIdBuilder::new(&artifact()).segment("card").build();
             card.core.kind = "work.Card".into();
             card.core.name = "card".into();
@@ -6436,10 +6466,14 @@ mod tests {
                     .to_owned(),
             );
             let mut edge = edge_at("parent", 3, None);
+            edge.axes = hylla_model::WorkEditPosition::windows(edge.version)
+                .expect("work card edge edit window");
             edge.from = card.core.id.clone();
             edge.to = NodeIdBuilder::new(&artifact()).segment("n0").build();
             let cs = ChangeSet {
-                position: hylla_test_support::fixtures::fixture_position(),
+                position: hylla_model::WorkEditPosition {
+                    edit: Snapshot::new(3),
+                },
                 scope: card.core.scope.clone(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![card.clone()],
@@ -6456,7 +6490,7 @@ mod tests {
                 }
             }
             let report = storage
-                .apply_cas_forward(
+                .apply_work_edit_forward(
                     cs,
                     CasExpectation {
                         node_id: card.core.id.clone(),
@@ -6465,6 +6499,8 @@ mod tests {
                             expected: InitializeContentExpected::Missing,
                         },
                     },
+                    None,
+                    None,
                 )
                 .await
                 .expect("card-shaped forward CAS lands");

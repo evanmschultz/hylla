@@ -4,7 +4,7 @@
 //! A card write lands a new version of its column's node, so that node holds
 //! one version per card ever written into the column. Each statement below
 //! reads that node by its identity, and the primary key does not hold
-//! `version_end`, so a statement that steps through every version of the
+//! `edit_end`, so a statement that steps through every version of the
 //! node does more work with every card. The embedding sweep runs on every
 //! write that closes a node window, which every card write does, and must
 //! read only the vectors of the nodes that write closed.
@@ -21,6 +21,7 @@ use std::num::NonZeroU32;
 
 use hylla_model::{
     ArtifactRef, ChangeSet, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    WorkEditPosition,
 };
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
 use rusqlite::types::Value;
@@ -99,7 +100,8 @@ fn row(
             structural_only: false,
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
-        axes: hylla_test_support::fixtures::fixture_axes(),
+        axes: WorkEditPosition::windows(SnapshotWindow::open(Snapshot::new(version)))
+            .expect("work edit window"),
         enrichment: None,
     }
 }
@@ -152,15 +154,15 @@ impl Board {
     }
 
     /// The column's first version, through an ordinary write.
-    async fn open_column(&self, storage: &SqliteStorage, extra: Vec<Node>) {
-        let mut nodes = vec![column_row(&self.artifact, self.column_version)];
-        nodes.extend(extra);
+    async fn open_column(&self, storage: &SqliteStorage) {
         storage
-            .apply(ChangeSet {
-                position: hylla_test_support::fixtures::fixture_position(),
+            .apply_work_edit(ChangeSet {
+                position: WorkEditPosition {
+                    edit: Snapshot::new(self.column_version),
+                },
                 scope: self.scope(),
                 evict_file_paths: Vec::new(),
-                nodes,
+                nodes: vec![column_row(&self.artifact, self.column_version)],
                 edges: Vec::new(),
             })
             .await
@@ -173,8 +175,10 @@ impl Board {
         self.column_version += 1;
         let card = card_row(&self.artifact, self.cards, self.column_version, &self.body);
         storage
-            .apply(ChangeSet {
-                position: hylla_test_support::fixtures::fixture_position(),
+            .apply_work_edit(ChangeSet {
+                position: WorkEditPosition {
+                    edit: Snapshot::new(self.column_version),
+                },
                 scope: self.scope(),
                 evict_file_paths: Vec::new(),
                 nodes: vec![card, column_row(&self.artifact, self.column_version)],
@@ -201,9 +205,11 @@ impl Board {
         let card = card_row(&self.artifact, self.cards, self.column_version, &self.body);
         let card_id = card.core.id.clone();
         storage
-            .apply_cas_forward(
+            .apply_work_edit_forward(
                 ChangeSet {
-                    position: hylla_test_support::fixtures::fixture_position(),
+                    position: WorkEditPosition {
+                        edit: Snapshot::new(self.column_version),
+                    },
                     scope: self.scope(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![card, column_row(&self.artifact, self.column_version)],
@@ -217,6 +223,8 @@ impl Board {
                         moves: BTreeMap::new(),
                     },
                 },
+                None,
+                None,
             )
             .await
             .expect("a card write anchored on its column");
@@ -320,7 +328,7 @@ async fn column_history_reads_of_a_card_write_are_flat_across_card_history() {
         .await
         .expect("work schema");
     let mut board = Board::new("word ".repeat(CARD_BODY_CHARS / 5));
-    board.open_column(&storage, Vec::new()).await;
+    board.open_column(&storage).await;
     let params = board.column_params();
 
     let mut measured: Vec<(usize, Vec<Work>)> = Vec::new();
@@ -544,14 +552,34 @@ async fn the_embedding_sweep_of_a_card_write_is_flat_across_open_embeddings() {
             .expect("work schema");
         let mut board = Board::new("a short card".to_owned());
         let embedded: Vec<Node> = (0..open)
-            .map(|card| card_row(&board.artifact, card, board.column_version, &board.body))
+            .map(|card| Node {
+                core: NodeCore {
+                    kind: "code.Function".into(),
+                    ..card_row(&board.artifact, card, board.column_version, &board.body).core
+                },
+                version: SnapshotWindow::open(Snapshot::new(board.column_version)),
+                axes: hylla_test_support::fixtures::fixture_axes(),
+                enrichment: None,
+            })
             .collect();
         board.cards = open;
         let mut ids: Vec<String> = embedded
             .iter()
             .map(|node| node.core.id.as_str().to_owned())
             .collect();
-        board.open_column(&storage, embedded).await;
+        if !embedded.is_empty() {
+            storage
+                .apply(ChangeSet {
+                    position: hylla_test_support::fixtures::fixture_position(),
+                    scope: board.scope(),
+                    evict_file_paths: Vec::new(),
+                    nodes: embedded,
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("independent corpus embedding bystanders");
+        }
+        board.open_column(&storage).await;
         // The column holds a vector too, so the warm-up write's sweep has an
         // orphan to close and caches both of its reads.
         ids.push(column_id(&board.artifact).as_str().to_owned());
