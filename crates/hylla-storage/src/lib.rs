@@ -16,7 +16,9 @@ pub mod error;
 mod ingest_position;
 pub mod traits;
 pub use ingest_position::{
-    IngestGit, IngestPositionError, IngestPositionRequest, IngestProducerState, IngestProvenance,
+    IngestCheckpointPayload, IngestDateIdentity, IngestDateOutcome, IngestDateOwnership, IngestGit,
+    IngestOwnedDate, IngestPositionError, IngestPositionRequest, IngestProducerState,
+    IngestProvenance,
 };
 mod work_embedding_job;
 

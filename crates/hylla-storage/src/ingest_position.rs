@@ -19,6 +19,63 @@ pub struct IngestProvenance {
     pub git: IngestGit,
 }
 
+/// Durable checkpoint payload; absent ownership denotes a legacy checkpoint.
+#[derive(Serialize, Deserialize)]
+pub struct IngestCheckpointPayload {
+    #[serde(flatten)]
+    pub provenance: IngestProvenance,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_date_ownership"
+    )]
+    pub date_ownership: Option<IngestDateOwnership>,
+}
+
+fn deserialize_date_ownership<'de, D>(
+    deserializer: D,
+) -> Result<Option<IngestDateOwnership>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    IngestDateOwnership::deserialize(deserializer).map(Some)
+}
+
+/// Scope-bound evidence for candidate-created date cleanup.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestDateOwnership {
+    pub version: u32,
+    pub artifact: hylla_model::ArtifactRef,
+    pub candidate: i64,
+    pub dates: Vec<IngestOwnedDate>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestOwnedDate {
+    pub snapshot: i64,
+    pub outcome: IngestDateOutcome,
+}
+
+/// Absence of cleanup evidence is valid only when creation did not occur.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "state", deny_unknown_fields)]
+pub enum IngestDateOutcome {
+    Preexisting,
+    NotCreated,
+    Created { created: IngestDateIdentity },
+}
+
+/// Exact metadata prevents cleanup from deleting a replacement row.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestDateIdentity {
+    pub uuid: String,
+    pub created_at: String,
+    pub backfilled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestPositionRequest {
     pub scheme: ReleaseAxisScheme,
@@ -50,6 +107,49 @@ pub enum IngestPositionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_outcome_requires_unambiguous_creation_evidence() {
+        for raw in [
+            r#"{"state":"Preexisting"}"#,
+            r#"{"state":"NotCreated"}"#,
+            r#"{"state":"Created","created":{"uuid":"date","created_at":"2001-02-03T04:05:06.007Z","backfilled":false}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<IngestDateOutcome>(raw).is_ok(),
+                "{raw}"
+            );
+        }
+        for raw in [
+            r#"{}"#,
+            r#"null"#,
+            r#"{"state":"Created"}"#,
+            r#"{"state":"Created","created":null}"#,
+            r#"{"state":"Created","created":{}}"#,
+            r#"{"state":"Created","created":false}"#,
+            r#"{"state":"NotCreated","created":null}"#,
+            r#"{"state":"Preexisting","created":null}"#,
+            r#"{"state":"NotCreated","state":"Created"}"#,
+            r#"{"state":"Created","created":null,"created":{"uuid":"date","created_at":"2001-02-03T04:05:06.007Z","backfilled":false}}"#,
+            r#"{"state":"Created","created":{"uuid":"a","uuid":"b","created_at":"2001-02-03T04:05:06.007Z","backfilled":false}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<IngestDateOutcome>(raw).is_err(),
+                "{raw}"
+            );
+        }
+        for raw in [
+            r#"{"snapshot":2}"#,
+            r#"{"snapshot":2,"outcome":null}"#,
+            r#"{"snapshot":2,"outcome":{"state":"NotCreated"},"outcome":{"state":"Preexisting"}}"#,
+            r#"{"snapshot":2,"preexisting":false,"created":null}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<IngestOwnedDate>(raw).is_err(),
+                "{raw}"
+            );
+        }
+    }
 
     fn code(release: Option<i64>) -> IngestPositionRequest {
         IngestPositionRequest {

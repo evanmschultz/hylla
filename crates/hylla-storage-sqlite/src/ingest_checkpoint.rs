@@ -55,6 +55,167 @@ const SELECT_CHECKPOINT: &str = "
     WHERE artifact_id = ?1 AND branch = ?2
 ";
 
+use hylla_storage::{
+    IngestCheckpointPayload as CheckpointPayload, IngestDateIdentity as DateIdentity,
+    IngestDateOutcome as DateOutcome, IngestDateOwnership as DateOwnership,
+    IngestOwnedDate as OwnedDate,
+};
+
+fn date_identity(
+    tx: &Connection,
+    artifact: &ArtifactRef,
+    snapshot: i64,
+) -> Result<Option<DateIdentity>, SqliteError> {
+    use rusqlite::OptionalExtension;
+    Ok(tx
+        .query_row(
+            "SELECT uuid,created_at,backfilled FROM snapshots WHERE scope_kind='artifact' \
+         AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                snapshot,
+            ),
+            |row| {
+                Ok(DateIdentity {
+                    uuid: row.get(0)?,
+                    created_at: row.get(1)?,
+                    backfilled: row.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn capture_date_ownership(
+    tx: &Connection,
+    request: &IngestCandidateApply,
+    provenance: &hylla_storage::IngestProvenance,
+) -> Result<DateOwnership, SqliteError> {
+    let keys = std::collections::BTreeSet::from([
+        provenance.position.snapshot.value(),
+        request.candidate.value(),
+    ]);
+    let dates = keys
+        .into_iter()
+        .map(|snapshot| {
+            Ok(OwnedDate {
+                snapshot,
+                outcome: if date_identity(tx, &request.artifact, snapshot)?.is_some() {
+                    DateOutcome::Preexisting
+                } else {
+                    DateOutcome::NotCreated
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, SqliteError>>()?;
+    Ok(DateOwnership {
+        version: 1,
+        artifact: request.artifact.clone(),
+        candidate: request.candidate.value(),
+        dates,
+    })
+}
+
+fn record_created_dates(
+    ownership: &mut DateOwnership,
+    tx: &Connection,
+    artifact: &ArtifactRef,
+) -> Result<(), SqliteError> {
+    for date in &mut ownership.dates {
+        if matches!(&date.outcome, DateOutcome::NotCreated) {
+            date.outcome = match date_identity(tx, artifact, date.snapshot)? {
+                Some(created) => DateOutcome::Created { created },
+                None => DateOutcome::NotCreated,
+            };
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_owned_dates(
+    ownership: &DateOwnership,
+    tx: &Connection,
+    artifact: &ArtifactRef,
+) -> Result<(), SqliteError> {
+    let embeddings = embedding_table_in_transaction(tx)?;
+    for date in &ownership.dates {
+        let DateOutcome::Created { created: identity } = &date.outcome else {
+            continue;
+        };
+        let args = (
+            artifact.artifact_id.as_str(),
+            artifact.branch.as_str(),
+            date.snapshot,
+        );
+        let referenced: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM nodes WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+                 AND (snapshot_start=?3 OR snapshot_end=?3) UNION ALL \
+                 SELECT 1 FROM edges WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+                 AND (snapshot_start=?3 OR snapshot_end=?3) UNION ALL \
+                 SELECT 1 FROM snapshot_versions WHERE artifact_id=?1 AND branch=?2 AND snapshot=?3 UNION ALL \
+                 SELECT 1 FROM artifacts WHERE artifact_id=?1 AND branch=?2 AND latest_version=?3 UNION ALL \
+                 SELECT 1 FROM ingest_producer_state WHERE artifact_id=?1 AND branch=?2 AND ingest_count=?3)",
+                args, |row| row.get(0),
+            )?;
+        let vector_reference = embeddings
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM node_embeddings WHERE scope_kind='artifact' \
+                 AND artifact_id=?1 AND branch=?2 AND (version_start=?3 OR version_end=?3))",
+                args,
+                |row| row.get::<_, bool>(0),
+            )?;
+        if !referenced && !vector_reference {
+            tx.execute(
+                    "DELETE FROM snapshots WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 \
+                     AND snapshot=?3 AND uuid=?4 AND created_at=?5 AND backfilled=?6",
+                    rusqlite::params![args.0, args.1, args.2, identity.uuid, identity.created_at, identity.backfilled],
+                )?;
+        }
+    }
+    Ok(())
+}
+
+fn decode_date_ownership(
+    raw: &str,
+    artifact: &ArtifactRef,
+    candidate: i64,
+    provenance: &hylla_storage::IngestProvenance,
+) -> Result<Option<DateOwnership>, SqliteError> {
+    let invalid = |detail: String| {
+        corrupt(
+            artifact,
+            format!("checkpoint at candidate {candidate} has invalid date ownership: {detail}"),
+        )
+    };
+    let payload: CheckpointPayload =
+        serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
+    let Some(ownership) = payload.date_ownership else {
+        return Ok(None);
+    };
+    let expected =
+        std::collections::BTreeSet::from([provenance.position.snapshot.value(), candidate]);
+    let actual: std::collections::BTreeSet<_> =
+        ownership.dates.iter().map(|date| date.snapshot).collect();
+    if ownership.version != 1
+        || ownership.artifact != *artifact
+        || ownership.candidate != candidate
+        || expected != actual
+        || actual.len() != ownership.dates.len()
+        || ownership.dates.iter().any(|date| match &date.outcome {
+            DateOutcome::Created { created } => {
+                created.uuid.is_empty() || created.created_at.len() != 24 || created.backfilled
+            }
+            DateOutcome::Preexisting | DateOutcome::NotCreated => false,
+        })
+    {
+        return Err(invalid(
+            "foreign, duplicate or inconsistent record".to_owned(),
+        ));
+    }
+    Ok(Some(ownership))
+}
+
 impl SqliteStorage {
     /// Reads and validates the single retained checkpoint for `artifact`.
     ///
@@ -226,6 +387,7 @@ impl SqliteStorage {
                 validate_mapping_provenance(request.publication_mapping.as_ref(), &provenance)?;
                 let batch_version = structural_validation?;
                 vector_validation?;
+                let mut date_ownership = capture_date_ownership(&tx, &request, &provenance)?;
                 let apply_report = write_prevalidated_batch(&tx, &request.changes, batch_version)?;
                 record_retained_summary_replacements(&tx, &request)?;
                 let embedding_report = this.write_prevalidated_embedding_outcomes(
@@ -234,10 +396,12 @@ impl SqliteStorage {
                     &request.embeddings,
                 )?;
 
+                record_created_dates(&mut date_ownership, &tx, &request.artifact)?;
                 store_applied_checkpoint(
                     &tx,
                     &request,
                     &provenance,
+                    &date_ownership,
                     apply_report,
                     embedding_report,
                 )?;
@@ -605,7 +769,17 @@ impl SqliteStorage {
                     actual: actual_head,
                 });
             }
+            let raw: String = tx.query_row(
+                "SELECT ingest_provenance FROM ingest_checkpoints WHERE artifact_id=?1 AND branch=?2",
+                (scoped.0, scoped.1), |row| row.get(0),
+            )?;
+            let ownership = decode_date_ownership(&raw, artifact, candidate.value(), &checkpoint.provenance)?
+                .ok_or_else(|| corrupt(artifact, format!(
+                    "checkpoint at candidate {} predates ownership tracking; abandon refused before mutation",
+                    candidate.value()
+                )))?;
             invert_applied_candidate(&tx, scoped)?;
+            cleanup_owned_dates(&ownership, &tx, artifact)?;
         }
 
         let removed = returned_rows(
@@ -689,14 +863,6 @@ fn invert_applied_candidate(tx: &Connection, scoped: (&str, &str, i64)) -> Resul
             scoped,
         )?;
     }
-
-    // The candidate was never published; its retry is made at its own time.
-    tx.execute(
-        "DELETE FROM snapshots
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND snapshot = ?3",
-        scoped,
-    )?;
 
     Ok(())
 }
@@ -924,6 +1090,7 @@ fn store_applied_checkpoint(
     tx: &Connection,
     request: &IngestCandidateApply,
     provenance: &hylla_storage::IngestProvenance,
+    date_ownership: &DateOwnership,
     apply_report: ApplyReport,
     embedding_report: EmbeddingApplyReport,
 ) -> Result<(), SqliteError> {
@@ -989,8 +1156,11 @@ fn store_applied_checkpoint(
         Value::Integer(embedded?),
         Value::Integer(rejected?),
         Value::Text(
-            serde_json::to_string(provenance)
-                .map_err(|error| corrupt(&request.artifact, error.to_string()))?,
+            serde_json::to_string(&CheckpointPayload {
+                provenance: provenance.clone(),
+                date_ownership: Some(date_ownership.clone()),
+            })
+            .map_err(|error| corrupt(&request.artifact, error.to_string()))?,
         ),
     ];
     tx.execute(
@@ -1124,8 +1294,9 @@ fn hydrate_checkpoint(
         }
     }
 
-    let provenance =
-        crate::temporal::decode_provenance(&text(row, 20, "ingest_provenance", artifact)?)?;
+    let raw_payload = text(row, 20, "ingest_provenance", artifact)?;
+    let provenance = crate::temporal::decode_provenance(&raw_payload)?;
+    decode_date_ownership(&raw_payload, artifact, candidate_raw, &provenance)?;
     validate_mapping_provenance(publication_mapping.as_ref(), &provenance)?;
     Ok(IngestCheckpoint {
         provenance,
@@ -4849,6 +5020,342 @@ mod tests {
             .unwrap();
         assert!(accepted.newly_applied);
         assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 1);
+    }
+
+    #[tokio::test]
+    async fn modern_date_ownership_survives_reopen_and_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ownership.db");
+        let storage = SqliteStorage::open_local(&path).await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        let before = database_dump(&storage).await;
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .unwrap();
+        drop(storage);
+        let recovery = SqliteStorage::open_local(&path).await.unwrap();
+        let replay = Storage::apply_ingest_candidate(&recovery, request.clone())
+            .await
+            .unwrap();
+        assert!(!replay.newly_applied);
+        assert_eq!(replay.checkpoint, applied.checkpoint);
+        Storage::abandon_ingest_candidate(&recovery, &artifact(), request.candidate)
+            .await
+            .unwrap();
+        let after = database_dump(&recovery).await;
+        assert_eq!(
+            table_rows(&after, "snapshots"),
+            table_rows(&before, "snapshots")
+        );
+    }
+
+    #[tokio::test]
+    async fn absent_malformed_foreign_and_duplicate_ownership_refuse_without_mutation() {
+        for case in [
+            "absent",
+            "null",
+            "foreign",
+            "candidate",
+            "duplicate",
+            "malformed",
+            "missing_outcome",
+            "null_outcome",
+            "unknown_outcome",
+            "conflicting_outcome",
+            "duplicate_outcome",
+            "duplicate_ownership",
+        ] {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let request = date_ownership_fixture(&storage).await;
+            Storage::apply_ingest_candidate(&storage, request.clone())
+                .await
+                .unwrap();
+            storage.conn.with_conn(move |conn| {
+                let raw: String = conn.query_row(
+                    "SELECT ingest_provenance FROM ingest_checkpoints WHERE artifact_id=?1 AND branch=?2",
+                    (artifact().artifact_id.as_str(), artifact().branch.as_str()), |row| row.get(0),
+                )?;
+                let mut payload: serde_json::Value = serde_json::from_str(&raw)?;
+                match case {
+                    "absent" => { payload.as_object_mut().unwrap().remove("date_ownership"); }
+                    "null" => payload["date_ownership"] = serde_json::Value::Null,
+                    "foreign" => payload["date_ownership"]["artifact"] = serde_json::to_value(bystander())?,
+                    "candidate" => payload["date_ownership"]["candidate"] = serde_json::json!(17),
+                    "duplicate" => {
+                        let dates = payload["date_ownership"]["dates"].as_array_mut().unwrap();
+                        dates.push(dates[0].clone());
+                    }
+                    "malformed" => payload["date_ownership"] = serde_json::json!({"version": "bad"}),
+                    "missing_outcome" => {
+                        payload["date_ownership"]["dates"][0].as_object_mut().unwrap().remove("outcome");
+                    }
+                    "null_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::Value::Null,
+                    "unknown_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::json!({"state":"Unknown"}),
+                    "conflicting_outcome" => payload["date_ownership"]["dates"][0]["outcome"] = serde_json::json!({"state":"NotCreated","created":null}),
+                    "duplicate_outcome" | "duplicate_ownership" => {},
+                    _ => unreachable!(),
+                }
+                let serialized = match case {
+                    "duplicate_outcome" => serde_json::to_string(&payload)?.replacen(
+                        "\"outcome\":", "\"outcome\":null,\"outcome\":", 1,
+                    ),
+                    "duplicate_ownership" => serde_json::to_string(&payload)?.replacen(
+                        "\"date_ownership\":", "\"date_ownership\":null,\"date_ownership\":", 1,
+                    ),
+                    _ => serde_json::to_string(&payload)?,
+                };
+                conn.execute(
+                    "UPDATE ingest_checkpoints SET ingest_provenance=?1 WHERE artifact_id=?2 AND branch=?3",
+                    (serialized, artifact().artifact_id.as_str(), artifact().branch.as_str()),
+                )?;
+                Ok(())
+            }).await.unwrap();
+            let before = database_dump(&storage).await;
+            let epoch = epoch_of(&storage, &artifact()).await;
+            if case != "absent" {
+                assert!(
+                    matches!(
+                        storage.ingest_checkpoint(&artifact()).await,
+                        Err(SqliteError::IngestCheckpointCorrupt { .. })
+                    ),
+                    "hydrate {case}"
+                );
+                assert!(
+                    matches!(
+                        storage.apply_ingest_candidate(request.clone()).await,
+                        Err(SqliteError::IngestCheckpointCorrupt { .. })
+                    ),
+                    "replay {case}"
+                );
+                assert!(
+                    matches!(
+                        storage
+                            .finalize_ingest_candidate(finalize_request(
+                                request.candidate,
+                                request.request_digest.clone(),
+                                vec![1],
+                            ))
+                            .await,
+                        Err(SqliteError::IngestCheckpointCorrupt { .. })
+                    ),
+                    "finalize {case}"
+                );
+            }
+            let error = storage
+                .abandon_ingest_candidate(&artifact(), request.candidate)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, SqliteError::IngestCheckpointCorrupt { .. }),
+                "{error}"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains(&request.candidate.value().to_string()),
+                "{message}"
+            );
+            assert!(
+                message.contains(artifact().artifact_id.as_str()),
+                "{message}"
+            );
+            if case == "absent" {
+                assert!(message.contains("predates ownership tracking"), "{message}");
+            }
+            assert_eq!(database_dump(&storage).await, before, "{case}");
+            assert_eq!(epoch_of(&storage, &artifact()).await, epoch, "{case}");
+        }
+    }
+
+    async fn assert_missing_created_date_identity_refuses_abandon(omit: bool) {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let request = date_ownership_fixture(&storage).await;
+        let count = request.changes.position.snapshot.value();
+        let target = artifact();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                assert!(date_identity(conn, &target, count)?.is_none());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .unwrap();
+        assert!(applied.newly_applied);
+        assert_eq!(applied.checkpoint.state, IngestCheckpointState::Applied);
+        storage.conn.with_conn(move |conn| {
+            let raw: String = conn.query_row(
+                "SELECT ingest_provenance FROM ingest_checkpoints WHERE artifact_id=?1 AND branch=?2",
+                (artifact().artifact_id.as_str(), artifact().branch.as_str()), |row| row.get(0),
+            )?;
+            let payload: CheckpointPayload = serde_json::from_str(&raw)?;
+            let ownership = payload.date_ownership.as_ref().expect("modern ownership");
+            let index = ownership.dates.iter().position(|date| date.snapshot == count)
+                .expect("ingest-count date ownership");
+            let date = &ownership.dates[index];
+            let DateOutcome::Created { created } = &date.outcome else {
+                panic!("real apply created the scoped date");
+            };
+            let durable = date_identity(conn, &artifact(), count)?.expect("created date exists");
+            assert_eq!(created.uuid, durable.uuid);
+            assert_eq!(created.created_at, durable.created_at);
+            assert_eq!(created.backfilled, durable.backfilled);
+            let mut serialized = serde_json::to_value(&payload)?;
+            let entry = serialized.get_mut("date_ownership").unwrap()
+                .get_mut("dates").unwrap().as_array_mut().unwrap()[index]
+                .get_mut("outcome").unwrap().as_object_mut().unwrap();
+            assert_eq!(entry.get("state"), Some(&serde_json::json!("Created")));
+            assert!(entry.insert("created".into(), serde_json::Value::Null).unwrap().is_object());
+            assert_eq!(entry.get("created"), Some(&serde_json::Value::Null));
+            if omit {
+                assert_eq!(entry.remove("created"), Some(serde_json::Value::Null));
+                assert!(!entry.contains_key("created"));
+            }
+            assert_eq!(conn.execute(
+                "UPDATE ingest_checkpoints SET ingest_provenance=?1 WHERE artifact_id=?2 AND branch=?3",
+                (serde_json::to_string(&serialized)?, artifact().artifact_id.as_str(), artifact().branch.as_str()),
+            )?, 1);
+            Ok(())
+        }).await.unwrap();
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        assert!(matches!(
+            storage.ingest_checkpoint(&artifact()).await,
+            Err(SqliteError::IngestCheckpointCorrupt { .. })
+        ));
+        assert!(matches!(
+            storage.apply_ingest_candidate(request.clone()).await,
+            Err(SqliteError::IngestCheckpointCorrupt { .. })
+        ));
+        assert!(matches!(
+            storage
+                .finalize_ingest_candidate(finalize_request(
+                    request.candidate,
+                    request.request_digest.clone(),
+                    vec![1],
+                ))
+                .await,
+            Err(SqliteError::IngestCheckpointCorrupt { .. })
+        ));
+        let result = storage
+            .abandon_ingest_candidate(&artifact(), request.candidate)
+            .await;
+        assert_eq!(
+            database_dump(&storage).await,
+            before,
+            "no graph, date or checkpoint mutation"
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+        let error = result.expect_err("missing evidence for a created date must refuse abandon");
+        assert!(
+            matches!(error, SqliteError::IngestCheckpointCorrupt { .. }),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn null_created_date_identity_refuses_abandon_without_mutation() {
+        assert_missing_created_date_identity_refuses_abandon(false).await;
+    }
+
+    #[tokio::test]
+    async fn omitted_created_date_identity_refuses_abandon_without_mutation() {
+        assert_missing_created_date_identity_refuses_abandon(true).await;
+    }
+
+    #[tokio::test]
+    async fn empty_candidate_without_created_dates_accepts_abandon() {
+        let storage = SqliteStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let mut request = date_ownership_fixture(&storage).await;
+        request.changes.nodes.clear();
+        let before = database_dump(&storage).await;
+        let epoch = epoch_of(&storage, &artifact()).await;
+        let bystander_epoch = epoch_of(&storage, &bystander()).await;
+        let producer = storage.ingest_producer_state(&artifact()).await.unwrap();
+        let applied = Storage::apply_ingest_candidate(&storage, request.clone())
+            .await
+            .expect("empty candidate is legitimate");
+        assert!(applied.newly_applied);
+        assert_eq!(applied.checkpoint.state, IngestCheckpointState::Applied);
+        storage.conn.with_conn(move |conn| {
+            let raw: String = conn.query_row(
+                "SELECT ingest_provenance FROM ingest_checkpoints WHERE artifact_id=?1 AND branch=?2",
+                (artifact().artifact_id.as_str(), artifact().branch.as_str()), |row| row.get(0),
+            )?;
+            let payload: CheckpointPayload = serde_json::from_str(&raw)?;
+            let ownership = payload.date_ownership.expect("modern ownership");
+            assert!(!ownership.dates.is_empty());
+            for date in ownership.dates {
+                assert!(matches!(date.outcome, DateOutcome::NotCreated));
+                assert!(date_identity(conn, &artifact(), date.snapshot)?.is_none());
+            }
+            Ok(())
+        }).await.unwrap();
+        Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+            .await
+            .expect("no date was created, so no cleanup identity is needed");
+        let after = database_dump(&storage).await;
+        assert_eq!(
+            without_table(&after, "ingest_checkpoints"),
+            without_table(&before, "ingest_checkpoints")
+        );
+        let bystander_receipt: Vec<_> = table_rows(&before, "ingest_checkpoints")
+            .iter()
+            .filter(|row| row[0].contains("bystander"))
+            .cloned()
+            .collect();
+        assert_eq!(table_rows(&after, "ingest_checkpoints"), bystander_receipt);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch + 2);
+        assert_eq!(epoch_of(&storage, &bystander()).await, bystander_epoch);
+        assert_eq!(
+            storage.ingest_producer_state(&artifact()).await.unwrap(),
+            producer
+        );
+    }
+
+    #[tokio::test]
+    async fn replacement_and_mapping_referenced_dates_survive_abandon() {
+        for replacement in [false, true] {
+            let storage = SqliteStorage::open_in_memory().await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let request = date_ownership_fixture(&storage).await;
+            let count = request.changes.position.snapshot.value();
+            Storage::apply_ingest_candidate(&storage, request.clone())
+                .await
+                .unwrap();
+            storage.conn.with_conn(move |conn| {
+                if replacement {
+                    conn.execute("UPDATE snapshots SET uuid='replacement-date',created_at='2001-02-03T04:05:06.007Z',backfilled=1 \
+                        WHERE scope_kind='artifact' AND artifact_id=?1 AND branch=?2 AND snapshot=?3",
+                        (artifact().artifact_id.as_str(), artifact().branch.as_str(), count))?;
+                } else {
+                    conn.execute("INSERT INTO snapshot_versions(artifact_id,branch,snapshot) VALUES(?1,?2,?3)",
+                        (artifact().artifact_id.as_str(), artifact().branch.as_str(), count))?;
+                }
+                Ok(())
+            }).await.unwrap();
+            let before = database_dump(&storage).await;
+            Storage::abandon_ingest_candidate(&storage, &artifact(), request.candidate)
+                .await
+                .unwrap();
+            let after = database_dump(&storage).await;
+            assert_eq!(
+                table_rows(&after, "snapshots"),
+                table_rows(&before, "snapshots")
+            );
+        }
     }
 
     #[tokio::test]
