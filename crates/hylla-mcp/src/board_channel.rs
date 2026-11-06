@@ -5310,7 +5310,7 @@ mod tests {
                 .iter()
                 .filter(|event| {
                     event.content.starts_with("orchestrator answered")
-                        && event.meta.get("answer_id").is_some()
+                        && event.meta.contains_key("answer_id")
                 })
                 .collect();
             assert!(
@@ -5517,7 +5517,7 @@ mod tests {
             .iter()
             .filter(|event| {
                 event.content.starts_with("orchestrator answered")
-                    && event.meta.get("answer_id").is_some()
+                    && event.meta.contains_key("answer_id")
             })
             .collect();
         assert!(

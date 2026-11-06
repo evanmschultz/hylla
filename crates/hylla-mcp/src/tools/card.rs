@@ -4198,19 +4198,28 @@ fn lay_decisions(
     true
 }
 
+struct CardViewOptions<'a> {
+    names: Option<&'a hylla_settings::BoardNames>,
+    sight: &'a Sight,
+    shows: Shows<'a>,
+}
+
 /// Card `id` with its whole thread, as it stands in `head`: every part of it
 /// read at the one write `head` is pinned at, so a write landing meanwhile is
 /// either all there or not there.
 async fn card_view(
     head: &WorkHead,
-    names: Option<&hylla_settings::BoardNames>,
     card_key: &str,
     id: &NodeId,
     created: Snapshot,
     position: Option<usize>,
-    sight: &Sight,
-    shows: Shows<'_>,
+    options: CardViewOptions<'_>,
 ) -> Result<CardDto, WorkError> {
+    let CardViewOptions {
+        names,
+        sight,
+        shows,
+    } = options;
     let mut comments = Vec::new();
     let mut questions = Vec::new();
     let mut outcomes = Vec::new();
@@ -4591,13 +4600,15 @@ impl HyllaServer {
         let sight = self.sight(TOOL).await?;
         let mut view = card_view(
             &head,
-            names.as_ref(),
             &key,
             &card.id,
             first,
             position,
-            &sight,
-            &shows_in(&head, &ahead, &sight),
+            CardViewOptions {
+                names: names.as_ref(),
+                sight: &sight,
+                shows: &shows_in(&head, &ahead, &sight),
+            },
         )
         .await
         .map_err(work_err)?;
@@ -5269,13 +5280,15 @@ impl HyllaServer {
                 .and_then(|column| order.position(column, &card.id));
             let mut view = card_view(
                 &head,
-                names.as_ref(),
                 &key,
                 &card.id,
                 first.window.version_start,
                 position,
-                &sight,
-                &shows,
+                CardViewOptions {
+                    names: names.as_ref(),
+                    sight: &sight,
+                    shows: &shows,
+                },
             )
             .await
             .map_err(work_err)?;
@@ -5392,13 +5405,15 @@ impl HyllaServer {
                 .and_then(|column| order.position(column, &fact.id));
             let mut view = card_view(
                 &head,
-                names.as_ref(),
                 &fact.key,
                 &fact.id,
                 fact.first_start,
                 position,
-                &sight,
-                &shows_in(&head, &ahead, &sight),
+                CardViewOptions {
+                    names: names.as_ref(),
+                    sight: &sight,
+                    shows: &shows_in(&head, &ahead, &sight),
+                },
             )
             .await
             .map_err(work_err)?;
