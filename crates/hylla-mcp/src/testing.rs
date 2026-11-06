@@ -708,6 +708,18 @@ impl Storage for Faulty {
         )))
     }
 
+    fn node_versions_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        faulted(
+            self.inner.node_versions_by_ids_at(scope, ids, at),
+            self.nodes.as_ref(),
+        )
+    }
+
     fn work_validation_nodes_at(
         &self,
         scope: &Scope,
@@ -891,6 +903,14 @@ impl Storage for Faulty {
 
     fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
         self.inner.node_ids(q)
+    }
+
+    fn open_nodes_with_id_prefix(
+        &self,
+        scope: &Scope,
+        prefix: &str,
+    ) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.inner.open_nodes_with_id_prefix(scope, prefix)
     }
 
     async fn nodes_page(
