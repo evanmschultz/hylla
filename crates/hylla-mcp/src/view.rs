@@ -57,7 +57,8 @@ pub fn generate_docs() -> String {
             } else {
                 String::new()
             };
-            let summary = tool.summary.to_owned();
+            let summary = crate::tools::card::opened_with_link_rule(tool.wire_name, tool.summary)
+                .unwrap_or_else(|| tool.summary.to_owned());
             let _ = writeln!(
                 out,
                 "| `{}` | {} | {} | {summary}{asks} |",
