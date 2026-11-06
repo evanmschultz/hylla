@@ -87,11 +87,14 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
     let open = work.head().await.unwrap();
     let mut retained = open.clone();
     retained
-        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
         .await
         .unwrap();
     assert_eq!(
-        open.card_question_words(&question, &edited.id)
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
             .await
             .unwrap(),
         (Some("Changed choice".into()), "Changed choice".into())
@@ -116,19 +119,22 @@ async fn automatic_question_words_follow_only_the_open_question_at_the_snapshot(
     retained.refresh(&work, answered.at()).await.unwrap();
     let mut prepared = answered.clone();
     prepared
-        .prepare_card_question_words(std::slice::from_ref(&edited.id))
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            std::slice::from_ref(&edited.id),
+        )
         .await
         .unwrap();
     for view in [&answered, &targeted, &retained, &prepared] {
         assert_eq!(
-            view.card_question_words(&question, &edited.id)
+            view.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
                 .await
                 .unwrap(),
             (Some("Changed choice".into()), "Changed choice".into())
         );
     }
     assert_eq!(
-        open.card_question_words(&question, &edited.id)
+        open.card_question_words(&hylla_work::Sight::person(), &question, &edited.id)
             .await
             .unwrap(),
         (Some("Changed choice".into()), "Changed choice".into())
@@ -186,12 +192,17 @@ async fn malformed_answer_does_not_poison_an_unrelated_card_read() {
     ));
     let mut prepared = head.clone();
     prepared
-        .prepare_card_question_words(&[good.id.clone(), bad.id.clone()])
+        .prepare_card_question_words(
+            &hylla_work::Sight::person(),
+            &[good.id.clone(), bad.id.clone()],
+        )
         .await
         .unwrap();
     assert_eq!(prepared.node(&good.id).unwrap().body, "body");
     assert!(matches!(
-        prepared.card_question_words(&question, &bad.id).await,
+        prepared
+            .card_question_words(&hylla_work::Sight::person(), &question, &bad.id)
+            .await,
         Err(WorkError::QuestionRead { .. })
     ));
 }
@@ -235,7 +246,7 @@ async fn automatic_question_uses_the_earliest_of_two_answer_rows() {
     .unwrap();
     let head = work.head().await.unwrap();
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
@@ -291,16 +302,19 @@ async fn automatic_question_keeps_card_words_before_the_answer_write() {
     let mut head = work.head_at(at).await.unwrap();
     assert_eq!(head.node(&original.id).unwrap().body, "Outcome words");
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
     );
-    head.prepare_card_question_words(std::slice::from_ref(&original.id))
-        .await
-        .unwrap();
+    head.prepare_card_question_words(
+        &hylla_work::Sight::person(),
+        std::slice::from_ref(&original.id),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        head.card_question_words(&question, &original.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &original.id)
             .await
             .unwrap(),
         (original.title.clone(), original.body.clone())
@@ -340,7 +354,8 @@ async fn automatic_question_requires_ownership_and_one_cause() {
         let head = work.head().await.unwrap();
         assert!(
             matches!(
-                head.card_question_words(&question, &a.id).await,
+                head.card_question_words(&hylla_work::Sight::person(), &question, &a.id)
+                    .await,
                 Err(WorkError::Corrupt { .. })
             ),
             "{key}"

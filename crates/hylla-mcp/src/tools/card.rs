@@ -3320,6 +3320,7 @@ async fn card_view(
     id: &NodeId,
     created: Snapshot,
     position: Option<usize>,
+    sight: &Sight,
     shows: Shows<'_>,
 ) -> Result<CardDto, WorkError> {
     let mut comments = Vec::new();
@@ -3356,7 +3357,7 @@ async fn card_view(
                 // A question is written once, so the window it opened is when
                 // it was asked; the id breaks ties within one band.
                 let asked = read.window.version_start;
-                let (title, body) = head.card_question_words(&node, &card.id).await?;
+                let (title, body) = head.card_question_words(sight, &node, &card.id).await?;
                 questions.push((
                     asked,
                     QuestionDto {
@@ -3707,6 +3708,7 @@ impl HyllaServer {
             &card.id,
             first,
             position,
+            &sight,
             &shows_in(&head, &ahead, &sight),
         )
         .await
@@ -3889,7 +3891,7 @@ impl HyllaServer {
                 let mut node = node;
                 if is_question {
                     (node.title, node.body) = head
-                        .card_question_words(&node, &card_id)
+                        .card_question_words(&sight, &node, &card_id)
                         .await
                         .map_err(work_err)?;
                 }
@@ -4356,7 +4358,7 @@ impl HyllaServer {
             )
             .map(|(_, card)| card.id.clone())
             .collect();
-        head.prepare_card_question_words(&reached)
+        head.prepare_card_question_words(&sight, &reached)
             .await
             .map_err(work_err)?;
         let mut cards = Vec::with_capacity(shown.len());
@@ -4384,6 +4386,7 @@ impl HyllaServer {
                 &card.id,
                 first.window.version_start,
                 position,
+                &sight,
                 &shows,
             )
             .await
@@ -4506,6 +4509,7 @@ impl HyllaServer {
                 &fact.id,
                 fact.first_start,
                 position,
+                &sight,
                 &shows_in(&head, &ahead, &sight),
             )
             .await
@@ -13861,5 +13865,214 @@ mod tests {
             "pre-answer words written while the card was private reached an agent through the \
              entry read: {entry_text}"
         );
+    }
+
+    /// An agent must not read, in an answered automatic question's words, card
+    /// text the person wrote while the card was in the person's own column
+    /// (DL-574 item 3), even though the version the answer found was written by
+    /// a later write that changed no text — a pin here. The write that produced
+    /// that version carries no text mark, so the mark that decides is the one
+    /// the text's own private write left.
+    #[tokio::test]
+    async fn card_get_after_an_answer_names_no_text_from_a_private_edit_a_later_text_free_write_carries()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qwords-pin", "Original choice").await;
+        // A neighbour in the column, so the card has a place to change.
+        orch_card(&orch, "qwords-pin-neighbour", "Neighbour").await;
+        let work = work_graph_reopen(&dir).await;
+        let id = work.id_for(WorkNodeKind::Card, "qwords-pin").unwrap();
+        let card = work.node(&id).await.unwrap();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap());
+        let limits = WorkLimits::resolve(&cascade).unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orchestrator").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let settings = {
+            let db = hylla_settings::SettingsDb::open_in_memory()
+                .await
+                .expect("settings");
+            db.seed_default_board_delivery().await.expect("delivery");
+            db
+        };
+        let board = hylla_work::Board::new(&work, &settings);
+        let private_card = board
+            .place(
+                &card,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("placed in its own column");
+        settings
+            .board_column_set_private("backlog", true)
+            .await
+            .expect("private");
+        // The person edits the text only, then writes something that touches no
+        // text. The version the answer finds is the pin's, so a check keyed on
+        // the producing write sees no mark and would leak the text.
+        let edited_in_private = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &private_card,
+                    &Author::new("orchestrator").unwrap(),
+                    None,
+                    Some("Drafts-only words".into()),
+                    &limits,
+                )
+                .await
+                .expect("edited while private")
+        };
+        let pinned = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .pin(
+                    &edited_in_private,
+                    &Author::new("orchestrator").unwrap(),
+                    true,
+                )
+                .await
+                .expect("pinned while private")
+        };
+        // Two more writes that touch no text: who it goes to, and its place.
+        let readdressed = board
+            .set_recipients(
+                &pinned,
+                &Author::new("orchestrator").unwrap(),
+                vec!["reviewer".to_owned()],
+            )
+            .await
+            .expect("readdressed while private");
+        let mut pinned = readdressed.clone();
+        let mut reordered = false;
+        for position in [1, 0] {
+            let moved = board
+                .place_outcome(
+                    &pinned,
+                    &Author::new("orchestrator").unwrap(),
+                    "backlog",
+                    Some(position),
+                )
+                .await
+                .expect("reordered while private");
+            pinned = moved.card;
+            reordered |= moved.changed;
+            if reordered {
+                break;
+            }
+        }
+        assert!(reordered, "the card must change place in its column");
+        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .expect("answer");
+        let replaced = {
+            let board = hylla_work::Board::new(&work, &settings);
+            board
+                .edit(
+                    &pinned,
+                    &Author::new("orchestrator").unwrap(),
+                    Some("Sent title".into()),
+                    Some("Sent words".into()),
+                    &limits,
+                )
+                .await
+                .expect("replaced while private")
+        };
+        settings
+            .board_column_set_private("backlog", false)
+            .await
+            .expect("public again");
+        let board = hylla_work::Board::new(&work, &settings);
+        let _sent = board
+            .place(
+                &replaced,
+                &Author::new("orchestrator").unwrap(),
+                "backlog",
+                None,
+            )
+            .await
+            .expect("moved back out");
+
+        let read = orch
+            .run_card_get(CardGetParams {
+                card_id: "qwords-pin".into(),
+                include_threads: None,
+            })
+            .await
+            .expect("read");
+        assert!(!read.questions.is_empty(), "the answered question is shown");
+        let titles: Vec<Option<&str>> = read.questions.iter().map(|q| q.title.as_deref()).collect();
+        let bodies: Vec<&str> = read.questions.iter().map(|q| q.body.as_str()).collect();
+        assert!(
+            titles.iter().all(|t| *t != Some("Original choice")),
+            "the answered question must not show the answer-time title: {titles:?}"
+        );
+        assert!(
+            bodies.iter().all(|b| !b.contains("Drafts-only words")),
+            "pre-answer text written while the card was private reached an agent: {bodies:?}"
+        );
+    }
+
+    /// A question's words the board read prepared and could not read on stored
+    /// damage fail the agent's whole reply, sealed as fixed words: no card of
+    /// the reply reads on beside it, and the reply names neither the row nor
+    /// what is wrong with it.
+    #[tokio::test]
+    async fn a_damaged_question_read_fails_the_whole_board_reply_sealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = board_server(&dir).await;
+        orch_card(&orch, "qread-damaged", "Damaged").await;
+        orch_card(&orch, "qread-healthy", "Healthy").await;
+        let work = work_graph_reopen(&dir).await;
+        let damaged = work
+            .id_for(WorkNodeKind::Card, "qread-damaged")
+            .expect("damaged card");
+        let healthy = work
+            .id_for(WorkNodeKind::Card, "qread-healthy")
+            .expect("healthy card");
+        // One question naming two causes: stored damage the words read meets.
+        let question = work
+            .create(
+                NewWorkNode {
+                    kind: WorkNodeKind::Question,
+                    key: "two-causes".into(),
+                    author: Author::new("orchestrator").unwrap(),
+                    body: "Independent words".into(),
+                    to: Vec::new(),
+                },
+                &[
+                    (WorkEdgeKind::On, damaged.clone()),
+                    (WorkEdgeKind::CausedBy, damaged),
+                    (WorkEdgeKind::CausedBy, healthy),
+                ],
+            )
+            .await
+            .expect("question");
+
+        let read = orch
+            .run_board_get(BoardGetParams {
+                limit: None,
+                include_archived: false,
+                columns: None,
+                card_ids: None,
+                changed_since: None,
+                include_threads: None,
+            })
+            .await;
+        match read {
+            Err(error @ CardToolError::ReadCannotComplete { .. }) => {
+                let said = error.to_string();
+                assert!(
+                    !said.contains(question.id.as_str()) && !said.contains("cause"),
+                    "the sealed reply names the row or its damage: {said}"
+                );
+            }
+            other => panic!("the whole reply must fail sealed: {other:?}"),
+        }
     }
 }

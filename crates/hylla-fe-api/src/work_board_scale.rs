@@ -68,7 +68,7 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
     let pair = (question.id.clone(), card.id.clone());
     spy.take();
     spy.history_pairs.store(0, Ordering::SeqCst);
-    head.prepare_question_words(&[pair.clone(), pair.clone()])
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair.clone(), pair.clone()])
         .await
         .unwrap();
     assert_eq!(spy.take(), (1, 0), "one batch, no point reads");
@@ -78,14 +78,16 @@ async fn question_history_preparation_batches_deduplicates_and_reuses_pairs() {
         "duplicate pair read once"
     );
     assert_eq!(
-        head.card_question_words(&question, &card.id)
+        head.card_question_words(&hylla_work::Sight::person(), &question, &card.id)
             .await
             .unwrap()
             .1,
         "Before body"
     );
     assert_eq!(spy.take(), (0, 0), "projection uses prepared history");
-    head.prepare_question_words(&[pair]).await.unwrap();
+    head.prepare_question_words(&hylla_work::Sight::person(), &[pair])
+        .await
+        .unwrap();
     assert_eq!(spy.take(), (0, 0), "same pin needs no second preparation");
     assert_eq!(spy.history_pairs.load(Ordering::SeqCst), 1);
 }

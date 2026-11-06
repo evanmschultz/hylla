@@ -887,13 +887,14 @@ impl<'a> Board<'a> {
                 "Changed its files.".to_owned()
             }
             (None, None, _) => "Edited the links.".to_owned(),
-            (Some(_), None, _) if private => "Edited the title.".to_owned(),
+            (Some(_), None, _) if private => crate::PRIVATE_TITLE_WORDS.to_owned(),
             (Some(title), None, _) => format!(
                 "Renamed from “{}” to “{title}”.",
                 card.title.as_deref().unwrap_or_default()
             ),
+            (None, Some(_), _) if private => crate::PRIVATE_TEXT_WORDS.to_owned(),
             (None, Some(_), _) => "Edited the text.".to_owned(),
-            (Some(_), Some(_), _) if private => "Edited the title and the text.".to_owned(),
+            (Some(_), Some(_), _) if private => crate::PRIVATE_TITLE_AND_TEXT_WORDS.to_owned(),
             (Some(title), Some(_), _) => format!(
                 "Renamed from “{}” to “{title}” and edited the text.",
                 card.title.as_deref().unwrap_or_default()

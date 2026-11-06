@@ -1230,8 +1230,10 @@ const CUT_FILE: &str = "cutfilezebra.md";
 const CUT_FILE_WORD: &str = "cutfilezebra";
 const CUT_FILE_BYTES: &[u8] = b"line 1\n";
 const CUT_FILE_SHA256: &str = "39d031a6c1c196352ec2aea7fb3dc91ff031888b841d140bc400baa403f2d4de";
-const EDITED_THE_TITLE: &str = "Edited the title.";
-const EDITED_TITLE_AND_TEXT: &str = "Edited the title and the text.";
+// The writer's own words; `private_era_edit_words_are_the_mark_and_stay_as_stored`
+// pins them as literals, once.
+const EDITED_THE_TITLE: &str = hylla_work::PRIVATE_TITLE_WORDS;
+const EDITED_TITLE_AND_TEXT: &str = hylla_work::PRIVATE_TITLE_AND_TEXT_WORDS;
 const EDITED_THE_LINKS: &str = "Edited the links.";
 const CHANGED_WHO: &str = "Changed who it goes to.";
 const CHANGED_FILES: &str = "Changed its files.";
@@ -2575,6 +2577,30 @@ fn private_era_move_and_settle_words_stay_as_stored() {
     );
 }
 
+/// The words of a private-era edit are the mark an answered question's words
+/// check reads, and a line already stored keeps them. Rewording one would
+/// leave every line stored in the old words unreadable as a private edit, so
+/// the three are pinned here as literals, on the writer and on the reader.
+#[test]
+fn private_era_edit_words_are_the_mark_and_stay_as_stored() {
+    assert_eq!(
+        hylla_work::PRIVATE_TITLE_WORDS,
+        "Edited the title.",
+        "the title words are stored"
+    );
+    assert_eq!(
+        hylla_work::PRIVATE_TITLE_AND_TEXT_WORDS,
+        "Edited the title and the text.",
+        "the title and text words are stored"
+    );
+    assert_eq!(
+        hylla_work::PRIVATE_TEXT_WORDS,
+        "Edited the text while private.",
+        "the text words are stored, and never the public words a text-only edit in a \
+         public column carries"
+    );
+}
+
 /// The fixed words are the mark `change_wire` reads, and a line already stored keeps
 /// them. Rewording the writer alone would store lines the reader never strips, and
 /// rewording both would strip no line stored before, so the words are pinned here as
@@ -2761,7 +2787,12 @@ async fn private_era_title_or_text_edit_with_a_file_says_only_those_words_limit(
     let person = Person::of(&rig);
     let cases = [
         ("title", Some(SENT_TITLE), None, EDITED_THE_TITLE),
-        ("text", None, Some("new text"), "Edited the text."),
+        (
+            "text",
+            None,
+            Some("new text"),
+            hylla_work::PRIVATE_TEXT_WORDS,
+        ),
         (
             "both",
             Some(SENT_TITLE),

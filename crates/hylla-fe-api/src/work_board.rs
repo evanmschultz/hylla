@@ -1220,8 +1220,10 @@ pub fn attachment_refusal(e: &KanbanBoardError) -> AttachmentRefusal {
 }
 
 /// The thread on `card`, each part in the order it was added, so a card reads
-/// as it was written, the same on every read.
+/// as it was written, the same on every read. This is the person's board
+/// read, which sees every card version, private columns included.
 async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, KanbanBoardError> {
+    let sight = Sight::person();
     let mut thread = CardThread {
         comments: Vec::new(),
         questions: Vec::new(),
@@ -1244,7 +1246,7 @@ async fn card_thread(head: &WorkHead, card: &NodeId) -> Result<CardThread, Kanba
                         answers.push(entry(head, head.node(&answer)?)?);
                     }
                     let caused_by = followed_up(head, &node.id)?;
-                    let (title, body) = head.card_question_words(&node, card).await?;
+                    let (title, body) = head.card_question_words(sight, &node, card).await?;
                     Ok((answers, caused_by, title, body))
                 }
                 .await;
@@ -1521,7 +1523,9 @@ pub async fn kanban_board(
     let looks = board_looks(settings).await?;
     let mut view = BoardView::read_now(work, settings).await?;
     let cards = view.head.ids_of(WorkNodeKind::Card);
-    view.head.prepare_card_question_words(&cards).await?;
+    view.head
+        .prepare_card_question_words(&Sight::person(), &cards)
+        .await?;
     for column in &mut columns {
         column.order = view
             .order
@@ -2680,6 +2684,102 @@ mod tests {
                 .is_some_and(|error| error.contains(question.id.as_str()))
         );
         assert_eq!(shown["body"], "");
+    }
+
+    /// The person reads their own card as it was when the question was
+    /// answered, text written while the card sat in their own column included
+    /// (DL-574 item 3): the withholding of such words is an agent read's, never
+    /// the person's. The version the answer found was written by a pin that
+    /// changed no text, so the write that last changed the text decides.
+    #[tokio::test]
+    async fn the_person_reads_the_words_written_while_the_card_was_private() {
+        let work = work().await;
+        let settings = SettingsDb::open_in_memory().await.unwrap();
+        let cols = hylla_work::DeclaredColumns::new(["backlog"]).unwrap();
+        let card = work
+            .create_card(
+                hylla_work::NewCard {
+                    key: "qwords-person".into(),
+                    author: Author::new("orch").unwrap(),
+                    title: "Original choice".into(),
+                    column: "backlog".into(),
+                    body: "sent words".into(),
+                    to: Vec::new(),
+                },
+                &cols,
+            )
+            .await
+            .unwrap();
+        let limits = hylla_work::WorkLimits::resolve(&{
+            let mut cascade = hylla_config::Cascade::new();
+            cascade.push(
+                hylla_config::Layer::defaults(hylla_config::WORK_LIMITS_DEFAULTS_TOML).unwrap(),
+            );
+            cascade
+        })
+        .unwrap();
+        let question = work
+            .ask_about_card(&card, Author::new("orch").unwrap(), &limits, None)
+            .await
+            .unwrap();
+        let board = hylla_work::Board::new(&work, &settings);
+        let private_card = board
+            .place(&card, &Author::new("orch").unwrap(), "backlog", None)
+            .await
+            .unwrap();
+        settings
+            .board_column_set_private("backlog", true)
+            .await
+            .expect("private");
+        // The person edits the text only, then pins the card: the version the
+        // answer finds is the pin's, so the text's own write must carry the
+        // mark an agent's read keys on.
+        let edited = board
+            .edit(
+                &private_card,
+                &Author::new("orch").unwrap(),
+                None,
+                Some("Drafts-only words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        let pinned = board
+            .pin(&edited, &Author::new("orch").unwrap(), true)
+            .await
+            .unwrap();
+        work.answer(&question, Author::new("reviewer").unwrap(), "yes")
+            .await
+            .unwrap();
+        let replaced = board
+            .edit(
+                &pinned,
+                &Author::new("orch").unwrap(),
+                Some("Sent title".into()),
+                Some("Sent words".into()),
+                &limits,
+            )
+            .await
+            .unwrap();
+        settings
+            .board_column_set_private("backlog", false)
+            .await
+            .expect("public again");
+        board
+            .place(&replaced, &Author::new("orch").unwrap(), "backlog", None)
+            .await
+            .unwrap();
+
+        let board = kanban_board(&work, &settings, None).await.expect("board");
+        let shown = board
+            .free_cards
+            .iter()
+            .find(|shown| shown.id == card.id.as_str())
+            .expect("the card on the board");
+        let shown = serde_json::to_value(&shown.questions[0]).unwrap();
+        assert_eq!(shown["id"], question.id.as_str());
+        assert_eq!(shown["title"], "Original choice");
+        assert_eq!(shown["body"], "Drafts-only words");
     }
 
     #[tokio::test]

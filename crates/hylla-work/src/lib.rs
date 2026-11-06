@@ -559,6 +559,7 @@ impl WorkError {
                 matches!(&**source, hylla_settings::SettingsError::CorruptRow(_))
             }
             Self::DecidedBoardBehind { source, .. } => source.is_row_failure(),
+            // RED-TEMP Self::QuestionRead { source, .. } => source.is_row_failure(),
             _ => false,
         }
     }
@@ -850,6 +851,29 @@ pub const PRIVATE_SETTLE_WORDS: &str = "Decided while private.";
 /// bm25 reads the whole index, so the score on a visible row holding one of
 /// those words moves with the hidden rows holding it, this one among them.
 pub const PRIVATE_RECIPIENTS_WORDS: &str = "Changed who it goes to.";
+
+/// The words of a title-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit quote the old and new title, which an agent must not read from
+/// before the card was sent (DL-574 item 3). A line already stored keeps these
+/// words, so rewording them shows the title it hid.
+pub const PRIVATE_TITLE_WORDS: &str = "Edited the title.";
+
+/// The words of an edit line that changed both title and text while the card's
+/// column was the person's alone, and the mark that names the write. A line
+/// already stored keeps these words, so rewording them shows the text it hid.
+pub const PRIVATE_TITLE_AND_TEXT_WORDS: &str = "Edited the title and the text.";
+
+/// The words of a text-only edit line written while the card's column was the
+/// person's alone, and the mark that names the write. The public words of the
+/// same edit name nothing hidden, but the two must not share one string: the
+/// words are the only mark a read has, and a shared one would leave a private
+/// text edit unreadable as such (DL-574 item 3).
+///
+/// Named limit: a text-only line stored while the two strings were shared
+/// carries the public words, so no read can tell it from a public edit and its
+/// text can still reach an agent through an answered question's words.
+pub const PRIVATE_TEXT_WORDS: &str = "Edited the text while private.";
 
 /// One board change, as the thread line that records it carries it
 /// (DL-574 item 4). Column names are the ids cards store.
@@ -7383,6 +7407,34 @@ mod tests {
         assert!(!WriteRetry::new(None).again(), "undeclared: no re-read");
         let no_wait = WriteContention::from_millis(0, 1, 0, 0).unwrap();
         assert!(!WriteRetry::new(Some(no_wait)).again(), "a spent budget");
+    }
+
+    /// A question read that failed on stored damage is a row failure, sealed
+    /// like any other. One that failed on a storage refusal no row names is
+    /// not: no row holds it, so a reply that carries it fails whole, never as
+    /// one row's fixed words while the rest of the reply reads on.
+    #[test]
+    fn a_question_read_storage_failure_is_not_a_row_failure() {
+        let question =
+            NodeIdBuilder::new(&ArtifactRef::new("hylla.work", "main").expect("artifact"))
+                .segment(WorkNodeKind::Question.segment())
+                .segment("unreadable")
+                .build();
+        let damaged = WorkError::QuestionRead {
+            question: question.clone(),
+            source: Arc::new(WorkError::Corrupt {
+                id: question.clone(),
+                reason: "not a work row".to_owned(),
+            }),
+        };
+        assert!(damaged.is_row_failure(), "{damaged:?}");
+        let refused = WorkError::QuestionRead {
+            question,
+            source: Arc::new(WorkError::Storage(
+                StorageError::NodeIdentityReadUnsupported,
+            )),
+        };
+        assert!(!refused.is_row_failure(), "{refused:?}");
     }
 
     /// What one `land_forward` did while a rival handle on the same file
