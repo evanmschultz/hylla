@@ -169,6 +169,13 @@ pub struct BoardSearch {
     /// agent searches (DL-574 item 3). Their cards are neither returned nor
     /// counted.
     pub withheld: BTreeSet<String>,
+    /// An agent searches, not the person. A card's automatic question stores
+    /// the card's words from when it was asked, which may be words the card
+    /// held in the person's private column, so an agent's search never reads
+    /// that stored text; the card's own current words stay searchable. Rows of
+    /// withheld cards are neither matched nor counted. Card
+    /// search-question-text-from-private-ask-2026-11-06.
+    pub agent: bool,
 }
 
 /// Which piece of a card's text matched.
@@ -576,6 +583,9 @@ struct Piece {
 struct Board {
     cards: Vec<Card>,
     pieces: HashMap<NodeId, Piece>,
+    /// Rows this reader may not see: never matched, ranked, embedded or
+    /// counted. Empty for the person.
+    hidden: HashSet<NodeId>,
 }
 
 fn joined(title: Option<&str>, body: &str) -> String {
@@ -598,6 +608,7 @@ impl Board {
         let mut board = Self {
             cards: Vec::new(),
             pieces: HashMap::new(),
+            hidden: HashSet::new(),
         };
         for id in head.ids_of(WorkNodeKind::Card) {
             let node = head.node(&id)?;
@@ -614,6 +625,9 @@ impl Board {
                 (None, false) => (CardKind::RunStep, None),
             };
             if column.as_ref().is_some_and(|c| req.withheld.contains(c)) {
+                if req.agent {
+                    board.hide_thread(head, &id)?;
+                }
                 continue;
             }
             let idx = board.cards.len();
@@ -637,6 +651,7 @@ impl Board {
             };
             let mut waiting = false;
             let mut thread = vec![(id.clone(), own)];
+            let mut holders = vec![id.clone()];
             for from in head.sources_into(&id, WorkEdgeKind::On) {
                 let on = head.node(&from)?;
                 let field = match on.kind {
@@ -655,12 +670,21 @@ impl Board {
                     waiting |= answers.is_empty() && ahead.on_question(&from).is_none();
                     for answer in answers {
                         let node = head.node(&answer)?;
+                        holders.push(answer.clone());
                         thread.push((answer, text_piece(idx, MatchField::Answer, &node)));
                     }
+                    // Card search-question-text-from-private-ask-2026-11-06:
+                    // the stored words may be from the card's private era,
+                    // and the card's current words are its own piece already.
+                    if req.agent && head.is_automatic_question(&from, &id)? {
+                        holders.push(from.clone());
+                        board.hidden.insert(from);
+                        continue;
+                    }
                 }
+                holders.push(from.clone());
                 thread.push((from, text_piece(idx, field, &on)));
             }
-            let holders: Vec<NodeId> = thread.iter().map(|(id, _)| id.clone()).collect();
             for holder in holders {
                 for file in head.attachments_of(&holder)? {
                     thread.push((
@@ -714,6 +738,26 @@ impl Board {
         }
         report.on_board = board.cards.len();
         Ok(board)
+    }
+
+    /// Hides a withheld card and every row of its thread, so an agent's
+    /// search neither matches nor counts what is not theirs to see. Card
+    /// search-question-text-from-private-ask-2026-11-06.
+    fn hide_thread(&mut self, head: &WorkHead, card: &NodeId) -> Result<(), WorkError> {
+        let mut holders = vec![card.clone()];
+        for from in head.sources_into(card, WorkEdgeKind::On) {
+            if WorkNodeKind::of_id(&from) == Some(WorkNodeKind::Question) {
+                holders.extend(head.sources_into(&from, WorkEdgeKind::Answers));
+            }
+            holders.push(from);
+        }
+        for holder in holders {
+            for file in head.attachments_of(&holder)? {
+                self.hidden.insert(file.id);
+            }
+            self.hidden.insert(holder);
+        }
+        Ok(())
     }
 }
 
@@ -968,8 +1012,14 @@ impl WorkGraph {
                 keyword_drain_query(&sent, &self.scope, head.at(), after),
             )
             .await?;
-            report.keyword_hits_read += page.items.len();
             for found in page.items {
+                // A hidden row is skipped before any count, so not even the
+                // number of its hits reaches the reader. Card
+                // search-question-text-from-private-ask-2026-11-06.
+                if board.hidden.contains(&found.id) {
+                    continue;
+                }
+                report.keyword_hits_read += 1;
                 let Some(piece) = board.pieces.get(&found.id) else {
                     self.refuse_foreign(&found.id)?;
                     continue;
@@ -1116,6 +1166,9 @@ impl WorkGraph {
         let mut ranked = Ranked::default();
         let mut embedded: HashSet<NodeId> = HashSet::new();
         for (id, score) in scored {
+            if board.hidden.contains(&id) {
+                continue;
+            }
             let found = Found { id, score };
             let Some(piece) = board.pieces.get(&found.id) else {
                 if head.row_of(&found.id).is_err() {

@@ -355,12 +355,13 @@ pub async fn search_board_as_declared(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
-    search_board_withholding(work, settings, cascade, req, BTreeSet::new()).await
+    search_board_for(work, settings, cascade, req, BTreeSet::new(), false).await
 }
 
 /// [`search_board_as_declared`] reading none of the cards in `withheld`'s
 /// columns: what an agent searches, since the person's own columns are not
-/// theirs to see (DL-574 item 3).
+/// theirs to see (DL-574 item 3). It also never reads an automatic question's
+/// stored words ([`BoardSearch::agent`]).
 ///
 /// # Errors
 /// As [`search_board_as_declared`].
@@ -370,6 +371,17 @@ pub async fn search_board_withholding(
     cascade: Option<&Cascade>,
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
+) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    search_board_for(work, settings, cascade, req, withheld, true).await
+}
+
+async fn search_board_for(
+    work: &WorkGraph,
+    settings: Option<&SettingsDb>,
+    cascade: Option<&Cascade>,
+    req: BoardSearchRequest,
+    withheld: BTreeSet<String>,
+    agent: bool,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
     let started = std::time::Instant::now();
     let mode = req.mode.unwrap_or(SearchMode::Keyword);
@@ -433,6 +445,7 @@ pub async fn search_board_withholding(
             limit,
             after: req.cursor,
             withheld,
+            agent,
         };
         Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };

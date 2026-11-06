@@ -574,11 +574,19 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let (work, spy) = crate::work_board::scale::counted_work(dir.path()).await;
     let settings = settings().await;
     let cols = hylla_work::DeclaredColumns::new(["todo", "done"]).unwrap();
-    work.create_card(new_card("early"), &cols).await.unwrap();
+    let early = work.create_card(new_card("early"), &cols).await.unwrap();
     let mut reader = Reader::default();
     sync(&mut reader, &work, &settings).await;
 
-    // Landed between the node read and the edge read of the next ask, by a
+    // A poll reads a thread only for a card that changed, so a comment makes
+    // the next ask read one, after its pin.
+    work.create(
+        comment("early-said", "more words"),
+        &[(WorkEdgeKind::On, early.id.clone())],
+    )
+    .await
+    .unwrap();
+    // Landed between the pin and the thread read of the next ask, by a
     // second handle on the same file, as another process would.
     let writer = work_on_disk(dir.path()).await;
     spy.before_next_edges(Box::pin(async move {
@@ -588,10 +596,14 @@ async fn a_write_landing_during_the_read_arrives_on_the_next_ask() {
     let during = kanban_board_since(&work, &settings, None, &reader.ask())
         .await
         .expect("changes");
-    assert!(
-        during.free_cards.is_empty(),
-        "{:?}",
-        ids(&during.free_cards)
+    assert_eq!(
+        during
+            .free_cards
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect::<Vec<_>>(),
+        ["early"],
+        "the racing card is above this answer's pin"
     );
     assert!(
         reader.apply(during),

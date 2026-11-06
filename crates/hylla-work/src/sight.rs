@@ -229,13 +229,7 @@ impl Sight {
             .card_facts_in_columns_at(&seen, at)
             .await?
             .into_iter()
-            .filter(|fact| {
-                !fact.archived
-                    && fact
-                        .column
-                        .as_deref()
-                        .is_some_and(|column| sees_column(column))
-            })
+            .filter(|fact| !fact.archived && fact.column.as_deref().is_some_and(sees_column))
             .map(|fact| fact.id)
             .collect();
         if ids.is_empty() {

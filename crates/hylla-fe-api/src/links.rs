@@ -796,6 +796,43 @@ mod read_cost_tests {
         flat("a comment pick", &comments);
     }
 
+    /// A card pick runs on every query that rests, so it reads each open card's
+    /// own row once and nothing of any thread: one more open card costs exactly
+    /// one more row, and its thread costs no edge at all.
+    #[tokio::test]
+    async fn a_card_pick_reads_one_row_per_open_card_and_no_thread() {
+        let mut w = world().await;
+        let here = w.card("here").await;
+        let edges = |w: &World| {
+            w.work
+                .reader_edge_row_count()
+                .expect("real adapter observer")
+        };
+        let mut rows = Vec::new();
+        let mut edge_rows = Vec::new();
+        for unrelated in [0, 16, 64] {
+            w.others(unrelated).await;
+            let (before, edges_before) = (w.rows(), edges(&w));
+            let page = w.pick(LinkMode::Card, &here).await;
+            rows.push((unrelated, w.rows() - before));
+            edge_rows.push((unrelated, edges(&w) - edges_before));
+            assert_eq!(
+                page.total, unrelated as u64,
+                "every other open card is offered, never the one written on: {page:?}"
+            );
+        }
+        let (_, alone) = rows[0];
+        for &(unrelated, read) in &rows {
+            assert_eq!(
+                read,
+                alone + unrelated as u64,
+                "beside {unrelated} other cards a card pick read {read} rows; \
+                 beside none it read {alone}, so not one row per card: {rows:?}"
+            );
+        }
+        flat("a card pick's edges", &edge_rows);
+    }
+
     /// A card's link status reads its own thread and files, and no row of
     /// another card, however many there are.
     #[tokio::test]

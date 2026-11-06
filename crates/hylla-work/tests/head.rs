@@ -313,6 +313,67 @@ async fn cards_touched_matches_each_cards_thread_at_every_pin() {
     assert!(moved_by_file >= 4, "{moved_by_file}");
 }
 
+/// A card's touched seq is the newest of its thread and its files. A file
+/// hung before a later comment must not pull the seq back to the file's, or
+/// the comment never travels to a reader whose copy is past the file.
+#[tokio::test]
+async fn cards_touched_keeps_a_later_comment_over_an_older_file() {
+    use hylla_work::{AttachPolicy, AttachmentFile};
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let shot = outside.path().join("shot.png");
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\nolder-file").unwrap();
+    let work = open(&dir).await;
+    let card = work
+        .create_card(card("file-then-comment"), &columns())
+        .await
+        .unwrap();
+    work.attach(
+        &card.id,
+        who("writer"),
+        AttachmentFile::probe(
+            &shot,
+            None,
+            &AttachPolicy::new(std::num::NonZeroU64::new(1024 * 1024).unwrap()),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let filed = work.high_water().await.unwrap();
+    work.create(
+        NewWorkNode {
+            kind: WorkNodeKind::Comment,
+            key: "after-the-file".into(),
+            author: who("writer"),
+            body: "said after the file".into(),
+            to: Vec::new(),
+        },
+        &[(WorkEdgeKind::On, card.id.clone())],
+    )
+    .await
+    .unwrap();
+    let said = work.high_water().await.unwrap();
+    assert!(said > filed, "the comment is the later write");
+
+    let facts = every_card(&work, said).await.unwrap();
+    let touched = work.cards_touched_at(&facts, said).await.unwrap();
+    let head = work.head_at(said).await.unwrap();
+    let expected = head.card_touched(&card.id).unwrap();
+    assert_eq!(
+        expected, said,
+        "the whole head says the comment touched it last"
+    );
+    assert_eq!(touched[&card.id], expected, "the file pulled the seq back");
+
+    // Control: at the file's own pin the file is what touched the card, so the
+    // file is really counted and the check above compared two live sources.
+    let facts = every_card(&work, filed).await.unwrap();
+    let touched = work.cards_touched_at(&facts, filed).await.unwrap();
+    assert_eq!(touched[&card.id], filed, "the file touched the card");
+}
+
 #[tokio::test]
 async fn cards_thread_head_holds_each_named_thread_and_no_other() {
     let dir = tempfile::tempdir().unwrap();

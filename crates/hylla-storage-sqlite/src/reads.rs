@@ -5130,7 +5130,14 @@ mod tests {
             ] {
                 let (sql, mut params) = SqliteStorage::work_cards_files_query(&scope, at, true);
                 params.extend(card());
-                let plan = plan_of(&storage, sql, params).await;
+                // A SELECT of scalar subqueries reads its one result row from no table;
+                // SQLite names that "SCAN CONSTANT ROW". It reads nothing the board holds,
+                // so it is the one scan this statement may show.
+                let plan: Vec<String> = plan_of(&storage, sql, params)
+                    .await
+                    .into_iter()
+                    .filter(|step| step != "SCAN CONSTANT ROW")
+                    .collect();
                 let what = format!("files at {at:?} analyzed={analyzed}");
                 assert_no_whole_table_or_temp_object(&plan, &what);
                 for index in [
@@ -5139,6 +5146,18 @@ mod tests {
                     "idx_work_attached_into",
                 ] {
                     assert_plan_holds(&plan, &[index, "to_id=? AND <expr>>?"], &what);
+                }
+                // One step seeking by its target is not enough: each relation appears in
+                // more than one subquery, and a subquery that lost its target seek walks
+                // every such edge on the board, once per card on every poll.
+                for step in plan
+                    .iter()
+                    .filter(|step| step.contains("idx_work_") && step.contains("_into"))
+                {
+                    assert!(
+                        step.contains("to_id=?"),
+                        "a step of {what} does not seek its target: {step}: {plan:?}"
+                    );
                 }
             }
         }

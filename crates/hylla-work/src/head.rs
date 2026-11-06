@@ -337,12 +337,18 @@ impl WorkHead {
         }
     }
 
-    fn question_word_source(
+    /// Whether `question` is the one `card` raised about itself: its single
+    /// cause is the card it hangs on. Such a question stores the card's words
+    /// as they were when it was asked, not words of its own.
+    ///
+    /// # Errors
+    /// A question with more than one cause, or one caused by `card` but not
+    /// on it.
+    pub(crate) fn is_automatic_question(
         &self,
         question: &NodeId,
         card: &NodeId,
-    ) -> Result<QuestionWords, WorkError> {
-        let node = self.node(question)?;
+    ) -> Result<bool, WorkError> {
         let edges = self.edges_from(question)?;
         let causes: Vec<_> = edges
             .iter()
@@ -355,7 +361,7 @@ impl WorkHead {
             });
         }
         if !causes.first().is_some_and(|cause| cause.to == *card) {
-            return Ok(QuestionWords::Ready((node.title, node.body)));
+            return Ok(false);
         }
         if !edges
             .iter()
@@ -365,6 +371,18 @@ impl WorkHead {
                 id: question.clone(),
                 reason: "automatic question is not on its causing card".into(),
             });
+        }
+        Ok(true)
+    }
+
+    fn question_word_source(
+        &self,
+        question: &NodeId,
+        card: &NodeId,
+    ) -> Result<QuestionWords, WorkError> {
+        let node = self.node(question)?;
+        if !self.is_automatic_question(question, card)? {
+            return Ok(QuestionWords::Ready((node.title, node.body)));
         }
         let current = self.version(card)?;
         let mut answered = None;
