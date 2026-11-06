@@ -40,6 +40,7 @@ use hylla_storage::{GraphHead, WorkingBandState};
 use crate::conn::Conn;
 use crate::cursor::{ResumeKey, ResumeKind};
 use crate::page::build_page;
+use crate::schema::{WORK_CARD_PLACE, WORK_LIVE_END, WORK_QUESTION_IS_REQUEST};
 use crate::{SqliteError, SqliteStorage, scope_columns};
 
 /// `kind`, `name` and `content` are cast to BLOB because each is raw text that
@@ -51,6 +52,25 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
      locator_json, version_start, version_end, enrichment_json, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected, external_calls_json, \
      split_label_json, structural_only";
+
+fn node_pairs_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS}, requested.key FROM json_each(?1) AS requested \
+         CROSS JOIN nodes WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 \
+         AND node_id = json_extract(requested.value, '$[0]') \
+         AND version_start <= json_extract(requested.value, '$[1]') \
+         AND CASE WHEN json_extract(requested.value, '$[1]') % ?5 = 0 THEN \
+           (version_start < ?5 OR version_start % ?5 = 0) AND \
+           (version_end IS NULL OR (version_end > json_extract(requested.value, '$[1]') AND version_end % ?5 = 0) \
+            OR (version_end >= ?5 AND version_end % ?5 <> 0 AND NOT EXISTS \
+              (SELECT 1 FROM nodes AS succ WHERE succ.scope_kind = nodes.scope_kind \
+               AND succ.artifact_id = nodes.artifact_id AND succ.branch = nodes.branch \
+               AND succ.node_id = nodes.node_id AND succ.version_start % ?5 = 0 \
+               AND succ.version_start > nodes.version_start \
+               AND succ.version_start <= json_extract(requested.value, '$[1]')))) \
+         ELSE version_end IS NULL OR version_end > json_extract(requested.value, '$[1]') END"
+    )
+}
 
 /// The stored form of a node's external calls: NULL for none, so a node
 /// without any reads the same as every row written before the column.
@@ -65,6 +85,8 @@ pub(crate) fn external_calls_json(
     }
     Ok(Some(serde_json::to_string(calls)?))
 }
+
+const COMPACT_CARD_CONTENT: &str = "CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE nodes.content END";
 
 /// The stored form of a split label (a node's or an artifact's): NULL for
 /// none, which is what every row written before the column recorded.
@@ -111,9 +133,25 @@ pub(crate) fn structural_only_from(stored: i64) -> Result<bool, SqliteError> {
 /// assert the select list rather than pattern-match a literal.
 const NODE_ID_COLUMN: &str = "node_id";
 
+fn count_payload(counter: &AtomicU64) {
+    let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        Some(value.saturating_add(1))
+    });
+}
+
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity, span_ordinal, span_start, span_end";
+
+/// The one-node HEAD read [`SqliteStorage::get_node`] runs, named so a test
+/// can measure the statement the read itself runs.
+pub(crate) fn get_node_sql() -> String {
+    format!(
+        "SELECT {NODE_COLUMNS} FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND version_end IS NULL"
+    )
+}
 
 impl SqliteStorage {
     /// A change token comparable only across samples on this handle or its clones.
@@ -137,11 +175,8 @@ impl SqliteStorage {
     /// [`SqliteError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
     pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, SqliteError> {
-        let sql = format!(
-            "SELECT {NODE_COLUMNS} FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND node_id = ?4 AND version_end IS NULL"
-        );
+        let sql = get_node_sql();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
         let (scope, id) = (scope.clone(), id.clone());
         self.conn
             .with_read(move |conn| {
@@ -149,7 +184,10 @@ impl SqliteStorage {
                 let mut stmt = conn.prepare(&sql)?;
                 let mut rows = stmt.query((scope_kind, artifact_id, branch, id.as_str()))?;
                 match rows.next()? {
-                    Some(row) => row_to_node(row),
+                    Some(row) => {
+                        count_payload(&payload_rows);
+                        row_to_node(row)
+                    }
                     None => Err(SqliteError::NodeNotFound {
                         scope: scope.clone(),
                         id: id.clone(),
@@ -433,11 +471,627 @@ fn head_count_max(
 }
 
 impl SqliteStorage {
+    /// Streams unanswered settings request identities without their bodies.
+    pub fn work_pending_request_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        Box::pin(row_stream(
+            self.conn.clone(),
+            Self::work_pending_request_read(
+                scope,
+                at,
+                self.work_projection_schema
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// The read walks settings requests alone, so it costs what they hold and no
+    /// ordinary question, however many a board has answered. Both clauses are literal:
+    /// a bound kind does not imply the partial index's predicate.
+    fn work_pending_request_read(scope: Scope, at: Snapshot, metadata: bool) -> KeysetRead {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+            NODE_ID_COLUMN,
+        );
+        if metadata {
+            read.table = "nodes INDEXED BY idx_work_requests";
+        }
+        read.clauses.push("kind = 'work.question'".into());
+        read.clauses.push(WORK_QUESTION_IS_REQUEST.into());
+        let (mut clauses, params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope),
+            kinds: vec!["answers".into()],
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        clauses.push("to_id = nodes.node_id".into());
+        read.clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM edges WHERE {})",
+            clauses.join(" AND ")
+        ));
+        read.params.extend(params);
+        read
+    }
+
+    /// Streams recipient matches without mapping unrelated payloads into Rust.
+    pub fn work_addressed_ids(
+        &self,
+        scope: Scope,
+        at: Snapshot,
+        recipients: Vec<String>,
+    ) -> BoxStream<'static, Result<NodeId, SqliteError>> {
+        let mut read = Self::work_addressed_read(scope, at, recipients.clone());
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Box::pin(row_stream(
+                self.conn.clone(),
+                read,
+                row_to_node_id,
+                STREAM_CHUNK_ROWS,
+            ));
+        }
+        let fallback = read.clauses.pop().expect("addressed predicate");
+        let ready = "EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation)";
+        read.clauses.push(format!("CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN {ready} THEN EXISTS(SELECT 1 FROM work_addressed_routes route JOIN json_each(?) recipient ON recipient.value=route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) ELSE {fallback} END"));
+        let recipients_json = serde_json::to_string(&recipients).expect("recipients");
+        read.params
+            .insert(read.params.len() - 2, Value::Text(recipients_json));
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node_id,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    fn work_addressed_read(scope: Scope, at: Snapshot, recipients: Vec<String>) -> KeysetRead {
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                kinds: vec![
+                    "work.card".into(),
+                    "work.comment".into(),
+                    "work.question".into(),
+                    "work.answer".into(),
+                ],
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..NodeQuery::default()
+            },
+            NODE_ID_COLUMN,
+        );
+        read.clauses.push(
+            "(EXISTS (SELECT 1 FROM json_each(nodes.content, '$.to') addressed JOIN json_each(?) recipient ON addressed.value = recipient.value) OR (json_extract(nodes.content, '$.change.action') = 'recipients' AND EXISTS (SELECT 1 FROM json_each(nodes.content, '$.change.added') added JOIN json_each(?) recipient ON added.value = recipient.value)))".into(),
+        );
+        // Broken routing fields must reach decoding rather than disappear as unaddressed.
+        let addressed = read.clauses.pop().expect("recipient predicate");
+        read.clauses.push(format!("CASE WHEN json_valid(content) THEN ({addressed} OR json_type(content, '$.author') IS NOT 'text' OR (json_type(content, '$.to') IS NOT NULL AND json_type(content, '$.to') != 'array')) ELSE 1 END"));
+        let recipients = serde_json::to_string(&recipients).expect("string recipients");
+        read.params.push(Value::Text(recipients.clone()));
+        read.params.push(Value::Text(recipients));
+        read
+    }
+
+    /// Reads removal records without hydrating a card's discussion bodies.
+    ///
+    /// # Errors
+    /// Invalid removal lists or storage failure.
+    pub async fn work_recipient_removals(
+        &self,
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> Result<Vec<Vec<String>>, SqliteError> {
+        let (sql, params) = Self::work_recipient_removals_query(scope, card, at);
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut removals = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if !row.get::<_, bool>(2)? {
+                        let id: String = row.get(1)?;
+                        return Err(SqliteError::WorkNodeCorrupt {
+                            id: parse_node_id(&id)?,
+                            reason: "content is not valid JSON".into(),
+                        });
+                    }
+                    if let Some(json) = crate::text::blob_text(row, 0, "removed recipients")? {
+                        let removed: Vec<String> = serde_json::from_str(&json)?;
+                        if !removed.is_empty() {
+                            removals.push(removed);
+                        }
+                    }
+                }
+                Ok(removals)
+            })
+            .await
+    }
+
+    fn work_recipient_removals_query(
+        scope: &Scope,
+        card: &NodeId,
+        at: Snapshot,
+    ) -> (String, Vec<Value>) {
+        let (nodes, mut params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edges, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        params.extend(edge_params);
+        params.push(Value::Text(card.to_string()));
+        let sql = format!(
+            "WITH n AS (SELECT rowid AS stored_row, node_id, kind, version_start FROM nodes WHERE {}),
+             e AS MATERIALIZED (SELECT from_id, to_id, relation_kind FROM edges WHERE {}),
+             thread AS (
+                 SELECT e.from_id AS id FROM e WHERE e.to_id = ? AND e.relation_kind = 'on'
+                 UNION
+                 SELECT answer.from_id FROM e answer JOIN e question ON answer.to_id = question.from_id
+                 JOIN n ON n.node_id = question.from_id AND n.kind = 'work.question'
+                 WHERE answer.relation_kind = 'answers' AND question.relation_kind = 'on' AND question.to_id = ?
+             )
+             SELECT CAST(CASE WHEN json_valid(payload.content) THEN json_extract(payload.content, '$.change.removed') END AS BLOB),
+                 n.node_id, json_valid(payload.content)
+             FROM thread JOIN n ON n.node_id = thread.id JOIN nodes payload ON payload.rowid = n.stored_row
+             WHERE CASE WHEN json_valid(payload.content) THEN json_extract(payload.content, '$.change.action') = 'recipients' ELSE 1 END
+             ORDER BY n.version_start, n.node_id",
+            nodes.join(" AND "), edges.join(" AND ")
+        );
+        params.push(Value::Text(card.to_string()));
+        (sql, params)
+    }
+
+    /// Reads board ordering fields of the selected cards alone, each card's thread
+    /// included, without mapping discussion payloads. A bad row is refused only when
+    /// it is one of them.
+    ///
+    /// # Errors
+    /// Invalid stored fields of a selected card, its dangling thread endpoints or
+    /// storage failure.
+    pub async fn work_card_facts_of(
+        &self,
+        scope: &Scope,
+        cards: &hylla_storage::WorkCardSelection,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, SqliteError> {
+        use hylla_storage::WorkCardSelection;
+
+        let metadata = self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire);
+        let scope = scope.clone();
+        let cards = cards.clone();
+        self.conn
+            .with_read(move |conn| {
+                let mut facts = Vec::new();
+                let (driver, values): (CardFactsDriver, Vec<String>) = match &cards {
+                    WorkCardSelection::Ids(ids) => (
+                        CardFactsDriver::OneId,
+                        ids.iter().map(ToString::to_string).collect(),
+                    ),
+                    WorkCardSelection::IdsStarting(start) => (
+                        CardFactsDriver::OneId,
+                        node_ids_starting(conn, &scope, start)?,
+                    ),
+                    WorkCardSelection::Columns(columns) => {
+                        (CardFactsDriver::OneColumn, columns.clone())
+                    }
+                };
+                if values.is_empty() {
+                    return Ok(facts);
+                }
+                let (sql, params) =
+                    Self::work_card_facts_query_with_metadata(&scope, at, metadata, driver);
+                let mut statement = conn.prepare(&sql)?;
+                for value in values {
+                    push_card_facts(&mut statement, &params, driver, value, &mut facts)?;
+                }
+                Ok(sorted_card_facts(facts))
+            })
+            .await
+    }
+
+    /// One statement holding no materialized relation, no automatic index and no
+    /// sort, because each is a temp object and SQLite spills a large one to a file
+    /// on every read (sqlite.org/tempfiles.html). Every card row is driven from an
+    /// index and each of its facts is a correlated seek, so a read writes nothing.
+    ///
+    /// A read walks its cards' open windows, never an archived card of a column, a
+    /// version closed before its pin, or a closed edge. Into a card it fetches `on`
+    /// edges alone and through a question answers alone, so no receipt on the card or
+    /// on a thread item is fetched. Each card costs one more seek, for its open windows,
+    /// because a card doubled into another column is no row of this one. Each costs its
+    /// raw row too, to hold what the compact row says against it.
+    ///
+    /// Beyond that a card pays for its own thread items' closed versions, and a run's
+    /// card for its own closed edges out, once per read. Neither is another card's.
+    fn work_card_facts_query_with_metadata(
+        scope: &Scope,
+        at: Snapshot,
+        metadata: bool,
+        driver: CardFactsDriver,
+    ) -> (String, Vec<Value>) {
+        let (node_clauses, node_params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        });
+        let (edge_clauses, edge_params) = edge_predicates(&EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..EdgeQuery::default()
+        });
+        // Left usable, `version_start` makes the planner prefer a range over every
+        // edge to the primary key's seek on `from_id`.
+        let step_clauses: Vec<String> = edge_clauses
+            .iter()
+            .map(|clause| {
+                if clause == "version_start <= ?" {
+                    "+version_start <= ?".to_owned()
+                } else {
+                    clause.clone()
+                }
+            })
+            .collect();
+        let live = Value::Integer(at.value());
+        let mut params = Vec::new();
+        // The seek on an index's end key sits behind each relation's own predicates.
+        for _windows in 0..2 {
+            params.extend(node_params.clone());
+            params.push(live.clone());
+        }
+        params.extend(node_params);
+        for _thread in 0..2 {
+            params.extend(edge_params.clone());
+            params.push(live.clone());
+        }
+        params.extend(edge_params);
+        let (kind, artifact, branch) = scope_columns(scope);
+        params.extend([
+            Value::Text(kind.into()),
+            Value::Text(artifact.into()),
+            Value::Text(branch.into()),
+            Value::Integer(at.value()),
+            Value::Integer(Snapshot::SCALE),
+            Value::Integer(Snapshot::SCALE),
+        ]);
+        // Without stats the planner would drive a column's cards from every row, and
+        // walk a named card's closed versions on the primary key.
+        let (driven_by, windows_by) = if metadata {
+            let driven_by = match driver {
+                CardFactsDriver::OneId => "INDEXED BY idx_work_card_live",
+                CardFactsDriver::OneColumn => "INDEXED BY idx_work_card_open_place",
+            };
+            (driven_by, "INDEXED BY idx_work_card_live")
+        } else {
+            ("", "")
+        };
+        // With stats on a file heavy with receipts the planner drove the answers from every
+        // edge at the pin, and with both indexes open to it, kept the wider one. So each
+        // thread seek is named, and `CROSS JOIN` keeps the `on` edge ahead of its answers.
+        let (on_index, answers_index) = if metadata {
+            ("idx_work_on_into", "idx_work_answers_into")
+        } else {
+            ("idx_edges_into", "idx_edges_into")
+        };
+        // A row's own bad JSON reaches the caller as a named refusal, not a driver error.
+        let raw_column =
+            "CASE WHEN json_valid(card.raw) THEN json_extract(card.raw, '$.column') END";
+        // A column-less card with no open step is in no column, whatever its body says,
+        // so it is dropped before it can fail. One whose raw row holds a column stays,
+        // so a stale compact row reaches the refusal.
+        let selected = match driver {
+            CardFactsDriver::OneId => "WHERE picked.node_id = ?".to_owned(),
+            CardFactsDriver::OneColumn => format!(
+                "WHERE picked.place = ? AND (json_extract(card.content, '$.column') IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM step WHERE step.from_id = picked.node_id)
+                     OR {raw_column} IS NOT NULL)"
+            ),
+        };
+        let sql = format!(
+            "WITH picked AS NOT MATERIALIZED (SELECT rowid AS stored_row, node_id, version_start,
+                     {WORK_CARD_PLACE} AS place
+                 FROM nodes {driven_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
+             window_of AS NOT MATERIALIZED (SELECT node_id
+                 FROM nodes {windows_by} WHERE kind='work.card' AND {nodes} AND {WORK_LIVE_END} > ?),
+             cards AS NOT MATERIALIZED (SELECT nodes.rowid AS stored_row, nodes.name, nodes.content AS raw,
+                 CASE WHEN json_valid({COMPACT_CARD_CONTENT}) THEN {COMPACT_CARD_CONTENT} ELSE '{{}}' END AS content,
+                 json_valid({COMPACT_CARD_CONTENT}) AS valid_content FROM nodes WHERE kind='work.card'),
+             n AS NOT MATERIALIZED (SELECT node_id, version_start FROM nodes WHERE {nodes}),
+             e AS NOT MATERIALIZED (SELECT from_id, to_id, relation_kind
+                 FROM edges INDEXED BY {on_index} WHERE relation_kind = 'on' AND {edges} AND {WORK_LIVE_END} > ?),
+             answer_edge AS NOT MATERIALIZED (SELECT from_id, to_id
+                 FROM edges INDEXED BY {answers_index} WHERE relation_kind = 'answers' AND {edges} AND {WORK_LIVE_END} > ?),
+             step AS NOT MATERIALIZED (SELECT from_id FROM edges WHERE relation_kind = 'step_of' AND {steps})
+             SELECT picked.node_id, CAST(card.name AS BLOB), CAST(json_extract(card.content, '$.column') AS BLOB),
+                 CAST(CASE WHEN json_extract(card.content, '$.column') IS NULL
+                     AND EXISTS (SELECT 1 FROM step WHERE step.from_id = picked.node_id)
+                     THEN json_extract(card.content, '$.body') END AS BLOB),
+                 json_type(card.content, '$.archived'), json_type(card.content, '$.pinned'),
+                 picked.version_start,
+                 (SELECT MIN(version_start) FROM nodes first
+                     WHERE first.scope_kind = ? AND first.artifact_id = ? AND first.branch = ?
+                     AND first.node_id = picked.node_id AND first.version_start <= ?
+                     AND (first.version_start < ? OR first.version_start % ? = 0)),
+                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.version_start END)
+                     FROM e LEFT JOIN n ON n.node_id = e.from_id
+                     WHERE e.to_id = picked.node_id AND e.relation_kind = 'on'),
+                 (SELECT MAX(CASE WHEN n.node_id IS NULL THEN {MISSING_THREAD_ENDPOINT} ELSE n.version_start END)
+                     FROM e on_edge CROSS JOIN answer_edge answer ON answer.to_id = on_edge.from_id
+                     LEFT JOIN n ON n.node_id = answer.from_id
+                     WHERE on_edge.to_id = picked.node_id AND on_edge.relation_kind = 'on'),
+                 json_type(card.content, '$.column'),
+                 CASE WHEN json_extract(card.content, '$.column') IS NULL
+                     AND EXISTS (SELECT 1 FROM step WHERE step.from_id = picked.node_id)
+                     THEN json_type(card.content, '$.body') END, card.valid_content,
+                 CAST(picked.place AS BLOB),
+                 CASE WHEN json_extract(card.content, '$.column') IS NULL THEN {raw_column} IS NOT NULL END,
+                 CASE WHEN json_valid(card.raw) THEN json_type(card.raw, '$.pinned') END,
+                 (SELECT count(*) FROM window_of WHERE window_of.node_id = picked.node_id)
+             FROM picked JOIN cards card ON card.stored_row = picked.stored_row {selected}",
+            nodes = node_clauses.join(" AND "),
+            edges = edge_clauses.join(" AND "),
+            steps = step_clauses.join(" AND "),
+        );
+        let sql = if metadata {
+            sql
+        } else {
+            sql.replace(COMPACT_CARD_CONTENT, "nodes.content")
+        };
+        (sql, params)
+    }
+
+    /// Reads a single identity with the same temporal predicates as streamed reads.
+    ///
+    /// # Errors
+    /// Missing identity at the pin or a storage failure.
+    pub async fn get_node_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Snapshot,
+    ) -> Result<Node, SqliteError> {
+        let query = NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..NodeQuery::default()
+        };
+        let (mut clauses, mut params) = node_predicates(&query);
+        clauses.push("node_id = ?".to_owned());
+        params.push(Value::Text(id.to_string()));
+        let sql = format!(
+            "SELECT {NODE_COLUMNS} FROM nodes WHERE {}",
+            clauses.join(" AND ")
+        );
+        let scope = scope.clone();
+        let id = id.clone();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                let row = rows.next()?.ok_or_else(|| SqliteError::NodeNotFound {
+                    scope: scope.clone(),
+                    id: id.clone(),
+                })?;
+                count_payload(&payload_rows);
+                row_to_node(row)
+            })
+            .await
+    }
+
+    /// A JSON request table avoids SQL variable limits without dropping or chunking pairs.
+    pub async fn get_node_pairs(
+        &self,
+        scope: &Scope,
+        pairs: &[(NodeId, Snapshot)],
+    ) -> Result<Vec<Result<Node, SqliteError>>, SqliteError> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let request = serde_json::to_string(pairs)?;
+        let pairs = pairs.to_vec();
+        let scope = scope.clone();
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.conn
+            .with_read(move |conn| {
+                let (kind, artifact, branch) = scope_columns(&scope);
+                let mut statement = conn.prepare(&node_pairs_sql())?;
+                let mut rows = statement.query(rusqlite::params![
+                    request,
+                    kind,
+                    artifact,
+                    branch,
+                    Snapshot::SCALE
+                ])?;
+                let mut found: Vec<Option<Result<Node, SqliteError>>> =
+                    (0..pairs.len()).map(|_| None).collect();
+                while let Some(row) = rows.next()? {
+                    let index = usize::try_from(row.get::<_, i64>(16)?)
+                        .map_err(|_| SqliteError::CorruptRow("negative pair index".into()))?;
+                    let slot = found.get_mut(index).ok_or_else(|| {
+                        SqliteError::CorruptRow("pair index outside request".into())
+                    })?;
+                    if slot.is_some() {
+                        *slot = Some(Err(SqliteError::CorruptRow(format!(
+                            "more than one version for pair {index}"
+                        ))));
+                    } else {
+                        count_payload(&payload_rows);
+                        *slot = Some(row_to_node(row));
+                    }
+                }
+                Ok(found
+                    .into_iter()
+                    .zip(&pairs)
+                    .map(|(row, (id, _))| {
+                        row.unwrap_or_else(|| {
+                            Err(SqliteError::NodeNotFound {
+                                scope: scope.clone(),
+                                id: id.clone(),
+                            })
+                        })
+                    })
+                    .collect())
+            })
+            .await
+    }
+
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
     pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, SqliteError>> {
         self.nodes_chunked(q, STREAM_CHUNK_ROWS)
+    }
+
+    /// Pinned identity sets share the ordinary temporal and drain predicates.
+    pub fn nodes_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.restrict_to_identities(ids);
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Compact validation payloads never replace stored or rendered content.
+    pub fn work_validation_nodes_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Node, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+            "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN NOT json_valid(nodes.content) THEN nodes.content WHEN EXISTS(SELECT 1 FROM work_addressed_projection_state state WHERE state.scope_kind=nodes.scope_kind AND state.artifact_id=nodes.artifact_id AND state.branch=nodes.branch AND state.validated_generation=state.generation) THEN (SELECT validation_content FROM work_addressed_versions route WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start) WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only",
+        );
+        read.restrict_to_identities(ids);
+        if !self
+            .work_projection_schema
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            read.projection = "scope_kind, artifact_id, branch, node_id, CAST(kind AS BLOB), CAST(name AS BLOB), locator_json, version_start, version_end, enrichment_json, CAST(CASE WHEN json_valid(content) THEN CASE WHEN json_type(content, '$.body') = 'text' THEN json_set(content, '$.body', '') ELSE content END ELSE content END AS BLOB), veracity, embedding_rejected, external_calls_json, split_label_json, structural_only";
+        }
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_node,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Endpoint sets avoid one reader turn per context item.
+    pub fn edges_by_ids_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        incoming: bool,
+        kinds: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let read = bulk_edge_keyset_read(scope, ids, incoming, kinds, at);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_edge,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    /// Receipt payload validity belongs to the Work decoder, including foreign owners.
+    pub fn work_receipt_edges_at(
+        &self,
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> BoxStream<'static, Result<Edge, SqliteError>> {
+        if ids.is_empty() {
+            return Box::pin(futures::stream::empty());
+        }
+        let read = Self::work_receipt_edge_read(scope, ids, recipients, at);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            row_to_edge,
+            STREAM_CHUNK_ROWS,
+        ))
+    }
+
+    fn work_receipt_edge_read(
+        scope: &Scope,
+        ids: &[NodeId],
+        recipients: &[String],
+        at: Snapshot,
+    ) -> KeysetRead {
+        let mut read = bulk_edge_keyset_read(scope, ids, true, &["receipt_of".into()], at);
+        let (mut clauses, params) = node_predicates(&NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(at)),
+            ..Default::default()
+        });
+        clauses.push("nodes.node_id = edges.from_id".into());
+        clauses.push("(CASE WHEN NOT json_valid(nodes.content) THEN 1 WHEN nodes.kind != 'work.receipt' THEN json_type(nodes.content, '$.receipt') IS NULL OR json_type(nodes.content, '$.receipt') = 'null' ELSE 0 END OR EXISTS (SELECT 1 FROM work_receipt_routes route JOIN json_each(?) recipient ON recipient.value = route.recipient WHERE route.scope_kind=nodes.scope_kind AND route.artifact_id=nodes.artifact_id AND route.branch=nodes.branch AND route.node_id=nodes.node_id AND route.version_start=nodes.version_start))".into());
+        // Each statement checks readiness and source rows on one read snapshot. A list
+        // spans several statements, so readiness can flip between them. That is safe:
+        // every statement returns at least this reader's receipts, edges stay pinned to
+        // `at`, and the Work decoder drops other owners' receipts. A flip changes how many
+        // extra rows get decoded, never which items count as received.
+        read.clauses.push(format!(
+            "(NOT EXISTS (SELECT 1 FROM work_receipt_projection_state state WHERE state.scope_kind=edges.scope_kind AND state.artifact_id=edges.artifact_id AND state.branch=edges.branch AND state.validated_generation=state.generation) OR EXISTS (SELECT 1 FROM nodes WHERE {}))",
+            clauses.join(" AND ")
+        ));
+        read.params.extend(params);
+        read.params.push(Value::Text(
+            serde_json::to_string(recipients).expect("recipients"),
+        ));
+        read
     }
 
     /// [`SqliteStorage::nodes`] fetching `chunk_rows` rows per statement.
@@ -447,7 +1101,16 @@ impl SqliteStorage {
         chunk_rows: NonZeroU32,
     ) -> BoxStream<'static, Result<Node, SqliteError>> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
-        Box::pin(row_stream(self.conn.clone(), read, row_to_node, chunk_rows))
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        Box::pin(row_stream(
+            self.conn.clone(),
+            read,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            chunk_rows,
+        ))
     }
 
     /// Streams the ID ONLY of every node matching `q` — the same rows and the
@@ -483,8 +1146,18 @@ impl SqliteStorage {
         after: Option<Cursor>,
     ) -> Result<Page<Node>, SqliteError> {
         let read = node_keyset_read(&q, NODE_COLUMNS);
-        self.keyset_page(read, ResumeKind::Node, row_to_node, limit, after)
-            .await
+        let payload_rows = Arc::clone(&self.reader_payload_rows);
+        self.keyset_page(
+            read,
+            ResumeKind::Node,
+            move |row| {
+                count_payload(&payload_rows);
+                row_to_node(row)
+            },
+            limit,
+            after,
+        )
+        .await
     }
 
     /// One page of `read`: the stream's own statement and keys, so a page walk
@@ -496,7 +1169,7 @@ impl SqliteStorage {
         &self,
         read: KeysetRead,
         kind: ResumeKind,
-        decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+        decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<T>, SqliteError> {
@@ -505,7 +1178,7 @@ impl SqliteStorage {
             .map(|cursor| ResumeKey::decode(cursor, kind, &read.keys))
             .transpose()?;
         let fetch_limit = i64::from(limit.get()) + 1;
-        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit);
+        let (sql, params) = read.chunk_sql(after.as_ref().map(ResumeKey::values), fetch_limit)?;
 
         let items = self
             .conn
@@ -609,9 +1282,9 @@ pub(crate) fn scope_high_water(
 /// few statements.
 const STREAM_CHUNK_ROWS: NonZeroU32 = NonZeroU32::new(256).expect("nonzero");
 
-/// A stream read, restated once per chunk: the projection, table and filters
-/// never change, and each chunk resumes strictly after the previous chunk's
-/// last `keys`.
+/// A stream read, restated once per chunk: the projection, table and clause text
+/// never change, and each chunk resumes strictly after the previous chunk's last
+/// `keys`. A bulk read's identity window is the one bound value that moves.
 ///
 /// `keys` must be unique among the rows the filters select, or a chunk
 /// boundary falling inside a run of equal keys would drop the rest of the
@@ -623,15 +1296,92 @@ struct KeysetRead {
     clauses: Vec<String>,
     params: Vec<Value>,
     keys: Vec<&'static str>,
+    bulk: Option<BulkIdentities>,
+}
+
+/// The identities a bulk read asked for. A statement binds one window of them,
+/// never the whole list: SQLite builds a temporary B-tree for the list and spills
+/// it to a temp file once it outgrows the temp cache, and a read must not write.
+struct BulkIdentities {
+    /// Where the window's JSON list sits among the read's parameters.
+    bind: usize,
+    /// In byte order, which is SQLite's BINARY order, so windows ascend with the
+    /// keyset and an identity is never in two of them except to resume it.
+    ids: Vec<String>,
+    /// Every identity before this one has returned all its rows.
+    start: usize,
+}
+
+impl BulkIdentities {
+    fn new(bind: usize, ids: &[NodeId]) -> Self {
+        let mut ids: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Self {
+            bind,
+            ids,
+            start: 0,
+        }
+    }
+
+    /// The identities the next statement binds. The window starts at the
+    /// cursor's identity, not after it, because that identity can have more rows
+    /// than a chunk holds; the keyset clause excludes the rows already returned.
+    ///
+    /// # Errors
+    /// [`SqliteError::CorruptRow`] for a resume key that is not text, which no
+    /// row selected by a text identity can carry, and for a negative `limit`.
+    fn window(
+        &self,
+        after: Option<&[Value]>,
+        limit: i64,
+    ) -> Result<std::ops::Range<usize>, SqliteError> {
+        let from = match after.and_then(<[Value]>::first) {
+            None => self.start,
+            Some(Value::Text(cursor)) => self.start.max(self.ids.partition_point(|id| id < cursor)),
+            Some(other) => {
+                return Err(SqliteError::CorruptRow(format!(
+                    "a bulk read's resume key is {:?}, not text",
+                    other.data_type()
+                )));
+            }
+        };
+        let width = usize::try_from(limit).map_err(|_| {
+            SqliteError::CorruptRow(format!("a bulk read's chunk limit is {limit}"))
+        })?;
+        Ok(from..from.saturating_add(width).min(self.ids.len()))
+    }
 }
 
 impl KeysetRead {
+    /// Restricts the read to `ids` on its first key, which is what lets a window
+    /// follow the cursor. The clause text stays one `json_each` subquery whatever
+    /// the window holds, so the plan does not depend on the window.
+    fn restrict_to_identities(&mut self, ids: &[NodeId]) {
+        self.clauses.push(format!(
+            "{} IN (SELECT value FROM json_each(?))",
+            self.keys[0]
+        ));
+        self.bulk = Some(BulkIdentities::new(self.params.len(), ids));
+    }
+
     /// One chunk's statement. The key columns follow the projection, so a
     /// decoder reading the projection by position never sees them.
-    fn chunk_sql(&self, after: Option<&[Value]>, limit: i64) -> (String, Vec<Value>) {
+    fn chunk_sql(
+        &self,
+        after: Option<&[Value]>,
+        limit: i64,
+    ) -> Result<(String, Vec<Value>), SqliteError> {
         let mut clauses = self.clauses.clone();
         let mut params = self.params.clone();
         let keys = self.keys.join(", ");
+        if let Some(bulk) = &self.bulk {
+            let window = bulk.window(after, limit)?;
+            params.insert(
+                bulk.bind,
+                Value::Text(serde_json::to_string(&bulk.ids[window])?),
+            );
+        }
         if let Some(after) = after {
             let marks = vec!["?"; after.len()].join(", ");
             clauses.push(format!("({keys}) > ({marks})"));
@@ -644,7 +1394,7 @@ impl KeysetRead {
             .collect::<Vec<_>>()
             .join(", ");
         params.push(Value::Integer(limit));
-        (
+        Ok((
             format!(
                 "SELECT {}, {keys} FROM {} {} ORDER BY {order} LIMIT ?",
                 self.projection,
@@ -652,7 +1402,7 @@ impl KeysetRead {
                 where_clause(&clauses)
             ),
             params,
-        )
+        ))
     }
 }
 
@@ -677,13 +1427,13 @@ impl KeysetRead {
 fn row_stream<T: Send + 'static>(
     handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    decode: impl Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync + 'static,
     chunk_rows: NonZeroU32,
 ) -> impl futures::Stream<Item = Result<T, SqliteError>> {
     let state = ChunkedStream {
         handle,
         read,
-        decode,
+        decode: Arc::new(decode),
         chunk_rows: i64::from(chunk_rows.get()),
         after: None,
         buffered: std::collections::VecDeque::new(),
@@ -704,10 +1454,12 @@ fn row_stream<T: Send + 'static>(
 
 /// [`row_stream`]'s state between polls: the rows decoded but not yet
 /// yielded, and where the next chunk resumes.
+type RowDecoder<T> = dyn Fn(&Row<'_>) -> Result<T, SqliteError> + Send + Sync;
+
 struct ChunkedStream<T> {
     handle: Conn,
     read: KeysetRead,
-    decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    decode: Arc<RowDecoder<T>>,
     chunk_rows: i64,
     after: Option<Vec<Value>>,
     buffered: std::collections::VecDeque<T>,
@@ -716,10 +1468,23 @@ struct ChunkedStream<T> {
 
 impl<T: Send + 'static> ChunkedStream<T> {
     async fn fetch_chunk(&mut self) -> Result<(), SqliteError> {
-        let (sql, params) = self.read.chunk_sql(self.after.as_deref(), self.chunk_rows);
+        // Taken before the rows move `after`: a short chunk finishes the window
+        // this statement bound, not the one the new cursor would give.
+        let window_end = self
+            .read
+            .bulk
+            .as_ref()
+            .map(|bulk| bulk.window(self.after.as_deref(), self.chunk_rows))
+            .transpose()?
+            .map(|window| window.end);
+        let (sql, params) = self
+            .read
+            .chunk_sql(self.after.as_deref(), self.chunk_rows)?;
         #[cfg(test)]
         record_issued_statement(&sql);
-        let decode = self.decode;
+        #[cfg(test)]
+        record_issued_params(&params);
+        let decode = Arc::clone(&self.decode);
         let keys = self.read.keys.clone();
         let (chunk, last_key) = self
             .handle
@@ -737,7 +1502,16 @@ impl<T: Send + 'static> ChunkedStream<T> {
             .await?;
         // A short chunk is the last one; a full chunk may have been the last
         // too, and the next, empty, chunk says so.
-        self.exhausted = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        let short = i64::try_from(chunk.len()).is_ok_and(|fetched| fetched < self.chunk_rows);
+        self.exhausted = short;
+        // On a bulk read a short chunk ends only its window, and an empty one
+        // can be a run of absent identities with rows still after it.
+        if let Some((bulk, end)) = self.read.bulk.as_mut().zip(window_end) {
+            if short {
+                bulk.start = end;
+            }
+            self.exhausted = short && end == bulk.ids.len();
+        }
         self.buffered.extend(chunk);
         if last_key.is_some() {
             self.after = last_key;
@@ -795,6 +1569,35 @@ fn record_issued_statement(sql: &str) {
 #[cfg(test)]
 fn take_issued_statements() -> Vec<String> {
     ISSUED_STATEMENTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Parameters each statement of [`row_stream`] bound on this thread, oldest
+    /// first: what the statement really received, so a test cannot be fooled
+    /// by a rebuilt copy of the read.
+    static ISSUED_PARAMS: std::cell::RefCell<Vec<Vec<Value>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_issued_params(params: &[Value]) {
+    // A drain that never ends must fail here, by name, before this list fills memory.
+    const MOST_STATEMENTS: usize = 50_000;
+    ISSUED_PARAMS.with(|p| {
+        let mut issued = p.borrow_mut();
+        assert!(
+            issued.len() < MOST_STATEMENTS,
+            "a read issued {MOST_STATEMENTS} statements without finishing"
+        );
+        issued.push(params.to_vec());
+    });
+}
+
+/// Drains the recorder, so a caller observes only what its own read bound.
+#[cfg(test)]
+fn take_issued_params() -> Vec<Vec<Value>> {
+    ISSUED_PARAMS.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 
 /// Builds the `WHERE` predicate clauses + bound params shared by every
@@ -1160,6 +1963,7 @@ fn node_keyset_read(q: &NodeQuery, projection: &'static str) -> KeysetRead {
         clauses,
         params,
         keys,
+        bulk: None,
     }
 }
 
@@ -1180,7 +1984,30 @@ fn edge_keyset_read(q: &EdgeQuery) -> KeysetRead {
         clauses,
         params,
         keys,
+        bulk: None,
     }
+}
+
+fn bulk_edge_keyset_read(
+    scope: &Scope,
+    ids: &[NodeId],
+    incoming: bool,
+    kinds: &[String],
+    at: Snapshot,
+) -> KeysetRead {
+    let mut read = edge_keyset_read(&EdgeQuery {
+        scope: Some(scope.clone()),
+        kinds: kinds.iter().map(|kind| kind.as_str().into()).collect(),
+        snapshot: Some(SnapshotPredicate::At(at)),
+        ..Default::default()
+    });
+    // Target-first pagination avoids sorting every matching target again per chunk.
+    if incoming {
+        read.table = "edges INDEXED BY idx_edges_into";
+        read.keys = vec!["to_id", "from_id", "edge_family", "relation_kind"];
+    }
+    read.restrict_to_identities(ids);
+    read
 }
 
 /// Whether `pred` can select more than one window of one identity, which is
@@ -1282,6 +2109,249 @@ fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, SqliteError> {
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
+}
+
+/// What drives the card rows of one facts statement.
+#[derive(Clone, Copy)]
+enum CardFactsDriver {
+    /// The one card the bound value names.
+    OneId,
+    /// The open cards of the one column the bound value names.
+    OneColumn,
+}
+
+/// Stands in a thread's activity for a row an open edge names and no row holds. One
+/// aggregate carries both answers, so each edge is walked once. No write stamps this
+/// value: it is the far end of the snapshot range.
+const MISSING_THREAD_ENDPOINT: i64 = i64::MAX;
+
+/// Runs one facts statement. A failure says which row, wherever in the row the fault
+/// is, because the person finds the row from it; a driver failure says nothing of one.
+fn push_card_facts(
+    statement: &mut rusqlite::Statement<'_>,
+    params: &[Value],
+    driver: CardFactsDriver,
+    value: String,
+    facts: &mut Vec<hylla_storage::WorkCardFacts>,
+) -> Result<(), SqliteError> {
+    let column_read = matches!(driver, CardFactsDriver::OneColumn).then(|| value.clone());
+    let bound = params
+        .iter()
+        .cloned()
+        .chain(std::iter::once(Value::Text(value)));
+    let mut rows = statement.query(rusqlite::params_from_iter(bound))?;
+    while let Some(row) = rows.next()? {
+        // No committed version through the pin: not on the board yet.
+        if row.get::<_, Option<i64>>(7)?.is_none() {
+            continue;
+        }
+        let id = parse_node_id(&row.get::<_, String>(0)?)?;
+        let fact =
+            card_facts_from(row, &id, column_read.as_deref()).map_err(|error| match error {
+                SqliteError::CorruptRow(reason) => SqliteError::WorkNodeCorrupt {
+                    id: id.clone(),
+                    reason,
+                },
+                other => other,
+            })?;
+        facts.push(fact);
+    }
+    Ok(())
+}
+
+/// In id order, once each: the statements hold no sort of their own, and a selection
+/// may name one card twice, which reads one row twice.
+fn sorted_card_facts(
+    mut facts: Vec<hylla_storage::WorkCardFacts>,
+) -> Vec<hylla_storage::WorkCardFacts> {
+    facts.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    facts.dedup_by(|a, b| a.id == b.id);
+    facts
+}
+
+/// The least text above every text that starts with `start`, in the code point order
+/// SQLite's byte comparison of UTF-8 gives. `None` when no text is above them.
+fn text_above_prefix(start: &str) -> Option<String> {
+    let mut chars: Vec<char> = start.chars().collect();
+    while let Some(last) = chars.pop() {
+        let next = match last {
+            '\u{D7FF}' => Some('\u{E000}'),
+            other => char::from_u32(u32::from(other) + 1),
+        };
+        if let Some(next) = next {
+            chars.push(next);
+            return Some(chars.into_iter().collect());
+        }
+    }
+    None
+}
+
+/// Every id at any version that starts with `start`, once each, in order: one seek on
+/// the primary key per id, so no row's content and no closed version is read, and this
+/// finds a card by its key's start at the cost of the matches alone.
+fn node_ids_starting(
+    conn: &rusqlite::Connection,
+    scope: &Scope,
+    start: &str,
+) -> Result<Vec<String>, SqliteError> {
+    let (sql, mut params) = node_ids_starting_query(scope, start);
+    let mut statement = conn.prepare(&sql)?;
+    let mut ids = Vec::new();
+    loop {
+        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+        let Some(row) = rows.next()? else {
+            return Ok(ids);
+        };
+        let id: String = row.get(0)?;
+        // The least text above this id, so the next seek lands past all its versions.
+        params[NEXT_ID_BOUND] = Value::Text(format!("{id}\0"));
+        ids.push(id);
+    }
+}
+
+/// Where in [`node_ids_starting_query`]'s parameters the next id's lower bound sits.
+const NEXT_ID_BOUND: usize = 3;
+
+fn node_ids_starting_query(scope: &Scope, start: &str) -> (String, Vec<Value>) {
+    let (kind, artifact, branch) = scope_columns(scope);
+    let above = text_above_prefix(start);
+    let mut sql = "SELECT node_id FROM nodes
+         WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id >= ?4"
+        .to_owned();
+    if above.is_some() {
+        sql.push_str(" AND node_id < ?5");
+    }
+    sql.push_str(" ORDER BY node_id LIMIT 1");
+    let mut params = vec![
+        Value::Text(kind.into()),
+        Value::Text(artifact.into()),
+        Value::Text(branch.into()),
+        Value::Text(start.to_owned()),
+    ];
+    params.extend(above.map(Value::Text));
+    (sql, params)
+}
+
+/// One card's compact facts, its faults unnamed so the caller can name its row.
+/// `column_read` is the column the statement sought, on a column's read.
+fn card_facts_from(
+    row: &Row<'_>,
+    id: &NodeId,
+    column_read: Option<&str>,
+) -> Result<hylla_storage::WorkCardFacts, SqliteError> {
+    match row.get::<_, Option<bool>>(12)? {
+        // A ready projection holds one compact row for each card version.
+        None => return Err(SqliteError::CorruptRow("no compact row".into())),
+        Some(false) => {
+            return Err(SqliteError::CorruptRow("content is not valid JSON".into()));
+        }
+        Some(true) => {}
+    }
+    let flag = |index| -> Result<bool, SqliteError> {
+        match row.get::<_, Option<String>>(index)?.as_deref() {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            other => Err(SqliteError::CorruptRow(format!(
+                "invalid board flag type {other:?}"
+            ))),
+        }
+    };
+    let current_start: i64 = row.get(6)?;
+    let activity = row
+        .get::<_, Option<i64>>(8)?
+        .max(row.get::<_, Option<i64>>(9)?);
+    if activity == Some(MISSING_THREAD_ENDPOINT) {
+        return Err(SqliteError::CorruptRow(
+            "board activity has a missing thread endpoint".into(),
+        ));
+    }
+    let column_type: Option<String> = row.get(10)?;
+    let step_type: Option<String> = row.get(11)?;
+    if !matches!(column_type.as_deref(), None | Some("null" | "text"))
+        || !matches!(step_type.as_deref(), None | Some("text"))
+    {
+        return Err(SqliteError::CorruptRow("board column is not text".into()));
+    }
+    if row.get::<_, i64>(16)? > 1 {
+        return Err(SqliteError::CorruptRow(
+            "two windows open at the pin".into(),
+        ));
+    }
+    let facts = hylla_storage::WorkCardFacts {
+        id: id.clone(),
+        key: crate::text::blob_text(row, 1, "name")?
+            .ok_or_else(|| SqliteError::CorruptRow("card name is NULL".into()))?,
+        column: crate::text::blob_text(row, 2, "column")?,
+        step_column: crate::text::blob_text(row, 3, "step column")?,
+        archived: flag(4)?,
+        pinned: flag(5)?,
+        current_start: Snapshot::new(current_start),
+        first_start: Snapshot::new(row.get(7)?),
+        thread_latest: Snapshot::new(activity.map_or(current_start, |at| at.max(current_start))),
+    };
+    check_card_place(
+        &facts,
+        crate::text::blob_text(row, 13, "place")?.as_deref(),
+        row.get::<_, Option<bool>>(14)?.unwrap_or(false),
+        flag(15)?,
+        column_read,
+    )?;
+    Ok(facts)
+}
+
+/// Refuses a card whose compact row and raw row disagree on where it sits. The raw row
+/// decides which column's read finds a card and the compact row decides what that read
+/// returns, so a disagreement would file the card under another column, put it on top of
+/// one, or lose it from a move's order, with no error.
+///
+/// No write makes any of these rows. The check stops short of what only damage or a
+/// forged row holds: two archived rows that name different columns, because an archived
+/// card holds no place and its raw column is not read; a run's card whose compact row
+/// lost its body, outside a column's read; a raw row with no column and a compact row
+/// with one that matches its body; and a compact row that names another column, on the
+/// read of that column, because the raw row is the seek key and the read never holds
+/// the row.
+///
+/// # Errors
+/// [`SqliteError::CorruptRow`] saying what each row holds.
+fn check_card_place(
+    facts: &hylla_storage::WorkCardFacts,
+    raw_place: Option<&str>,
+    raw_has_column: bool,
+    raw_pinned: bool,
+    column_read: Option<&str>,
+) -> Result<(), SqliteError> {
+    if facts.pinned != raw_pinned {
+        return Err(SqliteError::CorruptRow(format!(
+            "the compact row says pinned {}, and the raw row says pinned {raw_pinned}",
+            facts.pinned
+        )));
+    }
+    let compact = facts.column.as_deref().or(facts.step_column.as_deref());
+    let agrees = if facts.archived {
+        raw_place.is_none()
+    } else if compact.is_some() {
+        compact == raw_place
+    } else {
+        !raw_has_column
+    };
+    if !agrees {
+        return Err(SqliteError::CorruptRow(format!(
+            "the compact row says column {compact:?}, archived {}, and the raw row's place is \
+             {raw_place:?}",
+            facts.archived
+        )));
+    }
+    if let Some(column) = column_read
+        && (facts.archived || compact != Some(column))
+    {
+        return Err(SqliteError::CorruptRow(format!(
+            "the read of column {column:?} found this row, and its compact row says column \
+             {compact:?}, archived {}",
+            facts.archived
+        )));
+    }
+    Ok(())
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
@@ -1459,6 +2529,1802 @@ mod tests {
         storage
     }
 
+    #[tokio::test]
+    async fn bulk_identity_reads_drain_deduplicate_and_keep_temporal_pins() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = vec![make_node(&artifact, "root", at.value())];
+        let mut edges = Vec::new();
+        let mut ids = Vec::new();
+        for index in 0..600 {
+            let key = format!("item-{index}");
+            let node = make_node(&artifact, &key, at.value());
+            ids.push(node.core.id.clone());
+            nodes.push(node);
+            edges.push(edge_between(&artifact, &key, "root", at.value()));
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        storage.apply(changes).await.expect("fixture");
+        let mut requested = ids.clone();
+        requested.push(ids[0].clone());
+        requested.push(NodeIdBuilder::new(&artifact).segment("absent").build());
+        let before = storage.reader_payload_row_count();
+        let rows: Vec<_> = storage
+            .nodes_by_ids_at(&scope, &requested, at)
+            .try_collect()
+            .await
+            .expect("bulk nodes");
+        assert_eq!(rows.len(), 600);
+        assert_eq!(storage.reader_payload_row_count() - before, 600);
+        let actual: std::collections::BTreeSet<_> =
+            rows.into_iter().map(|row| row.core.id).collect();
+        assert_eq!(actual, ids.iter().cloned().collect());
+        let root = NodeIdBuilder::new(&artifact).segment("root").build();
+        let incoming: Vec<_> = storage
+            .edges_by_ids_at(
+                &scope,
+                std::slice::from_ref(&root),
+                true,
+                &["imports".into()],
+                at,
+            )
+            .try_collect()
+            .await
+            .expect("bulk incoming");
+        assert_eq!(incoming.len(), 600);
+        let outgoing: Vec<_> = storage
+            .edges_by_ids_at(&scope, &requested, false, &[], at)
+            .try_collect()
+            .await
+            .expect("bulk outgoing");
+        assert_eq!(outgoing.len(), 600);
+        let empty: Vec<_> = storage
+            .nodes_by_ids_at(&scope, &[], at)
+            .try_collect()
+            .await
+            .expect("empty");
+        assert!(empty.is_empty());
+        let later = Snapshot::committed(2).expect("later");
+        let revised = make_node(&artifact, "item-0", later.value());
+        storage
+            .apply(make_changeset(scope.clone(), vec![revised]))
+            .await
+            .expect("revision");
+        for (pin, expected) in [(at, at), (later, later)] {
+            let rows: Vec<_> = storage
+                .nodes_by_ids_at(&scope, std::slice::from_ref(&ids[0]), pin)
+                .try_collect()
+                .await
+                .expect("history");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].version.version_start, expected);
+        }
+    }
+
+    /// Rows one stream statement fetches, and so the most identities it may bind.
+    const CHUNK: usize = STREAM_CHUNK_ROWS.get() as usize;
+
+    // A literal, because every bound below reads CHUNK: raising the stream's chunk
+    // size must fail here and never loosen them.
+    const _: () = assert!(CHUNK <= 256);
+
+    /// Every bulk read returns one row per identity here: the node itself, one
+    /// `receipt_of` edge into it from a shared source and one edge out of it to
+    /// a shared sink. Any lost or repeated row therefore shows in the identities.
+    async fn seed_identities(
+        storage: &SqliteStorage,
+        artifact: &ArtifactRef,
+        keys: &[String],
+        at: Snapshot,
+    ) -> (NodeId, Vec<NodeId>) {
+        let mut source = make_node(artifact, "bulk-source", at.value());
+        source.core.kind = "work.receipt".into();
+        source.core.content = Some("{}".into());
+        let source_id = source.core.id.clone();
+        let mut nodes = vec![source, make_node(artifact, "bulk-sink", at.value())];
+        let mut edges = Vec::new();
+        let mut ids = Vec::new();
+        for key in keys {
+            let mut node = make_node(artifact, key, at.value());
+            node.core.content = Some(r#"{"body":"payload"}"#.into());
+            ids.push(node.core.id.clone());
+            nodes.push(node);
+            let mut into = edge_between(artifact, "bulk-source", key, at.value());
+            into.relation_kind = Some("receipt_of".into());
+            edges.push(into);
+            edges.push(edge_between(artifact, key, "bulk-sink", at.value()));
+        }
+        let mut changes = make_changeset(Scope::Artifact(artifact.clone()), nodes);
+        changes.edges = edges;
+        apply(storage, changes).await;
+        (source_id, ids)
+    }
+
+    /// `(longest JSON list, identities bound)` of one statement. A lone text
+    /// parameter that is an identity is the resume key or a positional bind and
+    /// counts once; a recipient list names no requested identity and counts none.
+    fn bound_identities(
+        params: &[Value],
+        requested: &std::collections::BTreeSet<String>,
+    ) -> (usize, usize) {
+        let mut longest = 0;
+        let mut total = 0;
+        for param in params {
+            let Value::Text(text) = param else { continue };
+            if requested.contains(text) {
+                total += 1;
+            } else if let Ok(list) = serde_json::from_str::<Vec<String>>(text) {
+                let members = list.iter().filter(|id| requested.contains(*id)).count();
+                longest = longest.max(members);
+                total += members;
+            }
+        }
+        (longest, total)
+    }
+
+    /// Takes the recorder for the drain that just ended and holds each of its
+    /// statements to one chunk. Returns `(statements, identities bound)`.
+    fn take_statements_of_one_chunk(label: &str, requested: &[NodeId]) -> (usize, usize) {
+        let issued = take_issued_params();
+        assert!(!issued.is_empty(), "{label}: the drain issued no statement");
+        let requested: std::collections::BTreeSet<String> =
+            requested.iter().map(ToString::to_string).collect();
+        let mut total = 0;
+        for (index, params) in issued.iter().enumerate() {
+            let (longest, bound) = bound_identities(params, &requested);
+            assert!(
+                longest <= CHUNK,
+                "{label}: statement {index} binds a list of {longest} identities, above one chunk of {CHUNK}"
+            );
+            assert!(
+                bound <= CHUNK + 1,
+                "{label}: statement {index} binds {bound} identities, above one chunk plus its resume key"
+            );
+            total += bound;
+        }
+        (issued.len(), total)
+    }
+
+    /// The lower bound keeps a read that stopped binding identities at all from
+    /// passing as cheap.
+    fn assert_bounded_drain(label: &str, requested: &[NodeId], rows: usize) {
+        let (statements, total) = take_statements_of_one_chunk(label, requested);
+        assert!(
+            total >= requested.len(),
+            "{label}: only {total} identities bound for {} requested",
+            requested.len()
+        );
+        assert!(
+            total <= 2 * rows,
+            "{label}: {total} identities bound across {statements} statements to return {rows} rows"
+        );
+    }
+
+    /// For sparse input, where a run of absent identities can legitimately bind more
+    /// than twice the rows it returns, so only the per-statement bound applies. Windows
+    /// cut before deduplicating would cost statements for repeats, so repeated input is
+    /// also held to the statements its distinct identities need.
+    fn assert_drain_windows(label: &str, requested: &[NodeId]) {
+        let (statements, _) = take_statements_of_one_chunk(label, requested);
+        let distinct = requested
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        if distinct < requested.len() {
+            let most = distinct / CHUNK + 2;
+            assert!(
+                statements <= most,
+                "{label}: {statements} statements for {distinct} distinct identities, above {most}"
+            );
+        }
+    }
+
+    /// The reader's receipts, in a store that then reads as a settled projection.
+    async fn publish_receipt_sources(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        sources: &[NodeId],
+        at: Snapshot,
+    ) {
+        let routes: Vec<_> = sources
+            .iter()
+            .map(|source| hylla_storage::WorkReceiptRoute {
+                node_id: source.clone(),
+                version_start: at,
+                recipient: "reader".into(),
+            })
+            .collect();
+        let generation = storage
+            .work_receipt_projection_state(scope)
+            .await
+            .expect("receipt state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(scope, generation, &routes)
+                .await
+                .expect("publish receipt routes")
+        );
+    }
+
+    /// Each item's stored payload as its validation payload, read as a settled projection.
+    async fn publish_addressed_items(storage: &SqliteStorage, scope: &Scope, items: &[Node]) {
+        let routes: Vec<_> = items
+            .iter()
+            .map(|item| hylla_storage::WorkAddressedRoute {
+                node_id: item.core.id.clone(),
+                version_start: item.version.version_start,
+                validation_content: item.core.content.clone().expect("content"),
+                recipients: vec!["reader".into()],
+            })
+            .collect();
+        let generation = storage
+            .work_addressed_projection_state(scope)
+            .await
+            .expect("addressed state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_addressed_routes(scope, generation, &routes)
+                .await
+                .expect("publish addressed routes")
+        );
+    }
+
+    /// Tests reuse a store across inputs, so each pass must clear what the last one
+    /// published or its not-ready arm would really run ready.
+    async fn clear_projection_readiness(storage: &SqliteStorage) {
+        storage
+            .conn
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "UPDATE work_receipt_projection_state SET validated_generation=NULL;
+                     UPDATE work_addressed_projection_state SET validated_generation=NULL;",
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("clear readiness");
+    }
+
+    #[tokio::test]
+    async fn bulk_reads_bind_one_chunk_of_identities_per_statement() {
+        use futures::TryStreamExt;
+
+        const IDENTITIES: usize = 2_000;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let keys: Vec<_> = (0..IDENTITIES).map(|i| format!("k-{i:05}")).collect();
+        let (source, ids) = seed_identities(&storage, &artifact, &keys, at).await;
+        let reader = vec!["reader".to_owned()];
+
+        // Only the drains below are under test, not whatever seeding read back.
+        let _ = take_issued_params();
+        let rows: Vec<_> = storage
+            .nodes_by_ids_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("nodes");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_bounded_drain("nodes_by_ids_at", &ids, rows.len());
+
+        let rows: Vec<_> = storage
+            .work_validation_nodes_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("validation nodes");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_bounded_drain("work_validation_nodes_at", &ids, rows.len());
+
+        for (label, incoming) in [
+            ("edges_by_ids_at, incoming", true),
+            ("edges_by_ids_at, outgoing", false),
+        ] {
+            let rows: Vec<_> = storage
+                .edges_by_ids_at(&scope, &ids, incoming, &[], at)
+                .try_collect()
+                .await
+                .expect("edges");
+            assert_eq!(rows.len(), IDENTITIES);
+            assert_bounded_drain(label, &ids, rows.len());
+        }
+
+        let rows: Vec<_> = storage
+            .work_receipt_edges_at(&scope, &ids, &reader, at)
+            .try_collect()
+            .await
+            .expect("receipt edges, projection not ready");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_bounded_drain("work_receipt_edges_at, not ready", &ids, rows.len());
+
+        // Recipient selection runs with the projection ready, so this is the shape
+        // that costs a write in production.
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(
+                    &scope,
+                    generation,
+                    &[hylla_storage::WorkReceiptRoute {
+                        node_id: source,
+                        version_start: at,
+                        recipient: "reader".into(),
+                    }],
+                )
+                .await
+                .expect("publish routes")
+        );
+        let rows: Vec<_> = storage
+            .work_receipt_edges_at(&scope, &ids, &reader, at)
+            .try_collect()
+            .await
+            .expect("receipt edges, projection ready");
+        assert_eq!(rows.len(), IDENTITIES);
+        assert_bounded_drain("work_receipt_edges_at, ready", &ids, rows.len());
+    }
+
+    /// SQLite compares TEXT under BINARY as raw UTF-8 bytes, so the oracle sorts
+    /// bytes and never leans on `NodeId`'s own ordering.
+    fn sql_order(ids: &[NodeId]) -> Vec<NodeId> {
+        let mut ids = ids.to_vec();
+        ids.sort_by(|a, b| a.as_str().as_bytes().cmp(b.as_str().as_bytes()));
+        ids.dedup();
+        ids
+    }
+
+    /// Every bulk read returns exactly `present`, once each, in SQL order, and each
+    /// statement binds at most one chunk. The two reads that change once a projection
+    /// is ready run both ways, since production selection runs ready and those reads
+    /// then carry extra clauses and parameters.
+    async fn assert_bulk_reads_return(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        at: Snapshot,
+        requested: &[NodeId],
+        present: &[NodeId],
+        label: &str,
+    ) {
+        use futures::TryStreamExt;
+
+        clear_projection_readiness(storage).await;
+        let expected = sql_order(present);
+        let _ = take_issued_params();
+        let stored: Vec<_> = storage
+            .nodes_by_ids_at(scope, requested, at)
+            .try_collect()
+            .await
+            .expect("nodes");
+        assert_drain_windows(&format!("{label}: nodes_by_ids_at"), requested);
+        let actual: Vec<_> = stored.iter().map(|row| row.core.id.clone()).collect();
+        assert_eq!(actual, expected, "{label}: nodes_by_ids_at");
+        let _ = take_issued_params();
+        let nodes: Vec<_> = storage
+            .work_validation_nodes_at(scope, requested, at)
+            .try_collect()
+            .await
+            .expect("validation nodes");
+        assert_drain_windows(&format!("{label}: work_validation_nodes_at"), requested);
+        let actual: Vec<_> = nodes.into_iter().map(|row| row.core.id).collect();
+        assert_eq!(actual, expected, "{label}: work_validation_nodes_at");
+        let _ = take_issued_params();
+        let edges: Vec<_> = storage
+            .edges_by_ids_at(scope, requested, true, &["receipt_of".into()], at)
+            .try_collect()
+            .await
+            .expect("incoming");
+        assert_drain_windows(&format!("{label}: incoming edges_by_ids_at"), requested);
+        let actual: Vec<_> = edges.into_iter().map(|edge| edge.to).collect();
+        assert_eq!(actual, expected, "{label}: incoming edges_by_ids_at");
+        let _ = take_issued_params();
+        let edges: Vec<_> = storage
+            .edges_by_ids_at(scope, requested, false, &[], at)
+            .try_collect()
+            .await
+            .expect("outgoing");
+        assert_drain_windows(&format!("{label}: outgoing edges_by_ids_at"), requested);
+        let actual: Vec<_> = edges.into_iter().map(|edge| edge.from).collect();
+        assert_eq!(actual, expected, "{label}: outgoing edges_by_ids_at");
+        let _ = take_issued_params();
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(scope, requested, &["reader".into()], at)
+            .try_collect()
+            .await
+            .expect("receipts");
+        assert_drain_windows(&format!("{label}: work_receipt_edges_at"), requested);
+        let sources: std::collections::BTreeSet<_> =
+            edges.iter().map(|edge| edge.from.clone()).collect();
+        let actual: Vec<_> = edges.into_iter().map(|edge| edge.to).collect();
+        assert_eq!(actual, expected, "{label}: work_receipt_edges_at");
+
+        let sources: Vec<_> = sources.into_iter().collect();
+        publish_receipt_sources(storage, scope, &sources, at).await;
+        publish_addressed_items(storage, scope, &stored).await;
+        let _ = take_issued_params();
+        let nodes: Vec<_> = storage
+            .work_validation_nodes_at(scope, requested, at)
+            .try_collect()
+            .await
+            .expect("validation nodes, ready");
+        assert_drain_windows(
+            &format!("{label}: work_validation_nodes_at, ready"),
+            requested,
+        );
+        let actual: Vec<_> = nodes.into_iter().map(|row| row.core.id).collect();
+        assert_eq!(actual, expected, "{label}: work_validation_nodes_at, ready");
+        let _ = take_issued_params();
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(scope, requested, &["reader".into()], at)
+            .try_collect()
+            .await
+            .expect("receipts, ready");
+        assert_drain_windows(&format!("{label}: work_receipt_edges_at, ready"), requested);
+        let actual: Vec<_> = edges.into_iter().map(|edge| edge.to).collect();
+        assert_eq!(actual, expected, "{label}: work_receipt_edges_at, ready");
+    }
+
+    async fn window_store(keys: &[String]) -> (SqliteStorage, ArtifactRef, Vec<NodeId>) {
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let at = Snapshot::committed(1).expect("pin");
+        let (_, ids) = seed_identities(&storage, &artifact, keys, at).await;
+        (storage, artifact, ids)
+    }
+
+    /// A window whose every identity is absent returns zero rows, the same thing
+    /// a finished read returns; stopping there would lose every row after it.
+    #[tokio::test]
+    async fn bulk_reads_cross_runs_of_absent_identities() {
+        let present_keys = vec!["b-present".to_owned(), "m-present".to_owned()];
+        let (storage, artifact, ids) = window_store(&present_keys).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let absent = |prefix: &str, count: usize| -> Vec<NodeId> {
+            (0..count)
+                .map(|i| {
+                    NodeIdBuilder::new(&artifact)
+                        .segment(format!("{prefix}-absent-{i:04}"))
+                        .build()
+                })
+                .collect()
+        };
+        let m_present = std::slice::from_ref(&ids[1]);
+        for (label, run, kept) in [
+            ("long run before", absent("a", 600), m_present),
+            ("exactly one chunk before", absent("a", CHUNK), m_present),
+            (
+                "one more than a chunk before",
+                absent("a", CHUNK + 1),
+                m_present,
+            ),
+            ("run between", absent("c", 600), &ids[..]),
+            ("run after", absent("z", 600), &ids[..]),
+        ] {
+            let mut requested = run;
+            requested.extend_from_slice(kept);
+            assert_bulk_reads_return(&storage, &scope, at, &requested, kept, label).await;
+        }
+        assert_bulk_reads_return(&storage, &scope, at, &absent("a", 600), &[], "only absent").await;
+    }
+
+    /// One identity's rows can outnumber a chunk wherever it sits in a window, so
+    /// a read that moves on when a statement fills up would lose the rest of them.
+    /// A node read at a pin has one row per identity, so only edges carry this case.
+    #[tokio::test]
+    async fn bulk_edge_reads_keep_an_identity_with_more_rows_than_a_chunk() {
+        use futures::TryStreamExt;
+
+        const NEIGHBOURS: usize = 2 * CHUNK + 88;
+        let at = Snapshot::committed(1).expect("pin");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let in_order = |pairs: &mut Vec<(NodeId, NodeId)>| {
+            pairs.sort_by(|a, b| {
+                (a.0.as_str().as_bytes(), a.1.as_str().as_bytes())
+                    .cmp(&(b.0.as_str().as_bytes(), b.1.as_str().as_bytes()))
+            });
+        };
+        for position in [0, CHUNK - 1, CHUNK, CHUNK + 43] {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            let mut nodes = Vec::new();
+            let mut sources = Vec::new();
+            for j in 0..NEIGHBOURS {
+                let mut source = make_node(&artifact, &format!("s-{j:04}"), at.value());
+                source.core.kind = "work.receipt".into();
+                source.core.content = Some("{}".into());
+                sources.push(source.core.id.clone());
+                nodes.push(source);
+                nodes.push(make_node(&artifact, &format!("t-{j:04}"), at.value()));
+            }
+            let mut edges = Vec::new();
+            let mut requested = Vec::new();
+            let mut into = Vec::new();
+            let mut out_of = Vec::new();
+            for i in 0..(CHUNK + 44) {
+                let key = format!("k-{i:04}");
+                let node = make_node(&artifact, &key, at.value());
+                requested.push(node.core.id.clone());
+                nodes.push(node);
+                let neighbours = if i == position { NEIGHBOURS } else { 1 };
+                for j in 0..neighbours {
+                    let mut edge = edge_between(&artifact, &format!("s-{j:04}"), &key, at.value());
+                    edge.relation_kind = Some("receipt_of".into());
+                    into.push((edge.to.clone(), edge.from.clone()));
+                    edges.push(edge);
+                    let edge = edge_between(&artifact, &key, &format!("t-{j:04}"), at.value());
+                    out_of.push((edge.from.clone(), edge.to.clone()));
+                    edges.push(edge);
+                }
+            }
+            in_order(&mut into);
+            in_order(&mut out_of);
+            let mut changes = make_changeset(scope.clone(), nodes);
+            changes.edges = edges;
+            apply(&storage, changes).await;
+
+            let _ = take_issued_params();
+            let found: Vec<_> = storage
+                .edges_by_ids_at(&scope, &requested, true, &["receipt_of".into()], at)
+                .try_collect()
+                .await
+                .expect("incoming");
+            assert_drain_windows(&format!("incoming, hub at {position}"), &requested);
+            let actual: Vec<_> = found.into_iter().map(|e| (e.to, e.from)).collect();
+            assert_eq!(actual, into, "incoming, hub at {position}");
+            let _ = take_issued_params();
+            let found: Vec<_> = storage
+                .work_receipt_edges_at(&scope, &requested, &["reader".into()], at)
+                .try_collect()
+                .await
+                .expect("receipts");
+            assert_drain_windows(&format!("receipts, hub at {position}"), &requested);
+            let actual: Vec<_> = found.into_iter().map(|e| (e.to, e.from)).collect();
+            assert_eq!(actual, into, "receipts, hub at {position}");
+            let _ = take_issued_params();
+            let found: Vec<_> = storage
+                .edges_by_ids_at(&scope, &requested, false, &[], at)
+                .try_collect()
+                .await
+                .expect("outgoing");
+            assert_drain_windows(&format!("outgoing, hub at {position}"), &requested);
+            let actual: Vec<_> = found.into_iter().map(|e| (e.from, e.to)).collect();
+            assert_eq!(actual, out_of, "outgoing, hub at {position}");
+
+            publish_receipt_sources(&storage, &scope, &sources, at).await;
+            let _ = take_issued_params();
+            let found: Vec<_> = storage
+                .work_receipt_edges_at(&scope, &requested, &["reader".into()], at)
+                .try_collect()
+                .await
+                .expect("receipts, ready");
+            assert_drain_windows(&format!("receipts ready, hub at {position}"), &requested);
+            let actual: Vec<_> = found.into_iter().map(|e| (e.to, e.from)).collect();
+            assert_eq!(actual, into, "receipts ready, hub at {position}");
+        }
+    }
+
+    /// Windows cut by position would repeat an identity that appears twice and
+    /// return rows out of order for a list the caller did not sort.
+    #[tokio::test]
+    async fn bulk_reads_accept_unsorted_and_duplicate_identities() {
+        const COUNT: usize = 600;
+        let keys: Vec<_> = (0..COUNT).map(|i| format!("u-{i:04}")).collect();
+        let (storage, artifact, ids) = window_store(&keys).await;
+        let scope = Scope::Artifact(artifact);
+        let at = Snapshot::committed(1).expect("pin");
+        let reversed: Vec<_> = ids.iter().rev().cloned().collect();
+        // 389 is coprime with COUNT, so this visits every identity once, scattered.
+        let scattered: Vec<_> = (0..COUNT).map(|i| ids[(i * 389) % COUNT].clone()).collect();
+        let mut repeated = vec![ids[COUNT - 1].clone(); COUNT];
+        repeated.extend(ids.iter().cloned());
+        repeated.extend(vec![ids[0].clone(); COUNT]);
+        let doubled: Vec<_> = ids.iter().chain(ids.iter()).cloned().collect();
+        for (label, requested) in [
+            ("reversed", reversed),
+            ("scattered", scattered),
+            ("long duplicate runs at both ends", repeated),
+            ("every identity twice", doubled),
+        ] {
+            assert_bulk_reads_return(&storage, &scope, at, &requested, &ids, label).await;
+        }
+    }
+
+    /// A drain takes the connection per statement, so a writer can commit between two
+    /// of its windows, and only the pin keeps the later windows at the state the first
+    /// one read. The write touches identities the stream has yielded, holds buffered,
+    /// resumes on and has yet to reach, and adds one that did not exist at the pin.
+    ///
+    /// A row's window end stays out of the comparison: a row decoded before the write
+    /// reads open and one decoded after reads closed, and both are the row at the pin.
+    #[tokio::test]
+    async fn pinned_bulk_drain_ignores_a_write_between_its_windows() {
+        const IDENTITIES: usize = 2 * CHUNK + 88;
+        let keys: Vec<_> = (0..IDENTITIES).map(|i| format!("w-{i:05}")).collect();
+        let (storage, artifact, ids) = window_store(&keys).await;
+        assert_eq!(
+            sql_order(&ids),
+            ids,
+            "positions below must be positions in the drain"
+        );
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+
+        let mut write = Vec::new();
+        for position in [0, 100, CHUNK - 1, CHUNK + 44, 2 * CHUNK + 44] {
+            let mut revised = make_node(&artifact, &keys[position], later.value());
+            revised.core.content = Some(r#"{"body":"revised"}"#.into());
+            write.push(revised);
+        }
+        let mut born = make_node(
+            &artifact,
+            &format!("{}-born", keys[CHUNK + 44]),
+            later.value(),
+        );
+        born.core.content = Some(r#"{"body":"revised"}"#.into());
+        let mut requested = ids.clone();
+        requested.push(born.core.id.clone());
+        write.push(born);
+        let written: Vec<_> = write.iter().map(|node| node.core.id.clone()).collect();
+
+        // The recorder also holds what seeding read back, which is not this drain's.
+        let _ = take_issued_params();
+        let mut stream = storage.nodes_by_ids_at(&scope, &requested, at);
+        let first = stream.next().await.expect("first row").expect("decode");
+        assert_eq!(
+            take_issued_params().len(),
+            1,
+            "the write must land after the first statement and before the second"
+        );
+
+        apply(&storage, make_changeset(scope.clone(), write)).await;
+
+        // Holds only the drain's own statements from here on.
+        let _ = take_issued_params();
+        let rest = drain(stream).await;
+        assert!(
+            take_issued_params().len() >= 2,
+            "the drain must cross more than one window after the write"
+        );
+        let seen: Vec<_> = std::iter::once(first)
+            .chain(rest)
+            .map(|node| (node.core.id, node.version.version_start, node.core.content))
+            .collect();
+        let expected: Vec<_> = ids
+            .iter()
+            .map(|id| (id.clone(), at, Some(r#"{"body":"payload"}"#.to_owned())))
+            .collect();
+        assert_eq!(seen, expected);
+
+        // A write that never landed would pass everything above.
+        let moved: Vec<_> = drain(storage.nodes_by_ids_at(&scope, &requested, later))
+            .await
+            .into_iter()
+            .filter(|node| node.version.version_start == later)
+            .map(|node| node.core.id)
+            .collect();
+        assert_eq!(moved, sql_order(&written));
+    }
+
+    #[tokio::test]
+    async fn bulk_reads_are_exact_at_chunk_boundaries() {
+        for count in [CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 1] {
+            let keys: Vec<_> = (0..count).map(|i| format!("b-{i:04}")).collect();
+            let (storage, artifact, ids) = window_store(&keys).await;
+            let scope = Scope::Artifact(artifact);
+            let at = Snapshot::committed(1).expect("pin");
+            let label = format!("{count} identities");
+            assert_bulk_reads_return(&storage, &scope, at, &ids, &ids, &label).await;
+        }
+    }
+
+    /// Windows compare identities as they do in Rust and bind them through JSON,
+    /// while SQLite compares UTF-8 bytes. Escapes, quotes and characters whose
+    /// byte order differs from their UTF-16 order must survive all three, and
+    /// classes cross window boundaries at some positions, where a wrong order shows.
+    #[tokio::test]
+    async fn bulk_reads_keep_escaped_and_non_ascii_identities_in_sql_order() {
+        let mut keys = Vec::new();
+        for class in [
+            "%",
+            "%2F-",
+            "%2f-",
+            "a%b-",
+            "a/b-",
+            "Z-",
+            "~-",
+            "é-",
+            "日本語-",
+            "\u{FFFD}-",
+            "🦀-",
+            "\"quote-",
+            "back\\slash-",
+        ] {
+            keys.extend((0..150).map(|i| format!("{class}{i:04}")));
+        }
+        let (storage, artifact, ids) = window_store(&keys).await;
+        let scope = Scope::Artifact(artifact);
+        let at = Snapshot::committed(1).expect("pin");
+        assert_bulk_reads_return(&storage, &scope, at, &ids, &ids, "input order").await;
+        let reversed: Vec<_> = ids.iter().rev().cloned().collect();
+        assert_bulk_reads_return(&storage, &scope, at, &reversed, &ids, "reversed").await;
+    }
+
+    #[tokio::test]
+    async fn schema_off_addressed_ids_preserve_malformed_json() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut expected = Vec::new();
+        for (key, content, selected) in [
+            (
+                "addressed",
+                r#"{"author":"writer","to":["reader"],"body":"valid"}"#,
+                true,
+            ),
+            (
+                "other",
+                r#"{"author":"writer","to":["other"],"body":"valid"}"#,
+                false,
+            ),
+            ("broken-object", "{", true),
+            ("broken-text", "not a payload", true),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(content.into());
+            if selected {
+                expected.push(node.core.id.clone());
+            }
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        assert!(
+            !storage
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        let mut actual: Vec<_> = storage
+            .work_addressed_ids(scope, at, vec!["reader".into()])
+            .try_collect()
+            .await
+            .expect("schema-off routing preserves invalid JSON for Work decoding");
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn schema_off_validation_nodes_preserve_malformed_json() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut expected = std::collections::BTreeMap::new();
+        for (key, content, projected) in [
+            (
+                "valid",
+                r#"{"author":"writer","to":["reader"],"body":"large body"}"#,
+                r#"{"author":"writer","to":["reader"],"body":""}"#,
+            ),
+            ("broken-object", "{", "{"),
+            ("broken-text", "not a payload", "not a payload"),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(content.into());
+            expected.insert(node.core.id.clone(), Some(projected.to_owned()));
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        assert!(
+            !storage
+                .work_projection_schema
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        let ids: Vec<_> = expected.keys().cloned().collect();
+        let actual: Vec<_> = storage
+            .work_validation_nodes_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("schema-off validation preserves invalid JSON for Work decoding");
+        assert_eq!(actual.len(), expected.len());
+        let actual: std::collections::BTreeMap<_, _> = actual
+            .into_iter()
+            .map(|node| (node.core.id, node.core.content))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn compact_validation_reads_preserve_metadata_and_bound_returned_bytes() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut node = make_node(&artifact, "compact", at.value());
+        node.core.kind = "work.comment".into();
+        let payload = serde_json::json!({
+            "author":"reader", "to":["reader"], "body":"x".repeat(1_000_000),
+            "title":"retained", "change":{"action":"recipients","added":["reader"]}
+        });
+        node.core.content = Some(payload.to_string());
+        let id = node.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("fixture");
+        let compact: Vec<_> = storage
+            .work_validation_nodes_at(&scope, std::slice::from_ref(&id), at)
+            .try_collect()
+            .await
+            .expect("compact");
+        assert_eq!(compact.len(), 1);
+        let text = compact[0].core.content.as_deref().expect("content");
+        assert!(text.len() < 1024, "compact bytes: {}", text.len());
+        let mut expected = payload;
+        expected["body"] = serde_json::json!("");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(text).expect("json"),
+            expected
+        );
+        let full = storage
+            .get_node_at(&scope, &id, at)
+            .await
+            .expect("original");
+        assert!(full.core.content.as_deref().expect("full content").len() > 1_000_000);
+    }
+
+    #[tokio::test]
+    async fn compact_work_payload_preserves_malformed_fields_and_duplicates() {
+        let storage = store().await;
+        storage.conn.with_read(|conn| {
+            for raw in [
+                r#"{"body":"large","title":"large","author":"a","author":"b"}"#,
+                r#"{"body":"one","body":"two","title":"one","title":"two"}"#,
+                r#"{"body":null,"title":42}"#,
+                r#"{"body":42,"title":null}"#,
+                r#"{"author":"reader"}"#,
+            ] {
+                let projected: String = conn.query_row(
+                    "SELECT CASE WHEN json_type(?1, '$.body') = 'text' THEN json_set(?1, '$.body', '') ELSE ?1 END",
+                    [raw], |row| row.get(0),
+                )?;
+                let before: Vec<(String, String)> = conn.prepare("SELECT key, type FROM json_each(?)")?
+                    .query_map([raw], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                let after: Vec<(String, String)> = conn.prepare("SELECT key, type FROM json_each(?)")?
+                    .query_map([projected], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                assert_eq!(before, after, "projection must retain duplicate and malformed fields");
+            }
+            Ok(())
+        }).await.expect("projection parity");
+    }
+
+    #[tokio::test]
+    async fn card_facts_profile_body_size_with_exact_membership() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for body in ["short".to_owned(), "board fixture content ".repeat(4800)] {
+            let storage = store().await;
+            let mut expected = Vec::new();
+            let mut nodes = Vec::new();
+            for index in 0..2400 {
+                let mut node =
+                    make_node(&artifact, &format!("fact-profile-{index:05}"), at.value());
+                node.core.kind = "work.card".into();
+                node.core.content=Some(serde_json::json!({"body":body,"column":"todo","archived":false,"pinned":false}).to_string());
+                expected.push(node.core.id.clone());
+                nodes.push(node);
+            }
+            apply(&storage, make_changeset(scope.clone(), nodes)).await;
+            let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+                &scope,
+                at,
+                false,
+                CardFactsDriver::OneColumn,
+            );
+            params.push(Value::Text("todo".to_owned()));
+            storage
+                .conn
+                .with_read(move |conn| {
+                    let plan = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let started = std::time::Instant::now();
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut actual = statement
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(0)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    // The statement holds no sort; the caller orders what it read.
+                    actual.sort();
+                    assert_eq!(
+                        actual,
+                        expected.iter().map(ToString::to_string).collect::<Vec<_>>()
+                    );
+                    eprintln!(
+                        "card facts profile body_bytes={} elapsed_ms={} vm_steps={} plan={plan:?}",
+                        body.len(),
+                        started.elapsed().as_millis(),
+                        statement.get_status(rusqlite::StatementStatus::VmStep)
+                    );
+                    Ok(())
+                })
+                .await
+                .expect("facts profile");
+        }
+    }
+
+    #[tokio::test]
+    async fn addressed_query_profiles_large_bodies_with_exact_membership() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for body in ["short".to_owned(), "board fixture content ".repeat(4_800)] {
+            let storage = store().await;
+            let mut nodes = Vec::new();
+            let mut expected = Vec::new();
+            for index in 0..4_800 {
+                let mut node = make_node(
+                    &artifact,
+                    &format!("addressed-profile-{index:05}"),
+                    at.value(),
+                );
+                node.core.kind = if index % 2 == 0 {
+                    "work.card"
+                } else {
+                    "work.comment"
+                }
+                .into();
+                let recipient = if index < 600 && index % 2 == 1 {
+                    "reader"
+                } else {
+                    "other"
+                };
+                node.core.content = Some(
+                    serde_json::json!({"author":"developer", "body":body, "to":[recipient]})
+                        .to_string(),
+                );
+                if recipient == "reader" {
+                    expected.push(node.core.id.clone());
+                }
+                nodes.push(node);
+            }
+            apply(&storage, make_changeset(scope.clone(), nodes)).await;
+            let read = SqliteStorage::work_addressed_read(scope.clone(), at, vec!["reader".into()]);
+            storage.conn.with_read(move |conn| {
+            let (sql, params) = read.chunk_sql(None, 256)?;
+            let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+            let started = std::time::Instant::now();
+            let mut after = None;
+            let mut actual = Vec::new();
+            let mut steps = 0;
+            loop {
+                let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                let mut statement = conn.prepare(&sql)?;
+                let chunk = statement.query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+                steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                if let Some(last) = chunk.last() { after = Some(vec![Value::Text(last.clone())]); }
+                let done = chunk.len() < 256;
+                actual.extend(chunk);
+                if done { break; }
+            }
+            let elapsed = started.elapsed();
+            assert_eq!(actual, expected.iter().map(ToString::to_string).collect::<Vec<_>>());
+            eprintln!("addressed profile rows=4800 body_bytes={} selected={} elapsed_ms={} vm_steps={steps} plan={plan:?}", body.len(), actual.len(), elapsed.as_millis());
+            Ok(())
+        }).await.expect("profile production query");
+        }
+    }
+
+    #[tokio::test]
+    async fn addressed_ids_keep_alias_and_provenance_without_payload_mapping() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("snapshot");
+        let mut expected = Vec::new();
+        let mut nodes = Vec::new();
+        for (key, content, included) in [
+            ("addressed", serde_json::json!({"to": ["old-name"]}), true),
+            (
+                "provenance",
+                serde_json::json!({"to": [], "change": {"action": "recipients", "added": ["new-name"]}}),
+                true,
+            ),
+            ("other", serde_json::json!({"to": ["someone-else"]}), false),
+            ("self", serde_json::json!({"to": ["new-name"]}), true),
+            (
+                "self-provenance",
+                serde_json::json!({"to": [], "change": {"action": "recipients", "added": ["new-name"]}}),
+                true,
+            ),
+        ] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.comment".into();
+            let mut content = content;
+            content["author"] = serde_json::json!(if key.starts_with("self") {
+                "old-name"
+            } else {
+                "developer"
+            });
+            node.core.content = Some(content.to_string());
+            if included {
+                expected.push(node.core.id.clone());
+            }
+            nodes.push(node);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        let mut excluded_kind = make_node(&artifact, "addressed-receipt", at.value());
+        excluded_kind.core.kind = "work.receipt".into();
+        excluded_kind.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![excluded_kind])).await;
+        let mut foreign = artifact.clone();
+        foreign.branch = "addressed-foreign".into();
+        let mut foreign_node = make_node(&foreign, "addressed-foreign", at.value());
+        foreign_node.core.kind = "work.comment".into();
+        foreign_node.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["old-name"]}).to_string());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign), vec![foreign_node]),
+        )
+        .await;
+        expected.sort();
+        let before = storage.reader_payload_row_count();
+        let mut actual: Vec<NodeId> = storage
+            .work_addressed_ids(
+                scope.clone(),
+                at,
+                vec!["new-name".into(), "old-name".into()],
+            )
+            .try_collect()
+            .await
+            .expect("projection");
+        actual.sort();
+        assert_eq!(actual, expected);
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let later = Snapshot::committed(2).expect("later snapshot");
+        let mut revised = make_node(&artifact, "addressed", later.value());
+        revised.core.kind = "work.comment".into();
+        revised.core.content =
+            Some(serde_json::json!({"author": "developer", "to": ["someone-else"]}).to_string());
+        storage
+            .apply(make_changeset(scope.clone(), vec![revised]))
+            .await
+            .expect("recipient change");
+        let old: Vec<NodeId> = storage
+            .work_addressed_ids(scope.clone(), at, vec!["old-name".into()])
+            .try_collect()
+            .await
+            .expect("old recipients");
+        let current: Vec<NodeId> = storage
+            .work_addressed_ids(scope, later, vec!["old-name".into()])
+            .try_collect()
+            .await
+            .expect("current recipients");
+        assert_eq!(old.len(), 1);
+        assert!(current.is_empty());
+    }
+
+    #[tokio::test]
+    async fn validated_addressed_routes_do_not_reuse_earlier_recipients() {
+        use futures::TryStreamExt;
+        use hylla_storage::WorkAddressedRoute;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut routes = Vec::new();
+        let mut id = None;
+        for (version, recipient) in [(1, "earlier"), (2, "later")] {
+            let pin = Snapshot::committed(version).expect("pin");
+            let mut node = make_node(&artifact, "recipient-revision", pin.value());
+            node.core.kind = "work.comment".into();
+            let content = serde_json::json!({"author":"writer","to":[recipient]}).to_string();
+            node.core.content = Some(content.clone());
+            id = Some(node.core.id.clone());
+            routes.push(WorkAddressedRoute {
+                node_id: node.core.id.clone(),
+                version_start: pin,
+                validation_content: content,
+                recipients: vec![recipient.into()],
+            });
+            apply(&storage, make_changeset(scope.clone(), vec![node])).await;
+        }
+        let state = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        assert!(
+            storage
+                .publish_work_addressed_routes(&scope, state.generation, &routes)
+                .await
+                .expect("publish")
+        );
+        for (version, recipient, included) in [
+            (1, "earlier", true),
+            (1, "later", false),
+            (2, "earlier", false),
+            (2, "later", true),
+        ] {
+            let actual: Vec<NodeId> = storage
+                .work_addressed_ids(
+                    scope.clone(),
+                    Snapshot::committed(version).expect("pin"),
+                    vec![recipient.into()],
+                )
+                .try_collect()
+                .await
+                .expect("routes");
+            assert_eq!(
+                actual,
+                if included {
+                    vec![id.clone().expect("id")]
+                } else {
+                    vec![]
+                },
+                "version {version}, recipient {recipient}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn card_facts_ignore_stale_metadata_until_projection_is_ready() {
+        use hylla_storage::WorkAddressedRoute;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let pin = Snapshot::committed(1).expect("pin");
+        let mut node = make_node(&artifact, "stale-card-facts", pin.value());
+        node.core.kind = "work.card".into();
+        node.core.content = Some(serde_json::json!({"column":"actual","pinned":false}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![node.clone()])).await;
+        let state = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        assert!(
+            storage
+                .publish_work_addressed_routes(
+                    &scope,
+                    state.generation,
+                    &[WorkAddressedRoute {
+                        node_id: node.core.id.clone(),
+                        version_start: pin,
+                        validation_content: serde_json::json!({"column":"stale","pinned":true})
+                            .to_string(),
+                        recipients: vec![],
+                    }]
+                )
+                .await
+                .expect("publish stale fixture")
+        );
+        // A ready projection is the row the read trusts, so one that says another
+        // column is refused, naming the row.
+        let ready = every_card(&storage, &scope, pin).await;
+        assert!(
+            matches!(&ready, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == node.core.id),
+            "{ready:?}"
+        );
+        storage
+            .conn
+            .execute_batch("UPDATE work_addressed_projection_state SET validated_generation=NULL;")
+            .await
+            .expect("invalidate projection");
+        let fallback = every_card(&storage, &scope, pin)
+            .await
+            .expect("fallback facts");
+        assert_eq!(fallback[0].column.as_deref(), Some("actual"));
+        assert!(!fallback[0].pinned);
+    }
+
+    /// Comparing a window against a key that is not text would pick a wrong
+    /// window with no error, and rows would go missing.
+    #[test]
+    fn bulk_cursor_refuses_a_resume_key_that_is_not_text() {
+        let artifact = artifact();
+        let id = NodeIdBuilder::new(&artifact).segment("target").build();
+        let read = bulk_edge_keyset_read(
+            &Scope::Artifact(artifact),
+            &[id],
+            true,
+            &[],
+            Snapshot::committed(1).expect("pin"),
+        );
+        assert!(matches!(
+            read.chunk_sql(Some(&[Value::Integer(1)]), 8),
+            Err(SqliteError::CorruptRow(_))
+        ));
+    }
+
+    /// SQLite reads a negative `LIMIT` as no limit, so a negative chunk would have no
+    /// bound on its rows and no meaningful window of identities to bind.
+    #[test]
+    fn bulk_chunk_refuses_a_negative_limit() {
+        let artifact = artifact();
+        let id = NodeIdBuilder::new(&artifact).segment("target").build();
+        let read = bulk_edge_keyset_read(
+            &Scope::Artifact(artifact),
+            &[id],
+            true,
+            &[],
+            Snapshot::committed(1).expect("pin"),
+        );
+        assert!(
+            read.chunk_sql(None, 1).is_ok(),
+            "the read itself must be sound, so only the limit is refused"
+        );
+        assert!(
+            read.chunk_sql(Some(&[Value::Text("target".into())]), 1)
+                .is_ok(),
+            "a text cursor must be sound too, so only the limit is refused"
+        );
+        assert!(matches!(
+            read.chunk_sql(None, -1),
+            Err(SqliteError::CorruptRow(_))
+        ));
+        assert!(matches!(
+            read.chunk_sql(Some(&[Value::Text("target".into())]), -1),
+            Err(SqliteError::CorruptRow(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn compact_bulk_reads_keep_scope_pin_and_edge_kind() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let mut foreign = artifact.clone();
+        foreign.branch = "compact-foreign".into();
+        let foreign_scope = Scope::Artifact(foreign.clone());
+        let foreign_node = make_node(&foreign, "foreign", at.value());
+        let foreign_id = foreign_node.core.id.clone();
+        apply(
+            &storage,
+            make_changeset(foreign_scope.clone(), vec![foreign_node]),
+        )
+        .await;
+        let mut local = make_node(&artifact, "local", at.value());
+        local.core.content = Some(serde_json::json!({"body": "old"}).to_string());
+        let local_id = local.core.id.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![local])).await;
+        let mut revised = make_node(&artifact, "local", later.value());
+        revised.core.content = Some(serde_json::json!({"body": "new"}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![revised])).await;
+        let ids = vec![local_id.clone(), foreign_id];
+        let full: Vec<_> = storage
+            .nodes_by_ids_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("full nodes");
+        let compact: Vec<_> = storage
+            .work_validation_nodes_at(&scope, &ids, at)
+            .try_collect()
+            .await
+            .expect("validation nodes");
+        assert_eq!(full.len(), 1);
+        assert_eq!(compact.len(), 1);
+        assert_eq!(full[0].core.id, local_id);
+        assert_eq!(compact[0].core.id, local_id);
+        assert_eq!(compact[0].version.version_start, at);
+        assert_eq!(full[0].version.version_start, at);
+
+        let mut sources = Vec::new();
+        let mut edges = Vec::new();
+        for key in ["scope-receipt", "pin-receipt"] {
+            let mut node = make_node(&artifact, key, at.value());
+            node.core.kind = "work.receipt".into();
+            node.core.content = Some("{}".into());
+            sources.push(node);
+            let mut edge = edge_between(&artifact, key, "local", at.value());
+            edge.relation_kind = Some("receipt_of".into());
+            edges.push(edge);
+        }
+        let mut unrelated = edge_between(&artifact, "scope-receipt", "local", at.value());
+        unrelated.relation_kind = Some("on".into());
+        edges.push(unrelated);
+        let foreign_id = make_node(&foreign, "scope-receipt", at.value()).core.id;
+        sources[0].core.id = foreign_id.clone();
+        sources[0].core.scope = foreign_scope.clone();
+        edges[0].from = foreign_id.clone();
+        edges[2].from = foreign_id;
+        let mut changes = make_changeset(scope.clone(), vec![sources[1].clone()]);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let foreign_owner =
+            serde_json::json!({"author": "someone-else", "receipt": {"to": "someone-else"}})
+                .to_string();
+        let mut foreign_receipt = sources[0].clone();
+        foreign_receipt.core.scope = foreign_scope.clone();
+        foreign_receipt.core.content = Some(foreign_owner.clone());
+        apply(
+            &storage,
+            make_changeset(foreign_scope, vec![foreign_receipt]),
+        )
+        .await;
+        let mut later_receipt = make_node(&artifact, "pin-receipt", later.value());
+        later_receipt.core.kind = "work.receipt".into();
+        later_receipt.core.content = Some(foreign_owner);
+        apply(&storage, make_changeset(scope.clone(), vec![later_receipt])).await;
+        let receipts: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&local_id),
+                &["reader".into()],
+                at,
+            )
+            .try_collect()
+            .await
+            .expect("receipt edges");
+        let mut actual: Vec<_> = receipts.into_iter().map(|edge| edge.from).collect();
+        let mut expected: Vec<_> = sources.into_iter().map(|node| node.core.id).collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        let selected: Vec<_> = storage
+            .edges_by_ids_at(&scope, &[local_id], true, &["on".into()], at)
+            .try_collect()
+            .await
+            .expect("kind-filtered edges");
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].relation_kind.as_deref(), Some("on"));
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_source_routes_keep_historical_pin() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let target = make_node(&artifact, "source-history-target", at.value());
+        let target_id = target.core.id.clone();
+        let mut source = make_node(&artifact, "source-history", at.value());
+        source.core.kind = "work.receipt".into();
+        let source_id = source.core.id.clone();
+        let mut edge = edge_between(
+            &artifact,
+            "source-history",
+            "source-history-target",
+            at.value(),
+        );
+        edge.relation_kind = Some("receipt_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![target, source.clone()]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        source.version = hylla_model::SnapshotWindow::open(later);
+        apply(&storage, make_changeset(scope.clone(), vec![source])).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(
+                    &scope,
+                    generation,
+                    &[
+                        hylla_storage::WorkReceiptRoute {
+                            node_id: source_id.clone(),
+                            version_start: at,
+                            recipient: "old-reader".into()
+                        },
+                        hylla_storage::WorkReceiptRoute {
+                            node_id: source_id.clone(),
+                            version_start: later,
+                            recipient: "new-reader".into()
+                        },
+                    ]
+                )
+                .await
+                .expect("publish")
+        );
+        for (pin, recipient, expected) in [
+            (at, "old-reader", true),
+            (at, "new-reader", false),
+            (later, "old-reader", false),
+            (later, "new-reader", true),
+        ] {
+            let found: Vec<_> = storage
+                .work_receipt_edges_at(
+                    &scope,
+                    std::slice::from_ref(&target_id),
+                    &[recipient.into()],
+                    pin,
+                )
+                .try_collect()
+                .await
+                .expect("edges");
+            assert_eq!(found.len(), usize::from(expected), "{pin:?} {recipient}");
+        }
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_routes_keep_scope_and_edge_pin() {
+        use futures::TryStreamExt;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = Scope::Artifact(
+            ArtifactRef::new(artifact.artifact_id.clone(), "route-other").expect("other"),
+        );
+        let at = Snapshot::committed(1).expect("pin");
+        let later = Snapshot::committed(2).expect("later");
+        let target = make_node(&artifact, "route-pin-target", at.value());
+        let target_id = target.core.id.clone();
+        let mut source = make_node(&artifact, "route-pin-source", at.value());
+        source.core.kind = "work.receipt".into();
+        let source_id = source.core.id.clone();
+        let mut edge = edge_between(
+            &artifact,
+            "route-pin-source",
+            "route-pin-target",
+            later.value(),
+        );
+        edge.relation_kind = Some("receipt_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![target, source]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        let route = hylla_storage::WorkReceiptRoute {
+            node_id: source_id.clone(),
+            version_start: at,
+            recipient: "reader".into(),
+        };
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("ready");
+        for (pin, expected) in [(at, vec![]), (later, vec![source_id.clone()])] {
+            let edges: Vec<_> = storage
+                .work_receipt_edges_at(
+                    &scope,
+                    std::slice::from_ref(&target_id),
+                    &["reader".into()],
+                    pin,
+                )
+                .try_collect()
+                .await
+                .expect("pinned edges");
+            assert_eq!(
+                edges.into_iter().map(|edge| edge.from).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        let alien = Scope::Artifact(
+            ArtifactRef::new("route-alien", artifact.branch.clone()).expect("alien"),
+        );
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET artifact_id='route-alien' WHERE node_id=?",
+                    [&moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("foreign artifact source");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("invalidated artifact")
+            .generation;
+        let alien_generation = storage
+            .work_receipt_projection_state(&alien)
+            .await
+            .expect("alien state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("local route");
+        storage
+            .publish_work_receipt_routes(&alien, alien_generation, std::slice::from_ref(&route))
+            .await
+            .expect("alien route");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("source artifact");
+        assert!(
+            edges.is_empty(),
+            "another artifact's source cannot validate a local edge"
+        );
+        let moved_id = source_id.to_string();
+        let original_artifact = artifact.artifact_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET artifact_id=? WHERE node_id=?",
+                    [&original_artifact, &moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("restore source artifact");
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET branch='route-other' WHERE node_id=?",
+                    [&moved_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("foreign source version");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("invalidated")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, std::slice::from_ref(&route))
+            .await
+            .expect("local route");
+        let foreign_generation = storage
+            .work_receipt_projection_state(&other)
+            .await
+            .expect("foreign state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&other, foreign_generation, std::slice::from_ref(&route))
+            .await
+            .expect("foreign route");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("source scope");
+        assert!(
+            edges.is_empty(),
+            "a foreign source node cannot validate a local edge"
+        );
+        let moved_id = source_id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET branch=? WHERE node_id=?",
+                    [artifact.branch.as_str(), moved_id.as_str()],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("restore source scope");
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("restored state")
+            .generation;
+        let foreign_generation = storage
+            .work_receipt_projection_state(&other)
+            .await
+            .expect("foreign state")
+            .generation;
+        storage
+            .publish_work_receipt_routes(&scope, generation, &[])
+            .await
+            .expect("empty local routes");
+        storage
+            .publish_work_receipt_routes(&other, foreign_generation, &[route])
+            .await
+            .expect("foreign routes");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(
+                &scope,
+                std::slice::from_ref(&target_id),
+                &["reader".into()],
+                later,
+            )
+            .try_collect()
+            .await
+            .expect("scope isolated");
+        assert!(
+            edges.is_empty(),
+            "another branch's route cannot authorize this receipt"
+        );
+        storage.conn.with_conn(|conn| {
+            conn.execute("UPDATE work_receipt_projection_state SET validated_generation=NULL WHERE branch != 'route-other'", [])?;
+            Ok(())
+        }).await.expect("incomplete local state");
+        let edges: Vec<_> = storage
+            .work_receipt_edges_at(&scope, &[target_id], &["reader".into()], later)
+            .try_collect()
+            .await
+            .expect("fallback");
+        assert_eq!(
+            edges.into_iter().map(|edge| edge.from).collect::<Vec<_>>(),
+            vec![source_id],
+            "foreign readiness cannot suppress local fallback"
+        );
+    }
+
+    #[tokio::test]
+    async fn validated_receipt_route_query_has_bounded_statement_work() {
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let target = make_node(&artifact, "route-target", at.value());
+        let id = target.core.id.clone();
+        let mut nodes = vec![target];
+        let mut edges = Vec::new();
+        let mut routes = Vec::new();
+        let mut wanted = None;
+        for index in 0..4096 {
+            let key = format!("route-{index:05}");
+            let mut node = make_node(&artifact, &key, at.value());
+            node.core.kind = "work.receipt".into();
+            let mut edge = edge_between(&artifact, &key, "route-target", at.value());
+            edge.relation_kind = Some("receipt_of".into());
+            if index == 2048 {
+                wanted = Some(node.core.id.clone());
+            }
+            routes.push(hylla_storage::WorkReceiptRoute {
+                node_id: node.core.id.clone(),
+                version_start: at,
+                recipient: if index == 2048 {
+                    "reader".into()
+                } else {
+                    format!("foreign-{index}")
+                },
+            });
+            nodes.push(node);
+            edges.push(edge);
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let generation = storage
+            .work_receipt_projection_state(&scope)
+            .await
+            .expect("state")
+            .generation;
+        assert!(
+            storage
+                .publish_work_receipt_routes(&scope, generation, &routes)
+                .await
+                .expect("validated fixture routes")
+        );
+        let read = SqliteStorage::work_receipt_edge_read(&scope, &[id], &["reader".into()], at);
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
+        let (plan, selected, steps, elapsed) = storage
+            .conn
+            .with_read(move |conn| {
+                let plan = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let started = std::time::Instant::now();
+                let mut statement = conn.prepare(&sql)?;
+                let mut selected = Vec::new();
+                {
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while let Some(row) = rows.next()? {
+                        selected.push(row_to_edge(row)?.from);
+                    }
+                }
+                Ok((
+                    plan,
+                    selected,
+                    statement.get_status(rusqlite::StatementStatus::VmStep),
+                    started.elapsed(),
+                ))
+            })
+            .await
+            .expect("production route query");
+        assert_eq!(selected, vec![wanted.expect("selected receipt")]);
+        eprintln!(
+            "receipt route receipts=4096 selected=1 vm_steps={steps} query_prepare_drain={elapsed:?} plan={plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("route") && step.contains("INDEX")),
+            "{plan:?}"
+        );
+        assert!(steps < 1_000_000, "receipt route used {steps} VM steps");
+    }
+
     fn artifact() -> ArtifactRef {
         test_artifact()
     }
@@ -1545,6 +4411,1565 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pinned_incoming_edges_seek_the_target_instead_of_scope_history() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let target = NodeIdBuilder::new(&artifact()).segment("target").build();
+        let read = edge_keyset_read(&EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(target),
+            snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).expect("pin"))),
+            ..Default::default()
+        });
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(SqliteError::from)
+            })
+            .await
+            .expect("plan");
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_edges_into") && step.contains("to_id=?")),
+            "pinned target must seek incoming history index: {plan:?}"
+        );
+        let targets = ["target-a", "target-b"]
+            .map(|key| NodeIdBuilder::new(&artifact()).segment(key).build());
+        let read = bulk_edge_keyset_read(
+            &scope,
+            &targets,
+            true,
+            &[],
+            Snapshot::committed(2).expect("pin"),
+        );
+        let (sql, params) = read.chunk_sql(None, 256).expect("chunk SQL");
+        let plan = storage
+            .conn
+            .with_read(move |conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(SqliteError::from)
+            })
+            .await
+            .expect("bulk plan");
+        assert!(
+            plan.iter().any(|step| step.contains("idx_edges_into")),
+            "bulk incoming plan: {plan:?}"
+        );
+    }
+
+    /// Drains `read` statement by statement, because a statement's VM steps are
+    /// visible only from here. Returns `(rows, VM steps)`. It stops on an empty
+    /// chunk, since the keyset clause drops the cursor's own row from a window
+    /// that re-binds its identity, so a short chunk does not mean the end. It suits
+    /// a read whose identities all have rows, since a run of absent ones stops it
+    /// early, so callers assert the row count. It bounds statement work and does
+    /// not exercise the stream's window state.
+    async fn drain_counting_vm_steps<T: 'static>(
+        storage: &SqliteStorage,
+        read: KeysetRead,
+        decode: fn(&Row<'_>) -> Result<T, SqliteError>,
+    ) -> (usize, i32) {
+        storage
+            .conn
+            .with_read(move |conn| {
+                let mut after = None;
+                let mut count = 0;
+                let mut steps = 0;
+                loop {
+                    let (sql, params) = read.chunk_sql(after.as_deref(), 256)?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    let mut chunk = 0;
+                    while let Some(row) = rows.next()? {
+                        let _row = decode(row)?;
+                        after = Some(chunk_row_key(row, &read.keys, read.keys.len())?);
+                        chunk += 1;
+                    }
+                    drop(rows);
+                    steps += statement.get_status(rusqlite::StatementStatus::VmStep);
+                    if chunk == 0 {
+                        return Ok((count, steps));
+                    }
+                    count += chunk;
+                }
+            })
+            .await
+            .expect("drain")
+    }
+
+    #[tokio::test]
+    async fn bulk_incoming_drain_has_bounded_statement_work() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        let targets: Vec<_> = (0..16)
+            .map(|n| {
+                let node = make_node(&artifact, &format!("target-{n:03}"), at.value());
+                let id = node.core.id.clone();
+                nodes.push(node);
+                id
+            })
+            .collect();
+        for n in 0..4096 {
+            let key = format!("source-{n:05}");
+            nodes.push(make_node(&artifact, &key, at.value()));
+            edges.push(edge_between(
+                &artifact,
+                &key,
+                &format!("target-{:03}", n % 16),
+                at.value(),
+            ));
+        }
+        let closed = Snapshot::committed(2).expect("close");
+        for n in 0..8192 {
+            let key = format!("history-{n:05}");
+            nodes.push(make_node(&artifact, &key, at.value()));
+            let mut edge = edge_between(
+                &artifact,
+                &key,
+                &format!("history-{:05}", (n + 1) % 8192),
+                at.value(),
+            );
+            edge.version = edge.version.close(closed).expect("closed history");
+            edges.push(edge);
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        storage.apply(changes).await.expect("fixture");
+        let read = bulk_edge_keyset_read(
+            &scope,
+            &targets,
+            true,
+            &[],
+            Snapshot::committed(3).expect("historical noise is closed"),
+        );
+        let (count, steps) = drain_counting_vm_steps(&storage, read, row_to_edge).await;
+        assert_eq!(count, 4096);
+        assert!(
+            steps < 1_000_000,
+            "bulk incoming drain used {steps} VM steps"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_node_drain_does_not_revisit_the_full_identity_set_per_chunk() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let nodes: Vec<_> = (0..8192)
+            .map(|n| make_node(&artifact, &format!("receipt-{n:05}"), at.value()))
+            .collect();
+        let ids: Vec<_> = nodes.iter().map(|node| node.core.id.clone()).collect();
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("fixture");
+        let mut read = node_keyset_read(
+            &NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(at)),
+                ..Default::default()
+            },
+            NODE_COLUMNS,
+        );
+        read.restrict_to_identities(&ids);
+        let (count, steps) = drain_counting_vm_steps(&storage, read, row_to_node).await;
+        assert_eq!(count, 8192);
+        assert!(steps < 1_000_000, "bulk node drain used {steps} VM steps");
+    }
+
+    /// One statement's query plan, one line per step.
+    async fn plan_of(storage: &SqliteStorage, sql: String, params: Vec<Value>) -> Vec<String> {
+        storage
+            .conn
+            .with_read(move |conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                    .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(SqliteError::from)
+            })
+            .await
+            .expect("plan")
+    }
+
+    /// A range over every row of a table, a scan of one by any alias, or a temp object
+    /// that SQLite spills past its own small cache (sqlite.org/tempfiles.html). Each
+    /// makes a read cost what the board holds, or write the disk.
+    fn assert_no_whole_table_or_temp_object(plan: &[String], what: &str) {
+        for refused in [
+            "idx_nodes_opened",
+            "idx_edges_opened",
+            "MATERIALIZE",
+            "AUTOMATIC",
+            "TEMP B-TREE",
+            "CO-ROUTINE",
+        ] {
+            assert!(
+                !plan.iter().any(|step| step.contains(refused)),
+                "{refused} in {what}: {plan:?}"
+            );
+        }
+        assert!(
+            !plan.iter().any(|step| step.starts_with("SCAN ")),
+            "a scan in {what}: {plan:?}"
+        );
+    }
+
+    fn assert_plan_holds(plan: &[String], needed: &[&str], what: &str) {
+        assert!(
+            plan.iter()
+                .any(|step| needed.iter().all(|part| step.contains(part))),
+            "no step of {what} holds {needed:?}: {plan:?}"
+        );
+    }
+
+    /// A file holding what a planner weighs: cards, closed versions, threads and
+    /// receipts. Stats change a plan only after `ANALYZE`, so a test of a plan runs on
+    /// this file with and without them.
+    async fn populated_facts_store(analyzed: bool) -> SqliteStorage {
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let scene = FactsScene {
+            archived: 20,
+            closed_per_card: 2,
+            receipts_per_item: 2,
+            receipts_on_card: 2,
+            closed_on_edges: 2,
+            moved_away: 20,
+        };
+        storage
+            .conn
+            .execute_batch(&format!(
+                "{}
+                 {}",
+                seed_facts_sql(&scene),
+                if analyzed { "ANALYZE;" } else { "" }
+            ))
+            .await
+            .expect("owned fixture");
+        storage
+    }
+
+    /// What a board holds beside the open cards of `todo`. Each is what a column's read
+    /// must not pay for.
+    #[derive(Clone, Copy, Default)]
+    struct FactsScene {
+        archived: u32,
+        closed_per_card: u32,
+        receipts_per_item: u32,
+        receipts_on_card: u32,
+        closed_on_edges: u32,
+        moved_away: u32,
+    }
+
+    /// 100 open cards in `todo`, each with 10 comments and a question with an answer, at
+    /// version 1,000,000 or later, in the artifact the tests' `artifact()` names.
+    fn seed_facts_sql(scene: &FactsScene) -> String {
+        let FactsScene {
+            archived,
+            closed_per_card,
+            receipts_per_item,
+            receipts_on_card,
+            closed_on_edges,
+            moved_away,
+        } = *scene;
+        let scoped = {
+            let artifact = artifact();
+            format!(
+                "'artifact','{}','{}'",
+                artifact.artifact_id, artifact.branch
+            )
+        };
+        let root = artifact().to_string();
+        let edge = |from: &str, to: &str, relation: &str, table: &str| {
+            format!(
+                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 SELECT {scoped},{from},{to},'depends_on','{relation}','fixture',1,'EXTRACTED',1000000 FROM {table};"
+            )
+        };
+        let node = |id: &str, kind: &str, start: &str, end: &str, content: &str, table: &str| {
+            format!(
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
+                 SELECT {scoped},{id},'{kind}','n',{start},{end},{content} FROM {table};"
+            )
+        };
+        let card_id = format!("'{root}/card/open-'||c");
+        let comment_id = format!("'{root}/comment/'||c||'-'||i");
+        let question_id = format!("'{root}/question/'||c");
+        let answer_id = format!("'{root}/answer/'||c");
+        let item_id = format!("'{root}/receipt/'||c||'-'||i||'-'||r");
+        let card_receipt_id = format!("'{root}/receipt/card-'||c||'-'||cr");
+        let todo = r#"'{"column":"todo"}'"#;
+        let closed_start = "1000000*(v+1)";
+        [
+            format!(
+                "CREATE TEMP TABLE cards(c INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE items(i INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE closed(v INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE receipts(r INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE archived(a INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE moved(m INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE card_receipts(cr INTEGER PRIMARY KEY);
+                 CREATE TEMP TABLE closed_edges(ce INTEGER PRIMARY KEY);
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{receipts_on_card}) INSERT INTO card_receipts SELECT n FROM seq WHERE {receipts_on_card}>0;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{closed_on_edges}) INSERT INTO closed_edges SELECT n FROM seq WHERE {closed_on_edges}>0;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<99) INSERT INTO cards SELECT n FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<9) INSERT INTO items SELECT n FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{closed_per_card}) INSERT INTO closed SELECT n FROM seq WHERE {closed_per_card}>0;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{receipts_per_item}) INSERT INTO receipts SELECT n FROM seq WHERE {receipts_per_item}>0;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{archived}) INSERT INTO archived SELECT n FROM seq WHERE {archived}>0;
+                 WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n+1<{moved_away}) INSERT INTO moved SELECT n FROM seq WHERE {moved_away}>0;"
+            ),
+            node(&card_id, "work.card", &format!("1000000*({closed_per_card}+1)"), "NULL", todo, "cards"),
+            node(&card_id, "work.card", closed_start, "1000000*(v+2)", todo, "cards, closed"),
+            node(&comment_id, "work.comment", "1000000", "NULL", "'{}'", "cards, items"),
+            edge(&comment_id, &card_id, "on", "cards, items"),
+            node(&question_id, "work.question", "1000000", "NULL", "'{}'", "cards"),
+            edge(&question_id, &card_id, "on", "cards"),
+            node(&answer_id, "work.answer", "1000000", "NULL", "'{}'", "cards"),
+            edge(&answer_id, &question_id, "answers", "cards"),
+            node(&item_id, "work.receipt", "1000000", "NULL", "'{}'", "cards, items, receipts"),
+            edge(&item_id, &comment_id, "receipt_of", "cards, items, receipts"),
+            node(&card_receipt_id, "work.receipt", "1000000", "NULL", "'{}'", "cards, card_receipts"),
+            edge(&card_receipt_id, &card_id, "receipt_of", "cards, card_receipts"),
+            format!(
+                "INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end)
+                 SELECT {scoped},'{root}/comment/gone-'||c||'-'||ce,{card_id},'depends_on','on','fixture',1,'EXTRACTED',1000000,2000000 FROM cards, closed_edges;"
+            ),
+            node(
+                &format!("'{root}/card/archived-'||a"),
+                "work.card",
+                "1000000",
+                "NULL",
+                r#"'{"column":"todo","archived":true}'"#,
+                "archived",
+            ),
+            node(
+                &format!("'{root}/card/moved-'||m"),
+                "work.card",
+                "1000000",
+                "2000000",
+                todo,
+                "moved",
+            ),
+            node(
+                &format!("'{root}/card/moved-'||m"),
+                "work.card",
+                "2000000",
+                "NULL",
+                r#"'{"column":"elsewhere"}'"#,
+                "moved",
+            ),
+            "DROP TABLE cards; DROP TABLE items; DROP TABLE closed; DROP TABLE receipts;
+             DROP TABLE archived; DROP TABLE moved; DROP TABLE card_receipts; DROP TABLE closed_edges;"
+                .to_owned(),
+        ]
+        .join("\n")
+    }
+
+    /// Every step of every facts read, on the pins a real read takes, with and without
+    /// stats: a plan that is wrong on a file a read meets is wrong. A plan cannot see an
+    /// index of the wrong shape, which `a_column_reads_cost_does_not_grow_with_history`
+    /// sees.
+    #[tokio::test]
+    async fn card_facts_statements_seek_every_step_and_hold_no_temp_object() {
+        let scope = Scope::Artifact(artifact());
+        for analyzed in [false, true] {
+            let storage = populated_facts_store(analyzed).await;
+            for at in [
+                Snapshot::committed(2).expect("pin"),
+                Snapshot::working(2, 1).expect("pin"),
+            ] {
+                for (driver, bound) in [
+                    (CardFactsDriver::OneId, "a-card"),
+                    (CardFactsDriver::OneColumn, "a-column"),
+                ] {
+                    let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+                        &scope, at, true, driver,
+                    );
+                    params.push(Value::Text(bound.to_owned()));
+                    let plan = plan_of(&storage, sql, params).await;
+                    let what = format!("{bound} at {at:?} analyzed={analyzed}");
+                    assert_no_whole_table_or_temp_object(&plan, &what);
+                    assert_plan_holds(&plan, &["SEARCH first", "node_id=?"], &what);
+                    let thread = "to_id=? AND <expr>>?";
+                    assert_plan_holds(&plan, &["idx_work_on_into", thread], &what);
+                    assert_plan_holds(&plan, &["idx_work_answers_into", thread], &what);
+                    assert_plan_holds(&plan, &["SEARCH edges", "from_id=?"], &what);
+                    assert_plan_holds(
+                        &plan,
+                        &["idx_work_card_live", "node_id=? AND <expr>>?"],
+                        &what,
+                    );
+                    let place = plan
+                        .iter()
+                        .any(|step| step.contains("idx_work_card_open_place"));
+                    assert_eq!(place, bound == "a-column", "{what}: {plan:?}");
+                    if bound == "a-column" {
+                        assert_plan_holds(
+                            &plan,
+                            &["idx_work_card_open_place", "<expr>=? AND <expr>>?"],
+                            &what,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A read with no work schema has no such index to seek, and still builds no temp
+    /// object.
+    #[tokio::test]
+    async fn card_facts_statements_with_no_work_schema_hold_no_temp_object() {
+        let scope = Scope::Artifact(artifact());
+        let at = Snapshot::committed(2).expect("pin");
+        let storage = store().await;
+        for (driver, bound) in [
+            (CardFactsDriver::OneId, "a-card"),
+            (CardFactsDriver::OneColumn, "a-column"),
+        ] {
+            let (sql, mut params) =
+                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, false, driver);
+            params.push(Value::Text(bound.to_owned()));
+            let plan = plan_of(&storage, sql, params).await;
+            for temp in ["MATERIALIZE", "AUTOMATIC", "TEMP B-TREE", "CO-ROUTINE"] {
+                assert!(
+                    !plan.iter().any(|step| step.contains(temp)),
+                    "{temp} in {bound}: {plan:?}"
+                );
+            }
+        }
+    }
+
+    /// The other reads a named card takes each stay on what they name: the settings
+    /// requests alone, and the ids that share a start.
+    #[tokio::test]
+    async fn the_named_reads_side_reads_seek_what_they_name() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        for analyzed in [false, true] {
+            let storage = populated_facts_store(analyzed).await;
+            let at = Snapshot::committed(2).expect("pin");
+            let read = SqliteStorage::work_pending_request_read(scope.clone(), at, true);
+            let (sql, params) = read.chunk_sql(None, 256).expect("chunk");
+            let plan = plan_of(&storage, sql, params).await;
+            let what = format!("pending requests analyzed={analyzed}");
+            assert_no_whole_table_or_temp_object(&plan, &what);
+            assert_plan_holds(&plan, &["SEARCH nodes", "idx_work_requests"], &what);
+
+            let (sql, params) = node_ids_starting_query(&scope, &format!("{artifact}/card/open-"));
+            let plan = plan_of(&storage, sql, params).await;
+            let what = format!("ids by a key's start analyzed={analyzed}");
+            assert_no_whole_table_or_temp_object(&plan, &what);
+            assert_plan_holds(&plan, &["SEARCH nodes", "node_id>? AND node_id<?"], &what);
+        }
+    }
+
+    /// Answered questions are history, and a named read must not pay for them: the
+    /// requests are found through their own index, whatever the ordinary questions hold.
+    /// One row of bad JSON stays among them, so it reaches the reader.
+    #[tokio::test]
+    async fn pending_requests_cost_does_not_grow_with_answered_questions() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let root = artifact.to_string();
+        let filed = |questions: u32| {
+            let root = root.clone();
+            let scoped = format!(
+                "'artifact','{}','{}'",
+                artifact.artifact_id, artifact.branch
+            );
+            async move {
+                let storage = store().await;
+                storage
+                    .ensure_work_receipt_schema()
+                    .await
+                    .expect("work schema");
+                storage
+                    .conn
+                    .execute_batch(&format!(
+                        "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<{questions})
+                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                         SELECT {scoped},'{root}/question/asked-'||n,'work.question','n',1000000,'{{}}' FROM seq WHERE n<{questions};
+                         WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n<{questions})
+                         INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                         SELECT {scoped},'{root}/answer/'||n,'{root}/question/asked-'||n,'depends_on','answers','fixture',1,'EXTRACTED',1000000 FROM seq WHERE n<{questions};
+                         INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content) VALUES
+                         ({scoped},'{root}/question/request-open','work.question','n',1000000,'{{\"settings_approval\":{{\"state\":\"request\"}}}}'),
+                         ({scoped},'{root}/question/request-torn','work.question','n',1000000,'{{');"
+                    ))
+                    .await
+                    .expect("owned fixture");
+                storage
+            }
+        };
+        let read = |storage: &SqliteStorage| {
+            let (sql, params) = SqliteStorage::work_pending_request_read(scope.clone(), at, true)
+                .chunk_sql(None, 256)
+                .expect("chunk");
+            let conn = storage.conn.clone();
+            async move {
+                conn.with_read(move |conn| {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut found = Vec::new();
+                    {
+                        let mut rows =
+                            statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while let Some(row) = rows.next()? {
+                            found.push(row.get::<_, String>(0)?);
+                        }
+                    }
+                    Ok((
+                        found,
+                        statement.get_status(rusqlite::StatementStatus::VmStep),
+                    ))
+                })
+                .await
+                .expect("the measured read")
+            }
+        };
+        let few = filed(0).await;
+        let many = filed(2_000).await;
+        let (found, base) = read(&few).await;
+        let requests = vec![
+            format!("{root}/question/request-open"),
+            format!("{root}/question/request-torn"),
+        ];
+        assert_eq!(found, requests);
+        let (found, measured) = read(&many).await;
+        assert_eq!(found, requests);
+        eprintln!("pending requests vm_steps base={base} answered_2000={measured}");
+        assert_eq!(
+            measured, base,
+            "the read walked ordinary questions: {measured} VM steps against {base}"
+        );
+    }
+
+    /// A plan cannot see an index of the wrong shape: it reads the same with every
+    /// archived card and closed version walked. The statement's own counters do. A
+    /// read of a column costs what the column's open cards hold, a read of one card
+    /// what that card holds, whatever else the board has come to hold, and neither
+    /// takes a scan, a sort or an automatic index.
+    #[tokio::test]
+    async fn a_column_reads_cost_does_not_grow_with_history() {
+        let scope = Scope::Artifact(artifact());
+        let at = Snapshot::committed(100).expect("pin");
+        let cost = |storage: &SqliteStorage, driver: CardFactsDriver, bound: &str| {
+            let (sql, mut params) =
+                SqliteStorage::work_card_facts_query_with_metadata(&scope, at, true, driver);
+            params.push(Value::Text(bound.to_owned()));
+            let conn = storage.conn.clone();
+            async move {
+                conn.with_read(move |conn| {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count = 0;
+                    {
+                        let mut rows =
+                            statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while rows.next()?.is_some() {
+                            count += 1;
+                        }
+                    }
+                    let counter = |status| statement.get_status(status);
+                    Ok((
+                        count,
+                        counter(rusqlite::StatementStatus::VmStep),
+                        counter(rusqlite::StatementStatus::FullscanStep),
+                        counter(rusqlite::StatementStatus::Sort),
+                        counter(rusqlite::StatementStatus::AutoIndex),
+                    ))
+                })
+                .await
+                .expect("the measured read")
+            }
+        };
+        let filed = |scene: FactsScene| async move {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            storage
+                .conn
+                .execute_batch(&seed_facts_sql(&scene))
+                .await
+                .expect("owned fixture");
+            storage
+        };
+        let named = format!("{}/card/open-0", artifact());
+        let reads = [
+            ("column", CardFactsDriver::OneColumn, "todo", 100),
+            ("named", CardFactsDriver::OneId, named.as_str(), 1),
+        ];
+        let base = filed(FactsScene::default()).await;
+        let mut plain = Vec::new();
+        let mut analyzed = Vec::new();
+        for (_, driver, bound, _) in reads {
+            plain.push(cost(&base, driver, bound).await);
+        }
+        base.conn.execute_batch("ANALYZE;").await.expect("stats");
+        for (_, driver, bound, _) in reads {
+            analyzed.push(cost(&base, driver, bound).await);
+        }
+        let scenes = [
+            (
+                "2,000 archived cards",
+                FactsScene {
+                    archived: 2_000,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "20 closed versions of each card",
+                FactsScene {
+                    closed_per_card: 20,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 receipts on each comment",
+                FactsScene {
+                    receipts_per_item: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 receipts on each card",
+                FactsScene {
+                    receipts_on_card: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "100 closed comment edges into each card",
+                FactsScene {
+                    closed_on_edges: 100,
+                    ..FactsScene::default()
+                },
+            ),
+            (
+                "2,000 cards moved away",
+                FactsScene {
+                    moved_away: 2_000,
+                    ..FactsScene::default()
+                },
+            ),
+        ];
+        for (what, scene) in scenes {
+            let storage = filed(scene).await;
+            for stats in [false, true] {
+                if stats {
+                    storage.conn.execute_batch("ANALYZE;").await.expect("stats");
+                }
+                for (index, (read, driver, bound, cards)) in reads.into_iter().enumerate() {
+                    let starts = if stats { &analyzed } else { &plain };
+                    let start = starts[index];
+                    assert_eq!(start.0, cards, "{read}: the cards it reads");
+                    let measured = cost(&storage, driver, bound).await;
+                    eprintln!(
+                        "{read} read vm_steps stats={stats} base={} {what}={}",
+                        start.1, measured.1
+                    );
+                    assert_eq!(measured.0, cards, "{read}: {what}");
+                    // A walked row costs tens of steps, and the smallest scene adds
+                    // thousands of rows. Stats alone move a statement this much.
+                    assert!(
+                        measured.1.abs_diff(start.1) <= (start.1 / 32).unsigned_abs(),
+                        "{read}: {what}: stats={stats}: {} VM steps against {} with none of it",
+                        measured.1,
+                        start.1
+                    );
+                    assert_eq!(
+                        (measured.2, measured.3, measured.4),
+                        (0, 0, 0),
+                        "{read}: {what}: a scan, a sort or an automatic index"
+                    );
+                }
+            }
+        }
+    }
+
+    /// An index holds no bound value, so the end key's scale is a literal in its text.
+    #[test]
+    fn the_live_end_keys_scale_is_the_snapshot_scale() {
+        assert!(
+            WORK_LIVE_END.contains(&format!("version_end % {} <> 0", Snapshot::SCALE)),
+            "{WORK_LIVE_END}"
+        );
+    }
+
+    /// A column's read seeks on where a card sits and on its end, each of which a pin
+    /// sees differently. The seek must find what the whole statement's window finds.
+    #[tokio::test]
+    async fn a_column_read_at_each_pin_finds_what_an_id_read_at_that_pin_finds() {
+        use hylla_storage::WorkCardSelection::{Columns, Ids};
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("pin");
+        let mut moved_early = fact_card(&artifact, "early", at(1).value(), r#"{"column":"todo"}"#);
+        let moved_late = fact_card(&artifact, "late", at(1).value(), r#"{"column":"todo"}"#);
+        let stays = fact_card(&artifact, "stays", at(1).value(), r#"{"column":"todo"}"#);
+        let edited = fact_card(&artifact, "edited", at(1).value(), r#"{"column":"todo"}"#);
+        let ids = [
+            moved_early.core.id.clone(),
+            moved_late.core.id.clone(),
+            stays.core.id.clone(),
+            edited.core.id.clone(),
+        ];
+        let edited_id = edited.core.id.to_string();
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![moved_early.clone(), moved_late.clone(), stays, edited],
+            ),
+        )
+        .await;
+        // A working close with no committed successor: every committed pin still sees
+        // this row, though its end is below them.
+        let working_close = Snapshot::working(1, 1).expect("working").value();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET version_end = ?1 WHERE node_id = ?2",
+                    (working_close, &edited_id),
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("owned working close");
+        moved_early.version = SnapshotWindow::open(at(2));
+        moved_early.core.content = Some(r#"{"column":"away"}"#.to_owned());
+        apply(&storage, make_changeset(scope.clone(), vec![moved_early])).await;
+        let mut gone_late = moved_late;
+        gone_late.version = SnapshotWindow::open(at(4));
+        gone_late.core.content = Some(r#"{"column":"todo","archived":true}"#.to_owned());
+        apply(&storage, make_changeset(scope.clone(), vec![gone_late])).await;
+        for (pin, expected) in [(1, 4), (2, 3), (3, 3), (4, 2)] {
+            let column = storage
+                .work_card_facts_of(&scope, &Columns(vec!["todo".to_owned()]), at(pin))
+                .await
+                .expect("the column's read");
+            let named = storage
+                .work_card_facts_of(&scope, &Ids(ids.to_vec()), at(pin))
+                .await
+                .expect("the id read");
+            let open: Vec<_> = named
+                .into_iter()
+                .filter(|fact| fact.column.as_deref() == Some("todo") && !fact.archived)
+                .collect();
+            assert_eq!(column, open, "pin {pin}");
+            assert_eq!(column.len(), expected, "pin {pin}");
+        }
+    }
+
+    /// Publishes `compact` for `card`'s one version and readies the projection.
+    async fn forge_compact(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        card: &Node,
+        at: Snapshot,
+        compact: &serde_json::Value,
+    ) {
+        let state = storage
+            .work_addressed_projection_state(scope)
+            .await
+            .expect("state");
+        assert!(
+            storage
+                .publish_work_addressed_routes(
+                    scope,
+                    state.generation,
+                    &[hylla_storage::WorkAddressedRoute {
+                        node_id: card.core.id.clone(),
+                        version_start: at,
+                        validation_content: compact.to_string(),
+                        recipients: vec![],
+                    }]
+                )
+                .await
+                .expect("publish the forged row")
+        );
+    }
+
+    /// The raw row decides which column finds a card and the compact row what it
+    /// returns, so each way they can disagree stops each read that holds that row,
+    /// naming it. A read of the column only the compact row names never holds the row:
+    /// `check_card_place` names that limit.
+    #[tokio::test]
+    async fn a_forged_projection_row_is_refused_on_every_read_that_holds_it() {
+        use hylla_storage::WorkCardSelection::{Columns, Ids};
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for (raw, compact, column) in [
+            (
+                serde_json::json!({"column":"todo"}),
+                serde_json::json!({"column":"other"}),
+                Some("todo"),
+            ),
+            (
+                serde_json::json!({"column":"todo"}),
+                serde_json::json!({"column":"todo","archived":true}),
+                Some("todo"),
+            ),
+            (
+                serde_json::json!({"column":"todo"}),
+                serde_json::json!({}),
+                Some("todo"),
+            ),
+            (
+                serde_json::json!({"column":"todo","archived":true}),
+                serde_json::json!({"column":"todo"}),
+                None,
+            ),
+            (
+                serde_json::json!({"column":"todo","pinned":false}),
+                serde_json::json!({"column":"todo","pinned":true}),
+                Some("todo"),
+            ),
+            (
+                serde_json::json!({"column":"todo","pinned":true}),
+                serde_json::json!({"column":"todo"}),
+                Some("todo"),
+            ),
+        ] {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            let card = fact_card(&artifact, "forged", at.value(), &raw.to_string());
+            let id = card.core.id.clone();
+            apply(&storage, make_changeset(scope.clone(), vec![card.clone()])).await;
+            forge_compact(&storage, &scope, &card, at, &compact).await;
+            let mut reads = vec![
+                every_card(&storage, &scope, at).await,
+                storage
+                    .work_card_facts_of(&scope, &Ids(vec![id.clone()]), at)
+                    .await,
+            ];
+            if let Some(column) = column {
+                reads.push(
+                    storage
+                        .work_card_facts_of(&scope, &Columns(vec![column.to_owned()]), at)
+                        .await,
+                );
+            }
+            for read in reads {
+                assert!(
+                    matches!(&read, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                    "raw {raw} compact {compact}: {read:?}"
+                );
+            }
+        }
+    }
+
+    /// A ready projection holds a compact row for each version, so a version with none
+    /// is damage on that card. The read names the card, not only a driver fault.
+    #[tokio::test]
+    async fn a_card_version_with_no_compact_row_is_refused_naming_the_card() {
+        use hylla_storage::WorkCardSelection::{Columns, Ids};
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let card = fact_card(&artifact, "routeless", at.value(), r#"{"column":"todo"}"#);
+        let id = card.core.id.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![card.clone()])).await;
+        forge_compact(
+            &storage,
+            &scope,
+            &card,
+            at,
+            &serde_json::json!({"column":"todo"}),
+        )
+        .await;
+        storage
+            .conn
+            .execute_batch("DELETE FROM work_addressed_versions;")
+            .await
+            .expect("owned fixture");
+        for read in [
+            every_card(&storage, &scope, at).await,
+            storage
+                .work_card_facts_of(&scope, &Ids(vec![id.clone()]), at)
+                .await,
+            storage
+                .work_card_facts_of(&scope, &Columns(vec!["todo".to_owned()]), at)
+                .await,
+        ] {
+            assert!(
+                matches!(&read, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                "no compact row: {read:?}"
+            );
+        }
+    }
+
+    /// A run's card sits in the column its raw body names. A compact row that lost the
+    /// body would return it from that column's read as a card in no column, and a move
+    /// would write the column's order without it.
+    #[tokio::test]
+    async fn a_columns_read_refuses_a_run_cards_compact_row_with_no_place() {
+        use hylla_storage::WorkCardSelection::Columns;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let card = fact_card(&artifact, "run-card", at.value(), r#"{"body":"todo"}"#);
+        let mut changes = make_changeset(
+            scope.clone(),
+            vec![
+                card.clone(),
+                thread_row(&artifact, "a-run", "work.run", at.value()),
+            ],
+        );
+        changes.edges.push(relation(
+            &artifact,
+            "run-card",
+            "a-run",
+            "step_of",
+            at.value(),
+        ));
+        apply(&storage, changes).await;
+        forge_compact(&storage, &scope, &card, at, &serde_json::json!({})).await;
+        let refused = storage
+            .work_card_facts_of(&scope, &Columns(vec!["todo".to_owned()]), at)
+            .await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == card.core.id),
+            "a run's card with no compact place: {refused:?}"
+        );
+    }
+
+    /// A column-less card whose body happens to name a column is not in it, so a bad
+    /// flag on it stops no read of that column. The same body under an open step puts
+    /// the card there, and then the flag is the column's to refuse.
+    #[tokio::test]
+    async fn a_column_less_card_with_no_open_step_is_in_no_column() {
+        use hylla_storage::WorkCardSelection::Columns;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let keep = fact_card(&artifact, "in-column", at.value(), r#"{"column":"todo"}"#);
+        let keep_id = keep.core.id.clone();
+        let loose = fact_card(
+            &artifact,
+            "loose",
+            at.value(),
+            r#"{"body":"todo","pinned":1}"#,
+        );
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![keep, loose.clone()]),
+        )
+        .await;
+        let todo = Columns(vec!["todo".to_owned()]);
+        let found = storage
+            .work_card_facts_of(&scope, &todo, at)
+            .await
+            .expect("a card with no place in the column stops nothing");
+        assert_eq!(
+            found.iter().map(|fact| &fact.id).collect::<Vec<_>>(),
+            [&keep_id]
+        );
+        let mut changes = make_changeset(
+            scope.clone(),
+            vec![thread_row(&artifact, "a-run", "work.run", at.value())],
+        );
+        changes
+            .edges
+            .push(relation(&artifact, "loose", "a-run", "step_of", at.value()));
+        apply(&storage, changes).await;
+        let refused = storage.work_card_facts_of(&scope, &todo, at).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == loose.core.id),
+            "a run's card sits in the column its body names: {refused:?}"
+        );
+    }
+
+    /// Two windows of one card open at one pin: which holds the truth is unknowable, so
+    /// no read picks one, including the read of a column that holds only one of them. A
+    /// closed version between the two hides nothing. Naming one card twice reads one row
+    /// twice, which is no damage.
+    #[tokio::test]
+    async fn a_card_with_two_windows_open_at_the_pin_is_refused_by_every_read() {
+        use hylla_storage::WorkCardSelection::{Columns, Ids, IdsStarting};
+        for (doubled_in, closed_between) in [("todo", false), ("other", false), ("other", true)] {
+            let storage = store().await;
+            storage
+                .ensure_work_receipt_schema()
+                .await
+                .expect("work schema");
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            let committed = |n: i64| Snapshot::committed(n).expect("pin").value();
+            let at = Snapshot::committed(3).expect("pin");
+            let card = fact_card(&artifact, "doubled", committed(1), r#"{"column":"todo"}"#);
+            let id = card.core.id.clone();
+            apply(&storage, make_changeset(scope.clone(), vec![card])).await;
+            let owned = id.to_string();
+            let content = serde_json::json!({ "column": doubled_in }).to_string();
+            let closed_from = committed(2);
+            let closed_to = closed_between.then(|| committed(3));
+            let open_from = committed(3);
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    let double =
+                        "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
+                         SELECT scope_kind,artifact_id,branch,node_id,kind,name,?2,?3,?4 FROM nodes WHERE node_id = ?1 AND version_start = ?5";
+                    let first = committed(1);
+                    if let Some(closed_to) = closed_to {
+                        conn.execute(
+                            double,
+                            (&owned, closed_from, Some(closed_to), "{\"column\":\"gone\"}", first),
+                        )?;
+                    }
+                    conn.execute(double, (&owned, open_from, None::<i64>, &content, first))?;
+                    Ok(())
+                })
+                .await
+                .expect("owned doubled row");
+            let mut reads = vec![
+                every_card(&storage, &scope, at).await,
+                storage
+                    .work_card_facts_of(&scope, &Ids(vec![id.clone()]), at)
+                    .await,
+                storage
+                    .work_card_facts_of(&scope, &IdsStarting(id.to_string()), at)
+                    .await,
+                storage
+                    .work_card_facts_of(&scope, &Columns(vec!["todo".to_owned()]), at)
+                    .await,
+            ];
+            if doubled_in != "todo" {
+                reads.push(
+                    storage
+                        .work_card_facts_of(&scope, &Columns(vec![doubled_in.to_owned()]), at)
+                        .await,
+                );
+            }
+            for read in reads {
+                assert!(
+                    matches!(&read, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                    "in {doubled_in}, closed between {closed_between}: {read:?}"
+                );
+            }
+        }
+    }
+
+    /// Every card the pin sees, for a test that asks it of a whole small store. No tool
+    /// reads the board this way: each names its cards or their column.
+    async fn every_card(
+        storage: &SqliteStorage,
+        scope: &Scope,
+        at: Snapshot,
+    ) -> Result<Vec<hylla_storage::WorkCardFacts>, SqliteError> {
+        storage
+            .work_card_facts_of(
+                scope,
+                &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+                at,
+            )
+            .await
+    }
+
+    fn fact_card(artifact: &ArtifactRef, name: &str, version: i64, content: &str) -> Node {
+        let mut node = make_node(artifact, name, version);
+        node.core.kind = "work.card".into();
+        node.core.content = Some(content.to_owned());
+        node
+    }
+
+    fn thread_row(artifact: &ArtifactRef, name: &str, kind: &str, version: i64) -> Node {
+        let mut node = make_node(artifact, name, version);
+        node.core.kind = kind.into();
+        node.core.content = Some("{}".to_owned());
+        node
+    }
+
+    fn relation(artifact: &ArtifactRef, from: &str, to: &str, kind: &str, version: i64) -> Edge {
+        let mut edge = edge_between(artifact, from, to, version);
+        edge.relation_kind = Some(kind.into());
+        edge
+    }
+
+    /// A card's activity counts its `on` rows and, through them, the answers to its
+    /// questions, each past the card's own version, and nothing else on the thread.
+    #[tokio::test]
+    async fn card_facts_thread_latest_follows_on_and_answers_edges_and_no_receipt() {
+        use hylla_storage::WorkCardSelection;
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = |n: i64| Snapshot::committed(n).expect("pin");
+        let card = fact_card(
+            &artifact,
+            "exact-card",
+            at(1).value(),
+            r#"{"column":"todo"}"#,
+        );
+        let id = card.core.id.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![card])).await;
+        let mut asked = make_changeset(
+            scope.clone(),
+            vec![thread_row(
+                &artifact,
+                "exact-question",
+                "work.question",
+                at(2).value(),
+            )],
+        );
+        asked.edges.push(relation(
+            &artifact,
+            "exact-question",
+            "exact-card",
+            "on",
+            at(2).value(),
+        ));
+        apply(&storage, asked).await;
+        let mut answered = make_changeset(
+            scope.clone(),
+            vec![thread_row(
+                &artifact,
+                "exact-answer",
+                "work.answer",
+                at(3).value(),
+            )],
+        );
+        answered.edges.push(relation(
+            &artifact,
+            "exact-answer",
+            "exact-question",
+            "answers",
+            at(3).value(),
+        ));
+        apply(&storage, answered).await;
+        let mut receipted = make_changeset(
+            scope.clone(),
+            vec![thread_row(
+                &artifact,
+                "exact-receipt",
+                "work.receipt",
+                at(4).value(),
+            )],
+        );
+        receipted.edges.push(relation(
+            &artifact,
+            "exact-receipt",
+            "exact-question",
+            "receipt_of",
+            at(4).value(),
+        ));
+        receipted.edges.push(relation(
+            &artifact,
+            "exact-receipt",
+            "exact-card",
+            "receipt_of",
+            at(4).value(),
+        ));
+        apply(&storage, receipted).await;
+        for (pin, latest) in [(1, 1), (2, 2), (3, 3), (4, 3)] {
+            let whole = every_card(&storage, &scope, at(pin))
+                .await
+                .expect("every card");
+            let one = storage
+                .work_card_facts_of(&scope, &WorkCardSelection::Ids(vec![id.clone()]), at(pin))
+                .await
+                .expect("one card");
+            assert_eq!(whole, one, "pin {pin}");
+            assert_eq!(whole.len(), 1, "pin {pin}");
+            assert_eq!(whole[0].current_start, at(1), "pin {pin}");
+            assert_eq!(whole[0].thread_latest, at(latest), "pin {pin}");
+        }
+    }
+
+    /// An open edge over no row is damage on the card, whichever edge names it, and
+    /// the read that reads that card says which card.
+    #[tokio::test]
+    async fn card_facts_refuse_a_missing_thread_endpoint_on_either_edge() {
+        use hylla_storage::WorkCardSelection;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        for answers in [false, true] {
+            let storage = store().await;
+            let card = fact_card(&artifact, "torn-card", at.value(), r#"{"column":"todo"}"#);
+            let id = card.core.id.clone();
+            let mut changes = make_changeset(
+                scope.clone(),
+                vec![
+                    card,
+                    thread_row(&artifact, "torn-question", "work.question", at.value()),
+                ],
+            );
+            changes.edges.push(relation(
+                &artifact,
+                "torn-question",
+                "torn-card",
+                "on",
+                at.value(),
+            ));
+            changes.edges.push(if answers {
+                relation(
+                    &artifact,
+                    "no-such-answer",
+                    "torn-question",
+                    "answers",
+                    at.value(),
+                )
+            } else {
+                relation(&artifact, "no-such-row", "torn-card", "on", at.value())
+            });
+            apply(&storage, changes).await;
+            for refused in [
+                every_card(&storage, &scope, at).await,
+                storage
+                    .work_card_facts_of(&scope, &WorkCardSelection::Ids(vec![id.clone()]), at)
+                    .await,
+                storage
+                    .work_card_facts_of(
+                        &scope,
+                        &WorkCardSelection::Columns(vec!["todo".to_owned()]),
+                        at,
+                    )
+                    .await,
+            ] {
+                assert!(
+                    matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id: named, .. }) if *named == id),
+                    "answers={answers}: {refused:?}"
+                );
+            }
+        }
+    }
+
+    /// A selection reads its cards and no others: a bad row outside it costs nothing
+    /// and fails nothing, and the same row inside it is named.
+    #[tokio::test]
+    async fn a_card_selection_fails_on_the_rows_it_read_and_no_others() {
+        use hylla_storage::WorkCardSelection::{Columns, Ids, IdsStarting};
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let at = Snapshot::committed(1).expect("pin");
+        let v = at.value();
+        let keep = fact_card(&artifact, "sel-keep", v, r#"{"column":"todo"}"#);
+        let keep_id = keep.core.id.clone();
+        let done = fact_card(
+            &artifact,
+            "sel-done",
+            v,
+            r#"{"column":"todo","archived":true}"#,
+        );
+        let done_id = done.core.id.clone();
+        let bad = fact_card(&artifact, "sel-bad", v, r#"{"column":"other","pinned":1}"#);
+        let bad_id = bad.core.id.clone();
+        let torn = fact_card(&artifact, "sel-torn", v, "{");
+        let torn_id = torn.core.id.clone();
+        let numeric = fact_card(&artifact, "sel-numeric", v, r#"{"column":7}"#);
+        let numeric_id = numeric.core.id.clone();
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![keep, done, bad, torn, numeric]),
+        )
+        .await;
+        let read = |cards: hylla_storage::WorkCardSelection| {
+            let storage = &storage;
+            let scope = &scope;
+            async move { storage.work_card_facts_of(scope, &cards, at).await }
+        };
+        let column = |name: &str| Columns(vec![name.to_owned()]);
+
+        let todo = read(column("todo")).await.expect("the column it holds");
+        assert_eq!(
+            todo.iter().map(|fact| &fact.id).collect::<Vec<_>>(),
+            [&keep_id],
+            "an archived card takes no place in a column"
+        );
+        let named = read(Ids(vec![done_id.clone(), keep_id.clone(), keep_id.clone()]))
+            .await
+            .expect("named cards");
+        assert_eq!(
+            named.iter().map(|fact| &fact.id).collect::<Vec<_>>(),
+            [&done_id, &keep_id],
+            "in id order, once each, archived or not"
+        );
+        assert!(named[0].archived);
+        let refused = read(column("other")).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == bad_id),
+            "a bad row in the column it read: {refused:?}"
+        );
+        for damaged in [&bad_id, &torn_id, &numeric_id] {
+            let refused = read(Ids(vec![damaged.clone()])).await;
+            assert!(
+                matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if id == damaged),
+                "a bad row named: {refused:?}"
+            );
+        }
+        let every = every_card(&storage, &scope, at).await;
+        assert!(
+            matches!(&every, Err(SqliteError::WorkNodeCorrupt { .. })),
+            "a selection of every card reads them all: {every:?}"
+        );
+        let start = keep_id.as_str().trim_end_matches("keep").to_owned();
+        let refused = read(IdsStarting(start.clone())).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { .. })),
+            "a bad row sharing the start: {refused:?}"
+        );
+        let found = read(IdsStarting(format!("{start}ke")))
+            .await
+            .expect("a start only one card shares");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, keep_id);
+        assert!(
+            read(IdsStarting(format!("{start}zz")))
+                .await
+                .expect("a start no card shares")
+                .is_empty()
+        );
+        assert!(read(Ids(Vec::new())).await.expect("no ids").is_empty());
+    }
+
+    /// These indexes are the only way a board read finds what it names without reading
+    /// others, so an existing file gains them on open, and that
+    /// must not cost the file the projections it has already built. A shape nothing
+    /// reads is dropped, because every card write would go on paying for it.
+    #[tokio::test]
+    async fn an_existing_work_file_gains_the_read_indexes_and_keeps_its_projections() {
+        let storage = store().await;
+        storage
+            .ensure_work_receipt_schema()
+            .await
+            .expect("work schema");
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let card = fact_card(&artifact, "held", 1, r#"{"column":"todo"}"#);
+        apply(&storage, make_changeset(scope.clone(), vec![card])).await;
+        storage
+            .conn
+            .execute_batch(
+                "DROP INDEX idx_work_card_open_place;
+                 DROP INDEX idx_work_card_live;
+                 DROP INDEX idx_work_on_into;
+                 DROP INDEX idx_work_answers_into;
+                 DROP INDEX idx_work_requests;
+                 CREATE INDEX idx_work_card_place ON nodes (node_id) WHERE kind='work.card';",
+            )
+            .await
+            .expect("an older file");
+        let before = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        storage.ensure_work_receipt_schema().await.expect("reopen");
+        let after = storage
+            .work_addressed_projection_state(&scope)
+            .await
+            .expect("state");
+        assert_eq!(after.generation, before.generation);
+        for (name, wanted) in [
+            ("idx_work_card_open_place", true),
+            ("idx_work_card_live", true),
+            ("idx_work_on_into", true),
+            ("idx_work_answers_into", true),
+            ("idx_work_requests", true),
+            ("idx_work_card_place", false),
+        ] {
+            let present = storage
+                .conn
+                .with_read(move |conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [name],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(SqliteError::from)
+                })
+                .await
+                .expect("index");
+            assert_eq!(present, wanted, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_text_above_a_prefix_bounds_exactly_its_range() {
+        assert_eq!(text_above_prefix("a/b"), Some("a/c".to_owned()));
+        assert_eq!(text_above_prefix("a\u{D7FF}"), Some("a\u{E000}".to_owned()));
+        assert_eq!(text_above_prefix("a\u{10FFFF}"), Some("b".to_owned()));
+        assert_eq!(text_above_prefix("\u{10FFFF}"), None);
+        for inside in ["a/b", "a/b-", "a/b\u{10FFFF}", "a/b\u{10FFFF}z"] {
+            assert!(inside < "a/c", "{inside}");
+            assert!(inside >= "a/b", "{inside}");
+        }
+    }
+
+    #[tokio::test]
+    async fn board_activity_history_has_bounded_statement_work() {
+        let storage = store().await;
+        let scope = Scope::Artifact(ArtifactRef::new("history-board", "main").expect("scope"));
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 VALUES ('artifact','history-board','main','history-board@main/card','work.card','card',1000000,'{\"column\":\"backlog\"}');
+                 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 SELECT 'artifact','history-board','main','question-'||n,'work.question','q',1000000,'{}' FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1000)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 SELECT 'artifact','history-board','main','answer-'||n,'work.answer','a',1000000,'{}' FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<54000)
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,content)
+                 SELECT 'artifact','history-board','main','noise-'||n,CASE WHEN n<=25000 THEN 'work.receipt' ELSE 'work.notice' END,'noise',1000000,'{}' FROM seq;
+                 INSERT INTO nodes (scope_kind,artifact_id,branch,node_id,kind,name,version_start,version_end,content)
+                 SELECT scope_kind,artifact_id,branch,node_id,kind,name,0,1000000,content FROM nodes;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','on','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.question' AND version_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,replace(node_id,'answer-','question-'),'depends_on','answers','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.answer' AND version_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start)
+                 SELECT scope_kind,artifact_id,branch,node_id,'history-board@main/card','depends_on','receipt_of','fixture',1,'extracted',1000000 FROM nodes WHERE kind='work.receipt' AND version_end IS NULL;
+                 INSERT INTO edges (scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,version_start,version_end)
+                 SELECT scope_kind,artifact_id,branch,from_id,to_id,edge_family,relation_kind,algo_provenance,confidence,confidence_tier,0,1000000 FROM edges;"
+            )?;
+            Ok(())
+        }).await.expect("owned history fixture");
+        let at = Snapshot::committed(1).expect("pin");
+        let (sql, mut params) = SqliteStorage::work_card_facts_query_with_metadata(
+            &scope,
+            at,
+            false,
+            CardFactsDriver::OneId,
+        );
+        params.push(Value::Text("history-board@main/card".to_owned()));
+        let (count, steps) = storage
+            .conn
+            .with_read(move |conn| {
+                let mut statement = conn.prepare(&sql)?;
+                let mut count = 0;
+                {
+                    let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                    while rows.next()?.is_some() {
+                        count += 1;
+                    }
+                }
+                Ok((
+                    count,
+                    statement.get_status(rusqlite::StatementStatus::VmStep),
+                ))
+            })
+            .await
+            .expect("production query");
+        assert_eq!(count, 1);
+        eprintln!("history board facts vm_steps={steps}");
+        assert!(
+            steps < 20_000_000,
+            "history self-join used {steps} VM steps"
+        );
+        let facts = storage
+            .work_card_facts_of(
+                &scope,
+                &hylla_storage::WorkCardSelection::IdsStarting(
+                    "history-board@main/card".to_owned(),
+                ),
+                at,
+            )
+            .await
+            .expect("decoded facts");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].key, "card");
+    }
+
+    #[tokio::test]
+    async fn delta_statements_seek_past_unrelated_rows() {
+        let storage = store().await;
+        storage.conn.with_conn(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 SELECT 'artifact', 'history', 'main', 'n-' || n, 'work.comment', 'n', n * 1000000 FROM seq;
+                 WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 70000)
+                 INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, algo_provenance,
+                     confidence, confidence_tier, version_start)
+                 SELECT 'artifact', 'history', 'main', 'n-' || n, 'root', 'depends_on', 'test', 1, 'extracted', n * 1000000 FROM seq;"
+            )?;
+            let scope = Scope::Artifact(ArtifactRef::new("history", "main").expect("scope"));
+            for pred in [SnapshotPredicate::After(Snapshot::new(69999000000)), SnapshotPredicate::ClosedAfter(Snapshot::new(69999000000))] {
+                for (table, read) in [
+                    ("nodes", node_keyset_read(&NodeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..NodeQuery::default() }, NODE_COLUMNS)),
+                    ("edges", edge_keyset_read(&EdgeQuery { scope: Some(scope.clone()), snapshot: Some(pred), ..EdgeQuery::default() })),
+                ] {
+                    let (sql, params) = read.chunk_sql(None, 1024)?;
+                    let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| row.get::<_, String>(3))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count = 0;
+                    {
+                        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while rows.next()?.is_some() { count += 1; }
+                    }
+                    let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+                    eprintln!("DELTA_PLAN table={table} predicate={pred:?} rows={count} vm_steps={steps} fullscan_steps={} plan={plan:?} sql={sql}",
+                        statement.get_status(rusqlite::StatementStatus::FullscanStep));
+                    assert!(steps < 70000,
+                        "a one-row delta must not step through every unrelated row: {table} {pred:?} steps={steps}");
+                }
+            }
+            Ok(())
+        }).await.expect("measure production delta SQL");
+    }
+
     /// Execute the production aggregates, not an equivalent benchmark query.
     #[tokio::test]
     async fn high_water_statement_work_is_flat_across_retained_history() {
@@ -1619,8 +6044,8 @@ mod tests {
         let resumed = [Value::Text("some/node".into())];
 
         for after in [None, Some(&resumed[..])] {
-            let (id_sql, id_params) = id_read.chunk_sql(after, 5);
-            let (row_sql, row_params) = row_read.chunk_sql(after, 5);
+            let (id_sql, id_params) = id_read.chunk_sql(after, 5).expect("identity SQL");
+            let (row_sql, row_params) = row_read.chunk_sql(after, 5).expect("row SQL");
 
             let id_tail = id_sql
                 .strip_prefix(&format!("SELECT {NODE_ID_COLUMN}, {keys} FROM nodes"))
@@ -1694,6 +6119,66 @@ mod tests {
             projection,
             format!("{NODE_ID_COLUMN}, node_id"),
             "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
+        );
+    }
+
+    #[tokio::test]
+    async fn payload_observer_counts_identity_buffered_and_page_lookahead_rows() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        apply(
+            &storage,
+            make_changeset(scope.clone(), make_many_nodes(&artifact, 3, 1)),
+        )
+        .await;
+        let q = NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let before = storage.reader_payload_row_count();
+        let ids: Vec<_> = storage
+            .node_ids(q.clone())
+            .try_collect()
+            .await
+            .expect("ids");
+        assert_eq!(ids.len(), 3);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before,
+            "id projection reads no payload"
+        );
+        storage
+            .get_node(&scope, &ids[0])
+            .await
+            .expect("identity read");
+        assert_eq!(storage.reader_payload_row_count(), before + 1);
+        let mut stream = storage.nodes(q.clone());
+        assert!(stream.try_next().await.expect("first row").is_some());
+        drop(stream);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 4,
+            "buffered rows count before being yielded"
+        );
+        let page = storage
+            .nodes_page(q.clone(), NonZeroU32::new(1).expect("one"), None)
+            .await
+            .expect("page");
+        assert!(page.truncated);
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 6,
+            "page lookahead counts"
+        );
+        let rows: Vec<_> = storage.nodes(q).try_collect().await.expect("whole drain");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            storage.clone().reader_payload_row_count(),
+            before + 9,
+            "clones share observations"
         );
     }
 
@@ -2095,6 +6580,730 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pending_request_ids_exclude_ordinary_questions_without_payload_mapping() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut request = make_node(&artifact, "question/request", 1);
+        request.core.kind = "work.question".into();
+        request.core.content =
+            Some(serde_json::json!({"settings_approval": {"state": "request"}}).to_string());
+        let mut ordinary = make_node(&artifact, "question/ordinary", 1);
+        ordinary.core.kind = "work.question".into();
+        ordinary.core.content = Some("{}".into());
+        // Another kind holding the same payload, and a request under another id prefix,
+        // which a read walking one id range would lose with no error.
+        let mut impostor = make_node(&artifact, "question/not-a-question", 1);
+        impostor.core.content = request.core.content.clone();
+        let mut elsewhere = make_node(&artifact, "questions/elsewhere", 1);
+        elsewhere.core.kind = "work.question".into();
+        elsewhere.core.content = request.core.content.clone();
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![request.clone(), ordinary, impostor, elsewhere.clone()],
+            ),
+        )
+        .await;
+        let mut foreign_artifact = artifact.clone();
+        foreign_artifact.branch = "other".into();
+        let mut foreign = make_node(&foreign_artifact, "question/foreign-request", 1);
+        foreign.core.kind = "work.question".into();
+        foreign.core.content = request.core.content.clone();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_artifact), vec![foreign]),
+        )
+        .await;
+        let mut unrelated = edge_between(&artifact, "question/ordinary", "question/request", 1);
+        unrelated.relation_kind = Some("on".into());
+        let mut edge_changes = make_changeset(scope.clone(), Vec::new());
+        edge_changes.edges.push(unrelated);
+        apply(&storage, edge_changes).await;
+        let before = storage.reader_payload_row_count();
+        let port: &dyn hylla_storage::Storage = &storage;
+        let ids: Vec<_> = port
+            .work_pending_request_ids(scope.clone(), Snapshot::new(1))
+            .try_collect()
+            .await
+            .expect("pending request ids");
+        assert_eq!(
+            ids,
+            vec![request.core.id.clone(), elsewhere.core.id.clone()]
+        );
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let mut later = make_node(&artifact, "question/later-request", 2);
+        later.core.kind = "work.question".into();
+        later.core.content = request.core.content.clone();
+        apply(&storage, make_changeset(scope.clone(), vec![later.clone()])).await;
+        let before = storage.reader_payload_row_count();
+        let old: Vec<_> = port
+            .work_pending_request_ids(scope.clone(), Snapshot::new(1))
+            .try_collect()
+            .await
+            .expect("old pin");
+        assert_eq!(
+            old,
+            vec![request.core.id.clone(), elsewhere.core.id.clone()]
+        );
+        let current: Vec<_> = port
+            .work_pending_request_ids(scope, Snapshot::new(2))
+            .try_collect()
+            .await
+            .expect("later pin");
+        let mut expected = vec![
+            request.core.id.clone(),
+            later.core.id.clone(),
+            elsewhere.core.id.clone(),
+        ];
+        expected.sort();
+        assert_eq!(current, expected);
+        assert_eq!(storage.reader_payload_row_count(), before);
+        let mut answer = edge_between(&artifact, "question/ordinary", "question/request", 2);
+        answer.relation_kind = Some("answers".into());
+        answer.version = answer
+            .version
+            .close(Snapshot::new(3))
+            .expect("answer closes");
+        let mut changes = make_changeset(Scope::Artifact(artifact.clone()), Vec::new());
+        changes.edges.push(answer);
+        apply(&storage, changes).await;
+        let mut foreign_answer =
+            edge_between(&artifact, "question/ordinary", "question/later-request", 1);
+        foreign_answer.relation_kind = Some("answers".into());
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "foreign-edge".into();
+        foreign_answer.scope = Scope::Artifact(foreign_scope.clone());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_answer);
+        apply(&storage, foreign_changes).await;
+        for (pin, mut expected) in [
+            (1, vec![request.core.id.clone()]),
+            (2, vec![later.core.id.clone()]),
+            (3, vec![request.core.id.clone(), later.core.id.clone()]),
+        ] {
+            expected.push(elsewhere.core.id.clone());
+            expected.sort();
+            let actual: Vec<_> = port
+                .work_pending_request_ids(Scope::Artifact(artifact.clone()), Snapshot::new(pin))
+                .try_collect()
+                .await
+                .expect("pinned answer membership");
+            assert_eq!(actual, expected, "pin {pin}");
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_projection_returns_exact_nonempty_records_through_both_ports() {
+        fn committed(version: i64) -> Snapshot {
+            Snapshot::committed(version).expect("committed fixture pin")
+        }
+        let make_node = |artifact: &ArtifactRef, key: &str, version| {
+            make_node(artifact, key, committed(version).value())
+        };
+        let edge_between = |artifact: &ArtifactRef, from: &str, to: &str, version| {
+            edge_between(artifact, from, to, committed(version).value())
+        };
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let card = make_node(&artifact, "removal-card", 1);
+        let mut nodes = vec![card.clone()];
+        let mut edges = Vec::new();
+        for (key, removed) in [
+            ("a", serde_json::json!(["builder", "reviewer"])),
+            ("b", serde_json::json!([])),
+            ("c", serde_json::json!(["planner"])),
+        ] {
+            let mut node = make_node(&artifact, key, 1);
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(
+                serde_json::json!({
+                    "change": {"action": "recipients", "removed": removed}
+                })
+                .to_string(),
+            );
+            nodes.push(node);
+            let mut edge = edge_between(&artifact, key, "removal-card", 1);
+            edge.relation_kind = Some("on".into());
+            edges.push(edge);
+        }
+        let mut ordinary = make_node(&artifact, "ordinary-removal-control", 1);
+        ordinary.core.kind = "work.comment".into();
+        ordinary.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "moved", "removed": ["not-a-removal"]}
+            })
+            .to_string(),
+        );
+        let mut ordinary_on =
+            edge_between(&artifact, "ordinary-removal-control", "removal-card", 1);
+        ordinary_on.relation_kind = Some("on".into());
+        nodes.push(ordinary);
+        edges.push(ordinary_on);
+        let mut later = make_node(&artifact, "later-removal", 2);
+        later.core.kind = "work.comment".into();
+        later.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["later"]}
+            })
+            .to_string(),
+        );
+        let mut closed = make_node(&artifact, "closed-removal", 1);
+        closed.core.kind = "work.comment".into();
+        closed.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["closed"]}
+            })
+            .to_string(),
+        );
+        let mut closed_edge = edge_between(&artifact, "closed-removal", "removal-card", 1);
+        closed_edge.relation_kind = Some("on".into());
+        closed_edge.version = closed_edge
+            .version
+            .close(committed(2))
+            .expect("closed ownership");
+        let mut node_only = make_node(&artifact, "node-only-removal", 1);
+        node_only.core.kind = "work.comment".into();
+        node_only.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["node-only"]}
+            })
+            .to_string(),
+        );
+        node_only.version = node_only.version.close(committed(2)).expect("closed node");
+        let mut node_only_edge = edge_between(&artifact, "node-only-removal", "removal-card", 1);
+        node_only_edge.relation_kind = Some("on".into());
+        let mut question = make_node(&artifact, "removal-question", 1);
+        question.core.kind = "work.question".into();
+        question.core.content = Some("{}".into());
+        let mut answer = make_node(&artifact, "z-answer", 1);
+        answer.core.kind = "work.answer".into();
+        answer.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["answer-recipient"]}
+            })
+            .to_string(),
+        );
+        let mut question_on = edge_between(&artifact, "removal-question", "removal-card", 1);
+        question_on.relation_kind = Some("on".into());
+        let mut answer_on = edge_between(&artifact, "z-answer", "removal-question", 1);
+        answer_on.relation_kind = Some("answers".into());
+        nodes.extend([later, closed, node_only, question, answer]);
+        edges.extend([closed_edge, node_only_edge, question_on, answer_on]);
+        let mut later_edge = edge_between(&artifact, "later-removal", "removal-card", 2);
+        later_edge.relation_kind = Some("on".into());
+        edges.push(later_edge);
+        let other_card = make_node(&artifact, "other-removal-card", 1);
+        let mut unrelated = make_node(&artifact, "unrelated-removal", 1);
+        unrelated.core.kind = "work.comment".into();
+        unrelated.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["unrelated"]}
+            })
+            .to_string(),
+        );
+        let mut unrelated_on =
+            edge_between(&artifact, "unrelated-removal", "other-removal-card", 1);
+        unrelated_on.relation_kind = Some("on".into());
+        nodes.extend([other_card, unrelated]);
+        edges.push(unrelated_on);
+        for index in 0..8192 {
+            let key = format!("removal-history-{index:05}");
+            let mut node = make_node(&artifact, &key, 1);
+            node.core.kind = "work.comment".into();
+            node.core.content = Some(
+                serde_json::json!({
+                    "change": {"action": "recipients", "removed": [key]}
+                })
+                .to_string(),
+            );
+            node.version = node.version.close(committed(2)).expect("history node");
+            let mut edge = edge_between(&artifact, &key, "other-removal-card", 1);
+            edge.relation_kind = Some("on".into());
+            edge.version = edge.version.close(committed(2)).expect("history edge");
+            nodes.push(node);
+            edges.push(edge);
+        }
+        let mut changes = make_changeset(scope.clone(), nodes);
+        changes.edges = edges;
+        apply(&storage, changes).await;
+        let mut foreign_nodes = artifact.clone();
+        foreign_nodes.branch = "removal-node-other".into();
+        let mut foreign_node = make_node(&foreign_nodes, "foreign-removal", 1);
+        foreign_node.core.kind = "work.comment".into();
+        foreign_node.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": ["foreign-node"]}
+            })
+            .to_string(),
+        );
+        let mut cross_on = edge_between(&artifact, "a", "removal-card", 1);
+        cross_on.from = foreign_node.core.id.clone();
+        cross_on.relation_kind = Some("on".into());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_nodes), vec![foreign_node]),
+        )
+        .await;
+        let mut local_cross = make_changeset(scope.clone(), Vec::new());
+        local_cross.edges.push(cross_on);
+        apply(&storage, local_cross).await;
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "removal-edge-other".into();
+        let mut foreign_on = edge_between(&artifact, "unrelated-removal", "removal-card", 1);
+        foreign_on.scope = Scope::Artifact(foreign_scope.clone());
+        foreign_on.relation_kind = Some("on".into());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_on);
+        apply(&storage, foreign_changes).await;
+        let expected = vec![
+            vec!["builder".to_owned(), "reviewer".to_owned()],
+            vec!["planner".to_owned()],
+            vec!["closed".to_owned()],
+            vec!["node-only".to_owned()],
+            vec!["answer-recipient".to_owned()],
+        ];
+        let before = storage.reader_payload_row_count();
+        assert_eq!(
+            storage
+                .work_recipient_removals(&Scope::Corpus, &card.core.id, committed(1))
+                .await
+                .expect("wrong scope"),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(
+            storage
+                .work_recipient_removals(&scope, &card.core.id, committed(1))
+                .await
+                .expect("concrete removals"),
+            expected
+        );
+        let port: &dyn hylla_storage::Storage = &storage;
+        assert_eq!(
+            port.work_recipient_removals(&scope, &card.core.id, committed(1))
+                .await
+                .expect("trait removals"),
+            expected
+        );
+        assert_eq!(
+            port.work_recipient_removals(&scope, &card.core.id, committed(2))
+                .await
+                .expect("after closure"),
+            vec![
+                vec!["builder".to_owned(), "reviewer".to_owned()],
+                vec!["planner".to_owned()],
+                vec!["answer-recipient".to_owned()],
+                vec!["later".to_owned()],
+            ]
+        );
+        assert_eq!(
+            storage
+                .work_recipient_removals(&scope, &card.core.id, committed(0))
+                .await
+                .expect("before creation"),
+            Vec::<Vec<String>>::new()
+        );
+        assert_eq!(storage.reader_payload_row_count(), before);
+        for (pin, expected_rows) in [(1, 6), (2, 5)] {
+            let (sql, params) =
+                SqliteStorage::work_recipient_removals_query(&scope, &card.core.id, committed(pin));
+            let (plan, count, steps) = storage
+                .conn
+                .with_read(move |conn| {
+                    let plan = conn
+                        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
+                        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut count = 0;
+                    {
+                        let mut rows =
+                            statement.query(rusqlite::params_from_iter(params.iter()))?;
+                        while rows.next()?.is_some() {
+                            count += 1;
+                        }
+                    }
+                    Ok((
+                        plan,
+                        count,
+                        statement.get_status(rusqlite::StatementStatus::VmStep),
+                    ))
+                })
+                .await
+                .expect("production removal query");
+            assert_eq!(count, expected_rows, "pin {pin}");
+            assert!(plan.iter().any(|step| step == "MATERIALIZE e"), "{plan:?}");
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("answer") && step.contains("INDEX")),
+                "answer lookup must seek the shared edge relation: {plan:?}"
+            );
+            eprintln!("removal history pin={pin} rows={count} vm_steps={steps} plan={plan:?}");
+            assert!(steps < 2_000_000, "pin {pin} used {steps} VM steps");
+        }
+    }
+
+    #[tokio::test]
+    async fn removal_projection_refuses_malformed_lists() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let card = make_node(&artifact, "malformed-card", 1);
+        let mut removal = make_node(&artifact, "malformed-removal", 1);
+        removal.core.kind = "work.comment".into();
+        removal.core.content = Some(
+            serde_json::json!({
+                "change": {"action": "recipients", "removed": [7]}
+            })
+            .to_string(),
+        );
+        let mut edge = edge_between(&artifact, "malformed-removal", "malformed-card", 1);
+        edge.relation_kind = Some("on".into());
+        let mut changes = make_changeset(scope.clone(), vec![card.clone(), removal]);
+        changes.edges.push(edge);
+        apply(&storage, changes).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        assert!(
+            port.work_recipient_removals(&scope, &card.core.id, Snapshot::new(1))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_card_facts_preserve_text_and_refuse_wrong_field_types() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut node = make_node(&artifact, "card", 1);
+        node.core.kind = "work.card".into();
+        node.core.content =
+            Some(serde_json::json!({"column": "to\u{0}do", "pinned": true}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![node.clone()])).await;
+        let mut foreign_artifact = artifact.clone();
+        foreign_artifact.branch = "facts-other".into();
+        let mut foreign = make_node(&foreign_artifact, "foreign-card", 1);
+        foreign.core.kind = "work.card".into();
+        foreign.core.content = Some(serde_json::json!({"column": "other"}).to_string());
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(foreign_artifact), vec![foreign]),
+        )
+        .await;
+        let mut revised = node.clone();
+        revised.version = SnapshotWindow::open(Snapshot::new(2));
+        revised.core.content = Some(
+            serde_json::json!({
+                "column": "doing", "archived": true, "pinned": false
+            })
+            .to_string(),
+        );
+        apply(&storage, make_changeset(scope.clone(), vec![revised])).await;
+        let mut activity = make_node(&artifact, "facts-activity", 3);
+        activity.core.kind = "work.comment".into();
+        activity.core.content = Some("{}".into());
+        let mut on = edge_between(&artifact, "facts-activity", "card", 3);
+        on.relation_kind = Some("on".into());
+        on.version = on
+            .version
+            .close(Snapshot::new(4))
+            .expect("closed activity edge");
+        let mut activity_changes = make_changeset(scope.clone(), vec![activity]);
+        activity_changes.edges.push(on);
+        apply(&storage, activity_changes).await;
+        let mut future = make_node(&artifact, "future-card", 2);
+        future.core.kind = "work.card".into();
+        future.core.content = Some(serde_json::json!({"column": "future"}).to_string());
+        apply(&storage, make_changeset(scope.clone(), vec![future])).await;
+        let mut foreign_scope = artifact.clone();
+        foreign_scope.branch = "facts-edge-other".into();
+        let mut foreign_on = edge_between(&artifact, "facts-activity", "card", 3);
+        foreign_on.scope = Scope::Artifact(foreign_scope.clone());
+        foreign_on.relation_kind = Some("on".into());
+        let mut foreign_changes = make_changeset(Scope::Artifact(foreign_scope), Vec::new());
+        foreign_changes.edges.push(foreign_on);
+        apply(&storage, foreign_changes).await;
+        let facts = every_card(&storage, &scope, Snapshot::new(1))
+            .await
+            .expect("text facts");
+        let port: &dyn hylla_storage::Storage = &storage;
+        let every = hylla_storage::WorkCardSelection::IdsStarting(String::new());
+        let forwarded = port
+            .work_card_facts_of(&scope, &every, Snapshot::new(1))
+            .await
+            .expect("trait facts");
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded[0].id, node.core.id);
+        assert_eq!(forwarded[0].column.as_deref(), Some("to\u{0}do"));
+        assert_eq!(forwarded[0].key, node.core.name.as_str());
+        assert_eq!(forwarded[0].first_start, Snapshot::new(1));
+        assert_eq!(forwarded[0].current_start, Snapshot::new(1));
+        assert_eq!(forwarded[0].step_column, None);
+        assert!(!forwarded[0].archived);
+        assert!(forwarded[0].pinned);
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].column.as_deref(), Some("to\u{0}do"));
+        assert!(facts[0].pinned);
+        assert_eq!(facts[0].thread_latest, Snapshot::new(1));
+        assert!(
+            port.work_card_facts_of(&Scope::Corpus, &every, Snapshot::new(1))
+                .await
+                .expect("wrong facts scope")
+                .is_empty()
+        );
+        for (pin, latest) in [(2, 2), (3, 3), (4, 2)] {
+            let pinned = port
+                .work_card_facts_of(&scope, &every, Snapshot::new(pin))
+                .await
+                .expect("activity pin");
+            let held = pinned
+                .iter()
+                .find(|fact| fact.id == node.core.id)
+                .expect("target fact");
+            assert_eq!(held.thread_latest, Snapshot::new(latest), "pin {pin}");
+            assert_eq!(held.column.as_deref(), Some("doing"));
+            assert!(held.archived);
+            assert!(!held.pinned);
+            assert_eq!(held.first_start, Snapshot::new(1));
+            assert_eq!(held.current_start, Snapshot::new(2));
+        }
+        for payload in [
+            serde_json::json!({"column": 3}),
+            serde_json::json!({"archived": "false"}),
+            serde_json::json!({"pinned": 1}),
+        ] {
+            let id = node.core.id.to_string();
+            storage
+                .conn
+                .with_conn(move |conn| {
+                    conn.execute(
+                        "UPDATE nodes SET content = ?1 WHERE node_id = ?2",
+                        (payload.to_string(), &id),
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("owned malformed fixture");
+            let refused = every_card(&storage, &scope, Snapshot::new(1)).await;
+            assert!(
+                matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == node.core.id),
+                "{refused:?}"
+            );
+        }
+        // A name of bad bytes, in a row whose content is fine.
+        let id = node.core.id.to_string();
+        storage
+            .conn
+            .with_conn(move |conn| {
+                conn.execute(
+                    "UPDATE nodes SET content = '{}', name = X'FF' WHERE node_id = ?1",
+                    [&id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("owned malformed fixture");
+        let refused = every_card(&storage, &scope, Snapshot::new(1)).await;
+        assert!(
+            matches!(&refused, Err(SqliteError::WorkNodeCorrupt { id, .. }) if *id == node.core.id),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_run_card_facts_keep_step_column_and_archive_flags() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut card = make_node(&artifact, "run-card", 1);
+        card.core.kind = "work.card".into();
+        card.core.content = Some(
+            serde_json::json!({
+                "body": "running", "archived": true, "pinned": true
+            })
+            .to_string(),
+        );
+        let mut run = make_node(&artifact, "run", 1);
+        run.core.kind = "work.run".into();
+        let mut step = edge_between(&artifact, "run-card", "run", 1);
+        step.relation_kind = Some("step_of".into());
+        let mut changes = make_changeset(scope.clone(), vec![card.clone(), run]);
+        changes.edges.push(step);
+        apply(&storage, changes).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        let facts = port
+            .work_card_facts_of(
+                &scope,
+                &hylla_storage::WorkCardSelection::IdsStarting(String::new()),
+                Snapshot::new(1),
+            )
+            .await
+            .expect("run facts");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].id, card.core.id);
+        assert_eq!(facts[0].column, None);
+        assert_eq!(facts[0].step_column.as_deref(), Some("running"));
+        assert!(facts[0].archived);
+        assert!(facts[0].pinned);
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_preserves_every_requested_result() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut first = make_node(&artifact, "pair-target", 1);
+        first.core.name = "first".into();
+        let mut unrelated = make_many_nodes(&artifact, 24, 1);
+        unrelated.push(first.clone());
+        apply(&storage, make_changeset(scope.clone(), unrelated)).await;
+        let mut second = make_node(&artifact, "pair-target", 2);
+        second.core.name = "second".into();
+        apply(&storage, make_changeset(scope.clone(), vec![second])).await;
+        let port: &dyn hylla_storage::Storage = &storage;
+        let pairs = vec![
+            (first.core.id.clone(), Snapshot::new(2)),
+            (first.core.id.clone(), Snapshot::new(0)),
+            (first.core.id.clone(), Snapshot::new(1)),
+            (first.core.id.clone(), Snapshot::new(1)),
+        ];
+        let before = storage.reader_payload_row_count();
+        let rows = port.get_node_pairs(&scope, &pairs).await.expect("batch");
+        assert_eq!(rows.len(), pairs.len());
+        assert_eq!(rows[0].as_ref().unwrap().core.name.as_str(), "second");
+        assert!(
+            matches!(&rows[1], Err(hylla_storage::StorageError::NodeNotFound { id, .. }) if *id == first.core.id)
+        );
+        assert_eq!(rows[2].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(rows[3].as_ref().unwrap().core.name.as_str(), "first");
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        assert!(port.get_node_pairs(&scope, &[]).await.unwrap().is_empty());
+        assert_eq!(storage.reader_payload_row_count(), before + 3);
+        let foreign = port.get_node_pairs(&Scope::Corpus, &pairs).await.unwrap();
+        assert_eq!(foreign.len(), pairs.len());
+        assert!(
+            foreign
+                .iter()
+                .all(|row| matches!(row, Err(hylla_storage::StorageError::NodeNotFound { .. })))
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_query_uses_identity_indexes() {
+        let storage = store().await;
+        storage.conn.with_read(|conn| {
+            let sql = format!("EXPLAIN QUERY PLAN {}", node_pairs_sql());
+            let mut statement = conn.prepare(&sql)?;
+            let plan = statement.query_map(rusqlite::params!["[]", "artifact", "test", "main", Snapshot::SCALE], |row| row.get::<_, String>(3))?.collect::<Result<Vec<_>, _>>()?;
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH nodes USING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start<?")), "{plan:?}");
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH succ USING COVERING INDEX sqlite_autoindex_nodes_") && line.contains("scope_kind=? AND artifact_id=? AND branch=? AND node_id=? AND version_start>? AND version_start<?")), "{plan:?}");
+            assert!(!plan.iter().any(|line| line.starts_with("SCAN nodes") || line.starts_with("SCAN succ")), "{plan:?}");
+            Ok(())
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_pair_read_matches_single_reads_across_temporal_shapes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+        let mut rows = Vec::new();
+        for key in ["overlay", "superseded"] {
+            let mut first = make_node(&artifact, key, c1.value());
+            first.version.version_end = Some(w1);
+            rows.push(first);
+        }
+        rows.push(make_node(&artifact, "overlay", w1.value()));
+        rows.push(make_node(&artifact, "superseded", c3.value()));
+        let mut deleted = make_node(&artifact, "deleted", c1.value());
+        deleted.version.version_end = Some(c3);
+        rows.push(deleted);
+        storage
+            .seed_raw(make_changeset(scope.clone(), rows))
+            .await
+            .unwrap();
+        let mut pairs = Vec::new();
+        for key in ["overlay", "superseded", "deleted"] {
+            let id = make_node(&artifact, key, c1.value()).core.id;
+            for at in [
+                Snapshot::new(0),
+                c1,
+                w1,
+                Snapshot::committed(2).unwrap(),
+                c3,
+                Snapshot::working(3, 1).unwrap(),
+            ] {
+                pairs.push((id.clone(), at));
+            }
+        }
+        let port: &dyn hylla_storage::Storage = &storage;
+        let batch = port.get_node_pairs(&scope, &pairs).await.unwrap();
+        assert_eq!(batch.len(), pairs.len());
+        for ((id, at), result) in pairs.iter().zip(batch) {
+            let single = port.get_node_at(&scope, id, *at).await;
+            match (result, single) {
+                (Ok(batch), Ok(single)) => assert_eq!(batch, single),
+                (
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: a, id: x }),
+                    Err(hylla_storage::StorageError::NodeNotFound { scope: b, id: y }),
+                ) => assert_eq!((a, x), (b, y)),
+                (batch, single) => {
+                    panic!("pair {id} at {at:?}: batch {batch:?}, single {single:?}")
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_identity_read_returns_only_its_historical_payload() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut first = make_node(&artifact, "target", 1);
+        first.core.name = "first".into();
+        let mut nodes = make_many_nodes(&artifact, 24, 1);
+        nodes.push(first.clone());
+        apply(&storage, make_changeset(scope.clone(), nodes)).await;
+        let mut second = make_node(&artifact, "target", 2);
+        second.core.name = "second".into();
+        apply(&storage, make_changeset(scope.clone(), vec![second])).await;
+        let before = storage.reader_payload_row_count();
+        let port: &dyn hylla_storage::Storage = &storage;
+        let old = port
+            .get_node_at(&scope, &first.core.id, Snapshot::new(1))
+            .await
+            .expect("historical identity");
+        assert_eq!(old.core.name.as_str(), "first");
+        assert_eq!(old.version.version_start, Snapshot::new(1));
+        assert_eq!(old.version.version_end, Some(Snapshot::new(2)));
+        assert!(matches!(
+            port.get_node_at(&Scope::Corpus, &first.core.id, Snapshot::new(1))
+                .await,
+            Err(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+        assert_eq!(storage.reader_payload_row_count(), before + 1);
+        assert!(matches!(
+            port.get_node_at(&scope, &first.core.id, Snapshot::new(0))
+                .await,
+            Err(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+        assert_eq!(
+            storage.reader_payload_row_count(),
+            before + 1,
+            "missing identity maps nothing"
+        );
+    }
+
+    #[tokio::test]
     async fn as_of_read_sees_a_closed_historical_window() {
         let storage = store().await;
         let artifact = artifact();
@@ -2323,6 +7532,54 @@ mod tests {
     /// the working-pinned `At(working(1,1))` read still resolve it. Pre-fix,
     /// `At(committed(2))`'s window `[.. , 2·SCALE]` wrongly contained the
     /// working row's `[SCALE+1, ∞)` open window and leaked the ghost.
+    #[tokio::test]
+    async fn bulk_identity_reads_respect_working_and_committed_pins() {
+        use futures::TryStreamExt;
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let working = Snapshot::working(1, 1).expect("working pin");
+        let committed = Snapshot::committed(2).expect("committed pin");
+        let ghost = make_node(&artifact, "ghost", working.value());
+        let id = ghost.core.id.clone();
+        let edge = edge_between(&artifact, "ghost", "other", working.value());
+        let target = edge.to.clone();
+        let mut changes = make_changeset(scope.clone(), vec![ghost]);
+        changes.edges.push(edge);
+        storage.seed_raw(changes).await.expect("working fixture");
+
+        for (pin, expected) in [(working, 1), (committed, 0)] {
+            let nodes: Vec<Node> = storage
+                .nodes_by_ids_at(&scope, std::slice::from_ref(&id), pin)
+                .try_collect()
+                .await
+                .expect("bulk nodes");
+            assert_eq!(nodes.len(), expected, "node pin {pin:?}");
+            if let Some(node) = nodes.first() {
+                assert_eq!(node.core.id, id);
+                assert_eq!(node.version.version_start, working);
+            }
+            for (incoming, endpoint) in [(false, &id), (true, &target)] {
+                let edges: Vec<Edge> = storage
+                    .edges_by_ids_at(&scope, std::slice::from_ref(endpoint), incoming, &[], pin)
+                    .try_collect()
+                    .await
+                    .expect("bulk edges");
+                assert_eq!(
+                    edges.len(),
+                    expected,
+                    "edge pin {pin:?}, incoming {incoming}"
+                );
+                if let Some(edge) = edges.first() {
+                    assert_eq!(edge.from, id);
+                    assert_eq!(edge.to, target);
+                    assert_eq!(edge.version.version_start, working);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
         let storage = store().await;
@@ -3802,7 +9059,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let (sql, params) = read.chunk_sql(Some(&after), 8);
+            let (sql, params) = read.chunk_sql(Some(&after), 8).expect("chunk SQL");
             let mut rows = storage
                 .conn
                 .query(

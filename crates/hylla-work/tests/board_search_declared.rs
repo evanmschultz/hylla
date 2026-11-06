@@ -4,7 +4,7 @@
 //! command each call this function; their own tests prove the wiring.
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, WEIGHTS_DEFAULTS_TOML};
 use hylla_settings::{BOARD_SEARCH_KEY, BoardSearchSettings, SettingsDb};
 use hylla_work::{
     Author, BoardSearchRefusal, BoardSearchRequest, DeclaredColumns, NewCard, SearchMode,
@@ -49,6 +49,7 @@ async fn settings(embeddings_on: bool) -> SettingsDb {
             similarity_threshold: Some(0.3),
             keyword_weight: 1.0,
             vector_weight: 1.0,
+            search_deadline_ms: Some(250),
         })
         .await
         .expect("on");
@@ -82,6 +83,213 @@ async fn a_kind_filter_without_settings_names_the_unwired_host() {
             "host wiring is not the caller's fault"
         );
     }
+}
+
+/// Successful provider calls still consume the whole search's declared budget.
+#[tokio::test]
+async fn declared_search_deadline_bounds_successful_embedding_batches() {
+    use std::time::{Duration, Instant};
+
+    use hylla_test_support::fixture_server::{
+        EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
+    };
+    use hylla_work::{BoardEmbedder, BoardVectors};
+
+    const CARDS: usize = 6;
+    const DIM: usize = 16;
+    const DELAY_MS: u64 = 60;
+    const REQUEST_TIMEOUT_MS: u64 = 2_000;
+    const DEADLINE_MS: u64 = 250;
+    const CONTROL_MS: u64 = 5_000;
+
+    // Separate cold databases prevent the accepted control from warming the guard case.
+    for budget_ms in [CONTROL_MS, DEADLINE_MS] {
+        let dir = tempfile::tempdir().expect("fresh deadline database");
+        let work = board(&dir, 0).await;
+        let columns = DeclaredColumns::new(["backlog"]).expect("columns");
+        for i in 0..CARDS {
+            work.create_card(
+                NewCard {
+                    key: format!("deadline-{i}"),
+                    author: Author::new("person").expect("author"),
+                    title: format!("plover {i}"),
+                    column: "backlog".to_owned(),
+                    body: format!("deadline fixture body {i}"),
+                    to: Vec::new(),
+                },
+                &columns,
+            )
+            .await
+            .expect("distinct fixture card");
+        }
+        let db = SettingsDb::open_in_memory()
+            .await
+            .expect("real settings database");
+        db.board_search_set(&BoardSearchSettings {
+            embeddings: true,
+            embedding_model: Some("embed_board".to_owned()),
+            similarity_threshold: Some(-1.0),
+            keyword_weight: 1.0,
+            vector_weight: 1.0,
+            search_deadline_ms: Some(budget_ms),
+        })
+        .await
+        .expect("explicit search budget");
+        let (url, calls) = spawn_embeddings_server(|call| {
+            std::thread::sleep(Duration::from_millis(DELAY_MS));
+            EmbeddingsReply::Vectors(
+                call.inputs
+                    .iter()
+                    .map(|text| bag_of_words_vector(text, DIM))
+                    .collect(),
+            )
+        });
+        let mut declared = cascade();
+        declared.push(
+            Layer::defaults(&format!(
+                "[models.embed_board]\nmodel = \"fx/deadline-fixture\"\nembedding_dim = {DIM}\n\
+             max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+             max_batch_items = 1\n[providers.fx]\nbase_url = \"{url}/v1\"\n\
+             auth_mode = \"none\"\ntimeout_ms = {REQUEST_TIMEOUT_MS}\n\
+             connect_timeout_ms = {REQUEST_TIMEOUT_MS}\n"
+            ))
+            .expect("loopback embedding declaration"),
+        );
+        let embedder =
+            BoardEmbedder::resolve(&declared, "embed_board").expect("production embedding route");
+        let _vectors = BoardVectors::open(&work, &declared, embedder, -1.0)
+            .await
+            .expect("initialize empty vector index");
+
+        // No outer timeout: only the production entry can enforce this declaration.
+        let started = Instant::now();
+        let result = search_board_as_declared(
+            &work,
+            Some(&db),
+            Some(&declared),
+            asking(SearchMode::Vector),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        eprintln!("declared search deadline: budget_ms={budget_ms} elapsed={elapsed:?}");
+        if budget_ms == CONTROL_MS {
+            let answer =
+                result.expect("sufficient declared budget accepts delayed successful batches");
+            assert_eq!(answer.cards.len(), CARDS);
+            assert_eq!(answer.matched, CARDS);
+            assert!(!answer.truncated);
+            let log = calls.lock().expect("HTTP request log");
+            assert_eq!(log.len(), CARDS + 1, "one query and six one-item batches");
+            assert!(log.iter().all(|call| call.inputs.len() == 1));
+            assert_eq!(log[0].inputs, vec!["plover"]);
+            assert!(
+                elapsed > Duration::from_millis(DEADLINE_MS),
+                "control must exercise a search longer than the rejected fixture budget"
+            );
+        } else {
+            let error = result.expect_err("search_deadline_ms must bound the whole search, even when every HTTP request succeeds");
+            let rendered = error.to_string();
+            assert!(rendered.contains("search_deadline_ms"), "{rendered}");
+            assert!(rendered.to_lowercase().contains("elapsed"), "{rendered}");
+            assert!(
+                !calls.lock().expect("HTTP request log").is_empty(),
+                "the deadline case must reach the successful external HTTP boundary"
+            );
+        }
+    }
+}
+
+async fn cold_published_search(mode: SearchMode) {
+    use hylla_test_support::fixture_server::{
+        EmbeddingsReply, bag_of_words_vector, spawn_embeddings_server,
+    };
+    use hylla_work::{BoardEmbedder, BoardVectors};
+
+    const DIM: usize = 16;
+    let dir = tempfile::tempdir().expect("fresh unpublished-coverage database per mode");
+    let work = board(&dir, 1).await;
+    let db = settings(true).await;
+    let (url, calls) = spawn_embeddings_server(|call| {
+        EmbeddingsReply::Vectors(
+            call.inputs
+                .iter()
+                .map(|text| bag_of_words_vector(text, DIM))
+                .collect(),
+        )
+    });
+    let mut declared = cascade();
+    declared.push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).expect("ranking declaration"));
+    declared.push(
+        Layer::defaults(&format!(
+            "[models.embed_board]\nmodel = \"fx/published-only-fixture\"\nembedding_dim = {DIM}\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nmax_batch_tokens = 100000\n\
+         max_batch_items = 1\n[providers.fx]\nbase_url = \"{url}/v1\"\n\
+         auth_mode = \"none\"\ntimeout_ms = 2000\nconnect_timeout_ms = 2000\n"
+        ))
+        .expect("loopback model declaration"),
+    );
+    let embedder =
+        BoardEmbedder::resolve(&declared, "embed_board").expect("production model route");
+    // An existing empty index distinguishes missing coverage from missing schema.
+    let _vectors = BoardVectors::open(&work, &declared, embedder, 0.3)
+        .await
+        .expect("empty vector index");
+    assert!(
+        calls.lock().expect("HTTP log").is_empty(),
+        "setup embeds nothing"
+    );
+
+    if mode == SearchMode::Keyword {
+        for (query, expected_keys) in [("plover", vec!["c00"]), ("absentterm", Vec::<&str>::new())]
+        {
+            let answer = search_board_as_declared(
+                &work,
+                Some(&db),
+                Some(&declared),
+                BoardSearchRequest {
+                    query: Some(query.to_owned()),
+                    ..asking(mode)
+                },
+            )
+            .await
+            .expect("keyword works while vector coverage is pending");
+            assert_eq!(
+                answer
+                    .cards
+                    .iter()
+                    .map(|hit| hit.key.as_str())
+                    .collect::<Vec<_>>(),
+                expected_keys,
+                "exact keyword membership for {query}"
+            );
+            assert_eq!(answer.matched, expected_keys.len());
+            assert!(!answer.truncated);
+            assert!(
+                calls.lock().expect("HTTP log").is_empty(),
+                "keyword must make no model calls for {query}"
+            );
+        }
+    } else {
+        let result =
+            search_board_as_declared(&work, Some(&db), Some(&declared), asking(mode)).await;
+        assert!(
+            calls.lock().expect("HTTP log").is_empty(),
+            "{mode:?}: missing published coverage must refuse before query or catch-up HTTP; result={result:?}"
+        );
+        let error: BoardSearchRefusal = result.expect_err(
+            "missing published coverage must return pending, never catch up inside search",
+        );
+        let rendered = error.to_string().to_lowercase();
+        assert!(
+            rendered.contains("catch-up") && rendered.contains("pending"),
+            "{mode:?}: refusal must render catch-up pending: {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_keyword_search_has_exact_membership_without_http() {
+    cold_published_search(SearchMode::Keyword).await;
 }
 
 fn asking(mode: SearchMode) -> BoardSearchRequest {

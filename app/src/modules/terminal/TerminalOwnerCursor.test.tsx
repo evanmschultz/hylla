@@ -47,6 +47,16 @@ async function shown(
   return mod;
 }
 
+/**
+ * Says a refused keystroke on `PTY` until a cover takes it. The cover hears
+ * refusals from an effect that runs after it is drawn; under load the scheduler
+ * yields between the two, so the blur can be found before the cover listens.
+ */
+async function sayOnCover(refusal: string): Promise<void> {
+  const { sayTypingRefused } = await import("./lib/terminalOwner");
+  await vi.waitFor(() => expect(sayTypingRefused(PTY, refusal)).toBe(true));
+}
+
 // The first import transforms the whole module graph; paid once here rather
 // than inside whichever test happens to run first.
 beforeAll(async () => {
@@ -243,20 +253,45 @@ describe("the terminal ownership cursor", () => {
     emit({ payload: word(3) });
     await screen.findByTestId("terminal-owner-blur");
     const { sayTypingRefused } = await import("./lib/terminalOwner");
-    const refusal = (pty: number) =>
-      `session_held: pty ${pty} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900`;
+    const refusal = (pty: number, device: string) =>
+      `session_held: pty ${pty} was just opened by "${device}" (connection 3); held_for=opened; retry_after_ms=900`;
 
-    const elsewhere = sayTypingRefused(PTY + 1, refusal(PTY + 1));
-    const quiet = screen.queryByTestId("terminal-owner-refused");
-    const here = sayTypingRefused(PTY, refusal(PTY));
-    const refused = await screen.findByTestId("terminal-owner-refused");
+    await sayOnCover(refusal(PTY, "iPhone"));
+    const here = (await screen.findByTestId("terminal-owner-refused"))
+      .textContent;
+    // Said to a cover that is listening, so a false here is this cover's own.
+    const elsewhere = sayTypingRefused(PTY + 1, refusal(PTY + 1, "iPad"));
 
-    expect([elsewhere, quiet, here, refused.textContent]).toEqual([
+    expect([
+      here,
+      elsewhere,
+      screen.queryByTestId("terminal-owner-refused")?.textContent,
+    ]).toEqual([
+      "iPhone just opened this terminal. Try again.",
       false,
-      null,
-      true,
       "iPhone just opened this terminal. Try again.",
     ]);
+  });
+
+  /**
+   * With no cover up there is nothing here to say a refused keystroke on, so
+   * the cover leaves it to the pane: it takes no refusal once its cover goes.
+   */
+  it("takes no refused keystroke once its cover is down", async () => {
+    await shown();
+    emit({ payload: word(3) });
+    await screen.findByTestId("terminal-owner-blur");
+    const { sayTypingRefused } = await import("./lib/terminalOwner");
+    const refusal = `session_held: pty ${PTY} was just opened by "iPhone" (connection 3); held_for=opened; retry_after_ms=900`;
+    await sayOnCover(refusal);
+
+    emit({ payload: word(null) });
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("terminal-owner-blur")).toBeNull(),
+    );
+    await vi.waitFor(() => expect(sayTypingRefused(PTY, refusal)).toBe(false));
+
+    expect(screen.queryByTestId("terminal-owner-refused")).toBeNull();
   });
 
   /**
@@ -268,9 +303,7 @@ describe("the terminal ownership cursor", () => {
     await shown();
     emit({ payload: word(3) });
     await screen.findByTestId("terminal-owner-blur");
-    const { sayTypingRefused } = await import("./lib/terminalOwner");
-    sayTypingRefused(
-      PTY,
+    await sayOnCover(
       `session_held: pty ${PTY} is being typed on by "iPhone" (connection 3); held_for=typing; retry_after_ms=150`,
     );
     const typed = (await screen.findByTestId("terminal-owner-refused"))

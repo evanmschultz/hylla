@@ -4,7 +4,7 @@ type Context = { home: string; paths?: string[]; cardId?: string };
 
 /** Failure evidence must not replace the wait's error or change its polling. */
 export async function withLinksDiagnostic<T>(
-  wd: Pick<WebDriver, "run">,
+  wd: Pick<WebDriver, "run" | "runAsync">,
   context: Context,
   action: () => Promise<T>,
 ): Promise<T> {
@@ -65,6 +65,25 @@ export async function withLinksDiagnostic<T>(
       console.error(
         "links wait diagnostic unavailable; original failure retained",
       );
+    }
+    // What the desktop itself holds, and how long it takes to say: a card it
+    // holds that the page does not show is the page's, a read that takes
+    // seconds is the desktop's.
+    try {
+      const backend = await wd.runAsync(
+        `const [cardId, done] = arguments;
+         const started = performance.now();
+         window.__TAURI_INTERNALS__.invoke("hylla_kanban_board").then(
+           (board) => {
+             const text = JSON.stringify(board);
+             done({ ms: Math.round(performance.now() - started), holdsCard: cardId ? text.includes(cardId) : null, bytes: text.length });
+           },
+           (e) => done({ ms: Math.round(performance.now() - started), error: String(e) }));`,
+        context.cardId ?? null,
+      );
+      console.error("links wait board read", JSON.stringify(backend));
+    } catch {
+      console.error("links wait board read unavailable");
     }
     throw error;
   }

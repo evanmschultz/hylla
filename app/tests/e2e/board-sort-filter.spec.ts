@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
 import { assertClean, scanWithTargets } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * Sorting and filtering the board against the LIVE devserver (HYLLA.md §9).

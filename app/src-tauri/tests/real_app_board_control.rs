@@ -39,8 +39,8 @@ async fn work(data: &Path) -> WorkGraph {
 /// with the request the client's Tauri arm sends; the answers come back by
 /// step. A refusal ends the run and names the step.
 const CONTROL: &str = r"
-const [card, column, colour, done] =
-  [arguments[0], arguments[1], arguments[2], arguments[arguments.length - 1]];
+const [card, column, colour, agents, done] =
+  [arguments[0], arguments[1], arguments[2], arguments[3], arguments[arguments.length - 1]];
 const call = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
 const out = {};
 let step = 'start';
@@ -49,6 +49,12 @@ const run = async (name, args) => { step = name; return call(name, args); };
   const board = await run('hylla_kanban_board', {});
   const seeded = board.free_cards.find((c) => c.id === card);
   if (!seeded) throw new Error(`no card ${card} on the board`);
+  const theirs = board.free_cards.find((c) => c.id === agents);
+  if (!theirs) throw new Error(`no card ${agents} on the board`);
+  step = 'notTheirs';
+  out.notTheirs = await call('hylla_card_edit', { request:
+    { card_id: agents, card_version: theirs.version, title: 'Taken over' } })
+    .then(() => null, (e) => String(e));
   out.moved = await run('hylla_card_move', { request:
     { card_id: card, card_version: seeded.version, column: 'ready', position: 0 } });
   out.pinned = await run('hylla_card_pin', { request:
@@ -94,31 +100,67 @@ fn column<'a>(columns: &'a Value, name: &str) -> Option<&'a Value> {
 async fn real_app_board_control_reaches_the_stores_over_ipc() {
     let bin = wdio_bin("real_app_board_control_reaches_the_stores_over_ipc");
     let data = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("data dir");
-    let seeded = work(data.path())
-        .await
+    let graph = work(data.path()).await;
+    let backlog = DeclaredColumns::new(["backlog"]).expect("columns");
+    // The person edits the title and text of their own card only; an
+    // agent's card stays in its maker's words.
+    let seeded = graph
         .create_card(
             NewCard {
                 key: "realapp-board-control".into(),
-                author: Author::new("orchestrator").expect("author"),
+                author: Author::new(hylla_work::DEVELOPER).expect("author"),
                 title: TITLE.into(),
                 column: "backlog".into(),
                 body: "Plain text.".into(),
                 to: Vec::new(),
             },
-            &DeclaredColumns::new(["backlog"]).expect("columns"),
+            &backlog,
         )
         .await
         .expect("seed the card");
+    let agents = graph
+        .create_card(
+            NewCard {
+                key: "realapp-agents-card".into(),
+                author: Author::new("orchestrator").expect("author"),
+                title: "An agent's words".into(),
+                column: "backlog".into(),
+                body: "Theirs.".into(),
+                to: Vec::new(),
+            },
+            &backlog,
+        )
+        .await
+        .expect("seed the agent's card");
+    drop(graph);
     let card = seeded.id.to_string();
     let (new_column, colour) = ("checking", "mint");
 
     let app = RealApp::launch(&bin, data.path()).await;
     let answer = app
-        .run_async_with(CONTROL, json!([card, new_column, colour]))
+        .run_async_with(
+            CONTROL,
+            json!([card, new_column, colour, agents.id.to_string()]),
+        )
         .await;
     drop(app.end().await);
     assert_eq!(answer["ok"], json!(true), "{answer}");
     let out = &answer["out"];
+
+    let current = hylla_settings::BoardNames::new(
+        hylla_settings::shipped_board_aliases().expect("shipped aliases"),
+        Vec::new(),
+    )
+    .current("orchestrator")
+    .to_owned();
+    assert!(
+        out["notTheirs"]
+            .as_str()
+            .is_some_and(|e| e.contains(&format!(
+                "Only {current}, who made this card, can change its title or text"
+            ))),
+        "an agent's card is refused to the person, naming its maker: {out}"
+    );
 
     assert_eq!(out["moved"]["column"], json!("ready"), "{out}");
     assert_eq!(out["pinned"]["pinned"], json!(true), "{out}");
@@ -421,9 +463,11 @@ async fn real_app_client_commands_reach_the_stores_over_ipc() {
     assert_eq!(out["shown"]["to"], json!([current]), "{out}");
     assert_eq!(out["shown"]["comments"][0]["to"], json!([current]));
     let stale = out["staleDelete"]["err"].as_str().unwrap_or_default();
-    assert!(
-        stale.contains("moved it to ready") && stale.contains("was not deleted"),
-        "the refusal names what changed: {out}"
+    assert_eq!(
+        stale,
+        "This card changed while it was being deleted (someone moved it to ready), so it is \
+         still here. Nothing was lost. Delete it again.",
+        "the refusal names what changed, in the person's words: {out}"
     );
     assert!(out["deleted"]["nodes_closed"].as_u64() >= Some(2), "{out}");
     assert_eq!(out["gone"], json!({"card": null, "free_card": null}));

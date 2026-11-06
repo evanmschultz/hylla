@@ -17,9 +17,13 @@ pub mod settings_cmds;
 pub mod settings_groups;
 #[cfg(unix)]
 mod terminal_env;
+#[cfg(test)]
+mod test_dirs;
 pub mod trust;
 #[cfg(unix)]
 pub mod update_now;
+#[cfg(feature = "wdio")]
+mod wdio_fault;
 #[cfg(all(feature = "wdio", target_os = "macos"))]
 mod wdio_native;
 
@@ -1659,12 +1663,25 @@ fn forget_pairing_page<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str
 /// does, a pairing is in progress: the networks the next pairing offers are
 /// listened on, and only then.
 #[tauri::command]
-async fn remote_pairing_offering(
-    window: tauri::WebviewWindow,
-    host: State<'_, RemoteHost>,
+async fn remote_pairing_offering<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    host: State<'_, RemoteHost<R>>,
     shown: bool,
-) -> Result<(), String> {
-    host.set_offering(window.label(), shown).await
+) -> Result<bool, String> {
+    let changed = host.mark_offering(window.label(), shown);
+    let was_shown = if shown { !changed } else { changed };
+    if changed || shown {
+        if let Err(error) = host.relisten().await {
+            host.mark_offering(window.label(), was_shown);
+            return Err(match host.relisten().await {
+                Ok(()) => format!("{error}; prior pairing-offering state restored"),
+                Err(restore) => format!(
+                    "{error}; prior pairing-offering mark restored, but restoring listeners failed: {restore}"
+                ),
+            });
+        }
+    }
+    Ok(was_shown)
 }
 
 /// Whether a window on screen answers a scan in its place, for the main window's dialog.
@@ -2471,6 +2488,8 @@ pub fn run() {
         .setup(move |_app| {
             focus::release_after_launch(&*_app, &held)?;
             log::info!("{launch_line}");
+            #[cfg(feature = "wdio")]
+            wdio_fault::install(_app.handle());
             #[cfg(all(feature = "wdio", target_os = "macos"))]
             wdio_native::install(_app.handle());
             // Here, after the log plugin, so each removal is logged; before
@@ -2583,6 +2602,12 @@ pub fn run() {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 forget_pairing_page(webview.app_handle(), webview.label());
                 quit_guard::page_gone(webview.label());
+                // A test build's parked windows, each one, stay visible to
+                // their pages; a page left hidden would run no spec right.
+                #[cfg(all(feature = "wdio", target_os = "macos"))]
+                if let Err(e) = wdio_native::keep_parked_page_visible(webview) {
+                    panic!("{e}");
+                }
             }
         })
         .manage(shell::ShellState::default())
@@ -2854,6 +2879,8 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_board_search_retry,
         settings_cmds::hylla_board_search_settings_get,
         settings_cmds::hylla_board_search_settings_set,
+        settings_cmds::hylla_board_delivery_settings_get,
+        settings_cmds::hylla_board_delivery_settings_set,
         attachments::hylla_attachment_read,
         attachments::hylla_link_read,
         attachments::hylla_link_probe,
@@ -2883,6 +2910,9 @@ fn hylla_invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + S
         settings_cmds::hylla_card_restore,
         settings_cmds::hylla_card_pin,
         settings_cmds::hylla_card_edit,
+        settings_cmds::hylla_draft_get,
+        settings_cmds::hylla_draft_save,
+        settings_cmds::hylla_draft_clear,
         settings_cmds::hylla_card_style,
         settings_cmds::hylla_card_reparent,
         settings_cmds::hylla_card_history,
@@ -3117,6 +3147,7 @@ mod remote_host_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn showing_the_pairing_mints_a_one_time_v2_offer_and_showing_again_after_enrollment_mints_a_fresh_one(
     ) {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3216,6 +3247,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_pairing_qr_decodes_to_exactly_the_link_the_panel_shows() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3240,6 +3272,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn revoking_one_device_ends_only_its_sessions() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3295,6 +3328,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_expired_offer_is_refused_and_viewing_mints_a_fresh_one() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         // Stored expiry is whole seconds, so a 2 s lifetime leaves at least 1 s.
         let host = host(dir.path(), "2");
@@ -3320,6 +3354,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rotating_closes_an_already_admitted_connection() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3360,6 +3395,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn expiry_watcher_survives_a_failed_reconcile_and_reports_it() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(LINK_FILE);
         std::fs::write(&file, b"{not json").expect("a corrupt link file");
@@ -3401,6 +3437,7 @@ mod remote_host_tests {
 
     #[test]
     fn the_expiry_recheck_is_declared_and_an_invalid_one_refuses_the_launch() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let recheck_of = |host: Host| host.server.try_lock().expect("uncontended").recheck;
         let refusal = |recheck: Option<&str>| match Host::new(
@@ -3467,6 +3504,7 @@ mod remote_host_tests {
     /// where the capture reads them.
     #[tokio::test]
     async fn the_watcher_pushes_each_fault_and_its_recovery_to_the_panel_and_the_log() {
+        let _fresh = crate::modules::remote::testing::fresh();
         remote::log_capture::install();
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join(LINK_FILE);
@@ -3511,6 +3549,7 @@ mod remote_host_tests {
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_rotation_keeps_the_old_pairing_out_of_service_until_a_rotation_lands() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -3565,6 +3604,7 @@ mod remote_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_corrupt_link_file_leaves_the_app_launchable_and_rotation_recovers() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         std::fs::write(dir.path().join(LINK_FILE), b"{not json").expect("a corrupt link file");
         let host = host(dir.path(), "3600");
@@ -3587,6 +3627,7 @@ mod remote_host_tests {
     /// comes straight back, so this is never a revocation wearing another name.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pausing_cuts_the_live_phone_and_holds_a_new_one_off_until_it_resumes() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3639,6 +3680,7 @@ mod remote_host_tests {
     /// desktop is admitted the moment the pause lifts, with nothing tapped on the phone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resuming_on_the_desktop_admits_the_waiting_phone_at_once() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = std::sync::Arc::new(host(dir.path(), "3600"));
         host.start().await.expect("the server starts");
@@ -3673,6 +3715,7 @@ mod remote_host_tests {
     /// reads both and neither is exercised by calling the function directly.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn remote_connections_answers_the_live_phone_over_ipc_and_on_its_event() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3772,6 +3815,7 @@ mod remote_host_tests {
     /// off the literal event name the phone-side listener uses.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn holding_the_link_answers_what_landed_and_announces_it_to_every_window() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let host = host(dir.path(), "3600");
         host.start().await.expect("the server starts");
@@ -3931,6 +3975,7 @@ mod phone_link_host_tests {
     /// next pairing's change, and loses its row when it is unpaired.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn each_paired_device_keeps_its_own_routes_and_an_unpaired_one_loses_them() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route;
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
@@ -3990,6 +4035,7 @@ mod phone_link_host_tests {
     /// The next pairing names only addresses this desktop listens on, in the order asked.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pairing_listing_names_only_served_addresses_in_the_order_asked() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
@@ -4041,6 +4087,173 @@ mod phone_link_host_tests {
             .and_then(|l| l.local_addr())
             .expect("a free IPv6 loopback port")
             .port()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn offering_prior_value_is_scoped_to_the_invoking_window_over_ipc() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        app.manage(host);
+        let first = tauri::WebviewWindowBuilder::new(&app, "first", Default::default())
+            .build()
+            .expect("first window");
+        let second = tauri::WebviewWindowBuilder::new(&app, "second", Default::default())
+            .build()
+            .expect("second window");
+        let ask = |window, shown| {
+            tauri::test::get_ipc_response(
+                window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("app origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior boolean")
+        };
+        assert!(!ask(&first, true));
+        assert!(
+            !ask(&second, true),
+            "another window's mark is not this window's prior"
+        );
+        assert!(ask(&first, false));
+        assert!(ask(&second, false));
+        assert!(!ask(&first, false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn last_window_hiding_over_ipc_closes_its_offering_only_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}").parse().expect("loopback");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, port, 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("host starts");
+        assert!(!host.offering_now());
+        assert!(host
+            .server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .expect("server")
+            .enrolled_device_ids()
+            .is_empty());
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "offering-only", Default::default())
+            .build()
+            .expect("window");
+        let ask = |shown| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": shown})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .expect("IPC answer")
+            .deserialize::<bool>()
+            .expect("prior state")
+        };
+        assert!(
+            settles_at(addr, false).await,
+            "unused endpoint must start closed"
+        );
+        assert!(!ask(true));
+        assert!(
+            settles_at(addr, true).await,
+            "shown code must open its listener"
+        );
+        assert!(ask(false));
+        assert!(
+            settles_at(addr, false).await,
+            "last hidden code left its offering-only listener reachable"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_show_over_ipc_retries_an_inherited_offering_listener() {
+        let _fresh = crate::modules::remote::testing::fresh();
+        let dir = tempfile::tempdir().expect("test data");
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupied port");
+        let addr = occupied.local_addr().expect("address");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![remote_pairing_offering])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let db = SettingsDb::open_in_memory().await.expect("settings");
+        db.phone_link_set(&link(true, addr.port(), 3600))
+            .await
+            .expect("declaration");
+        db.seed_default_phone_link_routes().await.expect("routes");
+        let host = Host::declared(db, utf8(dir.path()), app.handle().clone());
+        host.start().await.expect("unused host starts");
+        // Fixture setup: an inherited shown mark can need its listener retried.
+        assert!(host.mark_offering("inherited", true));
+        app.manage(host);
+        let window = tauri::WebviewWindowBuilder::new(&app, "inherited", Default::default())
+            .build()
+            .expect("window");
+        let ask = || {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "remote_pairing_offering".to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(serde_json::json!({"shown": true})),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+        };
+        let rejected = app.state::<Host>().relisten().await;
+        assert!(rejected.is_err(), "occupied offering listener must reject");
+        assert!(
+            app.state::<Host>().offering_now(),
+            "inherited mark must survive rejection"
+        );
+        drop(occupied);
+        assert!(
+            settles_at(addr, false).await,
+            "external socket must be released"
+        );
+        let prior = ask()
+            .expect("repeated show succeeds")
+            .deserialize::<bool>()
+            .expect("prior");
+        assert!(prior);
+        assert!(
+            settles_at(addr, true).await,
+            "repeated show did not retry the inherited offering listener"
+        );
     }
 
     fn routed_app() -> tauri::AppHandle<tauri::test::MockRuntime> {
@@ -4171,6 +4384,7 @@ mod phone_link_host_tests {
     /// nothing; minting a code is not showing one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_network_is_listened_on_only_while_a_device_or_a_shown_code_uses_it() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::{Lan, Tailscale};
         let r = routed_host().await;
         let at_launch = bound(&r, (false, false)).await;
@@ -4226,6 +4440,7 @@ mod phone_link_host_tests {
     /// Both directions, and a pairing held to the next pairing's networks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_device_is_admitted_only_on_its_own_networks_and_refused_uniformly_elsewhere() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::{Lan, Tailscale};
         remote::log_capture::install();
         let r = routed_host().await;
@@ -4339,6 +4554,7 @@ mod phone_link_host_tests {
     /// pairing and the routes row stand.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_route_taken_away_mid_link_sends_the_phone_to_one_it_still_uses() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::Tailscale;
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
@@ -4373,6 +4589,7 @@ mod phone_link_host_tests {
     /// opens it again when it returns. Nothing paired or saved is lost.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_network_that_drops_and_returns_is_closed_then_served_again_with_nothing_lost() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::{Lan, Tailscale};
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
@@ -4435,6 +4652,7 @@ mod phone_link_host_tests {
     /// uniform refusal.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unpaired_phone_is_told_it_was_removed_and_a_stranger_still_is_not() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
@@ -4476,6 +4694,7 @@ mod phone_link_host_tests {
     /// with the time of the unpair; pairing it again drops the record.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_device_unpaired_while_offline_is_told_so_after_a_relaunch_until_it_pairs_again() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
@@ -4537,6 +4756,7 @@ mod phone_link_host_tests {
     /// is refused uniformly before it is shown and after it goes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pairing_code_pairs_only_while_a_window_shows_it() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let _device = pair_one(&r).await;
         let PairingView::On { link, .. } = r.host.view().await.expect("a code") else {
@@ -4586,6 +4806,7 @@ mod phone_link_host_tests {
     /// unseen for as long.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_network_gained_or_lost_is_served_within_the_declared_network_check() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::Lan;
         let r = routed_host().await;
         let declare = |ms: u64| {
@@ -4640,6 +4861,7 @@ mod phone_link_host_tests {
     /// written; a save reaches the running watcher at once, with no relaunch.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_network_check_is_shown_and_saved_from_settings_and_a_save_is_served_at_once() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::Lan;
         let r = routed_host().await;
         let missing = r.host.network_check_view().await.map_err(|e| e.errors);
@@ -4707,6 +4929,7 @@ mod phone_link_host_tests {
     /// in-app save is, within the row re-read, with no relaunch.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_network_check_set_over_mcp_is_served_without_a_relaunch() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::Route::Lan;
         let r = routed_host().await;
         let declare = |ms: u64| {
@@ -4744,6 +4967,7 @@ mod phone_link_host_tests {
     /// after still tells it it was removed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_device_the_desktop_unpairs_by_itself_is_saved_before_a_relaunch() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (_, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
@@ -4802,6 +5026,7 @@ mod phone_link_host_tests {
     /// again, the line goes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_corrupt_removed_record_is_shown_in_settings_until_it_reads() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let problem = |view: PairingView| match view {
             PairingView::On {
@@ -4844,6 +5069,7 @@ mod phone_link_host_tests {
     /// shows keeps them open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_that_goes_without_unmounting_closes_its_codes_networks() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let lan: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
@@ -4880,6 +5106,7 @@ mod phone_link_host_tests {
     /// and the link row is untouched.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pair_and_unpair_spam_and_code_toggling_settle_with_nothing_left_open() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let link_before = r.db.phone_link().await.expect("read");
         for _ in 0..4 {
@@ -4919,6 +5146,7 @@ mod phone_link_host_tests {
     /// pairing and every settings row are as they were.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_desktop_relaunched_mid_dial_admits_the_phone_again_with_its_data_intact() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
@@ -4975,6 +5203,7 @@ mod phone_link_host_tests {
     /// phone's paused loop does not redial.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_paused_desktop_holds_each_redial_for_the_park_bound_until_resume_or_unpair() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let r = routed_host().await;
         let (id, key) = pair_one(&r).await;
         let desktop = desktop_key(&r.host.view().await.expect("a view"));
@@ -5121,6 +5350,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unpairing_a_phone_forgets_its_push_token_and_keeps_the_paired_ones() {
+        let _fresh = crate::modules::remote::testing::fresh();
         use hylla_settings::ApnsEnvironment;
         let dir = tempfile::tempdir().expect("a temp dir");
         let (host, db) = host(dir.path(), Some(&link(true, free_port(), 3600))).await;
@@ -5160,6 +5390,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_brief_lock_on_settings_leaves_a_connected_phone_attached() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
@@ -5176,6 +5407,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lock_past_the_budget_takes_the_link_down_and_says_it_retries() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 50))).await;
@@ -5203,6 +5435,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_raw_zero_re_read_still_sees_a_repair_made_outside_the_app() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let path = utf8(&dir.path().join("settings.db"));
@@ -5231,6 +5464,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unreadable_row_repaired_outside_the_app_brings_the_link_back() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, path) = disk_host(dir.path(), Some(&polled(true, port, 100))).await;
@@ -5254,6 +5488,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_no_row_a_link_turned_on_outside_the_app_is_served() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, path) = disk_host(dir.path(), None).await;
@@ -5278,6 +5513,7 @@ mod phone_link_host_tests {
     /// second handle on the same file, never the host's own path.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn off_written_outside_the_app_closes_a_connected_phone_within_the_row_re_read() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = utf8(&dir.path().join("settings.db"));
         let port = free_port();
@@ -5309,6 +5545,7 @@ mod phone_link_host_tests {
     /// it is told to dial again, never that it was refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saving_with_the_link_on_tells_a_connected_phone_to_dial_again() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
@@ -5330,6 +5567,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saving_off_in_the_app_closes_a_connected_phone() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
@@ -5348,6 +5586,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unreadable_row_takes_the_running_link_down_and_names_the_row() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), Some(&polled(true, port, 100))).await;
@@ -5389,6 +5628,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_row_unreadable_at_launch_starts_off_with_its_fault_shown_and_a_save_repairs_it() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let db = SettingsDb::open_in_memory().await.expect("settings.db");
@@ -5462,6 +5702,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saving_on_and_off_in_settings_binds_and_unbinds_with_no_relaunch() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&link(false, port, 60))).await;
@@ -5524,6 +5765,7 @@ mod phone_link_host_tests {
     /// it; hiding it lets it go.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_saves_own_answer_says_on_and_nothing_listens_until_a_code_is_shown() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), None).await;
@@ -5567,6 +5809,7 @@ mod phone_link_host_tests {
     /// nothing and for the whole app.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_panel_is_told_which_shipped_commands_a_saved_list_leaves_out() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), None).await;
@@ -5623,6 +5866,7 @@ mod phone_link_host_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_address_this_machine_lacks_is_named_with_change_address_whether_or_not_a_code_shows(
     ) {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), None).await;
@@ -5696,6 +5940,7 @@ mod phone_link_host_tests {
     /// fault named by its key, never a quiet fall back to the shipped order.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_address_order_is_read_from_settings_db_and_a_missing_row_says_so() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let (host, db) = host(dir.path(), None).await;
         let missing = host.address_order().await;
@@ -5722,6 +5967,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn on_with_no_address_is_refused_with_one_line_and_nothing_written() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), None).await;
@@ -5749,6 +5995,7 @@ mod phone_link_host_tests {
     /// open panel must hear of it, or its switch and Save still say on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_outside_turn_off_is_announced_though_no_fault_comes_with_it() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), Some(&polled(true, port, 100))).await;
@@ -5788,6 +6035,7 @@ mod phone_link_host_tests {
     /// must notice it on its own clock, or open panels keep saying on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_that_dies_is_announced_with_no_row_change() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&polled(true, port, 100))).await;
@@ -5825,6 +6073,7 @@ mod phone_link_host_tests {
     /// say it stopped, and no pairing code is handed out for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_whose_task_ended_reads_stopped_not_listening() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, _db) = host(dir.path(), Some(&link(true, port, 3600))).await;
@@ -5877,6 +6126,7 @@ mod phone_link_host_tests {
     /// on. The default suite proves classification and binding on loopback.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_offered_address_is_one_this_machine_can_serve_on() {
+        let _fresh = crate::modules::remote::testing::fresh();
         if std::env::var_os(REAL_ADDRESSES_OPT_IN).as_deref() != Some("1".as_ref()) {
             eprintln!("OPTED OUT: real-address bind not tested (set {REAL_ADDRESSES_OPT_IN}=1)");
             return;
@@ -5918,6 +6168,7 @@ mod phone_link_host_tests {
     /// up on its own.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_edit_written_elsewhere_is_served_by_the_watcher_with_no_relaunch() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), Some(&link(false, port, 1))).await;
@@ -5940,6 +6191,7 @@ mod phone_link_host_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_every_network_address_is_refused_by_the_save_and_again_at_the_point_of_use() {
+        let _fresh = crate::modules::remote::testing::fresh();
         let dir = tempfile::tempdir().expect("a temp dir");
         let port = free_port();
         let (host, db) = host(dir.path(), Some(&link(false, port, 60))).await;

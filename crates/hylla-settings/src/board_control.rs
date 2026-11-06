@@ -1010,7 +1010,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let db = SettingsDb::open(&path).await.expect("open");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("open");
         db.board_column_remove("drafts").await.expect("remove");
         db.conn()
             .execute_batch(&format!(
@@ -1020,7 +1022,9 @@ mod tests {
             .await
             .expect("rewind");
         drop(db);
-        let db = SettingsDb::open(&path).await.expect("replay");
+        let db = SettingsDb::open_before_command_step(&path)
+            .await
+            .expect("replay");
         assert!(
             !db.vocab_column_list(None)
                 .await

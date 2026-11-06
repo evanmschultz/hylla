@@ -153,6 +153,12 @@ impl From<WorkError> for BoardSearchRefusal {
     }
 }
 
+impl From<hylla_config::BoardSearchError> for BoardSearchRefusal {
+    fn from(error: hylla_config::BoardSearchError) -> Self {
+        Self::from(SettingsError::from(error))
+    }
+}
+
 impl From<SettingsError> for BoardSearchRefusal {
     fn from(e: SettingsError) -> Self {
         Self::Settings(Box::new(e))
@@ -350,6 +356,7 @@ pub async fn search_board_withholding(
     req: BoardSearchRequest,
     withheld: BTreeSet<String>,
 ) -> Result<BoardSearchAnswer, BoardSearchRefusal> {
+    let started = std::time::Instant::now();
     if let Some(kinds) = &req.kinds {
         match settings {
             Some(settings) => settings.check_board_kind_filter(kinds).await?,
@@ -370,51 +377,63 @@ pub async fn search_board_withholding(
         }
         Err(e) => return Err(e),
     };
-    let modes = offered_modes(setting.as_ref(), cascade);
-    let limit = match req.limit {
-        Some(0) => return Err(BoardSearchRefusal::ZeroLimit),
-        Some(n) => usize::try_from(n).ok().and_then(NonZeroUsize::new),
-        None => None,
-    };
-    let off = || BoardSearchRefusal::EmbeddingsOff { mode };
-    let embedding = match &setting {
-        Some(setting) => setting.embedding()?,
-        None => None,
-    };
-    // A mode this host does not offer is refused whether or not words came
-    // with it, so no caller reads an unfiltered board as a search by meaning.
-    if !modes.contains(&mode) {
-        return Err(match embedding {
-            None => off(),
-            Some(_) => BoardSearchRefusal::ModelsNotWired,
-        });
-    }
-    let query: Option<BoardQuery> = match (req.query, &setting) {
-        (None, _) => None,
-        (Some(text), Some(setting)) if mode == SearchMode::Mixed => Some(
-            mode.query(text, Some(mixed_weights(setting, cascade)?))
-                .ok_or_else(off)?,
-        ),
-        (Some(text), _) => Some(mode.query(text, None).ok_or_else(off)?),
-    };
-    let vectors = match (&query, embedding) {
-        (Some(q), Some(embedding)) if q.needs_vectors() => {
-            Some(vectors(work, cascade, embedding, mode).await?)
+    let deadline = setting
+        .as_ref()
+        .and_then(|s| s.search_deadline_ms)
+        .map(|budget| crate::search::SearchDeadline::new(started, budget))
+        .transpose()?;
+    let setup = async {
+        let modes = offered_modes(setting.as_ref(), cascade);
+        let limit = match req.limit {
+            Some(0) => return Err(BoardSearchRefusal::ZeroLimit),
+            Some(n) => usize::try_from(n).ok().and_then(NonZeroUsize::new),
+            None => None,
+        };
+        let off = || BoardSearchRefusal::EmbeddingsOff { mode };
+        let embedding = match &setting {
+            Some(setting) => setting.embedding()?,
+            None => None,
+        };
+        // A mode this host does not offer is refused whether or not words came
+        // with it, so no caller reads an unfiltered board as a search by meaning.
+        if !modes.contains(&mode) {
+            return Err(match embedding {
+                None => off(),
+                Some(_) => BoardSearchRefusal::ModelsNotWired,
+            });
         }
-        _ => None,
+        let query: Option<BoardQuery> = match (req.query, &setting) {
+            (None, _) => None,
+            (Some(text), Some(setting)) if mode == SearchMode::Mixed => Some(
+                mode.query(text, Some(mixed_weights(setting, cascade)?))
+                    .ok_or_else(off)?,
+            ),
+            (Some(text), _) => Some(mode.query(text, None).ok_or_else(off)?),
+        };
+        let vectors = match (&query, embedding) {
+            (Some(q), Some(embedding)) if q.needs_vectors() => {
+                Some(vectors(work, cascade, embedding, mode).await?)
+            }
+            _ => None,
+        };
+        let search = BoardSearch {
+            columns: req.columns.map(|c| c.into_iter().collect::<BTreeSet<_>>()),
+            states: req.states.map(|s| s.into_iter().collect::<BTreeSet<_>>()),
+            kinds: req.kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>()),
+            query,
+            every_word: req.every_word,
+            limit,
+            after: req.cursor,
+            withheld,
+        };
+        Ok::<_, BoardSearchRefusal>((search, vectors, modes))
     };
-    let search = BoardSearch {
-        columns: req.columns.map(|c| c.into_iter().collect::<BTreeSet<_>>()),
-        states: req.states.map(|s| s.into_iter().collect::<BTreeSet<_>>()),
-        kinds: req.kinds.map(|k| k.into_iter().collect::<BTreeSet<_>>()),
-        query,
-        every_word: req.every_word,
-        limit,
-        after: req.cursor,
-        withheld,
+    let (search, vectors, modes) = match deadline {
+        Some(deadline) => deadline.run(setup).await?,
+        None => setup.await?,
     };
     let page = work
-        .search_board_deciding(&search, vectors.as_ref(), settings)
+        .search_board_before(&search, vectors.as_ref(), settings, deadline)
         .await?;
     Ok(BoardSearchAnswer {
         at_seq: page.at.value() / hylla_model::Snapshot::SCALE,

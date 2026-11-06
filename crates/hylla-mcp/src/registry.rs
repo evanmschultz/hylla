@@ -774,8 +774,24 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_board_pending",
+        summary: "Lists this channel author's unreceived board items without writing receipts. Includes card and item ids and delivery state. Optional limit and cursor page the full visible pending set; truncated and next_cursor report omitted items. total is null unless the whole set was scanned from the beginning. A pinned channel sees only its own card.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_ack_batch",
+        summary: "Records receipt of named board items for this channel author in one atomic write. Every card and item is validated before any receipt is written. A pinned channel can acknowledge only its own card; repeated items are returned once and already received items write nothing.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_board_get",
-        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, with given declared kinds, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out.",
+        summary: "Orch-only: lists kanban cards with their comments, questions and outcomes. Archived cards are left out unless include_archived is true. Optional filters keep only cards in given columns, with given declared kinds, given cards (card_ids), or changed after an updated_seq (changed_since); include_threads false leaves threads out and keeps their counts. The filtered field counts what each filter left out; under card_ids it holds no on_board or archived count, because no other card is read, and naming an archived card without include_archived refuses the read.",
         category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -821,6 +837,38 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::Sm,
         planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_settings_board_catchup_get",
+        summary: "Orch-only: reads the declared board catch-up lease, renewal, rescan, recovery page bounds and shutdown budget. Reports absence without defaults.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_catchup_set",
+        summary: "Orch-only: declares board catch-up bounds. Every field must be positive and renew_ms must be less than lease_ms. The shipped values are editable policy, not measured optimal bounds.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_delivery_get",
+        summary: "Orch-only: reads declared board delivery exclusions. Items on matching card states or columns are not delivered and need no acknowledgement. Reports absence without defaults.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_board_delivery_set",
+        summary: "Orch-only: declares board delivery exclusions through settings approval. Either a matching state or declared column suppresses delivery without receipts; moving out restores unreceived items. Empty lists exclude nothing.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
     // The orchestrator's own board writes. `Sm`: an unpinned serve only, since
     // the author is a free argument rather than a pin.
     ToolSpec {
@@ -852,7 +900,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_card_edit",
-        summary: "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns.",
+        summary: "Orch-only: changes a board card's title, its text, or both; the text is Markdown, shown rendered. Only the card's author, or an editor the card names, changes its title and text; anyone else is refused as not-the-author and adds a comment instead, and nobody but the person changes the person's own cards. editors, on its own, sets who besides the author may edit, by name, [] for no one: only the author names editors, and an editor cannot name more. The earlier text stays in the card's history, and a line in its thread says who changed what. to, on its own, changes who the card goes to: each name added is told once, by the card, and each name removed hears nothing more. A version from the caller's last read refuses a card changed since as drift. links replaces the card's links, and omitted keeps them: give each a key and write [label](./ref/<key>) in the text; a file link attaches the file to the card, pinned to the commit HEAD is at in its folder, so it always shows the lines linked, and whoever opens it in Hylla is asked first whether they trust the file; a person link mentions someone on the card or named in to, by the name they write under, and sends nothing (only to sends); a card may link itself, by the card_id hylla_card_get returns.",
         category: ToolCategory::Work,
         mutating: true,
         authority: AuthorityClass::Sm,
@@ -1547,6 +1595,10 @@ mod tests {
             "hylla_board_search",
             "hylla_settings_board_search_get",
             "hylla_settings_board_search_set",
+            "hylla_settings_board_catchup_get",
+            "hylla_settings_board_catchup_set",
+            "hylla_settings_board_delivery_get",
+            "hylla_settings_board_delivery_set",
             "hylla_card_create",
             "hylla_card_move",
             "hylla_card_pin",
@@ -1621,6 +1673,7 @@ mod tests {
             "hylla_card_outcome",
             "hylla_card_batch",
             "hylla_card_ack",
+            "hylla_card_ack_batch",
         ]
         .into_iter()
         .collect();
@@ -1720,10 +1773,16 @@ mod tests {
             ("hylla_card_ask", Wc),
             ("hylla_card_outcome", Wc),
             ("hylla_card_ack", Wc),
+            ("hylla_card_ack_batch", Wc),
+            ("hylla_board_pending", O),
             ("hylla_board_get", Sm),
             ("hylla_board_search", Sm),
             ("hylla_settings_board_search_get", Sm),
             ("hylla_settings_board_search_set", Sm),
+            ("hylla_settings_board_catchup_get", Sm),
+            ("hylla_settings_board_catchup_set", Sm),
+            ("hylla_settings_board_delivery_get", Sm),
+            ("hylla_settings_board_delivery_set", Sm),
             ("hylla_card_create", Sm),
             ("hylla_card_move", Sm),
             ("hylla_card_pin", Sm),
@@ -2140,6 +2199,26 @@ mod tests {
             BTreeMap::new(),
             "these take links and do not say how to link"
         );
+    }
+
+    /// An agent reads who may change a card's words from the tool itself:
+    /// the author, an editor the card names, and on the person's own card
+    /// the person alone; and that only the author names editors.
+    #[test]
+    fn the_card_edit_summary_says_who_may_change_a_cards_words() {
+        let spec = find("hylla_card_edit").expect("hylla_card_edit is registered");
+        for said in [
+            "Only the card's author, or an editor the card names, changes its title and text",
+            "nobody but the person changes the person's own cards",
+            "only the author names editors, and an editor cannot name more",
+            "not-the-author",
+        ] {
+            assert!(
+                spec.summary.contains(said),
+                "missing {said:?}: {}",
+                spec.summary
+            );
+        }
     }
 
     /// GENERATED TOOL DOCS (INV-141): the description an agent's `tools/list`

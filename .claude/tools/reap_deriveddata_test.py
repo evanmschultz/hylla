@@ -14,7 +14,7 @@ import reap  # noqa: E402
 BOX = tempfile.mkdtemp(dir="/private/tmp", prefix="reap-dd-box-")
 atexit.register(shutil.rmtree, BOX, True)
 os.environ[reap.CONFINE_VAR] = BOX
-NOTHING_HELD = "p1\nn/dev/null\n"
+NOTHING_HELD = "p1\nf0\nn/dev/null\n"
 
 
 class DerivedData(unittest.TestCase):
@@ -66,7 +66,7 @@ class DerivedData(unittest.TestCase):
         os.makedirs(bad)
         with open(os.path.join(bad, "info.plist"), "w") as fh:
             fh.write("not a plist")
-        rep = self.reap_dd(held=f"p1\nn{os.path.join(held, 'Build')}\n")
+        rep = self.reap_dd(held=f"p1\nfcwd\nn{os.path.join(held, 'Build')}\n")
         kept = dict(rep["kept"])
         self.assertTrue(os.path.isdir(held) and os.path.isdir(bad))
         self.assertIn("running process", kept[held])

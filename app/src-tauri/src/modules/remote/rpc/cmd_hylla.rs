@@ -211,6 +211,8 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sync_settings(),
         settings_cmds::hylla_board_search("request"),
         settings_cmds::hylla_board_search_retry(),
+        settings_cmds::hylla_board_delivery_settings_get(),
+        settings_cmds::hylla_board_delivery_settings_set("settings"),
         settings_cmds::hylla_card_delete("request"),
         settings_cmds::hylla_card_move("request"),
         settings_cmds::hylla_card_archive("request"),
@@ -226,6 +228,11 @@ pub(super) fn register<R: Runtime>(table: &mut Table, app: &AppHandle<R>) {
         settings_cmds::hylla_board_sub_cards("request"),
         settings_cmds::hylla_board_session_remove("request"),
         settings_cmds::hylla_board_tag("request"),
+        // The person's drafts, so the phone and the iPad open what the Mac
+        // or each other started (DL-738).
+        settings_cmds::hylla_draft_get("request"),
+        settings_cmds::hylla_draft_save("request"),
+        settings_cmds::hylla_draft_clear("request"),
         settings_cmds::hylla_workflow_upsert("definition"),
         settings_cmds::hylla_workflow_list(),
         settings_cmds::hylla_workflow_get("id"),
@@ -517,6 +524,8 @@ mod tests {
     /// Without the graph backend every arm answers with the refusal, not a panic.
     #[tokio::test]
     async fn an_arm_on_a_desktop_without_the_graph_backend_refuses_naming_it() {
+        // The outbound queue takes a connection number from the shared counter.
+        let _fresh = testing::fresh();
         let mut table = Table::default();
         super::register(&mut table, &mock_app_handle());
         let arm = table.arms.get("hylla_harness_list").expect("an arm");
@@ -783,6 +792,7 @@ mod tests {
     /// past what anyone declares, still crosses whole in parts both ways.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_thresholds_row_crosses_the_phone_link_whole_at_realistic_and_larger_sizes() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -848,6 +858,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn c_group_over_rpc_equals_the_direct_call() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let repo_dir = tempfile::tempdir().expect("tempdir");
         let repo = fixture_repo(repo_dir.path());
@@ -1592,6 +1603,20 @@ mod tests {
         let d = seen(settings_cmds::hylla_board_search_retry(st()).await);
         assert!(r.is_ok(), "{r:?}");
         pairs.push(("hylla_board_search_retry", r, d));
+        let delivery = json!({"skip_states":["archived"],"skip_columns":[]});
+        let r = p
+            .call(
+                "hylla_board_delivery_settings_set",
+                json!({"settings":delivery}),
+            )
+            .await;
+        let d = seen(settings_cmds::hylla_board_delivery_settings_set(st(), from(&delivery)).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_delivery_settings_set", r, d));
+        let r = p.call("hylla_board_delivery_settings_get", json!({})).await;
+        let d = seen(settings_cmds::hylla_board_delivery_settings_get(st()).await);
+        assert!(r.is_ok(), "{r:?}");
+        pairs.push(("hylla_board_delivery_settings_get", r, d));
         let gone = json!({
             "card_id": "hylla.work@main/card/no-such-card",
             "card_version": "",
@@ -1719,6 +1744,25 @@ mod tests {
             "{r:?}"
         );
         pairs.push(("hylla_board_tag", r, d));
+        let none = json!({"card_id": "hylla.work@main/card/no-such-card"});
+        let r = p.call("hylla_draft_get", json!({"request": none})).await;
+        let d = seen(settings_cmds::hylla_draft_get(st(), from(&none)).await);
+        assert_eq!(r, Ok(json!(null)));
+        pairs.push(("hylla_draft_get", r, d));
+        let save = json!({"card_id": "hylla.work@main/card/no-such-card", "text": "x", "to": []});
+        let r = p.call("hylla_draft_save", json!({"request": save})).await;
+        let d = seen(settings_cmds::hylla_draft_save(st(), from(&save)).await);
+        assert!(matches!(&r, Err(m) if m.contains("no-such-card")), "{r:?}");
+        pairs.push(("hylla_draft_save", r, d));
+        let clear =
+            json!({"card_id": "hylla.work@main/card/no-such-card", "base": "no-such-version"});
+        let r = p.call("hylla_draft_clear", json!({"request": clear})).await;
+        let d = seen(settings_cmds::hylla_draft_clear(st(), from(&clear)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("no-such-version")),
+            "{r:?}"
+        );
+        pairs.push(("hylla_draft_clear", r, d));
 
         // A new attachment's place, and its refusals, read the same on both.
         let open = || handle.state::<WorkspaceRegistry>();
@@ -1963,6 +2007,7 @@ mod tests {
     /// ones open on the computer is refused, and so is a part out of order.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_sends_a_new_file_in_parts_into_the_projects_folder() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2135,6 +2180,7 @@ mod tests {
     /// is refused in plain words, and no copy of the bytes is ever written.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_an_attachment_by_id_only_and_never_a_changed_file() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2350,6 +2396,7 @@ mod tests {
     /// in one frame and no other bytes are served.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_linked_file_by_its_pin_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2526,6 +2573,7 @@ mod tests {
     /// refused as an attached one is. A card's link status crosses as well.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_pages_the_link_picker_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let elsewhere = tempfile::tempdir().expect("elsewhere");
         let app = tauri::test::mock_app();
@@ -2718,6 +2766,7 @@ mod tests {
     /// which is no change to the branch the link compares with.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_reads_a_commit_pinned_file_in_parts_within_the_frame_bound() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -2898,6 +2947,7 @@ mod tests {
     /// frame bound. Nothing is refused for its size and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_card_of_pinned_file_links_reaches_the_phone_whole_with_every_pin() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3102,6 +3152,7 @@ mod tests {
     /// desktop meets the same refusal the phone would.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_answers_a_board_card_question() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3166,6 +3217,7 @@ mod tests {
     /// is refused, and the desktop's own command answers each alike.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_approves_and_denies_a_settings_request() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3316,6 +3368,7 @@ mod tests {
     /// they pass the bound. None is refused for its size, and nothing is cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_board_growing_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3437,6 +3490,7 @@ mod tests {
     /// change, every name, nothing cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_settings_request_past_the_frame_bound_reaches_the_phone_whole() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3503,6 +3557,7 @@ mod tests {
     /// the same answer. An explicit empty pick is still refused alike on both.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_older_phone_that_names_no_one_can_still_write() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let app = tauri::test::mock_app();
         let (state, _storage) = hylla::test_state(root.path()).await;
@@ -3607,6 +3662,582 @@ mod tests {
         assert_eq!(to_of(&Value::String(d.node_id)).await, defaults);
     }
 
+    /// A key used again is refused with the node it saved. That refusal reaches
+    /// the phone as the JSON text of the desktop's own, field for field: the
+    /// phone is where a send loses its reply, and without the field its
+    /// composer cannot tell the same words already saved from a real refusal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_already_saved_refusal_reaches_the_phone_with_its_node() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .vocab_column_declare("todo", 1000)
+            .await
+            .expect("column");
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+
+        let server = testing::serve(
+            &declaration("hylla_card_comment,hylla_card_create"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+
+        let create = |title: &str| {
+            json!({
+                "key": "k-again", "title": title, "column": "todo", "to": ["planner"],
+            })
+        };
+        let made = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("From the phone")}),
+            )
+            .await
+            .expect("the card is made");
+        let comment = |text: &str| {
+            json!({
+                "card_id": made["card_id"], "key": "c-again", "text": text, "to": ["planner"],
+            })
+        };
+        let said = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("First words.")}),
+            )
+            .await
+            .expect("the comment is written");
+
+        let r = p
+            .call(
+                "hylla_card_comment",
+                json!({"request": comment("New words.")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_comment(st(), open(), from(&comment("New words."))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], said["node_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+
+        let r = p
+            .call(
+                "hylla_card_create",
+                json!({"request": create("A new title")}),
+            )
+            .await;
+        let d = seen_typed(
+            attachments::hylla_card_create(st(), open(), from(&create("A new title"))).await,
+        );
+        let refusal: Value =
+            serde_json::from_str(r.as_ref().expect_err("the key is used")).expect("json");
+        assert_eq!(refusal["already_saved"], json!(true), "{refusal}");
+        assert_eq!(refusal["node_id"], made["card_id"], "{refusal}");
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+    }
+
+    /// A draft started with no one picked is saved, continued and sent from
+    /// the phone as from the desktop, each through the desktop's own command:
+    /// Save draft needs no recipient; a save over a change the other device
+    /// made is refused and writes nothing; leaving Drafts while it names no
+    /// one is refused, naming why; once someone is picked it goes to them and
+    /// no default rides along (DL-720). A card someone else made keeps its
+    /// maker's words. Every refusal reads the same on both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_for_no_one_is_saved_continued_and_sent_from_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .board_recipients_set(&hylla_settings::BoardRecipients {
+                default: vec!["orchestrator".to_owned(), "planner".to_owned()],
+            })
+            .await
+            .expect("recipients");
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let open = || handle.state::<WorkspaceRegistry>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_card_create,hylla_card_edit,hylla_card_move"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let id_of = |id: &str| hylla_fe_api::parse_node_id(id).expect("id parses");
+
+        // Save draft: no one picked, into Drafts, alike on both.
+        let draft = |key: &str| json!({"key": key, "title": "An idea", "body": "first words", "column": "drafts", "to": []});
+        let made = p
+            .call("hylla_card_create", json!({"request": draft("d-phone")}))
+            .await
+            .expect("the phone saves a draft for no one");
+        let desk = attachments::hylla_card_create(st(), open(), from(&draft("d-desk")))
+            .await
+            .expect("the desktop saves one too");
+        for id in [made["card_id"].as_str().expect("id"), desk.card_id.as_str()] {
+            let saved = work.node(&id_of(id)).await.expect("saved");
+            assert!(
+                saved.to.is_empty(),
+                "a draft goes to no one: {:?}",
+                saved.to
+            );
+            assert_eq!(saved.column.as_deref(), Some("drafts"));
+        }
+
+        // The phone continues the draft the desktop started.
+        let card = desk.card_id.clone();
+        let first = work
+            .node(&id_of(&card))
+            .await
+            .expect("read")
+            .uuid
+            .to_string();
+        let edit = |version: &str, title: &str| json!({"card_id": card, "card_version": version, "title": title, "body": "written further"});
+        let after = p
+            .call(
+                "hylla_card_edit",
+                json!({"request": edit(&first, "A sharper idea")}),
+            )
+            .await
+            .expect("the phone edits the desktop's draft");
+        let now = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(now.title.as_deref(), Some("A sharper idea"));
+        assert_eq!(now.body, "written further");
+        assert_eq!(after["version"], json!(now.uuid.to_string()));
+
+        // A save made over the phone's change is refused on both; the text
+        // the phone saved stays.
+        let r = p
+            .call("hylla_card_edit", json!({"request": edit(&first, "Stale")}))
+            .await;
+        let d =
+            seen(settings_cmds::hylla_card_edit(st(), open(), from(&edit(&first, "Stale"))).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("reload and try again")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        let kept = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(kept.title.as_deref(), Some("A sharper idea"));
+
+        // Leaving Drafts while it names no one is refused, naming why.
+        let version = kept.uuid.to_string();
+        let out =
+            |version: &str| json!({"card_id": card, "card_version": version, "column": "ready"});
+        let r = p
+            .call("hylla_card_move", json!({"request": out(&version)}))
+            .await;
+        let d = seen(settings_cmds::hylla_card_move(st(), from(&out(&version))).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("goes to no one yet, so it stays in Drafts")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        let stayed = work.node(&id_of(&card)).await.expect("read");
+        assert_eq!(stayed.column.as_deref(), Some("drafts"));
+        assert_eq!(stayed.uuid.to_string(), version, "nothing was written");
+
+        // Picked on the phone, it goes to that one alone.
+        let pick = json!({"card_id": card, "card_version": version, "to": ["planner"]});
+        let picked = p
+            .call("hylla_card_edit", json!({"request": pick}))
+            .await
+            .expect("the phone picks who gets it");
+        let version = picked["version"].as_str().expect("version").to_owned();
+        let sent = p
+            .call("hylla_card_move", json!({"request": out(&version)}))
+            .await
+            .expect("now it is sent");
+        assert_eq!(sent["column"], json!("ready"));
+        let head = work.head().await.expect("head");
+        let line = head
+            .sources_into(&id_of(&card), hylla_fe_api::WorkEdgeKind::On)
+            .iter()
+            .map(|id| head.node(id).expect("line"))
+            .rfind(|n| n.change.is_some())
+            .expect("the move's line");
+        assert_eq!(line.to, ["planner"], "no default rides along");
+
+        // A card someone else made keeps its maker's words, on both.
+        let theirs = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "agents-own".to_owned(),
+                    author: hylla_fe_api::Author::new("builder").expect("author"),
+                    title: "Agent's card".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let rewrite = json!({
+            "card_id": theirs.id.as_str(), "card_version": theirs.uuid.to_string(),
+            "title": "Taken over",
+        });
+        let r = p.call("hylla_card_edit", json!({"request": rewrite})).await;
+        let d = seen(settings_cmds::hylla_card_edit(st(), open(), from(&rewrite)).await);
+        assert!(
+            matches!(&r, Err(m) if m.contains("Only builder, who made this card, can change its title or text")),
+            "{r:?}"
+        );
+        assert_eq!(r, d, "the phone and the desktop refuse alike");
+        assert_eq!(
+            work.node(&theirs.id).await.expect("read").title.as_deref(),
+            Some("Agent's card")
+        );
+
+        // Who may edit is the author's to name: the person names none on an
+        // agent's card, and the person's own cards name none at all; alike on
+        // both, and nothing is written.
+        for (on, version, words) in [
+            (
+                theirs.id.as_str().to_owned(),
+                theirs.uuid.to_string(),
+                "Only builder, who made this card, names who may edit it",
+            ),
+            (
+                card.clone(),
+                work.node(&id_of(&card))
+                    .await
+                    .expect("read")
+                    .uuid
+                    .to_string(),
+                "Nobody but the person edits the person's own cards",
+            ),
+        ] {
+            let naming = json!({"card_id": on, "card_version": version, "editors": ["librarian"]});
+            let r = p.call("hylla_card_edit", json!({"request": naming})).await;
+            let d = seen(settings_cmds::hylla_card_edit(st(), open(), from(&naming)).await);
+            assert!(matches!(&r, Err(m) if m.contains(words)), "{r:?}");
+            assert_eq!(r, d, "the phone and the desktop refuse alike");
+            assert!(work
+                .node(&id_of(&on))
+                .await
+                .expect("read")
+                .editors
+                .is_empty());
+        }
+    }
+
+    /// A comment draft the desktop saved with no one picked opens on the
+    /// phone, is written further there over the version it read, and a save
+    /// over a version the other device replaced is answered stale with that
+    /// text, alike on both; the phone then removes it once sent (DL-738).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_comment_draft_opens_and_continues_on_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "plan".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Plan".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = |text: &str, base: Option<&str>| {
+            let mut request = json!({"card_id": card.id.as_str(), "text": text, "to": []});
+            if let Some(base) = base {
+                request["base"] = json!(base);
+            }
+            request
+        };
+
+        // Started on the desktop for no one; the phone opens it.
+        let made = settings_cmds::hylla_draft_save(st(), from(&save("Begun on the Mac", None)))
+            .await
+            .expect("the desktop saves");
+        let hylla_fe_api::drafts::DraftSaveOutcome::Saved { draft: made } = made else {
+            panic!("not saved: {made:?}");
+        };
+        let opened = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("the phone reads it");
+        assert_eq!(opened["text"], json!("Begun on the Mac"));
+        assert_eq!(opened["to"], json!([]));
+        assert_eq!(opened["version"], json!(made.version));
+
+        // Written further on the phone, over the version it read.
+        let further = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": save("Finished on the phone", Some(&made.version))}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(further["outcome"], json!("saved"));
+        let version = further["draft"]["version"]
+            .as_str()
+            .expect("version")
+            .to_owned();
+
+        // A save over the version the phone replaced: stale, alike on both,
+        // carrying the phone's text; nothing is written.
+        let stale = save("The Mac's late words", Some(&made.version));
+        let r = p
+            .call("hylla_draft_save", json!({"request": stale}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&stale))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("stale"));
+        assert_eq!(r["current"]["text"], json!("Finished on the phone"));
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let kept = settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .expect("kept");
+        assert_eq!(kept.text, "Finished on the phone");
+
+        // Sent on the phone: its copy goes, and both read none.
+        let cleared = p
+            .call(
+                "hylla_draft_clear",
+                json!({"request": {"card_id": card.id.as_str(), "base": version}}),
+            )
+            .await
+            .expect("the phone removes it");
+        assert_eq!(cleared["outcome"], json!("cleared"));
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null));
+        assert!(settings_cmds::hylla_draft_get(st(), from(&target))
+            .await
+            .expect("read")
+            .is_none());
+    }
+
+    /// A draft save on an archived card is answered `archived` with the words
+    /// the person reads, alike on the phone and the desktop, and keeps
+    /// nothing; once unarchived, the phone's save lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_on_an_archived_card_is_refused_alike_on_the_phone() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let st = || handle.state::<HyllaState>();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "shelved".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Shelved".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let archived = work
+            .archive_card(
+                &card,
+                hylla_fe_api::Author::new("developer").expect("author"),
+            )
+            .await
+            .expect("archived");
+        let target = json!({"card_id": card.id.as_str()});
+        let save = json!({"card_id": card.id.as_str(), "text": "Typed on the phone", "to": []});
+
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        let d = settings_cmds::hylla_draft_save(st(), from(&save))
+            .await
+            .expect("answered");
+        assert_eq!(
+            r,
+            json!({
+                "outcome": "archived",
+                "message": "This card is archived. Unarchive it to keep writing.",
+            })
+        );
+        assert_eq!(r, serde_json::to_value(&d).expect("wire"), "alike on both");
+        let r = p
+            .call("hylla_draft_get", json!({"request": target}))
+            .await
+            .expect("read");
+        assert_eq!(r, json!(null), "nothing kept");
+
+        work.unarchive_card(
+            &archived,
+            hylla_fe_api::Author::new("developer").expect("author"),
+        )
+        .await
+        .expect("unarchived");
+        let r = p
+            .call("hylla_draft_save", json!({"request": save}))
+            .await
+            .expect("answered");
+        assert_eq!(r["outcome"], json!("saved"), "{r}");
+    }
+
+    /// A draft at the declared size, made of text the wire must escape and
+    /// four-byte characters, crosses the phone link in parts and reads back
+    /// whole; one character more is refused, and nothing is kept for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_draft_at_the_size_limit_crosses_the_phone_link_whole() {
+        let _fresh = testing::fresh();
+        let root = tempfile::tempdir().expect("tempdir");
+        let app = tauri::test::mock_app();
+        let (state, _storage) = hylla::test_state(root.path()).await;
+        app.manage(state);
+        app.manage(WorkspaceRegistry::default());
+        let handle = app.handle().clone();
+        let work = hylla::test_runner_work(root.path()).await;
+        let server = testing::serve(
+            &declaration("hylla_draft_get,hylla_draft_save,hylla_draft_clear"),
+            &handle,
+        )
+        .await
+        .expect("a whole declaration starts")
+        .expect("a declared bind yields a server");
+        let mut p = Phone {
+            ws: phone(&server).await,
+            next_id: 0,
+        };
+        let card = work
+            .create_card(
+                hylla_fe_api::NewCard {
+                    key: "big".to_owned(),
+                    author: hylla_fe_api::Author::new("planner").expect("author"),
+                    title: "Big".to_owned(),
+                    column: "ready".to_owned(),
+                    body: "its words".to_owned(),
+                    to: Vec::new(),
+                },
+                &hylla_fe_api::DeclaredColumns::new(["ready"]).expect("columns"),
+            )
+            .await
+            .expect("an agent's card");
+        let text: String = "\"\\\u{1}\u{1F600}".repeat(5_000);
+        assert_eq!(text.chars().count(), 20_000);
+        let saved = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": text, "to": []}}),
+            )
+            .await
+            .expect("the phone saves");
+        assert_eq!(saved["outcome"], json!("saved"));
+        let read = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("the phone reads it");
+        assert_eq!(
+            read["text"].as_str(),
+            Some(text.as_str()),
+            "read back whole"
+        );
+
+        let more = format!("{text}x");
+        let version = saved["draft"]["version"].as_str().expect("version");
+        let over = p
+            .call(
+                "hylla_draft_save",
+                json!({"request": {"card_id": card.id.as_str(), "text": more, "to": [], "base": version}}),
+            )
+            .await;
+        assert!(over.is_err(), "one character over is refused: {over:?}");
+        let kept = p
+            .call(
+                "hylla_draft_get",
+                json!({"request": {"card_id": card.id.as_str()}}),
+            )
+            .await
+            .expect("read");
+        assert_eq!(
+            kept["text"].as_str(),
+            Some(text.as_str()),
+            "the kept text stays"
+        );
+    }
+
     /// Bytes no file in these tests holds by chance.
     const SECRET: &[u8] = b"outside-every-open-folder-5d0c2a";
 
@@ -3675,6 +4306,7 @@ mod tests {
     /// cannot read the file back. A file inside the open folder still attaches.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_phone_cannot_attach_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();
@@ -3768,6 +4400,7 @@ mod tests {
     /// with no files needs no folder open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn the_phone_cannot_send_an_answer_with_a_file_outside_the_open_folders() {
+        let _fresh = testing::fresh();
         let root = tempfile::tempdir().expect("tempdir");
         let (_elsewhere, secret) = secret_file();
         let app = tauri::test::mock_app();

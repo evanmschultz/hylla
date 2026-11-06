@@ -14742,6 +14742,8 @@ mod tests {
                 prompt_profile: "default".into(),
                 ignore: Vec::new(),
                 split_max_chars: None,
+                request_trace_path: None,
+                request_trace_capacity: None,
             })
             .await
             .expect("ingest the markdown checkout");
@@ -16508,18 +16510,16 @@ mod tests {
         (row.reserve_refs, row.bound_durable, row.artifact_id.clone())
     }
 
-    /// Polls [`reserve_state`] until `pred(refs, durable)` holds or a bounded
-    /// deadline elapses — the guard's Drop spawns cleanup asynchronously, so the
-    /// db state settles a few runtime polls later (each `sleep` yields to the
-    /// current-thread runtime, letting the spawned task run).
+    /// Cleanup runs asynchronously and can expose an intermediate refcount, so
+    /// completion must include the binding state, not only the count.
     async fn await_reserve_state(
         db: &SettingsDb,
         root: &Utf8Path,
-        pred: impl Fn(i64, bool) -> bool,
+        pred: impl Fn(i64, bool, Option<&str>) -> bool,
     ) -> (i64, bool, Option<String>) {
         for _ in 0..200 {
             let s = reserve_state(db, root).await;
-            if pred(s.0, s.1) {
+            if pred(s.0, s.1, s.2.as_deref()) {
                 return s;
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -16561,7 +16561,10 @@ mod tests {
             );
             // No mark_landed, no disarm — the pure cancellation path.
         } // Drop spawns the release.
-        let (refs, durable, bound) = await_reserve_state(&db, &root, |r, _| r == 0).await;
+        let (refs, durable, bound) = await_reserve_state(&db, &root, |r, durable, bound| {
+            r == 0 && !durable && bound.is_none()
+        })
+        .await;
         assert_eq!(refs, 0, "abort released the pin");
         assert!(!durable, "released, not durable");
         assert_eq!(bound, None, "non-durable release unbound the root");
@@ -16582,7 +16585,7 @@ mod tests {
             );
             guard.mark_landed();
         }
-        let (refs, durable, bound) = await_reserve_state(&db, &root, |_, d| d).await;
+        let (refs, durable, bound) = await_reserve_state(&db, &root, |r, d, _| r == 0 && d).await;
         assert!(durable, "landed abort promoted the pin to durable");
         assert_eq!(refs, 0, "in-flight ref consumed");
         assert_eq!(
@@ -16644,10 +16647,18 @@ mod tests {
                 ],
             );
         }
-        let a = await_reserve_state(&db, &root_a, |r, _| r == 0).await;
-        let b = await_reserve_state(&db, &root_b, |r, _| r == 0).await;
+        let a = await_reserve_state(&db, &root_a, |r, durable, bound| {
+            r == 0 && !durable && bound.is_none()
+        })
+        .await;
+        let b = await_reserve_state(&db, &root_b, |r, durable, bound| {
+            r == 0 && !durable && bound.is_none()
+        })
+        .await;
         assert_eq!(a.0, 0, "first pin released on abort");
         assert_eq!(b.0, 0, "second pin released on abort");
+        assert!(a.2.is_none(), "first non-durable binding cleared on abort");
+        assert!(b.2.is_none(), "second non-durable binding cleared on abort");
     }
 
     /// Dropped with NO tokio runtime to spawn cleanup (a sync teardown): the

@@ -101,6 +101,8 @@ function boardCard(over: Partial<KanbanFreeCard> = {}): KanbanFreeCard {
     ],
     questions: [],
     outcomes: [],
+    // A reply starts with the card's own recipients.
+    to: ["lead"],
     ...over,
   };
 }

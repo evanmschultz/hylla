@@ -77,13 +77,14 @@ const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
 ];
 /** A summarised node is drawn solid and an unsummarised one faded. Enrichment is
  * STATE, and state on a second hue collapses a categorical palette, so it takes
- * its own channel (Tol; Cambridge Intelligence, `docs/evidence/GRAPH_VISUAL_RESEARCH.md` §2-§3). */
+ * its own channel (Tol; Cambridge Intelligence, `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at
+ * commit 54510fe6e, §2-§3). */
 const ENRICHED_ALPHA = 1;
 const UNENRICHED_ALPHA = 0.55;
 
 /**
  * Paul Tol's `bright` scheme minus its grey, from
- * `docs/evidence/GRAPH_VISUAL_RESEARCH.md` §3 (source
+ * `docs/evidence/GRAPH_VISUAL_RESEARCH.md` at commit 54510fe6e, §3 (source
  * https://sronpersonalpages.nl/~pault/). Colour-blind safe and high-chroma
  * enough to read on both a light and a dark canvas.
  */

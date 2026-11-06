@@ -6,12 +6,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { expect, type Page, type TestInfo, test } from "@playwright/test";
 import { transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, type Page, type TestInfo, test } from "./protocol-capture";
 import { workWrite } from "./work-writes";
 
 /**
