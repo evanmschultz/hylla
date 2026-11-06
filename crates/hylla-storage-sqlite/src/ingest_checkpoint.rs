@@ -1872,6 +1872,19 @@ mod tests {
         result_receipt: Option<Vec<u8>>,
     ) {
         let artifact = artifact();
+        let provenance = hylla_storage::IngestProducerState::FreshScope
+            .resolve(&hylla_storage::IngestPositionRequest {
+                scheme: hylla_model::ReleaseAxisScheme::SemverBitpack,
+                release: None,
+                git: hylla_storage::IngestGit::Gitless,
+            })
+            .expect("resolve hydration fixture provenance");
+        // Read-only legacy hydration permits absent cleanup ownership.
+        let payload = serde_json::to_string(&CheckpointPayload {
+            provenance,
+            date_ownership: None,
+        })
+        .expect("serialize hydration fixture provenance");
         storage
             .conn
             .execute(
@@ -1880,10 +1893,10 @@ mod tests {
                     request_digest, write_digest, state, payload_version,
                     receipt_seed, nodes_written, edges_written, windows_closed,
                     files_evicted, embeddings_written,
-                    embeddings_rejected_over_cap, result_receipt
+                    embeddings_rejected_over_cap, result_receipt, ingest_provenance
                 ) VALUES (
                     ?1, ?2, 2000000, 1000000, ?3, ?4, ?5, ?6, ?7,
-                    3, 4, 5, 6, 7, 8, ?8
+                    3, 4, 5, 6, 7, 8, ?8, ?9
                 )",
                 rusqlite::params_from_iter(vec![
                     Value::Text(artifact.artifact_id.to_string()),
@@ -1894,6 +1907,7 @@ mod tests {
                     Value::Integer(payload_version),
                     Value::Blob(receipt_seed),
                     result_receipt.map_or(Value::Null, Value::Blob),
+                    Value::Text(payload),
                 ]),
             )
             .await
@@ -1954,6 +1968,7 @@ mod tests {
                     publication_mapping_label TEXT,
                     publication_mapping_git_hash TEXT,
                     result_receipt BLOB,
+                    ingest_provenance TEXT,
                     uuid TEXT
                 );",
             )
@@ -3974,11 +3989,14 @@ mod tests {
             let error = Storage::ingest_checkpoint(&storage, &artifact())
                 .await
                 .expect_err("corrupt mapping");
-            assert!(matches!(
-                error,
-                StorageError::IngestCheckpointCorrupt { detail, .. }
-                    if detail.contains(needle)
-            ));
+            assert!(
+                matches!(
+                    &error,
+                    StorageError::IngestCheckpointCorrupt { detail, .. }
+                        if detail.contains(needle)
+                ),
+                "expected corruption containing {needle:?}, got {error:?}"
+            );
         }
     }
 
@@ -4027,10 +4045,16 @@ mod tests {
         let unsupported = INGEST_RECEIPT_PAYLOAD_VERSION + 1;
         insert_row(&storage, "applied", i64::from(unsupported), vec![1], None).await;
 
-        assert!(matches!(
-            Storage::ingest_checkpoint(&storage, &artifact()).await,
-            Err(StorageError::IngestPayloadVersionUnsupported { found, .. }) if found == unsupported
-        ));
+        let error = Storage::ingest_checkpoint(&storage, &artifact())
+            .await
+            .expect_err("unsupported payload version");
+        assert!(
+            matches!(
+                &error,
+                StorageError::IngestPayloadVersionUnsupported { found, .. } if *found == unsupported
+            ),
+            "expected unsupported payload version {unsupported}, got {error:?}"
+        );
     }
 
     /// THE OPERATOR LOOP over a previous binary's retained FINALIZED receipt:
@@ -4172,10 +4196,16 @@ mod tests {
         storage.ensure_schema().await.expect("schema");
         insert_row(&storage, "applied", i64::from(superseded), vec![1], None).await;
 
-        assert!(matches!(
-            Storage::ingest_checkpoint(&storage, &artifact()).await,
-            Err(StorageError::IngestPayloadVersionUnsupported { found, .. }) if found == superseded
-        ));
+        let error = Storage::ingest_checkpoint(&storage, &artifact())
+            .await
+            .expect_err("superseded applied payload version");
+        assert!(
+            matches!(
+                &error,
+                StorageError::IngestPayloadVersionUnsupported { found, .. } if *found == superseded
+            ),
+            "expected superseded payload version {superseded}, got {error:?}"
+        );
     }
 
     /// A non-positive version is a MALFORMED row, not an encoding this build
@@ -4237,11 +4267,14 @@ mod tests {
             let error = Storage::ingest_checkpoint(&storage, &artifact())
                 .await
                 .expect_err("corrupt checkpoint");
-            assert!(matches!(
-                error,
-                StorageError::IngestCheckpointCorrupt { detail, .. }
-                    if detail.contains(needle)
-            ));
+            assert!(
+                matches!(
+                    &error,
+                    StorageError::IngestCheckpointCorrupt { detail, .. }
+                        if detail.contains(needle)
+                ),
+                "expected corruption containing {needle:?}, got {error:?}"
+            );
         }
     }
 
@@ -4268,11 +4301,14 @@ mod tests {
         let error = Storage::ingest_checkpoint(&storage, &artifact())
             .await
             .expect_err("multiple rows");
-        assert!(matches!(
-            error,
-            StorageError::IngestCheckpointCorrupt { detail, .. }
-                if detail.contains("multiple rows")
-        ));
+        assert!(
+            matches!(
+                &error,
+                StorageError::IngestCheckpointCorrupt { detail, .. }
+                    if detail.contains("multiple rows")
+            ),
+            "expected multiple-row corruption, got {error:?}"
+        );
     }
 
     /// A SECOND artifact on the same branch and the same snapshot values. It is
