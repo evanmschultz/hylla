@@ -1259,7 +1259,7 @@ fn inputs(root: &Path) -> BTreeMap<String, String> {
         ".config/nextest.toml",
         "app/playwright.config.ts",
         "app/vitest.config.ts",
-        "docs/constitution/gate.md",
+        gate_map::RECIPE,
     ]
     .iter()
     .map(|f| format!("{f} {}", file_digest(root, f)))
@@ -1321,7 +1321,7 @@ fn required(
     if let Some(o) = scope.as_object_mut() {
         o.remove("environment");
     }
-    let recipe = file_digest(root, "docs/constitution/gate.md");
+    let recipe = file_digest(root, gate_map::RECIPE);
     Ok(gate_map::local_decisions(&plan, heavy, None)
         .into_iter()
         .filter(|(_, r)| r.is_ok())
@@ -2870,8 +2870,8 @@ mod tests {
         assert!(file_digest(root, "Cargo.lock").starts_with("missing"));
         std::fs::write(root.join("Cargo.lock"), "lock").unwrap();
         assert_eq!(file_digest(root, "Cargo.lock"), digest(b"lock"));
-        std::fs::create_dir_all(root.join("docs/constitution")).unwrap();
-        std::fs::write(root.join("docs/constitution/gate.md"), "recipe").unwrap();
+        std::fs::create_dir_all(root.join(".claude/tools")).unwrap();
+        std::fs::write(root.join(gate_map::RECIPE), "recipe").unwrap();
         let after = inputs(root);
         assert_eq!(after["cargo-lock"], digest(b"lock"));
         assert_ne!(before["config"], after["config"]);

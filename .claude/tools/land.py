@@ -1246,7 +1246,7 @@ def gate_pass_refusal(sha: str, base_ref: str | None = None,
         return f"cannot read {sha[:12]}'s tree or the git common dir: " \
                f"{(tree.stderr or common.stderr).strip()}"
     path = Path(common.stdout.strip()) / GATE_STAMP_DIR / f"{tree.stdout.strip()}.json"
-    how = ("run the §2.1 gate (docs/constitution/gate.md) on local main at this commit, clean, "
+    how = ("run the gate (bash .claude/tools/gate.sh) on local main at this commit, clean, "
            "until GATE_RESULT: PASS")
     try:
         doc = json.loads(path.read_text())

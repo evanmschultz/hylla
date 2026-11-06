@@ -1060,7 +1060,7 @@ const WORKSPACE_CLIPPY: &[&str] = &[
 /// The rustdoc check: every intra-doc link resolves, private ones included, since these docs are
 /// written for whoever maintains the code. Linking a private item is allowed: rustdoc still warns
 /// on it under `--document-private-items`, and the link is checked all the same. The local gate's
-/// recipe (`docs/constitution/gate.md`) states the same flags, and a test holds the two together.
+/// recipe (`.claude/tools/gate.sh`) states the same flags, and a test holds the two together.
 pub(crate) const RUSTDOC_FLAGS: &str =
     "-D warnings --document-private-items -A rustdoc::private_intra_doc_links";
 
@@ -3496,7 +3496,7 @@ pub(crate) mod tests {
             ".claude/hooks/subagent_gate.py",
             ".claude/settings.json",
             "graphify-out/graph.json",
-            "HYLLA.md",
+            "CLAUDE.md",
             "app/src/App.tsx",
         ];
         assert!(!tauri(&unrelated));

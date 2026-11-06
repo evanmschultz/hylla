@@ -9,7 +9,7 @@ crates.io or the npm registry for every release and prints the pin, the newest e
 its age, whether the pin itself is yanked or deprecated, and any newer release still inside the
 72-hour window.
 
-ELIGIBLE (HYLLA.md section 2): not a prerelease, not yanked or deprecated, published at least 72
+ELIGIBLE (the build skill's freshness rule): not a prerelease, not yanked or deprecated, published at least 72
 hours ago. REPORT ONLY: it changes no manifest and no lockfile; moving a pin stays the
 orchestrator's. Exit 0: every pin was read. Exit 1: a registry could not be read for at least one
 pin, so the report is incomplete. Exit 2: usage.

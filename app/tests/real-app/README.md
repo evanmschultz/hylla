@@ -150,8 +150,8 @@ its own: it takes the app's focus and windows, so beside the file specs in one
 app it broke them. `src-tauri/tests/real_app_type_look.rs` runs
 `type-look.test.ts` on an app of its own too, after seeding the cards it
 measures: it changes the window's text size as it goes. A skipped spec fails
-any of them. The §2.1 gate recipe runs all three as `real-app-files`
-(`docs/constitution/gate.md`). Hosted CI does not.
+any of them. The local gate (`.claude/tools/gate.sh`) runs all three as
+`real-app-files`. Hosted CI does not.
 
 `png.test.ts` checks the screenshot reader `type-look.test.ts` measures with.
 It needs no app, so the app's own vitest run (`vitest-app`) runs it.

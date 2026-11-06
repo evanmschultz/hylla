@@ -79,7 +79,7 @@ HONEST = [payload("ls"), payload("git status --short"), payload("git log --oneli
           payload("python3 -B %s run --help" % LANES),
           payload("python3 -B %s seed refresh --help" % LANES)]
 HONEST_BOARD = [board("hylla_card_get", True), board("hylla_card_comment")]
-HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "HYLLA.md")}),
+HONEST_FILE = [file_tool("Read", {"file_path": str(REPO / "README.md")}),
                file_tool("Grep", {"pattern": "fail_closed", "path": str(REPO / ".claude")})]
 KEY = "sk-or-v1-" + "".join(random.choice("0123456789abcdef") for _ in range(64))
 REFUSED = [

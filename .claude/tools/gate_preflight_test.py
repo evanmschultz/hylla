@@ -97,7 +97,7 @@ class GatePreflight(unittest.TestCase):
 class RecipeEvidence(unittest.TestCase):
     def test_unmanaged_prebuilt_cannot_mint_full_e2e(self):
         root = Path(__file__).resolve().parents[2]
-        recipe = (root / "docs/constitution/gate.md").read_text()
+        recipe = (root / ".claude/tools/gate.sh").read_text()
         block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
         script = ('HYLLA_E2E_PREBUILT_DIR=/unmanaged; GATE_HEAVY=e2e; '
                   'runs() { true; }; step() { exit 99; }; '
@@ -109,7 +109,7 @@ class RecipeEvidence(unittest.TestCase):
 
     def test_reused_server_cannot_mint_full_e2e(self):
         root = Path(__file__).resolve().parents[2]
-        recipe = (root / "docs/constitution/gate.md").read_text()
+        recipe = (root / ".claude/tools/gate.sh").read_text()
         block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
         script = ('HYLLA_E2E_REUSE_SERVER=1; HYLLA_E2E_PREBUILT_DIR=; '
                   'GATE_HEAVY=e2e; runs() { true; }; step() { exit 99; }; '
@@ -121,7 +121,7 @@ class RecipeEvidence(unittest.TestCase):
 
     def test_normal_self_started_e2e_mints_full_evidence(self):
         root = Path(__file__).resolve().parents[2]
-        recipe = (root / "docs/constitution/gate.md").read_text()
+        recipe = (root / ".claude/tools/gate.sh").read_text()
         block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
         for reuse in ["", "0", "true", "01"]:
             with self.subTest(reuse=reuse):
@@ -136,14 +136,14 @@ class RecipeEvidence(unittest.TestCase):
 
     def test_backend_execution_uses_resolved_commit(self):
         root = Path(__file__).resolve().parents[2]
-        recipe = (root / "docs/constitution/gate.md").read_text()
+        recipe = (root / ".claude/tools/gate.sh").read_text()
         block = recipe.split('GATE_BACKEND="', 1)[1].split('\n# LAST,', 1)[0]
         self.assertNotIn('${GATE_BASE:-origin/main}', block)
         self.assertEqual(block.count('--base "$GATE_BACKEND_COMMIT"'), 3)
 
     def test_only_successful_requested_full_execution_mints_evidence(self):
         root = Path(__file__).resolve().parents[2]
-        recipe = (root / "docs/constitution/gate.md").read_text()
+        recipe = (root / ".claude/tools/gate.sh").read_text()
         block = recipe.split("if runs e2e; then", 1)[1].split("\n# LAST,", 1)[0]
         for requested, selected, failed, full in [
             ("e2e", True, False, True), ("all", True, False, True),

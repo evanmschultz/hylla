@@ -2589,13 +2589,11 @@ def read(path):
 
 
 def gate_recipe():
-    """The §2.1 recipe's bash block, continuation lines joined: the gate as it is run."""
-    text = read(os.path.join(CHECKOUT, "docs", "constitution", "gate.md"))
-    blocks = [b.split("```", 1)[0] for b in text.split("```bash")[1:]]
-    recipe = [b for b in blocks if "GATE_RESULT: PASS" in b]
-    if len(recipe) != 1:
-        raise AssertionError(f"gate.md holds {len(recipe)} recipe blocks, not one")
-    return recipe[0].replace("\\\n", " ")
+    """The gate script, continuation lines joined: the gate as it is run."""
+    text = read(os.path.join(CHECKOUT, ".claude", "tools", "gate.sh"))
+    if "GATE_RESULT: PASS" not in text:
+        raise AssertionError("gate.sh prints no verdict")
+    return text.replace("\\\n", " ")
 
 
 def build_key(argv):

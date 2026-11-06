@@ -159,7 +159,7 @@ with a warning. A clone carries the stamp, so a lane's build dir records which s
 
 WHY ONE PROFILE ENV EVERYWHERE: a unit's fingerprint includes its profile, so a seed built under
 one env and a lane building under another share nothing. The seed, every cargo this tool runs and
-the env line a lane's agent exports all carry the gate's PROFILE_ENV (docs/constitution/gate.md),
+the env line a lane's agent exports all carry the gate's PROFILE_ENV (.claude/tools/gate.sh),
 and lanes_test fails when the two differ. A lane agent takes its env from `lanes.py env <job>`
 and nowhere else.
 
@@ -415,7 +415,7 @@ STEPS = {
     # measured, 65 dependency units recompiled in the lane. `{override}` is the seed's own
     # identity; a lane passes its own.
     # `app-wdio` is what `lanes.py app --wdio` runs; `tests-realapp` is the gate's real-app tier
-    # (docs/constitution/gate.md); `check` is the gate's tauri-check; `doc` is the rustdoc check
+    # (.claude/tools/gate.sh); `check` is the gate's tauri-check; `doc` is the rustdoc check
     # both run, whose dependencies build in check mode
     # without dev targets. Each has its own feature set or mode, so each its own dependency units.
     "tauri": [
@@ -1853,9 +1853,9 @@ def env_lines(job, root=None, repo=None, foreign=False):
     lines.append("# " + lanegraph.query_line(_lane_path(repo or reap.REPO, job)))
     lines.append("# merging main into this lane reseeds its build dirs by itself (the after-merge "
                  "hooks); `lanes.py hooks check` says whether they are installed")
-    # The §2.1 recipe names its dirs `<GATE_NAME>`, `-tauri`, `-mobile`: these are this lane's.
-    lines.append(f"# gate: GATE_NAME={reap.LANE_PREFIX}{job} GATE_BASE=main, then the recipe in "
-                 "docs/constitution/gate.md §2.1; `cargo xtask gate-plan --base main` lists what "
+    # The gate script names its dirs `<GATE_NAME>`, `-tauri`, `-mobile`: these are this lane's.
+    lines.append(f"# gate: GATE_NAME={reap.LANE_PREFIX}{job} GATE_BASE=main, then "
+                 "bash .claude/tools/gate.sh; `cargo xtask gate-plan --base main` lists what "
                  "it will run")
     return lines
 

@@ -14,7 +14,7 @@
 //!
 //! ```text
 //!   ci         env-guard → test-doubles-guard → exact-pins → unused-deps → duplicate-deps
-//!              → doc-counts → doc-foundation → tool-suites → fmt --check → clippy -D warnings
+//!              → doc-foundation → tool-suites → fmt --check → clippy -D warnings
 //!              → test+coverage (floor 70%) → doctests → tree-leaks → size (report only)
 //!   fmt        cargo fmt --all
 //!   fmt-manifest <Cargo.toml>
@@ -38,9 +38,9 @@
 //!   tree-leaks fail on any `*.profraw` or nested `.hylla/` dir a run left in the source tree
 //!   exact-pins deny a dependency requirement that admits more than one version, in the
 //!              Cargo tree AND the package.json tree
-//!   doc-counts the §10 crate table (docs/constitution/crates.md) must match the workspace (DL-203)
 //!   doc-foundation
-//!              HYLLA/SPEC/plan state DL-348's ingest model and its credit, minus superseded text
+//!              the decisions log and the plan state DL-348's ingest model and its credit, minus
+//!              superseded text
 //!   tool-suites
 //!              every .claude/tools/*_test.py under the pinned python3; local only, hosted CI
 //!              runs the hook suites in `ci-job lint` instead (tool_suites.rs, DL-533 item 5)
@@ -100,7 +100,6 @@ mod constitution;
 mod coverage;
 mod dep_hygiene;
 mod dependency_guard;
-mod doc_counts;
 mod doc_foundation;
 mod doctor;
 mod env_guard;
@@ -171,7 +170,6 @@ fn main() -> Result<()> {
         }
         Some("unused-deps") => dep_hygiene::unused(&workspace_root()?),
         Some("duplicate-deps") => dep_hygiene::duplicates(&workspace_root()?),
-        Some("doc-counts") => doc_counts::check(&workspace_root()?),
         Some("doc-foundation") => doc_foundation::check(&workspace_root()?),
         Some("tool-suites") => tool_suites::cli(
             &workspace_root()?,
@@ -231,7 +229,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|fmt-manifest <Cargo.toml>|lint|test|coverage|doctests|size|feature-checks|env-guard|test-doubles-guard|tree-leaks\
-                 |exact-pins|unused-deps|duplicate-deps|doc-counts|doc-foundation\
+                 |exact-pins|unused-deps|duplicate-deps|doc-foundation\
                  |tool-suites [--run <dir> --keep-in <dir>]|owned-pins\
                  |licences [--check]|foundation [nextest args]|reclaim [--execute]\
                  |bench --declaration <file> --run-dir <dir>|ci-job <job|all|changed|pre-push|release-check|list>\
@@ -265,7 +263,6 @@ fn ci_steps() -> Vec<CiStep> {
         // Every ignore's reason, then cargo-shear over every graph (DL-401 item 2).
         ("unused-deps", dep_hygiene::unused),
         ("duplicate-deps", dep_hygiene::duplicates),
-        ("doc-counts", doc_counts::check),
         ("doc-foundation", doc_foundation::check),
         ("constitution check", constitution::check),
         ("tool-suites", tool_suites::check),

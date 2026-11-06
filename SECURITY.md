@@ -97,7 +97,7 @@ Pre-1.0: only the latest release receives security fixes.
     fails when one covers a version in our lockfiles. A failed scheduled run opens an issue.
   - `.github/workflows/coverage.yml` runs `cargo-llvm-cov` with the 70% floor nightly, and is
     blocking where it runs.
-- Deviation rationale: HYLLA.md §2 requires every pin that departs from
+- Deviation rationale: the build skill requires every pin that departs from
   latest stable to record its observed failure, rejected alternatives, advisory/yank status and
   re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
   actually carry that record has not been audited — a named gap, not a claim.

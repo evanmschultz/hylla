@@ -323,7 +323,7 @@ export async function resolvePortOffset(
   return { offset: claimed.offset, source: "claimed", claim: claimed };
 }
 
-/** The standing gate dir the push gate builds in (`docs/constitution/gate.md`). */
+/** The standing gate dir the push gate builds in (`.claude/tools/gate.sh`). */
 const STANDING_GATE_DIR = "hylla-gate";
 
 function insideRoot(variable: string, dir: string, root: string): string {
@@ -336,7 +336,7 @@ function insideRoot(variable: string, dir: string, root: string): string {
   ) {
     throw new Error(
       `${variable}=${dir} is not inside the declared scratch root ${root}. ` +
-        `Every cargo build lands under it (HYLLA.md §2); point ${variable} at a dir inside it.`,
+        `Every cargo build lands under it; point ${variable} at a dir inside it.`,
     );
   }
   return dir;

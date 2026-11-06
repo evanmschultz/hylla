@@ -11,7 +11,7 @@
 //! A path no rule names selects every tier, so an unknown change is never under-tested. A tier is
 //! skipped only when the map says so, and the plan names every skipped tier with its reason.
 //!
-//! The local gate recipe (`docs/constitution/gate.md` §2.1) evaluates `--shell` and runs only what
+//! The local gate recipe ([`RECIPE`]) evaluates `--shell` and runs only what
 //! the plan selects, minus the heavy tiers a hosted job runs on the pull request ([`HEAVY`],
 //! DL-676 items 2-3). Hosted CI's `changes` job reads `--github-output`: each job of [`HOSTED`]
 //! runs when one of its tiers is selected.
@@ -23,6 +23,9 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::{cargo_delta, ci_job, gate_flakes, gate_stamp, ts_imports};
+
+/// The local pre-push gate script, relative to the checkout root.
+pub const RECIPE: &str = ".claude/tools/gate.sh";
 
 /// One tier of the local gate recipe. Each name is the word the recipe passes to `runs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -215,12 +218,6 @@ use Effect::{
 
 /// The map. The FIRST matching rule decides; a path no rule matches selects every tier.
 pub const RULES: &[Rule] = &[
-    // Files under prose-shaped paths that a suite reads as data come before the prose rules.
-    Rule {
-        pat: Pat::File("docs/constitution/gate.md"),
-        effects: &[T(Tier::ToolSuites)],
-        why: "lanes_test reads the gate recipe out of it",
-    },
     // The scanners' configuration: lint's advisory-ignores check reads both, and the hosted
     // deps-security job selects itself by path (`PATH_JOBS`).
     Rule {
@@ -259,17 +256,7 @@ pub const RULES: &[Rule] = &[
         why: "the code-graph index, regenerated from the tree",
     },
     Rule {
-        pat: Pat::File("HYLLA.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
         pat: Pat::File("CLAUDE.md"),
-        effects: &[Prose],
-        why: "governance prose",
-    },
-    Rule {
-        pat: Pat::File("SPEC.md"),
         effects: &[Prose],
         why: "governance prose",
     },
@@ -2457,12 +2444,12 @@ mod tests {
             &pkgs,
             &[
                 "docs/notes.md",
-                "docs/constitution/process.md",
+                "docs/MVP_DECISIONS_LOG.md",
                 "docs/evidence/run.json",
                 "docs/reference/benchmarks/graphify-h2h/key/qrels.txt",
                 "docs/reference/benchmarks/graphify-h2h/key/queries.tsv",
                 "fixtures/keys/hylla-fixture-docs.md",
-                "HYLLA.md",
+                "CLAUDE.md",
                 "PLANNING.md",
                 "graphify-out/graph.json",
             ],
@@ -2888,22 +2875,14 @@ mod tests {
         );
     }
 
-    /// The one bash block in gate.md that prints the gate's verdict.
+    /// The gate script, which prints the gate's verdict.
     fn recipe() -> String {
-        let text = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
-        let recipe: Vec<&str> = text
-            .split("```bash")
-            .skip(1)
-            .map(|b| b.split("```").next().unwrap())
-            .filter(|b| b.contains("GATE_RESULT: PASS"))
-            .collect();
-        assert_eq!(
-            recipe.len(),
-            1,
-            "gate.md holds {} recipe blocks",
-            recipe.len()
+        let text = std::fs::read_to_string(root().join(RECIPE)).unwrap();
+        assert!(
+            text.contains("GATE_RESULT: PASS"),
+            "{RECIPE} prints no verdict"
         );
-        recipe[0].to_owned()
+        text
     }
 
     /// The recipe's rustdoc check runs under the flags hosted CI's lint job uses, with the doctests
@@ -2990,7 +2969,7 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("GATE_REALAPP_EMBEDDED="))
         );
-        let recipe = std::fs::read_to_string(root().join("docs/constitution/gate.md")).unwrap();
+        let recipe = recipe();
         assert!(recipe.contains("--embedded-tests \"$GATE_REALAPP_EMBEDDED\""));
         let emitted = lines
             .iter()
@@ -3273,7 +3252,7 @@ mod tests {
             assert!(
                 in_filter != outside,
                 "{suite}: in the filter {in_filter}, listed outside the gate {outside}; \
-                 add it to GATE_REALAPP_FILTER in gate.md or to REAL_APP_OUTSIDE_THE_GATE"
+                 add it to GATE_REALAPP_FILTER in gate.sh or to REAL_APP_OUTSIDE_THE_GATE"
             );
         }
         for name in named
@@ -3306,8 +3285,8 @@ mod tests {
             ask(&["app/src/App.tsx"])
         );
         assert!(ask(&["app/src/App.tsx", "docs/DEFERRED.md"]).is_ok());
-        // The recipe is read by lanes_test, so it is dev tooling, not prose.
-        assert!(ask(&["docs/constitution/gate.md"]).is_err());
+        // The recipe is dev tooling, not prose.
+        assert!(ask(&[RECIPE]).is_err());
         assert!(ask(&["app/src/App.tsx", "crates/hylla-model/src/lib.rs"]).is_err());
         assert!(ask(&["no/rule/names/this"]).is_err());
         assert!(ask(&[]).is_ok());

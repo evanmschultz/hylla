@@ -1,11 +1,10 @@
-//! Gate: the normative docs (HYLLA.md and its §10 detail file, SPEC, plan)
-//! state the founding ingest model as DL-348 rules it,
-//! credit where it comes from, and carry none of the wording it superseded.
+//! Gate: the decisions log carries the founding ingest model as DL-348 rules it, and the execution
+//! plan states that model, credits where it comes from, and carries none of the wording it
+//! superseded.
 //!
-//! WHY: HYLLA.md summarizes rulings, and a summary loses clauses silently while
-//! every other gate stays green. Each clause below is pinned to the record that
-//! owns it, so a rewrite that drops one, or restores a superseded one, fails
-//! here by name.
+//! WHY: the plan summarizes rulings, and a summary loses clauses silently while every other gate
+//! stays green. Each clause below is pinned to the record that owns it, so a rewrite that drops
+//! one, or restores a superseded one, fails here by name.
 //!
 //! Matching runs on whitespace-collapsed text: a re-wrap of a paragraph must
 //! not read as a deleted clause, and a clause split across lines must match.
@@ -17,16 +16,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-const HYLLA: &str = "HYLLA.md";
-const SPEC: &str = "SPEC.md";
 const PLAN: &str = "docs/MVP_EXECUTION_PLAN.md";
 const LOG: &str = "docs/MVP_DECISIONS_LOG.md";
-/// HYLLA.md §10's crate table, moved to the constitution's detail tier.
-const CRATES: &str = "docs/constitution/crates.md";
 
 /// Every file a clause may name; a clause naming another file is a gate defect
 /// caught by `every_clause_names_a_loaded_file`.
-const FILES: [&str; 5] = [HYLLA, SPEC, PLAN, LOG, CRATES];
+const FILES: [&str; 2] = [PLAN, LOG];
 
 /// One pinned sentence fragment: `text` must (or must not) occur in `file`,
 /// and `record` names the ruling that decides it.
@@ -41,193 +36,12 @@ const fn c(file: &'static str, record: &'static str, text: &'static str) -> Clau
 }
 
 const REQUIRED: &[Clause] = &[
-    // The record itself, so the docs cannot be checked against an absent ruling.
+    // The record itself, so the plan cannot be checked against an absent ruling.
     c(LOG, "DL-348", "## DL-348 · THE FOUNDING INGEST MODEL"),
     c(
         LOG,
         "DL-348 credit",
         "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
-    ),
-    // HYLLA §1 foundation bullet.
-    c(
-        HYLLA,
-        "DL-348 items 1-10",
-        "(DL-345, DL-346, DL-348 items 1-10). THESE ARE THE FOUNDATION",
-    ),
-    c(
-        HYLLA,
-        "DL-348 credit",
-        "the developer's own 2023 fenec/python_parser work",
-    ),
-    c(
-        HYLLA,
-        "DL-348 credit",
-        "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 1",
-        "A code language whose server is not on the system is NOT ingested",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 1",
-        "static resolution is NEVER a fallback",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 2",
-        "LEVEL MEANS DEPENDENCY LEVEL, never nesting",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 2",
-        "level n is ALWAYS the artifact itself",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 2",
-        "Code nodes are language units, never file nodes",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 3",
-        "A change re-summarises everything above it",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 4",
-        "Path ids are relative to the ARTIFACT root",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 5",
-        "Ingest reads ONE DECLARED branch, default `main`",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 6",
-        "EMBEDDING UNITS ARE PER-LANGUAGE DECLARED RULES",
-    ),
-    c(HYLLA, "DL-348 item 7", "CONTENT IS STORED ONCE"),
-    c(HYLLA, "DL-348 item 8", "Vector search is EXACT by default"),
-    c(
-        HYLLA,
-        "DL-348 item 9",
-        "including a graphify head-to-head (DL-348 item 9)",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 10",
-        "no one may mark them done or skip them (DL-348 item 10)",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 11",
-        "Only the developer defers or drops a ruled requirement, project-wide (DL-348 item 11)",
-    ),
-    // HYLLA §1 GDD merge, EMBEDDINGS and persistence bullets.
-    c(
-        HYLLA,
-        "DL-348 item 3",
-        "a dependant of a changed node re-summarises (DL-348 item 3)",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 6",
-        "a FUNCTION-LEVEL unit embeds its CONTENT",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 6",
-        "a CONTAINER (module, crate, package and above) embeds ONLY its summary",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 6",
-        "declared mode and the language's declared unit rule (DL-328, DL-348 item 6)",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 18",
-        "Persistence split — FOUR databases",
-    ),
-    c(HYLLA, "DL-348 item 18", "`work.db` (the WORK graph"),
-    // HYLLA §4.
-    c(
-        HYLLA,
-        "DL-348 item 11",
-        "A fork touching the SCOPE of a ruled requirement is NEVER the orchestrator's to rule",
-    ),
-    // §10's crate table, which HYLLA.md §10 points at.
-    c(
-        CRATES,
-        "DL-348 item 2",
-        "`level` IS DEPENDENCY LEVEL, NEVER NESTING (DL-348 item 2)",
-    ),
-    c(
-        CRATES,
-        "DL-348 item 3",
-        "A CHANGE RE-SUMMARISES EVERY DEPENDANT UP TO THE ARTIFACT",
-    ),
-    c(CRATES, "DL-348 item 18", "hylla-work,\"work.db store"),
-    // SPEC.
-    c(
-        SPEC,
-        "DL-348 credit",
-        "the developer's own 2023 fenec/python_parser work",
-    ),
-    c(
-        SPEC,
-        "DL-348 credit",
-        "Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975)",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 1",
-        "INV-063 — Edge sources: tree-sitter within a unit, the LANGUAGE SERVER across files",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 1",
-        "static cross-file resolution is NEVER a fallback for a code language",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 1",
-        "INV-183 — A missing language server REFUSES that code language's ingest, loudly (DL-348 item 1)",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 2",
-        "A block's LEVEL is its DEPENDENCY level, never its nesting depth (DL-348 item 2)",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 2",
-        "the highest level is ALWAYS the artifact itself",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 3",
-        "INV-094 — A change re-summarises every dependant, all the way up (DL-348 item 3)",
-    ),
-    c(SPEC, "DL-348 item 4", "**relative to the ARTIFACT root**"),
-    c(
-        SPEC,
-        "DL-348 item 6",
-        "a function-level code unit embeds its CONTENT",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 6",
-        "a container (module, crate, package and above) embeds ONLY its summary, never raw content",
-    ),
-    c(SPEC, "DL-348 item 7", "content is stored ONCE"),
-    c(
-        SPEC,
-        "DL-348 item 18",
-        "work (`work.db`, DL-348 item 18) databases",
     ),
     // MVP_EXECUTION_PLAN.
     c(
@@ -259,73 +73,6 @@ const REQUIRED: &[Clause] = &[
 
 /// Wording DL-348 superseded. Its return is a regression, whatever surrounds it.
 const FORBIDDEN: &[Clause] = &[
-    c(
-        HYLLA,
-        "DL-348 item 6 supersedes DL-328 for functions",
-        "In FULL mode CODE embeds its SUMMARY, never its raw content",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 3",
-        "carrying over unchanged nodes' summaries by path id + content hash;",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 2",
-        "`level` MUST remain agent-facing presentation",
-    ),
-    c(
-        HYLLA,
-        "DL-348 items 1-3",
-        "The dependency set is {containment, imports}",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 4",
-        "Path ids are relative to the project root",
-    ),
-    c(
-        HYLLA,
-        "DL-348 item 18",
-        "(third db, distinct from corpus + settings)",
-    ),
-    // The §10 table's superseded wording, wherever the table lives.
-    c(
-        CRATES,
-        "DL-348 item 2",
-        "`level` MUST remain agent-facing presentation",
-    ),
-    c(
-        CRATES,
-        "DL-348 items 1-3",
-        "The dependency set is {containment, imports}",
-    ),
-    c(
-        CRATES,
-        "DL-348 item 18",
-        "(third db, distinct from corpus + settings)",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 1",
-        "A missing language server degrades EDGES, never NODES",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 1",
-        "tree-sitter static cross-file → `Extracted` when provably unique",
-    ),
-    c(
-        SPEC,
-        "DL-348 item 3",
-        "Merge cascade touches ancestors only",
-    ),
-    c(SPEC, "DL-348 item 3", "bounded by O(depth)"),
-    c(
-        SPEC,
-        "DL-348 item 6",
-        "In full mode code raw content is NEVER embedded and code embeds its SUMMARY",
-    ),
     c(
         PLAN,
         "DL-348 item 1",
@@ -489,8 +236,8 @@ mod tests {
                 cl.text
             );
         }
-        let wrapped = normalize("Path ids are relative\n  to the ARTIFACT root");
-        assert!(wrapped.contains("Path ids are relative to the ARTIFACT root"));
+        let wrapped = normalize("static resolution NEVER\n  a fallback");
+        assert!(wrapped.contains("static resolution NEVER a fallback"));
     }
 
     #[test]
@@ -504,10 +251,11 @@ mod tests {
     #[test]
     fn missing_file_is_reported_not_skipped() {
         let mut docs = real_docs();
-        docs.remove(SPEC);
+        docs.remove(PLAN);
         let out = problems(&docs);
         assert!(
-            out.iter().any(|p| p.starts_with("SPEC.md: not loaded")),
+            out.iter()
+                .any(|p| p.starts_with("docs/MVP_EXECUTION_PLAN.md: not loaded")),
             "{out:#?}"
         );
     }
@@ -517,6 +265,6 @@ mod tests {
     fn unreadable_root_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
         let err = check(dir.path()).expect_err("must error");
-        assert!(err.to_string().contains("HYLLA.md"), "{err}");
+        assert!(err.to_string().contains(PLAN), "{err}");
     }
 }

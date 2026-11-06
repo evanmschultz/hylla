@@ -6,7 +6,7 @@
 > board before acting on any row.
 
 > Integrates `docs/PLATFORM_VISION.md` (what is out of MVP: its `## roadmap` heading). Method:
-> `HYLLA.md` (sole authority). Rulings live in `docs/MVP_DECISIONS_LOG.md`.
+> the board constitutions and skills (DL-767). Rulings live in `docs/MVP_DECISIONS_LOG.md`.
 
 ## 1. Workflow definition format (RATIFIED)
 

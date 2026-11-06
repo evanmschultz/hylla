@@ -10,7 +10,7 @@ const NO_ROOT: &str = "no workspace root at or above";
 
 fn xtask(cwd: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("doc-counts")
+        .arg("doc-foundation")
         .current_dir(cwd)
         .output()
         .expect("spawning the built xtask binary")
