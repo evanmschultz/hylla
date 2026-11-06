@@ -8,33 +8,6 @@
 # ci-job lint` holds the two in parity and refuses a lapsed one. An npm advisory has no deny.toml
 # twin, since cargo-deny reads only Cargo graphs: its `reason` starts "npm: " to declare that.
 
-# unic-* 0.9: unmaintained, no fixed release. Reached only through tauri-utils -> urlpattern 0.3,
-# in app/src-tauri and mobile/src-tauri; leaves when Tauri drops urlpattern 0.3.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0075"
-ignoreUntil = 2026-10-22
-reason = "unic-char-range: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0080"
-ignoreUntil = 2026-10-22
-reason = "unic-common: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0081"
-ignoreUntil = 2026-10-22
-reason = "unic-char-property: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0098"
-ignoreUntil = 2026-10-22
-reason = "unic-ucd-version: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0100"
-ignoreUntil = 2026-10-22
-reason = "unic-ucd-ident: unmaintained, no fix; held by tauri-utils via urlpattern 0.3"
-
 # zvariant, zbus_names and zvariant_derive: unmaintained, no fixed release. Reached only through
 # zbus 5.17, which notify-rust (tauri-plugin-notification) and tauri-plugin-opener use for D-Bus on
 # Linux; the macOS and iOS builds do not compile it.
@@ -54,51 +27,66 @@ ignoreUntil = 2026-11-17
 reason = "zvariant_derive: unmaintained, no fix, build-time proc macro; held by zbus 5.17 (Linux D-Bus only)"
 
 # proc-macro-error 1.0.4: unmaintained, no fixed release, compile-time only. Reached through
-# glib-macros 0.18, the gtk 0.18 stack wry uses for the Linux webview.
+# glib-macros and gtk3-macros 0.18, the gtk 0.18 stack wry uses for the Linux webview.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0370"
-ignoreUntil = 2026-10-22
-reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros 0.18 (Tauri's Linux gtk stack)"
+ignoreUntil = 2026-11-21
+reason = "proc-macro-error: unmaintained, no fix, build-time proc macro; held by glib-macros and gtk3-macros 0.18 (Tauri's Linux gtk stack)"
+
+# block-buffer 0.10.4: a panic caught inside a compress callback can corrupt the buffer cursor.
+# Fixed only in 0.12.1, which needs the digest 0.11 stack; blake2 (under snow 0.10) and sha1 (under
+# sha1-checked) still pin digest 0.10. Their compress steps do not panic, and release builds abort
+# on panic, so no caught panic exists to reach it.
+[[IgnoredVulns]]
+id = "GHSA-qwgh-2vcv-g2f7"
+ignoreUntil = 2026-11-27
+reason = "block-buffer 0.10.4: caught-panic cursor corruption, fixed only in 0.12.1 (digest 0.11 stack); held by blake2 via snow 0.10 and sha1 via sha1-checked; release builds abort on panic"
 
 # paste 1.0.15: unmaintained, no fixed release, build-time proc macro. Reached through rav1e 0.8.1
 # under ravif in both graphs, and pulp 0.22.3 under exr in the Tauri one — the `image` AVIF/EXR
 # decoders.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
-ignoreUntil = 2026-10-22
+ignoreUntil = 2026-11-21
 reason = "paste: unmaintained, no fix, build-time proc macro; held by rav1e 0.8.1 via ravif, and by pulp 0.22.3 via exr in the Tauri graph"
 
 # glib 0.18.5: the fix is 0.20.0, and nothing below Tauri can take it — gtk 0.18 pins the whole
-# atk/cairo-rs/gdk family wry uses for the Linux webview.
+# atk/cairo-rs/gdk family wry uses for the Linux webview, and tauri-plugin-wdio-webdriver holds
+# cairo-rs 0.18 as well.
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0429"
-ignoreUntil = 2026-10-22
-reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri off gtk 0.18 (Linux webview only)"
+ignoreUntil = 2026-11-21
+reason = "glib 0.18.5 unsound VariantStrIter; the fix is 0.20.0, which needs Tauri and tauri-plugin-wdio-webdriver off gtk/cairo-rs 0.18 (Linux webview only)"
 
-# quick-xml 0.39.4: both advisories are denial of service on hostile XML. The holder is
-# wayland-scanner 0.31.10, a Linux build-time proc macro that reads the wayland protocol XML shipped
-# beside it, so the input is ours; the fixed 0.41.0 is already resolved in the same lock for the
-# code that reads real documents.
+# zod 3.25.76: memory DoS fixed only in 4.6.6, and no 3.x release carries the fix. In
+# app/pnpm-lock.yaml only, through shadcn (dev), which requires zod ^3.24.1. The shipped app pins
+# zod 4.6.7 exactly in package.json, so this id ignore cannot hide the shipped copy.
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0194"
-ignoreUntil = 2026-10-22
-reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0"
+id = "GHSA-mrhx-c7xc-m3w5"
+ignoreUntil = 2026-11-07
+reason = "npm: zod 3.25.76 memory DoS, no 3.x fix (fixed only in 4.6.6); dev-only via the shadcn CLI, which requires zod ^3.24.1; the shipped app pins zod 4.6.7 exactly"
 
+# deepmerge 4.3.1: mergeObject() lets a merged object poison the returned object's prototype. No
+# fixed release exists (4.3.1 is the latest and the last affected). In app/pnpm-lock.yaml only,
+# through the shadcn CLI (dev), which merges its own config files; the shipped app does not bundle it.
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0195"
-ignoreUntil = 2026-10-22
-reason = "quick-xml 0.39.4 held by wayland-scanner 0.31.10, a Linux build-time proc macro reading the protocol XML we ship; our own graph already resolves the fixed 0.41.0"
+id = "GHSA-gcqx-w48m-w2h4"
+ignoreUntil = 2026-11-27
+reason = "npm: deepmerge 4.3.1 prototype poisoning, no fixed release; dev-only via the shadcn CLI; the shipped app does not bundle it"
 
-# rkyv 0.7.46: a lock entry with no build behind it. rust_decimal 1.42.1 declares rkyv as an
-# optional feature nobody enables, and a lockfile scanner cannot see a feature gate.
+# @hono/node-server 1.19.17: serveStatic decodes a path twice, so middleware on a static prefix can
+# be skipped. Fixed only in 2.1.3, a major that @modelcontextprotocol/sdk 1.x does not take. In
+# app/pnpm-lock.yaml only, through shadcn (dev) and its MCP SDK; the shipped app serves nothing with it.
 [[IgnoredVulns]]
-id = "RUSTSEC-2026-0235"
-ignoreUntil = 2026-10-22
-reason = "rkyv 0.7.46 is a lock entry behind rust_decimal 1.42.1's optional rkyv feature, which nothing enables; `cargo tree --target all -e all --all-features -i rkyv@0.7.46` finds no path where the same command does find the Linux-only glib and quick-xml"
+id = "GHSA-rmxm-3fg6-px4f"
+ignoreUntil = 2026-11-28
+reason = "npm: @hono/node-server 1.19.17 serveStatic double decode, fixed only in 2.1.3; dev-only via the shadcn CLI's MCP SDK; the shipped app does not bundle it"
 
-# braces 3.0.3: stack-exhaustion DoS, no fixed release. In app/pnpm-lock.yaml only, through
-# devDependencies; `pnpm why braces --prod` is empty.
+# minimatch 10.2.5: a crafted glob amplifies its parts into a denial of service. Fixed only in the
+# 11.x major, which eslint, @stryker-mutator/core, @ts-morph/common (shadcn) and deslop-js do not
+# take yet. In app/pnpm-lock.yaml only, all dev tooling matching our own globs; the shipped app does
+# not bundle it.
 [[IgnoredVulns]]
-id = "GHSA-vfj7-8cjw-p6xm"
-ignoreUntil = 2026-10-22
-reason = "npm: braces 3.0.3: stack-exhaustion DoS, no fixed release; dev-only via micromatch<-fast-glob under the shadcn, react-scan (react-doctor/deslop-js) and react-compiler-healthcheck CLIs; pnpm why braces --prod is empty, so it is not in the shipped bundle"
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2026-11-14
+reason = "npm: minimatch 10.2.5 globparts amplification DoS, fixed only in 11.0.1; dev-only via eslint, stryker, shadcn's ts-morph and react-doctor; the shipped app does not bundle it"

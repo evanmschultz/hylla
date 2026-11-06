@@ -8,13 +8,14 @@
 //! group is re-run whole, because its tests after a failure never ran.
 //!
 //! `cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> --keep-in <dir> [-- <args>]`
-//! runs one §2.1 recipe step this way. Each confirmed flake goes in `<run>/ledger.tsv`, with the
+//! runs one §2.1 recipe step this way, and `gate-flakes real-app ... --filter <set> --junit <path>
+//! -- <nextest command>` the real-app tier, reading nextest's JUnit report. Each confirmed flake goes in `<run>/ledger.tsv`, with the
 //! load at its first failure and at each re-run; `gate-flakes note --run <dir>` turns the ledger
 //! into the verdict's suffix, and `gate-plan --record --flakes` writes it into the stamp, so
 //! `land.py pr` can name every flake in the pull request. `gate-flakes load <label>` prints the
 //! machine's load for the recipe's log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,16 +38,23 @@ pub enum Suite {
     VitestApp,
     VitestMobile,
     E2e,
+    RealApp,
 }
 
 impl Suite {
-    pub const ALL: [Suite; 3] = [Suite::VitestApp, Suite::VitestMobile, Suite::E2e];
+    pub const ALL: [Suite; 4] = [
+        Suite::VitestApp,
+        Suite::VitestMobile,
+        Suite::E2e,
+        Suite::RealApp,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Suite::VitestApp => "vitest-app",
             Suite::VitestMobile => "vitest-mobile",
             Suite::E2e => "e2e",
+            Suite::RealApp => "real-app",
         }
     }
 
@@ -59,6 +67,7 @@ impl Suite {
         match self {
             Suite::VitestApp | Suite::E2e => "app",
             Suite::VitestMobile => "mobile",
+            Suite::RealApp => "app/src-tauri",
         }
     }
 }
@@ -77,6 +86,8 @@ pub enum TestId {
         file: String,
         titles: Vec<String>,
     },
+    /// A nextest test: its binary id (`hylla-app::real_app_board_specs`) and its name.
+    Nextest { binary: String, test: String },
 }
 
 /// Playwright's test-list delimiter. A title that holds it cannot be named alone.
@@ -85,7 +96,7 @@ const PATH_SEP: &str = "›";
 impl TestId {
     /// Why this test cannot be named alone, if it cannot. A ledger line or a test-list line that
     /// splits in the wrong place would re-run another test, or none.
-    fn unnameable(&self) -> Option<String> {
+    pub(crate) fn unnameable(&self) -> Option<String> {
         let parts: Vec<&str> = match self {
             TestId::Vitest { file, full_name } => vec![file, full_name],
             TestId::Playwright {
@@ -102,6 +113,21 @@ impl TestId {
                     ));
                 }
                 v
+            }
+            // Spliced into a filterset as `=<name>`, so only a plain Rust name is safe there.
+            TestId::Nextest { binary, test } => {
+                let plain = |s: &str| {
+                    !s.is_empty()
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "_:-".contains(c))
+                };
+                if !(plain(binary) && plain(test)) {
+                    return Some(
+                        "its binary id or name holds more than letters, digits, `_`, `:` and `-`"
+                            .to_owned(),
+                    );
+                }
+                vec![binary, test]
             }
         };
         parts
@@ -125,6 +151,7 @@ impl fmt::Display for TestId {
                 "{config} [{project}] {PATH_SEP} {file} {PATH_SEP} {}",
                 titles.join(&format!(" {PATH_SEP} "))
             ),
+            TestId::Nextest { binary, test } => write!(f, "{binary} {test}"),
         }
     }
 }
@@ -147,6 +174,10 @@ pub enum Signal {
     /// `vi.waitFor` or `vi.waitUntil` giving up with no error of the callback's own:
     /// `Timed out in waitFor!` or `Timed out in waitUntil!`.
     VitestWait,
+    /// An owned fixture reports its typed bound expiry through the shared wire declaration.
+    FixtureBound,
+    /// nextest ended the test at its own slow-timeout: its JUnit failure type `test timeout`.
+    NextestTimeout,
 }
 
 impl fmt::Display for Signal {
@@ -158,6 +189,8 @@ impl fmt::Display for Signal {
             Signal::TimeBudget => "time budget",
             Signal::VitestTimeout => "vitest timeout",
             Signal::VitestWait => "vitest wait",
+            Signal::FixtureBound => "fixture bound expiry",
+            Signal::NextestTimeout => "nextest timeout",
         })
     }
 }
@@ -233,21 +266,50 @@ fn has_count(text: &str, before: &str, after: &str) -> bool {
     })
 }
 
+fn fixture_bound_signal(message: &str) -> Option<Signal> {
+    static MARKER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let protocol: serde_json::Value =
+            serde_json::from_str(include_str!("../../app/tests/fixture-bound-protocol.json"))
+                .expect("fixture bound wire declaration");
+        protocol["timeout"]
+            .as_str()
+            .expect("timeout marker")
+            .to_owned()
+    });
+    let marker = MARKER.as_str();
+    let line = first_line(message);
+    let message = line.strip_prefix("Error: ").unwrap_or(&line);
+    message
+        .strip_prefix(marker)
+        .is_some_and(|rest| rest.starts_with(": "))
+        .then_some(Signal::FixtureBound)
+}
+
 /// The timeout one Playwright error message shows, if it shows one.
 pub fn playwright_signal(message: &str) -> Option<Signal> {
     let text = strip_ansi(message);
-    let assertion = text.lines().any(|l| {
-        l.trim()
-            .strip_prefix("Timeout:")
-            .map(str::trim_start)
-            .and_then(|r| r.strip_suffix("ms"))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    if assertion {
+    let first = first_line(&text);
+    let words = first.strip_prefix("Error: ").unwrap_or(&first);
+    let assertion_header = words.starts_with("expect(") || words.starts_with("Expected:");
+    let assertion = assertion_header
+        && text.lines().any(|l| {
+            l.trim()
+                .strip_prefix("Timeout:")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_suffix("ms"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+    if let Some(signal) = fixture_bound_signal(&text) {
+        Some(signal)
+    } else if assertion {
         Some(Signal::AssertionDeadline)
-    } else if has_count(&text, "Timeout ", "ms exceeded") {
+    } else if (first.starts_with("TimeoutError: ") || words.starts_with("Timeout "))
+        && has_count(&first, "Timeout ", "ms exceeded")
+    {
         Some(Signal::WaitDeadline)
-    } else if has_count(&text, "timeout of ", "ms") || has_count(&text, "Timeout of ", "ms") {
+    } else if (words.starts_with("Test timeout of ") || words.starts_with('"'))
+        && (has_count(&first, "timeout of ", "ms") || has_count(&first, "Timeout of ", "ms"))
+    {
         Some(Signal::TimeBudget)
     } else {
         None
@@ -260,13 +322,54 @@ const TIMEOUT_TEARDOWN: &str = "Target page, context or browser has been closed"
 
 /// One Playwright attempt: a timeout only when its status says so or every error it raised is a
 /// timeout. A soft assertion's wrong value beside a timeout makes the attempt real. Under
-/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]) is part of it.
+/// `timedOut`, the call the timeout's teardown cut short ([`TIMEOUT_TEARDOWN`]), and a press or
+/// an expect or single-method locator/page call that names the same result's own
+/// `Test timeout of Nms exceeded.`, are part of it.
 pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
+    let runner_budgets: Vec<String> = if status == "timedOut" {
+        errors
+            .iter()
+            .filter_map(|error| {
+                let line = first_line(&strip_ansi(error));
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let count = words
+                    .strip_prefix("Test timeout of ")?
+                    .strip_suffix("ms exceeded.")?;
+                (!count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| words.to_owned())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let signals: Vec<Option<Signal>> = errors
         .iter()
         .map(|e| {
             playwright_signal(e).or_else(|| {
-                (status == "timedOut" && strip_ansi(e).contains(TIMEOUT_TEARDOWN))
+                let text = strip_ansi(e);
+                let line = first_line(&text);
+                let words = line.strip_prefix("Error: ").unwrap_or(&line);
+                let call_budget = words.split_once(": ").and_then(|(call, budget)| {
+                    let method = call
+                        .strip_prefix("locator.")
+                        .or_else(|| call.strip_prefix("page."))?;
+                    (!method.is_empty()
+                        && method
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .then_some(budget)
+                });
+                let is_runner = |budget: &str| runner_budgets.iter().any(|r| r == budget);
+                // An expect still waiting when the test's budget ran out names that budget on a
+                // line of its own, and has no `Timeout:` line of its own bound.
+                let cut_expect = words.starts_with("expect(")
+                    && text
+                        .lines()
+                        .any(|l| l.strip_prefix("Error: ").is_some_and(is_runner));
+                (status == "timedOut"
+                    && (text.contains(TIMEOUT_TEARDOWN)
+                        || call_budget.is_some_and(is_runner)
+                        || cut_expect))
                     .then_some(Signal::StatusTimedOut)
             })
         })
@@ -288,7 +391,7 @@ pub fn classify_playwright(status: &str, errors: &[String]) -> Cause {
 }
 
 /// The first line vitest's JSON report gives its own test or hook timeout. The report keeps
-/// `stack || message`, and vitest 4.1.11's `makeTimeoutError` gives the timeout the stack it
+/// `stack || message`, and vitest 4.1.12's `makeTimeoutError` gives the timeout the stack it
 /// captured when the test was defined, without swapping its message in, so the words "timed out"
 /// never reach the report. No other error in that runner starts its stack with this line: its
 /// fixture and suite-hook errors put their own message first (`@vitest/runner`
@@ -297,7 +400,7 @@ const VITEST_TIMEOUT_STACK: &str = "Error: STACK_TRACE_ERROR";
 
 /// The vitest whose reports this module was read from, in both projects: the JSON report's
 /// timeout line, and the Reporter API the gate's second report uses.
-pub const VITEST: &str = "4.1.11";
+pub const VITEST: &str = "4.1.12";
 
 /// Where a project's pinned vitest is not [`VITEST`]. In `ci-job lint`, because a vitest bump is a
 /// front-end change, which runs no xtask test (DL-440), and a timeout read the old way would then
@@ -327,6 +430,9 @@ pub fn vitest_pin_problems(root: &Path) -> Vec<String> {
 /// The timeout one vitest failure message shows, if it shows one. vitest records `stack ||
 /// message`, so the words are on the first line, after the error's name.
 pub fn vitest_signal(message: &str) -> Option<Signal> {
+    if let Some(signal) = fixture_bound_signal(message) {
+        return Some(signal);
+    }
     let first = first_line(message);
     if first == VITEST_TIMEOUT_STACK {
         return Some(Signal::VitestTimeout);
@@ -452,7 +558,7 @@ pub fn read_vitest_json(doc: &Value) -> Result<Report> {
         .filter(|(file, above)| {
             r.failures.iter().any(|x| match &x.id {
                 TestId::Vitest { file: f, .. } => f == file,
-                TestId::Playwright { .. } => false,
+                TestId::Playwright { .. } | TestId::Nextest { .. } => false,
             }) || !above.is_empty()
         })
         .count() as u64;
@@ -532,7 +638,7 @@ fn read_vitest_extra(extra: &Value, r: &mut Report) -> Result<()> {
         .chain(&r.not_run)
         .any(|id| match id {
             TestId::Vitest { file, .. } => !files.contains(file),
-            TestId::Playwright { .. } => true,
+            TestId::Playwright { .. } | TestId::Nextest { .. } => true,
         });
     if failed != r.failures.len() || unknown {
         r.problems.push(format!(
@@ -735,7 +841,7 @@ pub fn serial_groups(serial: &[(TestId, Vec<String>)]) -> Vec<Vec<TestId>> {
         TestId::Playwright {
             config, project, ..
         } => format!("{config}\u{0}{project}\u{0}{loc}"),
-        TestId::Vitest { .. } => String::new(),
+        TestId::Vitest { .. } | TestId::Nextest { .. } => String::new(),
     };
     let mut groups: Vec<(Vec<String>, Vec<TestId>)> = Vec::new();
     for (id, locs) in serial {
@@ -760,6 +866,391 @@ pub fn serial_groups(serial: &[(TestId, Vec<String>)]) -> Vec<Vec<TestId>> {
         groups[at].1.push(id.clone());
     }
     groups.into_iter().map(|(_, ids)| ids).collect()
+}
+
+/// One XML element as far as nextest's JUnit report needs: its name, attributes, text and
+/// children.
+#[derive(Debug, Default)]
+struct Elem {
+    name: String,
+    attrs: Vec<(String, String)>,
+    text: String,
+    children: Vec<Elem>,
+}
+
+impl Elem {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// The five predefined entities and character references, and nothing else: an entity this does
+/// not know is a report this cannot read.
+fn xml_text(raw: &str) -> Result<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let end = rest[at..]
+            .find(';')
+            .with_context(|| format!("an `&` with no `;`: {:?}", &rest[at..]))?;
+        let name = &rest[at + 1..at + end];
+        let c = match name {
+            "lt" => '<',
+            "gt" => '>',
+            "amp" => '&',
+            "quot" => '"',
+            "apos" => '\'',
+            _ => {
+                let code = if let Some(hex) = name.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()
+                } else if let Some(dec) = name.strip_prefix('#') {
+                    dec.parse().ok()
+                } else {
+                    None
+                };
+                code.and_then(char::from_u32)
+                    .with_context(|| format!("an entity this does not read: &{name};"))?
+            }
+        };
+        out.push(c);
+        rest = &rest[at + end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// A narrow XML reader for nextest's JUnit report: elements, quoted attributes, text and the
+/// entities [`xml_text`] reads, under one optional `<?xml ?>` declaration. A comment, CDATA,
+/// a doctype or any other shape is refused, so a report written another way fails the step as
+/// real rather than being read wrong.
+fn read_xml(doc: &str) -> Result<Elem> {
+    let mut s = doc.trim_start();
+    if let Some(rest) = s.strip_prefix("<?xml") {
+        let end = rest.find("?>").context("an unclosed `<?xml` declaration")?;
+        s = rest[end + 2..].trim_start();
+    }
+    let (root, rest) = xml_elem(s)?;
+    if !rest.trim().is_empty() {
+        bail!("text after the root element: {:?}", first_line(rest));
+    }
+    Ok(root)
+}
+
+fn xml_name(s: &str) -> (&str, &str) {
+    let n = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "_-:.".contains(c)))
+        .unwrap_or(s.len());
+    (&s[..n], &s[n..])
+}
+
+/// One element at the start of `s`, and what follows it.
+fn xml_elem(s: &str) -> Result<(Elem, &str)> {
+    let s = s
+        .strip_prefix('<')
+        .with_context(|| format!("not an element: {:?}", first_line(s)))?;
+    let (name, mut s) = xml_name(s);
+    if name.is_empty() {
+        bail!("an element with no name: {:?}", first_line(s));
+    }
+    let mut e = Elem {
+        name: name.to_owned(),
+        ..Elem::default()
+    };
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("/>") {
+            return Ok((e, rest));
+        }
+        if let Some(rest) = s.strip_prefix('>') {
+            s = rest;
+            break;
+        }
+        let (key, rest) = xml_name(s);
+        if key.is_empty() {
+            bail!(
+                "<{name}>: an attribute this does not read: {:?}",
+                first_line(s)
+            );
+        }
+        let rest = rest
+            .trim_start()
+            .strip_prefix('=')
+            .with_context(|| format!("<{name}> {key}: no `=`"))?
+            .trim_start();
+        let quote = rest
+            .chars()
+            .next()
+            .filter(|q| *q == '"' || *q == '\'')
+            .with_context(|| format!("<{name}> {key}: an unquoted value"))?;
+        let body = &rest[1..];
+        let end = body
+            .find(quote)
+            .with_context(|| format!("<{name}> {key}: an unclosed value"))?;
+        e.attrs.push((key.to_owned(), xml_text(&body[..end])?));
+        s = &body[end + 1..];
+    }
+    loop {
+        let at = s
+            .find('<')
+            .with_context(|| format!("<{name}> is never closed"))?;
+        e.text.push_str(&xml_text(&s[..at])?);
+        s = &s[at..];
+        if let Some(rest) = s.strip_prefix("</") {
+            let (closed, rest) = xml_name(rest);
+            if closed != name {
+                bail!("<{name}> closed as </{closed}>");
+            }
+            let rest = rest
+                .trim_start()
+                .strip_prefix('>')
+                .with_context(|| format!("</{name}: no `>`"))?;
+            return Ok((e, rest));
+        }
+        if s.starts_with("<!") || s.starts_with("<?") {
+            bail!("<{name}>: markup this does not read: {:?}", first_line(s));
+        }
+        let (child, rest) = xml_elem(s)?;
+        e.children.push(child);
+        s = rest;
+    }
+}
+
+/// Milliseconds since the epoch of a JUnit timestamp as nextest writes it, in local time with
+/// its offset: `2026-10-23T10:16:50.082-07:00`.
+pub fn junit_ms(s: &str) -> Option<u64> {
+    let (at, offset) = s.split_at_checked(s.len().checked_sub(6)?)?;
+    let sign = match offset.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (h, m) = offset[1..].split_once(':')?;
+    let shift = (h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?) * 60_000;
+    let utc = i64::try_from(iso_ms(&format!("{at}Z"))?).ok()?;
+    u64::try_from(utc - sign * shift).ok()
+}
+
+/// The one line that leads the message of the one panic in a failed test's output, or why
+/// there is none: a second panic, from a drop or another thread, makes the lead nobody's.
+pub fn panic_lead(text: &str) -> std::result::Result<String, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        // `thread '<name>' (<id>) panicked at <file>:<line>:<col>:`, the id since Rust 1.92.
+        .filter(|(_, l)| l.starts_with("thread '") && l.contains(" panicked at "))
+        .map(|(i, _)| i)
+        .collect();
+    match at.as_slice() {
+        [one] => lines
+            .get(one + 1)
+            .map(|l| (*l).to_owned())
+            .ok_or_else(|| "a panic with no message".to_owned()),
+        [] => Err("no panic in its output".to_owned()),
+        _ => Err(format!("{} panics in its output", at.len())),
+    }
+}
+
+/// Where a real-app test keeps its inner vitest report, as `<test>.json` beside the gate's second
+/// report `<test>.gate.json` (`REPORT_DIR_ENV` in `app/src-tauri/tests/real_app/mod.rs`). A
+/// tooling knob, so outside the product's `HYLLA_` namespace, which the app reads as its own.
+pub const REALAPP_REPORT_DIR: &str = "XTASK_REALAPP_REPORT_DIR";
+
+/// The gate's second vitest reporter, which the real-app harness adds to its inner run.
+pub const REALAPP_REPORTER: &str = "XTASK_REALAPP_GATE_REPORTER";
+
+/// One nextest failure: a timeout only by nextest's own slow-timeout, by a panic led by the
+/// typed bound marker, or by an inner vitest run, kept by the harness, whose every failure is a
+/// timeout. Anything else, a wrong value among it, is real.
+pub fn classify_nextest(kind: &str, text: &str, inner: Option<Result<Report>>) -> Cause {
+    // nextest 0.9.146 writes a failed test as `test failure with exit code <n>`.
+    let failed = kind == "test failure"
+        || kind
+            .strip_prefix("test failure with exit code ")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if kind == "test timeout" {
+        return Cause::Timeout(Signal::NextestTimeout);
+    }
+    if !failed {
+        return Cause::Real(format!("nextest {kind}"));
+    }
+    let lead = match panic_lead(text) {
+        Ok(l) => l,
+        Err(why) => return Cause::Real(why),
+    };
+    if let Some(s) = fixture_bound_signal(&lead) {
+        return Cause::Timeout(s);
+    }
+    match inner {
+        Some(Ok(r)) if !r.failures.is_empty() => {
+            if let Some(p) = r.problems.first() {
+                return Cause::Real(format!("its specs: {p}"));
+            }
+            if let Some(id) = r.not_run.first() {
+                return Cause::Real(format!("its specs: {id} did not run"));
+            }
+            let mut first = None;
+            for f in &r.failures {
+                match &f.cause {
+                    Cause::Timeout(s) => {
+                        first.get_or_insert(*s);
+                    }
+                    Cause::Real(why) => return Cause::Real(format!("its specs: {}: {why}", f.id)),
+                }
+            }
+            first.map_or_else(
+                || Cause::Real("its specs failed with no failure".to_owned()),
+                Cause::Timeout,
+            )
+        }
+        Some(Err(e)) => Cause::Real(format!("its specs' report cannot be read: {e:#}")),
+        _ => Cause::Real(format!("not a timeout: {lead}")),
+    }
+}
+
+/// The inner vitest run a real-app test kept in `dir`, if it kept one.
+fn kept_inner(dir: &Path, test: &str) -> Option<Result<Report>> {
+    let json = dir.join(format!("{test}.json"));
+    if !json.exists() {
+        return None;
+    }
+    Some(read_json(&json).and_then(|d| {
+        let x = read_json(&dir.join(format!("{test}.gate.json")))
+            .context("the gate's second vitest report of its specs")?;
+        read_vitest(&d, &x)
+    }))
+}
+
+/// nextest's JUnit report (`[profile.gate-flakes.junit]` in `app/src-tauri/.config/nextest.toml`),
+/// checked against its own counts, with each real-app test's kept inner run from `inner`.
+pub fn read_junit(doc: &str, inner: &Path) -> Result<Report> {
+    let root = read_xml(doc)?;
+    if root.name != "testsuites" {
+        bail!("not a JUnit report: its root is <{}>", root.name);
+    }
+    let mut r = Report::default();
+    let mut errors = 0;
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    for suite in &root.children {
+        for case in &suite.children {
+            if case.name == "testcase" {
+                *names.entry(case.attr("name").unwrap_or("")).or_default() += 1;
+            }
+        }
+    }
+    for suite in &root.children {
+        if suite.name != "testsuite" {
+            bail!("JUnit: <{}> where a <testsuite> goes", suite.name);
+        }
+        let binary = suite
+            .attr("name")
+            .context("JUnit: a <testsuite> without `name`")?;
+        for case in &suite.children {
+            if case.name != "testcase" {
+                bail!("JUnit {binary}: <{}> where a <testcase> goes", case.name);
+            }
+            let test = case
+                .attr("name")
+                .with_context(|| format!("JUnit {binary}: a <testcase> without `name`"))?;
+            if case.attr("classname") != Some(binary) {
+                bail!("JUnit {binary} {test}: its classname is not its suite's name");
+            }
+            let id = TestId::Nextest {
+                binary: binary.to_owned(),
+                test: test.to_owned(),
+            };
+            let mut failure = None;
+            let mut skipped = false;
+            for c in &case.children {
+                match c.name.as_str() {
+                    "system-out" | "system-err" => {}
+                    "skipped" => skipped = true,
+                    "failure" | "error" if failure.is_none() => failure = Some(c),
+                    other => bail!("JUnit {id}: <{other}>, which this does not read"),
+                }
+            }
+            if skipped {
+                if failure.is_some() {
+                    bail!("JUnit {id}: skipped and failed");
+                }
+                continue;
+            }
+            let Some(f) = failure else {
+                r.ran.push((id, true));
+                continue;
+            };
+            if f.name == "error" {
+                errors += 1;
+            }
+            let kind = f.attr("type").unwrap_or("");
+            let text = if f.text.trim().is_empty() {
+                f.attr("message").unwrap_or("")
+            } else {
+                f.text.as_str()
+            };
+            let out: Vec<&str> = case
+                .children
+                .iter()
+                .filter(|c| c.name.starts_with("system-"))
+                .map(|c| c.text.as_str())
+                .collect();
+            // A name two binaries share cannot say whose inner run was kept.
+            let kept = (names.get(test) == Some(&1))
+                .then(|| kept_inner(inner, test))
+                .flatten();
+            let cause = if f.name == "error" {
+                Cause::Real(format!("nextest error {kind}"))
+            } else {
+                classify_nextest(kind, text, kept)
+            };
+            r.ran.push((id.clone(), false));
+            r.failures.push(Failure {
+                id,
+                cause,
+                detail: format!("{text}\n{}", out.join("\n")),
+                at: case.attr("timestamp").and_then(junit_ms).map(|t| {
+                    let secs = case
+                        .attr("time")
+                        .and_then(|x| x.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                    t + (secs * 1000.0) as u64
+                }),
+            });
+        }
+    }
+    let count = |field: &str| -> Result<u64> {
+        root.attr(field)
+            .and_then(|v| v.parse().ok())
+            .with_context(|| format!("JUnit: no `{field}` count on <testsuites>"))
+    };
+    let failed = (r.failures.len() - errors) as u64;
+    if count("failures")? != failed || count("errors")? != errors as u64 {
+        r.problems.push(format!(
+            "the JUnit report counts {} failure(s) and {} error(s), and lists {failed} and {errors}",
+            count("failures")?,
+            count("errors")?
+        ));
+    }
+    if count("tests")? != r.ran.len() as u64 {
+        r.problems.push(format!(
+            "the JUnit report counts {} test(s), and lists {} that ran",
+            count("tests")?,
+            r.ran.len()
+        ));
+    }
+    Ok(r)
+}
+
+/// The filterset that runs `id` alone.
+pub fn nextest_alone_filter(id: &TestId) -> Option<String> {
+    let TestId::Nextest { binary, test } = id else {
+        return None;
+    };
+    Some(format!("binary_id(={binary}) & test(={test})"))
 }
 
 /// What is re-run alone: one test, or a whole serial group, sent by the timeout that names it.
@@ -1098,7 +1589,10 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .filter(|l| !l.is_empty())
         .map(|l| match l.split('\t').collect::<Vec<_>>().as_slice() {
             [suite, id, kept, load]
-                if Suite::parse(suite).is_some() && !id.is_empty() && !load.is_empty() =>
+                if (Suite::parse(suite).is_some()
+                    || *suite == crate::tool_suites::LEDGER_SUITE)
+                    && !id.is_empty()
+                    && !load.is_empty() =>
             {
                 Ok(Flake {
                     suite: (*suite).to_owned(),
@@ -1115,7 +1609,7 @@ pub fn read_ledger(run: &Path) -> Result<Vec<Flake>> {
         .collect()
 }
 
-fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
+pub(crate) fn append_ledger(run: &Path, f: &Flake) -> Result<()> {
     use std::io::Write;
     let path = run.join(LEDGER);
     let mut fh = std::fs::OpenOptions::new()
@@ -1146,6 +1640,17 @@ fn regex_escape(s: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// A file filter must not accept options or escape the e2e directory.
+fn spec_pattern(spec: &str) -> Result<String> {
+    let relative = spec.strip_prefix("tests/e2e/").context("expected an e2e spec file")?;
+    if !relative.ends_with(".spec.ts") || relative.contains('\\')
+        || relative.chars().any(char::is_control)
+        || relative.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        bail!("expected an e2e spec file, got {spec:?}");
+    }
+    Ok(format!("/(^|\\\\/){}$/", regex_escape(spec)))
 }
 
 /// The vitest arguments that run `id` alone: its file, and its full name anchored at both ends.
@@ -1260,26 +1765,117 @@ fn run_vitest(p: &Place, args: &[String], out: &Path) -> Result<(bool, Result<Re
     Ok((ok, report))
 }
 
-/// One Playwright run of `config` with a JSON report at `out`.
+/// The e2e setting that keeps a failed test's browser protocol capture
+/// (`app/tests/e2e-failure-evidence.ts`). A re-run declares it: a test that fails alone after
+/// timing out under load is the failure the capture exists to explain, and a first run would
+/// pay its cost on every test.
+pub(crate) const E2E_PROTOCOL_CAPTURE: (&str, &str) = ("E2E_PROTOCOL_CAPTURE", "1");
+
+/// One Playwright run of `config` with a JSON report at `out`; a `rerun` declares
+/// [`E2E_PROTOCOL_CAPTURE`].
 fn run_playwright(
     p: &Place,
     config: &str,
     extra: &[String],
     out: &Path,
+    rerun: bool,
 ) -> Result<(bool, Result<Report>)> {
     let app = p.root.join("app");
     let bin = app.join("node_modules/.bin/playwright");
+    let failure = out.with_extension("page-server-failure.json");
+    check_page_server_failure(&failure)?;
     let mut c = Command::new(&bin);
     c.args(["test", "-c", config])
         .args(extra)
         .arg("--reporter=list,json")
         .env("PLAYWRIGHT_JSON_OUTPUT_FILE", out)
+        .env("XTASK_E2E_PAGE_SERVER_FAILURE", &failure)
+        .env_remove("XTASK_E2E_RUNNER_PID")
         .current_dir(&app);
+    if rerun {
+        c.env(E2E_PROTOCOL_CAPTURE.0, E2E_PROTOCOL_CAPTURE.1);
+    }
     let ok = status_ok(
         &mut c,
         &format!("{} test -c {config} {}", bin.display(), extra.join(" ")),
     )?;
+    check_page_server_failure(&failure)?;
     Ok((ok, read_json(out).and_then(|d| read_playwright(&d, config))))
+}
+
+fn check_page_server_failure(failure: &Path) -> Result<()> {
+    match std::fs::read_to_string(failure) {
+        Ok(text) => {
+            let cause: Value = serde_json::from_str(&text)
+                .with_context(|| format!("parsing page server failure {}", failure.display()))?;
+            bail!(
+                "{}; Node {} ({}); last stderr:\n{}",
+                cause["message"]
+                    .as_str()
+                    .context("page server failure has no message")?,
+                cause["runtime"]["version"]
+                    .as_str()
+                    .context("page server failure has no Node version")?,
+                cause["runtime"]["executable"]
+                    .as_str()
+                    .context("page server failure has no Node executable")?,
+                cause["stderr"]
+                    .as_str()
+                    .context("page server failure has no stderr")?,
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("reading page server failure"),
+    }
+    Ok(())
+}
+
+/// What the real-app step runs: the recipe's nextest command and filter, and where that
+/// command's `gate-flakes` profile writes its JUnit report.
+#[derive(Clone, Debug)]
+pub struct RealAppRun {
+    pub command: Vec<String>,
+    pub filter: String,
+    pub junit: PathBuf,
+}
+
+/// One nextest run of `filter` under the `gate-flakes` profile, its JUnit report copied to `out`
+/// and read with the inner vitest runs its tests kept in `<out stem>-specs`.
+fn run_nextest(
+    p: &Place,
+    real: &RealAppRun,
+    filter: &str,
+    out: &Path,
+) -> Result<(bool, Result<Report>)> {
+    let (prog, rest) = real
+        .command
+        .split_first()
+        .context("gate-flakes real-app: no nextest command after `--`")?;
+    let specs = out.with_extension("specs");
+    std::fs::create_dir_all(&specs).with_context(|| format!("creating {}", specs.display()))?;
+    let reporter = p.work.join("gate-reporter.mjs");
+    std::fs::write(&reporter, VITEST_REPORTER)
+        .with_context(|| format!("writing {}", reporter.display()))?;
+    // An earlier run's report would be read as this one's.
+    match std::fs::remove_file(&real.junit) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("removing {}", real.junit.display()));
+        }
+        _ => {}
+    }
+    let mut c = Command::new(prog);
+    c.args(rest)
+        .args(["--profile", "gate-flakes", "-E", filter])
+        .env(REALAPP_REPORT_DIR, &specs)
+        .env(REALAPP_REPORTER, &reporter);
+    let ok = status_ok(&mut c, &format!("{} -E {filter}", real.command.join(" ")))?;
+    let report = std::fs::read_to_string(&real.junit)
+        .with_context(|| format!("no JUnit report at {}", real.junit.display()))
+        .and_then(|text| {
+            std::fs::write(out, &text).with_context(|| format!("writing {}", out.display()))?;
+            read_junit(&text, &specs)
+        });
+    Ok((ok, report))
 }
 
 /// A first run's verdict, its report unreadable being a real failure of its own.
@@ -1307,7 +1903,17 @@ fn stem(config: &str) -> String {
 }
 
 /// Runs one step under the rule: the whole step once, then each timeout alone, twice.
-fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) -> Result<()> {
+fn step(
+    root: &Path,
+    suite: Suite,
+    run: &Path,
+    keep_in: &Path,
+    args: &[String],
+    real: Option<&RealAppRun>,
+) -> Result<()> {
+    if (suite == Suite::RealApp) != real.is_some() {
+        bail!("gate-flakes: --filter and --junit go with real-app, and only with it\n{USAGE}");
+    }
     let work = run.join(suite.name());
     std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
     let mut p = Place {
@@ -1319,6 +1925,10 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
         kept: None,
     };
     let mut first_reports = Vec::new();
+    let mut read: Vec<Result<Report, String>> = Vec::new();
+    let mut keep = |r: &Result<Report>| {
+        read.push(r.as_ref().cloned().map_err(|e| format!("{e:#}")));
+    };
     let mut extras: Vec<(String, Vec<String>)> = Vec::new();
     let sampler = Sampler::start();
     let judged_all = match suite {
@@ -1327,12 +1937,12 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
             let (ok, report) = run_vitest(&p, args, &out)?;
             first_reports.push(out.with_extension("gate.json"));
             first_reports.push(out);
+            keep(&report);
             judged(suite.name(), ok, report)
         }
         Suite::E2e => {
-            if !args.is_empty() {
-                bail!("gate-flakes e2e runs what `pnpm test:e2e` runs; it takes no arguments");
-            }
+            let patterns = args.iter().map(|s| spec_pattern(s)).collect::<Result<Vec<_>>>()?;
+            let mut seen = BTreeSet::new();
             let (tsc, runs) = ci_job::e2e_script(root)?;
             let app = root.join("app");
             let mut c = Command::new(app.join("node_modules/.bin/tsc"));
@@ -1341,14 +1951,44 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
                 bail!("{}: the e2e type-check failed", suite.name());
             }
             let mut all = Judged::default();
-            for (config, other) in runs {
+            for (config, mut other) in runs {
+                if config == "playwright.config.ts" && !patterns.is_empty() {
+                    other.push("--pass-with-no-tests".to_owned());
+                    other.extend(patterns.iter().cloned());
+                }
                 let out = p.work.join(format!("first-{}.json", stem(&config)));
-                let (ok, report) = run_playwright(&p, &config, &other, &out)?;
+                let (ok, report) = run_playwright(&p, &config, &other, &out, false)?;
+                if let Ok(r) = &report {
+                    for (id, _) in &r.ran {
+                        if let TestId::Playwright { file, .. } = id {
+                            seen.insert(file.clone());
+                        }
+                    }
+                }
                 first_reports.push(out);
+                keep(&report);
                 merge(&mut all, judged(&config, ok, report));
                 extras.push((config, other));
             }
+            for spec in args {
+                let short = spec.strip_prefix("tests/e2e/").unwrap_or(spec);
+                if !seen.iter().any(|f| f == spec || f == short || f.ends_with(&format!("/{spec}"))) {
+                    all.real.push(format!("{spec}: no test ran in any config"));
+                }
+            }
             all
+        }
+        Suite::RealApp => {
+            let real = real.context("a real-app step with no nextest run")?;
+            let out = p.work.join("first.xml");
+            let (ok, report) = run_nextest(&p, real, &real.filter, &out)?;
+            first_reports.push(out.clone());
+            keep(&report);
+            // The specs' reports each failed test kept are its evidence too.
+            if let Ok(kept) = std::fs::read_dir(out.with_extension("specs")) {
+                first_reports.extend(kept.filter_map(|e| e.ok().map(|e| e.path())));
+            }
+            judged(suite.name(), ok, report)
         }
     };
     let samples = sampler.finish()?;
@@ -1411,8 +2051,18 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
             "gate-flakes: re-run {attempt} of {RERUNS} alone, {load}: {}",
             shown(unit.label())
         );
-        let out = p.work.join(format!("rerun-{n}.json"));
+        let ext = if suite == Suite::RealApp {
+            "xml"
+        } else {
+            "json"
+        };
+        let out = p.work.join(format!("rerun-{n}.{ext}"));
         let (ok, report) = match &unit.first.id {
+            TestId::Nextest { .. } => {
+                let real = real.context("a nextest id outside the real-app step")?;
+                let alone = nextest_alone_filter(&unit.first.id).context("a nextest id")?;
+                run_nextest(&p, real, &alone, &out)?
+            }
             TestId::Vitest { .. } => {
                 let a = vitest_alone_args(&unit.first.id).context("a vitest id")?;
                 let got = run_vitest(&p, &a, &out)?;
@@ -1442,13 +2092,13 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
                 let mut a = other.clone();
                 a.push("--test-list".to_owned());
                 a.push(list.display().to_string());
-                run_playwright(&p, config, &a, &out)?
+                run_playwright(&p, config, &a, &out, true)?
             }
         };
         if let Some(k) = &p.kept {
             // A re-run that wrote no report has its reason in the verdict below; there is
             // nothing to keep, and the verdict, not the copy, decides the step.
-            let _ = std::fs::copy(&out, k.join(format!("rerun-{n}.json")));
+            let _ = std::fs::copy(&out, k.join(format!("rerun-{n}.{ext}")));
         }
         let verdict = match report {
             Ok(r) => alone_passed(unit, ok, &r),
@@ -1491,6 +2141,16 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
             kept.display()
         );
     }
+    // Written before a clean step's reports go, so the gate-run payload names every test.
+    let flaked: Vec<TestId> = settled.flakes.iter().flat_map(|u| u.ids.clone()).collect();
+    let evidence = p
+        .kept
+        .as_ref()
+        .map_or(String::new(), |k| k.display().to_string());
+    crate::gate_run::write_inventory(
+        &p.run,
+        &crate::gate_run::step_inventory(suite.name(), &read, &first_reports, &flaked, &evidence),
+    )?;
     if settled.failed.is_empty() {
         if p.kept.is_none() {
             // A clean step's reports are scratch; only a timeout's are evidence. One that cannot
@@ -1515,7 +2175,8 @@ fn step(root: &Path, suite: Suite, run: &Path, keep_in: &Path, args: &[String]) 
 }
 
 const USAGE: &str = "usage: cargo xtask gate-flakes <vitest-app|vitest-mobile|e2e> --run <dir> \
-     --keep-in <dir> [-- <vitest args>] | note --run <dir> | load <label>";
+     --keep-in <dir> [-- <vitest args>] | real-app --run <dir> --keep-in <dir> --filter <filterset> \
+     --junit <path> -- <nextest command> | note --run <dir> | load <label>";
 
 /// `cargo xtask gate-flakes`.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
@@ -1533,14 +2194,30 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let what = it.next().context(USAGE)?;
     let mut run_dir: Option<PathBuf> = None;
     let mut keep_in: Option<PathBuf> = None;
+    let mut filter: Option<String> = None;
+    let mut junit: Option<PathBuf> = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--run" => run_dir = Some(it.next().context("--run needs a dir")?.into()),
             "--keep-in" => keep_in = Some(it.next().context("--keep-in needs a dir")?.into()),
+            "--filter" => filter = Some(it.next().context("--filter needs a filterset")?.clone()),
+            "--junit" => junit = Some(it.next().context("--junit needs a path")?.into()),
             other => bail!("gate-flakes: unexpected argument '{other}'\n{USAGE}"),
         }
     }
     let run_dir = run_dir.with_context(|| format!("gate-flakes: --run is required\n{USAGE}"))?;
+    let real = match (filter, junit) {
+        (Some(filter), Some(junit)) if what == "real-app" && !tail.is_empty() => Some(RealAppRun {
+            command: tail.to_vec(),
+            filter,
+            junit,
+        }),
+        (None, None) if what != "real-app" => None,
+        _ => bail!(
+            "gate-flakes: real-app takes --filter, --junit and its nextest command after `--`, \
+             and no other step takes them\n{USAGE}"
+        ),
+    };
     if what == "note" {
         if keep_in.is_some() || !tail.is_empty() {
             bail!("gate-flakes note takes only --run\n{USAGE}");
@@ -1553,12 +2230,71 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let keep_in =
         keep_in.with_context(|| format!("gate-flakes: --keep-in is required\n{USAGE}"))?;
     std::fs::create_dir_all(&run_dir).with_context(|| format!("creating {}", run_dir.display()))?;
-    step(root, suite, &run_dir, &keep_in, tail)
+    step(root, suite, &run_dir, &keep_in, tail, real.as_ref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_real_page_server_exit_stops_playwright_before_the_next_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let place = Place {
+            root: root.to_path_buf(),
+            suite: Suite::E2e,
+            work: dir.path().to_path_buf(),
+            run: dir.path().to_path_buf(),
+            keep_in: dir.path().to_path_buf(),
+            kept: None,
+        };
+        let out = dir.path().join("report.json");
+        let error = run_playwright(
+            &place,
+            "tests/fixtures/page-server-exit/playwright.config.ts",
+            &[],
+            &out,
+            false,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("page server aborted: abort: controlled page-server failure"),
+            "unexpected page-server guard error: {error:#}"
+        );
+        assert!(
+            message.contains("Node v"),
+            "missing runtime diagnostic: {error:#}"
+        );
+        let report = read_json(&out).unwrap();
+        assert_eq!(
+            report["suites"][0]["specs"][1]["tests"][0]["results"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn a_page_server_exit_refuses_the_tier_with_its_runtime_and_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page-server.json");
+        check_page_server_failure(&path).unwrap();
+        assert!(check_page_server_failure(dir.path()).is_err());
+        let cause = serde_json::json!({
+            "message": "page server aborted: controlled abort",
+            "runtime": { "version": "v26.12.1", "executable": "/owned/node" },
+            "stderr": "last diagnostic\n",
+        });
+        std::fs::write(&path, cause.to_string()).unwrap();
+        let error = check_page_server_failure(&path).unwrap_err().to_string();
+        assert!(error.contains("page server aborted: controlled abort"));
+        assert!(error.contains("Node v26.12.1 (/owned/node)"));
+        assert!(error.contains("last diagnostic"));
+        for malformed in ["{", "{}", r#"{"message":"missing runtime"}"#] {
+            std::fs::write(&path, malformed).unwrap();
+            assert!(check_page_server_failure(&path).is_err(), "{malformed}");
+        }
+    }
 
     fn pw(titles: &[&str]) -> TestId {
         TestId::Playwright {
@@ -1643,6 +2379,281 @@ mod tests {
         ));
     }
 
+    /// The vite-warm-entry ordering test at load1 26-31 (batch gate 7f053f435): its outer budget
+    /// ran out while its nested runner's setup expired. Read as the nested runner's text, the
+    /// expiry is no evidence and the attempt is real; raised by the spec as the typed expiry it
+    /// read from the nested run's own report, it is a timeout. The spec's own tests prove it
+    /// raises the one for an expiry and keeps any other failure real.
+    #[test]
+    fn a_nested_setup_expiry_counts_only_when_raised_as_the_typed_expiry() {
+        let budget = "Test timeout of 30000ms exceeded.";
+        let as_text = "Error: [vite-warm-entry] owned browser event=process acquired; pid=65839; \
+             elapsed=171ms; load1=26.822265625\n[vite-warm-entry] desktop http://127.0.0.1:62869: \
+             FAILED; stage=shell readiness; duration=30002ms; bound=30000ms FixtureBoundExpired \
+             [Error]: HYLLA_FIXTURE_BOUND_EXPIRED: warm-entry operation exceeded 30000ms\n\n  \
+             191 |     releaseEntry();";
+        assert!(matches!(
+            classify_playwright("timedOut", &s(&[budget, as_text])),
+            Cause::Real(why) if why.contains("not a timeout")
+                && why.contains("[vite-warm-entry] owned browser event=process acquired")
+        ));
+        let typed = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: nested runner: fixture bound expiry: \
+             Vite setup failed";
+        assert_eq!(
+            classify_playwright("timedOut", &s(&[budget, typed])),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        assert_eq!(
+            classify_playwright("failed", &s(&[typed])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+    }
+
+    #[test]
+    fn wrapped_warm_entry_expiry_is_a_timeout_but_assertions_are_real() {
+        let expiry = "Error: phone Vite (app) failed: [vite-warm-entry] phone-desktop: FAILED; stage=shell readiness; duration=30006ms; bound=30000ms — warm-entry operation exceeded 30000ms";
+        assert!(matches!(
+            classify_playwright("failed", &s(&[expiry])),
+            Cause::Real(_)
+        ));
+        let marked = format!("Error: HYLLA_FIXTURE_BOUND_EXPIRED: {expiry}");
+        assert_eq!(
+            classify_playwright("failed", &s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            classify_vitest(&s(&[&marked])),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        for real in [
+            format!("Error: assertion failed\n{marked}"),
+            format!("Error: reported {marked}"),
+            "TypeError: HYLLA_FIXTURE_BOUND_EXPIRED: foreign".to_owned(),
+            "Error: HYLLA_FIXTURE_BOUND_EXPIRED_extra: foreign".to_owned(),
+            "x\nTimeout: 5000ms\n".to_owned(),
+            "Error: phone failed\nAggregateError: mixed\nTimeoutError: locator.waitFor: Timeout 30000ms exceeded.\nError: assertion failed".to_owned(),
+        ] {
+            assert!(matches!(
+                classify_playwright("failed", &s(&[&real])),
+                Cause::Real(_)
+            ));
+            assert!(matches!(classify_vitest(&s(&[&real])), Cause::Real(_)));
+        }
+        assert!(matches!(
+            classify_playwright("failed", &s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_vitest(&s(&[&marked, "Error: expected 2 to be 3"])),
+            Cause::Real(_)
+        ));
+        assert!(matches!(
+            classify_playwright(
+                "failed",
+                &s(&["Error: phone Vite (app) failed: AssertionError: expected 2 to be 3"])
+            ),
+            Cause::Real(_)
+        ));
+    }
+
+    /// The panic's own lead line, and nothing else, says whether an owned bound ran out.
+    #[test]
+    fn a_nextest_failure_is_a_timeout_only_by_its_own_signals() {
+        let panic = |lead: &str| {
+            format!(
+                "thread 'real_app_x' panicked at tests/real_app/mod.rs:219:13:\n{lead}\nnote: run \
+                 with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+            )
+        };
+        let expiry = panic(&format!(
+            "{}: the card: not within 30s; last answer {{}}",
+            marker()
+        ));
+        assert_eq!(
+            classify_nextest("test failure", &expiry, None),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            classify_nextest("test timeout", "", None),
+            Cause::Timeout(Signal::NextestTimeout)
+        );
+        // Gate 5's card-drop red: a wrong value after a stall reads as what it is.
+        let wrong = panic(
+            "assertion `left == right` failed: the project changed with no moment to offer the \
+             folder again",
+        );
+        assert!(matches!(
+            classify_nextest("test failure", &wrong, None),
+            Cause::Real(why) if why.contains("the project changed")
+        ));
+        for real in [
+            panic(&format!("the card: {}: not led by it", marker())),
+            panic("POST /session: error sending request: connection refused"),
+            format!("{expiry}\n{}", panic("a drop panicked as well")),
+            "no panic here".to_owned(),
+            "thread 'x' panicked at a.rs:1:1:".to_owned(),
+        ] {
+            assert!(
+                matches!(
+                    classify_nextest("test failure", &real, None),
+                    Cause::Real(_)
+                ),
+                "{real}"
+            );
+        }
+        for kind in [
+            "test abort",
+            "leak",
+            "",
+            "test failure with exit code ",
+            "test failure with exit code 1x",
+        ] {
+            assert!(
+                matches!(classify_nextest(kind, &expiry, None), Cause::Real(_)),
+                "{kind}"
+            );
+        }
+        assert_eq!(
+            classify_nextest("test failure with exit code 101", &expiry, None),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        // Only a line that opens a panic counts as one: a message's own words do not.
+        let quoted = format!("{expiry}\nthe app panicked at startup, it said");
+        assert_eq!(
+            classify_nextest("test failure", &quoted, None),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            panic_lead("no panic"),
+            Err("no panic in its output".to_owned())
+        );
+    }
+
+    /// A real-app test's kept inner run counts only when every failure in it is a timeout and the
+    /// run has no failure outside a test.
+    #[test]
+    fn a_kept_inner_run_is_a_timeout_only_when_all_of_it_is() {
+        let lead = "thread 'real_app_x' panicked at tests/real_app/mod.rs:740:9:\nvitest exited \
+                    exit status: 1";
+        let timed = vitest_probe_report("timeout-once");
+        assert_eq!(
+            classify_nextest("test failure", lead, Some(Ok(timed.clone()))),
+            Cause::Timeout(Signal::VitestTimeout)
+        );
+        let mut wrong = timed.clone();
+        wrong.failures[0].cause = Cause::Real("not a timeout: AssertionError".to_owned());
+        assert!(matches!(
+            classify_nextest("test failure", lead, Some(Ok(wrong))),
+            Cause::Real(_)
+        ));
+        let mut outside = timed.clone();
+        outside
+            .problems
+            .push("a.test.ts failed outside any test: x".to_owned());
+        assert!(matches!(
+            classify_nextest("test failure", lead, Some(Ok(outside))),
+            Cause::Real(_)
+        ));
+        let mut stopped = timed.clone();
+        stopped.not_run.push(vt("later"));
+        assert!(matches!(
+            classify_nextest("test failure", lead, Some(Ok(stopped))),
+            Cause::Real(_)
+        ));
+        // A kept run that passed says the panic came after it, from something else, which the
+        // verdict names.
+        let passed = Report::default();
+        assert_eq!(
+            classify_nextest("test failure", lead, Some(Ok(passed))),
+            Cause::Real("not a timeout: vitest exited exit status: 1".to_owned())
+        );
+        assert!(matches!(
+            classify_nextest("test failure", lead, Some(Err(anyhow!("torn")))),
+            Cause::Real(_)
+        ));
+    }
+
+    /// The reader takes the five entities and character references, and refuses every other
+    /// shape, so a report written another way fails as real.
+    #[test]
+    fn the_junit_reader_refuses_what_it_does_not_read() {
+        assert_eq!(
+            xml_text("a &lt;b&gt; &amp; &quot;c&quot; &apos;d&apos; &#65;&#x42;").unwrap(),
+            "a <b> & \"c\" 'd' AB"
+        );
+        for bad in ["&nbsp;", "&#xZZ;", "& lone", "&#1114112;"] {
+            assert!(xml_text(bad).is_err(), "{bad}");
+        }
+        let ok = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="0" failures="0" errors="0"></testsuites>"#;
+        assert_eq!(read_xml(ok).unwrap().name, "testsuites");
+        for markup in [
+            "<testsuites><!-- x --></testsuites>",
+            "<testsuites><?pi x?></testsuites>",
+        ] {
+            let e = format!("{:#}", read_xml(markup).unwrap_err());
+            assert!(e.contains("markup this does not read"), "{e}");
+        }
+        let single = read_xml("<testsuites name='a \"b\"'/>").unwrap();
+        assert_eq!(single.attr("name"), Some("a \"b\""));
+        for bad in [
+            "<testsuites><!-- note --></testsuites>",
+            "<testsuites><![CDATA[x]]></testsuites>",
+            "<!DOCTYPE x><testsuites/>",
+            "<testsuites></testsuite>",
+            "<testsuites a=b/>",
+            "<testsuites>",
+            "<testsuites/>trailing",
+        ] {
+            assert!(read_xml(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// The real-app harness keeps its specs' reports under the names this step reads, and the
+    /// Tauri crate's nextest declares the profile whose JUnit report it reads.
+    #[test]
+    fn the_real_app_harness_and_profile_speak_this_steps_names() {
+        let harness = include_str!("../../app/src-tauri/tests/real_app/mod.rs");
+        for want in [
+            format!("pub const REPORT_DIR_ENV: &str = \"{REALAPP_REPORT_DIR}\";"),
+            format!("pub const GATE_REPORTER_ENV: &str = \"{REALAPP_REPORTER}\";"),
+            format!(".env(\"{VITEST_REPORT_VAR}\", gate_report(&report))"),
+            "format!(\"{}.json\", self.test)".to_owned(),
+            "format!(\"{}.gate.json\", self.test)".to_owned(),
+        ] {
+            assert!(harness.contains(&want), "real_app/mod.rs lacks {want}");
+        }
+        let config: toml::Value =
+            toml::from_str(include_str!("../../app/src-tauri/.config/nextest.toml")).unwrap();
+        assert_eq!(
+            config["profile"]["gate-flakes"]["junit"]["path"].as_str(),
+            Some("junit.xml")
+        );
+    }
+
+    /// A nextest test is re-run by its exact binary id and name; a name a filterset could misread
+    /// cannot be named alone.
+    #[test]
+    fn a_nextest_test_is_named_alone_by_its_binary_and_name() {
+        let id = TestId::Nextest {
+            binary: "hylla-app::real_app_card_drop".to_owned(),
+            test: "real_app_adds_files_dropped_on_a_card".to_owned(),
+        };
+        assert_eq!(
+            nextest_alone_filter(&id).unwrap(),
+            "binary_id(=hylla-app::real_app_card_drop) & test(=real_app_adds_files_dropped_on_a_card)"
+        );
+        assert_eq!(id.unnameable(), None);
+        for (binary, test) in [("a::b", "x)|test(y"), ("a b", "t"), ("a", "")] {
+            let id = TestId::Nextest {
+                binary: binary.to_owned(),
+                test: test.to_owned(),
+            };
+            assert!(id.unnameable().is_some(), "{id}");
+        }
+        assert_eq!(nextest_alone_filter(&vt("x")), None);
+    }
+
     /// Playwright's timeout forms, coloured as its matcher header prints them, and what is not one.
     #[test]
     fn playwright_timeouts_are_a_closed_list() {
@@ -1680,6 +2691,139 @@ mod tests {
         }
     }
 
+    #[test]
+    fn locator_press_budget_companion_requires_matching_runner_timeout() {
+        let budget = "Test timeout of 30000ms exceeded.".to_owned();
+        let press = "Error: locator.press: Test timeout of 30000ms exceeded.\nCall log:\n  - waiting for getByLabel('Max input tokens')".to_owned();
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), press.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for status in ["failed", "interrupted"] {
+            assert!(matches!(
+                classify_playwright(status, &[budget.clone(), press.clone()]),
+                Cause::Real(_)
+            ));
+        }
+        for bad in [
+            "Error: locator.press: Test timeout of 40000ms exceeded.",
+            "Error: locator.press: Test timeout of 30000ms exceeded. TypeError",
+            "Error: locator.press: Test timeout of ms exceeded.",
+            "Error: diagnostic\nlocator.press: Test timeout of 30000ms exceeded.",
+        ] {
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[budget.clone(), bad.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            classify_playwright("timedOut", std::slice::from_ref(&press)),
+            Cause::Real(_)
+        ));
+        for real in [
+            "expect(received).toBe(expected)\nExpected: 3\nReceived: 2",
+            "Error: Element is not attached to the DOM",
+            "Error: entry HTTP 503",
+            "TypeError: missing field",
+        ] {
+            for errors in [
+                vec![real.to_owned(), budget.clone(), press.clone()],
+                vec![budget.clone(), press.clone(), real.to_owned()],
+            ] {
+                assert!(
+                    matches!(classify_playwright("timedOut", &errors), Cause::Real(_)),
+                    "{real}"
+                );
+            }
+        }
+    }
+
+    /// An expect the runner's test budget cut short, before its own bound fired, is part of that
+    /// timeout: the two errors of gate 6's ingest-wait result, verbatim. Only exact equality with
+    /// the same result's budget counts.
+    #[test]
+    fn an_expect_cut_short_by_the_runner_budget_is_part_of_the_timeout() {
+        let budget = "\u{1b}[31mTest timeout of 180000ms exceeded.\u{1b}[39m".to_owned();
+        let cut = |line: &str| {
+            format!(
+                "Error: \u{1b}[2mexpect(\u{1b}[22m\u{1b}[31mlocator\u{1b}[39m\u{1b}[2m).\u{1b}[22m\
+                 toBeEnabled\u{1b}[2m(\u{1b}[22m\u{1b}[2m)\u{1b}[22m failed\n\nLocator: \
+                 getByRole('combobox', {{ name: 'Type', exact: true }})\nExpected: enabled\n\
+                 {line}\n\nCall log:\n\u{1b}[2m  - Expect \"toBeEnabled\" getByRole('combobox', \
+                 {{ name: 'Type', exact: true }}) with timeout 30000ms\u{1b}[22m\n\u{1b}[2m  - \
+                 waiting for getByRole('combobox', {{ name: 'Type', exact: true }})\u{1b}[22m\n\
+                 \u{1b}[2m  - Test timeout of 180000ms exceeded.\u{1b}[22m\n\n\n  75 | async \
+                 function fillForm(page: Page, path: string): Promise<void> {{\n"
+            )
+        };
+        let expect = cut("Error: Test timeout of 180000ms exceeded.");
+        assert_eq!(
+            classify_playwright("timedOut", &[budget.clone(), expect.clone()]),
+            Cause::Timeout(Signal::StatusTimedOut)
+        );
+        for (why, status, errors) in [
+            (
+                "not timedOut",
+                "failed",
+                vec![budget.clone(), expect.clone()],
+            ),
+            (
+                "no runner budget in the result",
+                "timedOut",
+                vec![expect.clone()],
+            ),
+            (
+                "another budget",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 30000ms exceeded."),
+                ],
+            ),
+            (
+                "not the exact line",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    cut("Error: Test timeout of 180000ms exceeded. Received: 3"),
+                ],
+            ),
+            (
+                "a budget with no count",
+                "timedOut",
+                vec![
+                    "Test timeout of ms exceeded.".to_owned(),
+                    cut("Error: Test timeout of ms exceeded."),
+                ],
+            ),
+            (
+                "a wrong value beside it",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    expect.clone(),
+                    "expect(received).toBe(expected)\nExpected: 3\nReceived: 2".to_owned(),
+                ],
+            ),
+            (
+                "not an expect",
+                "timedOut",
+                vec![
+                    budget.clone(),
+                    "Error: entry HTTP 503\nError: Test timeout of 180000ms exceeded.".to_owned(),
+                ],
+            ),
+        ] {
+            assert!(
+                matches!(classify_playwright(status, &errors), Cause::Real(_)),
+                "{why}"
+            );
+        }
+    }
+
     /// An attempt is a timeout only when its status says so or every error is one; a soft
     /// assertion's wrong value beside a timeout is real.
     #[test]
@@ -1704,7 +2848,10 @@ mod tests {
             "the header form is a whole line"
         );
         assert_eq!(
-            classify_playwright("failed", &["x\nTimeout: 5000ms\n".to_owned()]),
+            classify_playwright(
+                "failed",
+                &["expect(locator).toBeVisible()\nTimeout: 5000ms\n".to_owned()]
+            ),
             Cause::Timeout(Signal::AssertionDeadline)
         );
         assert!(matches!(
@@ -1760,6 +2907,118 @@ mod tests {
             }],
             "errors": [],
         })
+    }
+
+    /// A pending page call carries the runner's timeout, not an independent assertion failure.
+    #[test]
+    fn captured_page_call_test_timeouts_survive_report_classification() {
+        for message in [
+            "Error: page.goto: Test timeout of 30000ms exceeded.",
+            "Error: page.screenshot: Test timeout of 30000ms exceeded.",
+            "Error: page.evaluate: Test timeout of 30000ms exceeded.",
+        ] {
+            for wrong in [false, true] {
+                let mut errors = vec![
+                    serde_json::json!({"message": "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m"}),
+                    serde_json::json!({"message": message}),
+                ];
+                if wrong {
+                    errors.push(serde_json::json!({"message":
+                        "Error: expect(received).toBeGreaterThan(expected)\nExpected: > 3\nReceived: 2"}));
+                }
+                let doc = pw_report(serde_json::json!([{
+                    "projectName": "desktop-1280x800", "status": "unexpected", "results": [{
+                        "status": "timedOut", "retry": 0, "errors": errors
+                    }]
+                }]));
+                let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+                let judged = judge("e2e", false, &report);
+                assert_eq!(
+                    judged.timeouts.len(),
+                    usize::from(!wrong),
+                    "{message}, wrong={wrong}"
+                );
+                assert_eq!(
+                    judged.real.len(),
+                    usize::from(wrong),
+                    "{message}, wrong={wrong}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixture_marker_survives_report_reading_without_hiding_real_errors() {
+        let marker = "Error: HYLLA_FIXTURE_BOUND_EXPIRED: phone setup";
+        for (errors, timeout) in [
+            (vec![marker], true),
+            (vec![marker, "Error: expected 2 to be 3"], false),
+            (
+                vec![
+                    "Error: phone failed\nTimeoutError: Timeout 30000ms exceeded\nAssertionError: bad",
+                ],
+                false,
+            ),
+        ] {
+            let errors: Vec<_> = errors
+                .iter()
+                .map(|message| serde_json::json!({"message": message}))
+                .collect();
+            let doc = pw_report(serde_json::json!([{
+                "projectName": "mobile-375x667", "status": "unexpected", "results": [{
+                    "status": "failed", "retry": 0, "errors": errors
+                }]
+            }]));
+            let report = read_playwright(&doc, "playwright.config.ts").unwrap();
+            let judged = judge("e2e", false, &report);
+            assert_eq!(judged.timeouts.len(), usize::from(timeout));
+            assert_eq!(judged.real.is_empty(), timeout);
+        }
+    }
+
+    /// API errors need the matching runner signal; similar text must not enable retries.
+    #[test]
+    fn page_call_budget_requires_matching_runner_and_status() {
+        let runner = "\u{1b}[31mTest timeout of 30000ms exceeded.\u{1b}[39m".to_owned();
+        for message in [
+            "Error: page.goto: net::ERR_ABORTED",
+            "Error: page.goto: Timeout 5000ms exceeded.",
+            "Error: page.goto: Test timeout of ms exceeded.",
+            "Error: page.goto: Test timeout of 30000ms exceeded. trailing",
+            "Error: page.mouse.click: Test timeout of 30000ms exceeded.",
+            "Error: page.goto: Test timeout of 5000ms exceeded.",
+        ] {
+            assert_eq!(playwright_signal(message), None, "{message}");
+            assert!(
+                matches!(
+                    classify_playwright("timedOut", &[runner.clone(), message.to_owned()]),
+                    Cause::Real(_)
+                ),
+                "{message}"
+            );
+        }
+        let malformed_runner = "Test timeout of 30000ms extra ms exceeded.".to_owned();
+        let malformed_page = format!("page.goto: {malformed_runner}");
+        assert!(matches!(
+            classify_playwright("timedOut", &[malformed_runner, malformed_page]),
+            Cause::Real(_)
+        ));
+        for prefix in ["Error: ", ""] {
+            let page = format!("{prefix}page.goto: Test timeout of 30000ms exceeded.");
+            assert_eq!(playwright_signal(&page), None);
+            assert!(matches!(
+                classify_playwright("timedOut", std::slice::from_ref(&page)),
+                Cause::Real(_)
+            ));
+            assert!(matches!(
+                classify_playwright("failed", &[runner.clone(), page.clone()]),
+                Cause::Real(_)
+            ));
+            assert_eq!(
+                classify_playwright("timedOut", &[runner.clone(), page]),
+                Cause::Timeout(Signal::StatusTimedOut)
+            );
+        }
     }
 
     /// Describe titles nest under the file; a test skipped by declaration is not counted, and
@@ -2143,7 +3402,7 @@ mod tests {
         serde_json::from_str(text).unwrap()
     }
 
-    /// Real vitest 4.1.11 JSON reports of a probe: two runner timeouts (whose report lines read
+    /// Real vitest 4.1.12 JSON reports of a probe: two runner timeouts (whose report lines read
     /// `Error: STACK_TRACE_ERROR`, never "timed out") and one wrong value; then the timeout
     /// re-run alone by the arguments this module builds, which ran it and skipped the rest.
     #[test]
@@ -2393,7 +3652,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Real vitest 4.1.11 reports of the four probes whose failure sits outside any test, read
+    /// Real vitest 4.1.12 reports of the four probes whose failure sits outside any test, read
     /// with the gate's second report: each names that failure, and none is a flake.
     #[test]
     fn a_vitest_failure_outside_a_test_is_real() {
@@ -2444,7 +3703,7 @@ mod tests {
         }
         let clean = vitest_probe_report("timeout-once");
         assert!(clean.problems.is_empty(), "{:?}", clean.problems);
-        assert_eq!(clean.failures[0].at, Some(1_792_521_828_340));
+        assert_eq!(clean.failures[0].at, Some(1_792_650_780_593));
         assert_eq!(judge("v", false, &clean).timeouts.len(), 1);
     }
 
@@ -2644,14 +3903,17 @@ mod tests {
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 tool=$(basename "$0")
 printf '%s\n' "$tool $*" >> "$root/calls.log"
+printf '%s\n' "$tool ${E2E_PROTOCOL_CAPTURE-unset}" >> "$root/capture.log"
 k=$(grep -c "^$tool " "$root/calls.log")
 plan="$root/plan/$tool-$k"
 if ! test -f "$plan"; then
   test "$tool" = tsc && exit 0
   echo "fake $tool: no plan $plan" >&2; exit 97
 fi
-REPORT=""; EXTRA=""; CODE=0
+REPORT=""; EXTRA=""; JUNIT=""; INNER=""; CODE=0
 . "$plan"
+if test -n "$JUNIT"; then mkdir -p "$(dirname "$JUNIT_OUT")"; cp "$JUNIT" "$JUNIT_OUT"; fi
+if test -n "$INNER"; then cp -R "$INNER"/. "$XTASK_REALAPP_REPORT_DIR"/; fi
 out=""
 for a in "$@"; do case "$a" in --outputFile.json=*) out="${a#--outputFile.json=}";; esac; done
 if test -n "${PLAYWRIGHT_JSON_OUTPUT_FILE:-}"; then out="$PLAYWRIGHT_JSON_OUTPUT_FILE"; fi
@@ -2668,7 +3930,7 @@ exit "$CODE"
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             for (pkg, tools) in [
-                ("app", &["vitest", "playwright", "tsc"][..]),
+                ("app", &["vitest", "playwright", "tsc", "nextest"][..]),
                 ("mobile", &["vitest"][..]),
             ] {
                 let bin = dir.path().join(pkg).join("node_modules/.bin");
@@ -2744,7 +4006,63 @@ exit "$CODE"
         fn step(&self, suite: Suite, args: &[&str]) -> Result<()> {
             let run = self.run_dir();
             std::fs::create_dir_all(&run).unwrap();
-            step(self.root(), suite, &run, &self.keep(), &s(args))
+            step(self.root(), suite, &run, &self.keep(), &s(args), None)
+        }
+
+        /// The real-app step, its nextest the fake `nextest` in the app's tools, its JUnit
+        /// report where [`Self::junit`] says.
+        fn step_real(&self) -> Result<()> {
+            let run = self.run_dir();
+            std::fs::create_dir_all(&run).unwrap();
+            let command = vec![
+                self.root()
+                    .join("app/node_modules/.bin/nextest")
+                    .display()
+                    .to_string(),
+                "run".to_owned(),
+                "--run-ignored".to_owned(),
+                "only".to_owned(),
+            ];
+            let real = RealAppRun {
+                command: command.clone(),
+                filter: "binary(real_app_a) | binary(real_app_b)".to_owned(),
+                junit: self.junit(),
+            };
+            step(
+                self.root(),
+                Suite::RealApp,
+                &run,
+                &self.keep(),
+                &command,
+                Some(&real),
+            )
+        }
+
+        fn junit(&self) -> PathBuf {
+            self.root().join("target/nextest/gate-flakes/junit.xml")
+        }
+
+        /// The `k`th nextest call writes `junit`, keeps `specs` (name, bytes) as the inner
+        /// runs its tests kept, and exits `code`.
+        fn plan_nextest(&self, k: usize, junit: &str, specs: &[(&str, &Value)], code: i32) {
+            let plan = self.root().join("plan");
+            let j = plan.join(format!("nextest-{k}.junit.xml"));
+            std::fs::write(&j, junit).unwrap();
+            let inner = plan.join(format!("nextest-{k}.specs"));
+            std::fs::create_dir_all(&inner).unwrap();
+            for (name, v) in specs {
+                std::fs::write(inner.join(name), v.to_string()).unwrap();
+            }
+            std::fs::write(
+                plan.join(format!("nextest-{k}")),
+                format!(
+                    "JUNIT='{}'\nJUNIT_OUT='{}'\nINNER='{}'\nCODE={code}\n",
+                    j.display(),
+                    self.junit().display(),
+                    inner.display()
+                ),
+            )
+            .unwrap();
         }
 
         /// The one evidence dir the step kept, with the names of the files in it.
@@ -3034,6 +4352,42 @@ exit "$CODE"
         assert!(names.contains(&"rerun-4.json".to_owned()), "{names:?}");
     }
 
+    /// Only a re-run declares the protocol capture: the first run takes whatever its caller
+    /// declared, so a plain gate pays for no capture.
+    #[test]
+    fn only_a_playwright_re_run_declares_the_protocol_capture() {
+        let fake = Fake::new(E2E_ONE);
+        fake.plan(
+            "playwright",
+            1,
+            &probe(PW_PROBES, "serial-timeout-first"),
+            None,
+            1,
+        );
+        plan_reruns(
+            &fake,
+            2,
+            &[
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-desktop",
+                "serial-timeout-rerun-mobile",
+                "serial-timeout-rerun-mobile",
+            ],
+        );
+        fake.step(Suite::E2e, &[]).unwrap();
+        let caller = std::env::var(E2E_PROTOCOL_CAPTURE.0).unwrap_or_else(|_| "unset".to_owned());
+        let seen: Vec<String> = std::fs::read_to_string(fake.root().join("capture.log"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("playwright "))
+            .map(str::to_owned)
+            .collect();
+        let mut want = vec![format!("playwright {caller}")];
+        want.extend(std::iter::repeat_n("playwright 1".to_owned(), 4));
+        assert_eq!(seen, want);
+        assert_eq!(E2E_PROTOCOL_CAPTURE, ("E2E_PROTOCOL_CAPTURE", "1"));
+    }
+
     /// A serial group whose first test fails by value is never re-run, and fails the step.
     #[test]
     fn a_serial_group_with_a_real_failure_is_never_re_run() {
@@ -3254,6 +4608,312 @@ exit "$CODE"
         assert_eq!(re, "/(^|\\/)tests\\/e2e\\/a\\.spec\\.ts$/");
     }
 
+    const CARD_DROP: (&str, &str) = (
+        "hylla-app::real_app_card_drop",
+        "real_app_adds_files_dropped_on_a_card",
+    );
+    const BOARD_SPECS: (&str, &str) = (
+        "hylla-app::real_app_board_specs",
+        "real_app_board_specs_pass_against_the_real_desktop",
+    );
+
+    fn xml_escape(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    /// One test of a [`junit`] report: its binary id and name, and its failure type and text when
+    /// it failed.
+    type JunitCase<'a> = ((&'a str, &'a str), Option<(&'a str, &'a str)>);
+
+    /// A JUnit report in the shape nextest 0.9.146 writes (`nextest-junit.xml` holds a captured
+    /// one): each test passed, or failed with its failure type and panic text.
+    fn junit(cases: &[JunitCase]) -> String {
+        let failures = cases.iter().filter(|(_, f)| f.is_some()).count();
+        let mut out = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"nextest-run\" \
+             tests=\"{}\" skipped=\"0\" failures=\"{failures}\" errors=\"0\" uuid=\"u\" \
+             timestamp=\"2026-10-23T10:16:50.082-07:00\" time=\"1.0\">\n",
+            cases.len()
+        );
+        let mut binaries: Vec<&str> = cases.iter().map(|((b, _), _)| *b).collect();
+        binaries.dedup();
+        for b in binaries {
+            out.push_str(&format!("    <testsuite name=\"{b}\" tests=\"1\">\n"));
+            for ((_, t), f) in cases.iter().filter(|((x, _), _)| *x == b) {
+                let at = "timestamp=\"2026-10-23T10:16:50.082-07:00\" time=\"0.008\"";
+                match f {
+                    None => out.push_str(&format!(
+                        "        <testcase name=\"{t}\" classname=\"{b}\" {at}/>\n"
+                    )),
+                    Some((kind, text)) => out.push_str(&format!(
+                        "        <testcase name=\"{t}\" classname=\"{b}\" {at}>\n            \
+                         <failure message=\"{}\" type=\"{kind}\">{}</failure>\n            \
+                         <system-out>running 1 test\n</system-out>\n        </testcase>\n",
+                        xml_escape(text.lines().next().unwrap_or("")),
+                        xml_escape(text)
+                    )),
+                }
+            }
+            out.push_str("    </testsuite>\n");
+        }
+        out.push_str("</testsuites>\n");
+        out
+    }
+
+    fn junit_clean() -> String {
+        junit(&[(CARD_DROP, None)])
+    }
+
+    /// The failure type nextest 0.9.146 writes for a test that panicked.
+    const FAILED: &str = "test failure with exit code 101";
+
+    fn panicked(test: &str, lead: &str) -> String {
+        format!(
+            "thread '{test}' (594949009) panicked at tests/real_app/mod.rs:219:13:\n{lead}\nnote: \
+             run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        )
+    }
+
+    /// An `<error>` is a real failure, counted apart from failures; a test with two failures, or
+    /// a child this does not know, is a report this does not read.
+    #[test]
+    fn junit_errors_count_apart_and_odd_shapes_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let case = |body: &str, failures: u32, errors: u32| {
+            format!(
+                "<testsuites tests=\"2\" failures=\"{failures}\" errors=\"{errors}\">\
+                 <testsuite name=\"b::x\"><testcase name=\"t\" classname=\"b::x\">{body}\
+                 </testcase><testcase name=\"u\" classname=\"b::x\"><failure type=\"test \
+                 timeout\"/></testcase></testsuite></testsuites>"
+            )
+        };
+        let r = read_junit(
+            &case("<error type=\"test abort\">x</error>", 1, 1),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(r.problems, Vec::<String>::new());
+        assert_eq!(r.failures.len(), 2);
+        assert!(matches!(&r.failures[0].cause, Cause::Real(why) if why.contains("test abort")));
+        let r = read_junit(&case("<error type=\"e\">x</error>", 2, 0), dir.path()).unwrap();
+        assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+        for bad in [
+            "<failure type=\"a\">x</failure><failure type=\"b\">y</failure>",
+            "<rerunFailure type=\"a\">x</rerunFailure>",
+            "<skipped/><failure type=\"a\">x</failure>",
+        ] {
+            assert!(read_junit(&case(bad, 2, 0), dir.path()).is_err(), "{bad}");
+        }
+    }
+
+    /// The captured report of nextest 0.9.146 on a probe crate, one test per ending: read as
+    /// what each ending is, with its counts agreeing.
+    #[test]
+    fn a_captured_nextest_report_reads_each_ending_as_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = read_junit(
+            include_str!("../tests/fixtures/gate_flakes/nextest-junit.xml"),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(r.problems, Vec::<String>::new());
+        let id = |t: &str| TestId::Nextest {
+            binary: "junit-probe::probe".to_owned(),
+            test: t.to_owned(),
+        };
+        assert_eq!(r.ran.len(), 6);
+        assert!(r.ran.contains(&(id("passes"), true)));
+        assert!(r.ran.contains(&(id("ignored_passes"), true)));
+        let cause = |t: &str| {
+            r.failures
+                .iter()
+                .find(|f| f.id == id(t))
+                .map(|f| f.cause.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            cause("fails_on_a_typed_bound_expiry"),
+            Cause::Timeout(Signal::FixtureBound)
+        );
+        assert_eq!(
+            cause("runs_past_the_slow_timeout"),
+            Cause::Timeout(Signal::NextestTimeout)
+        );
+        assert!(matches!(
+            cause("fails_on_a_wrong_value"),
+            Cause::Real(why) if why.contains("the project changed")
+        ));
+        assert!(matches!(cause("ignored_fails"), Cause::Real(_)));
+        // 10:22:39.916 at -07:00, plus its 9 ms.
+        let typed = r
+            .failures
+            .iter()
+            .find(|f| f.id == id("fails_on_a_typed_bound_expiry"))
+            .unwrap();
+        assert_eq!(typed.at, junit_ms("2026-10-23T17:22:39.925+00:00"));
+        assert_eq!(
+            junit_ms("2026-10-23T10:22:39.916-07:00"),
+            iso_ms("2026-10-23T17:22:39.916Z")
+        );
+        assert_eq!(junit_ms("2026-10-23T10:22:39.916"), None);
+        assert_eq!(
+            junit_ms("2026-10-23T23:00:00.000+05:30"),
+            iso_ms("2026-10-23T17:30:00.000Z")
+        );
+        assert_eq!(junit_ms("2026-10-23T23:00:00.000*05:30"), None);
+    }
+
+    /// The typed bound marker, from the wire declaration this module reads it from.
+    fn marker() -> String {
+        let protocol: Value =
+            serde_json::from_str(include_str!("../../app/tests/fixture-bound-protocol.json"))
+                .unwrap();
+        protocol["timeout"].as_str().unwrap().to_owned()
+    }
+
+    fn expired() -> String {
+        format!(
+            "{}: POST /session/s/window/rect: operation timed out",
+            marker()
+        )
+    }
+
+    /// A real-app test whose owned deadline ran out under load is re-run alone, by its binary id
+    /// and name, twice, and named in the ledger; the step passes.
+    #[test]
+    fn a_real_app_timeout_that_passes_alone_twice_is_a_flake() {
+        let fake = Fake::new(E2E_ONE);
+        let first = junit(&[
+            (BOARD_SPECS, None),
+            (
+                CARD_DROP,
+                Some((FAILED, &panicked(CARD_DROP.1, &expired()))),
+            ),
+        ]);
+        fake.plan_nextest(1, &first, &[], 100);
+        for k in [2, 3] {
+            fake.plan_nextest(k, &junit(&[(CARD_DROP, None)]), &[], 0);
+        }
+        fake.step_real().unwrap();
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(
+            calls[0].ends_with(
+                "run --run-ignored only --profile gate-flakes -E binary(real_app_a) | \
+                 binary(real_app_b)"
+            ),
+            "{}",
+            calls[0]
+        );
+        for c in &calls[1..] {
+            assert!(
+                c.ends_with(
+                    "run --run-ignored only --profile gate-flakes -E \
+                     binary_id(=hylla-app::real_app_card_drop) & \
+                     test(=real_app_adds_files_dropped_on_a_card)"
+                ),
+                "{c}"
+            );
+        }
+        let flakes = read_ledger(&fake.run_dir()).unwrap();
+        assert_eq!(
+            flakes.iter().map(Flake::label).collect::<Vec<_>>(),
+            ["real-app: hylla-app::real_app_card_drop real_app_adds_files_dropped_on_a_card"]
+        );
+        let (dir, names) = fake.kept();
+        assert!(names.contains(&"first.xml".to_owned()), "{names:?}");
+        assert!(names.contains(&"rerun-2.xml".to_owned()), "{names:?}");
+        let log = std::fs::read_to_string(dir.join("1-first-failure.txt")).unwrap();
+        assert!(log.contains("signal: fixture bound expiry\n"), "{log}");
+    }
+
+    /// Gate 5's card-drop red, a wrong value after a stall, is real: never re-run, and the step
+    /// fails naming it.
+    #[test]
+    fn a_real_app_wrong_value_is_never_re_run() {
+        let fake = Fake::new(E2E_ONE);
+        let wrong = panicked(
+            CARD_DROP.1,
+            "assertion `left == right` failed: the project changed with no moment to offer the \
+             folder again",
+        );
+        fake.plan_nextest(1, &junit(&[(CARD_DROP, Some((FAILED, &wrong)))]), &[], 100);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("the project changed with no moment"), "{e}");
+        assert_eq!(fake.calls().len(), 1, "a wrong value was re-run");
+        assert!(read_ledger(&fake.run_dir()).unwrap().is_empty());
+    }
+
+    /// The board specs' inner vitest run, kept by the harness, whose only failure timed out: the
+    /// Rust test is re-run alone; a re-run that ran another test beside it is no pass.
+    #[test]
+    fn a_real_app_specs_timeout_reruns_and_a_rerun_must_be_alone() {
+        let fake = Fake::new(E2E_ONE);
+        let lead = panicked(BOARD_SPECS.1, "vitest exited exit status: 1");
+        let first = junit(&[(BOARD_SPECS, Some((FAILED, &lead)))]);
+        let inner = probe(VITEST_PROBES, "timeout-once-first");
+        let extra = probe(VITEST_PROBES, "timeout-once-first-extra");
+        let (json, gate) = (
+            format!("{}.json", BOARD_SPECS.1),
+            format!("{}.gate.json", BOARD_SPECS.1),
+        );
+        let kept = [(json.as_str(), &inner), (gate.as_str(), &extra)];
+        fake.plan_nextest(1, &first, &kept, 100);
+        fake.plan_nextest(2, &junit(&[(BOARD_SPECS, None), (CARD_DROP, None)]), &[], 0);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(
+            e.contains("re-run 1 of 2 alone failed: the run did not hold exactly this test"),
+            "{e}"
+        );
+        // Without the gate's second report the kept run cannot be read whole, so it is real.
+        let fake = Fake::new(E2E_ONE);
+        fake.plan_nextest(1, &first, &kept[..1], 100);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("second vitest report"), "{e}");
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    /// A report whose counts disagree with its tests, a report that is missing, and a failing
+    /// exit over a clean report are each real.
+    #[test]
+    fn a_real_app_report_that_cannot_be_trusted_fails_the_step() {
+        let fake = Fake::new(E2E_ONE);
+        let lying = junit(&[(
+            CARD_DROP,
+            Some((FAILED, &panicked(CARD_DROP.1, &expired()))),
+        )])
+        .replace("failures=\"1\"", "failures=\"2\"");
+        fake.plan_nextest(1, &lying, &[], 100);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        // Its timeout is still re-run, as every step's are; the count stays a real failure.
+        assert!(e.contains("the JUnit report counts 2 failure(s)"), "{e}");
+        let fake = Fake::new(E2E_ONE);
+        fake.plan_silent("nextest", 1, 100);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("no JUnit report"), "{e}");
+        let fake = Fake::new(E2E_ONE);
+        fake.plan_nextest(1, &junit(&[(CARD_DROP, None)]), &[], 100);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("exited non-zero"), "{e}");
+        // A clean run passes, and an earlier run's report at the path is never read as its own.
+        let fake = Fake::new(E2E_ONE);
+        fake.plan_nextest(1, &junit(&[(CARD_DROP, None)]), &[], 0);
+        fake.step_real().unwrap();
+        fake.plan_silent("nextest", 2, 0);
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("no JUnit report"), "{e}");
+        // A report path that cannot be cleared is refused before nextest runs.
+        let fake = Fake::new(E2E_ONE);
+        std::fs::create_dir_all(fake.junit().join("held")).unwrap();
+        let e = format!("{:#}", fake.step_real().unwrap_err());
+        assert!(e.contains("removing"), "{e}");
+        assert!(fake.calls().is_empty());
+    }
+
     /// The command line: a step, `note`, and `load`, and every argument it refuses.
     #[test]
     fn the_command_line_runs_a_step_note_and_load() {
@@ -3286,6 +4946,84 @@ exit "$CODE"
             assert!(super::run(fake.root(), &s(&bad)).is_err(), "{bad:?}");
         }
         assert_eq!(fake.calls().len(), 3, "a refused command ran a tool");
+        let junit = fake.junit().display().to_string();
+        for bad in [
+            vec![
+                "real-app",
+                "--run",
+                &run,
+                "--keep-in",
+                &keep,
+                "--",
+                "nextest",
+            ],
+            vec![
+                "real-app",
+                "--run",
+                &run,
+                "--keep-in",
+                &keep,
+                "--filter",
+                "f",
+                "--",
+                "x",
+            ],
+            vec![
+                "real-app",
+                "--run",
+                &run,
+                "--keep-in",
+                &keep,
+                "--filter",
+                "f",
+                "--junit",
+                &junit,
+            ],
+            vec![
+                "vitest-app",
+                "--run",
+                &run,
+                "--keep-in",
+                &keep,
+                "--filter",
+                "f",
+                "--junit",
+                &junit,
+            ],
+            vec!["real-app", "--run", &run, "--keep-in", &keep, "--filter"],
+        ] {
+            assert!(super::run(fake.root(), &s(&bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            fake.calls().len(),
+            3,
+            "a refused real-app command ran a tool"
+        );
+        fake.plan_nextest(1, &junit_clean(), &[], 0);
+        let nextest = fake.root().join("app/node_modules/.bin/nextest");
+        let nextest = nextest.display().to_string();
+        super::run(
+            fake.root(),
+            &s(&[
+                "real-app",
+                "--run",
+                &run,
+                "--keep-in",
+                &keep,
+                "--filter",
+                "binary(x)",
+                "--junit",
+                &junit,
+                "--",
+                &nextest,
+                "run",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            fake.calls().last().unwrap(),
+            "nextest run --profile gate-flakes -E binary(x)"
+        );
         std::fs::write(fake.run_dir().join(LEDGER), "nonsense\ta\tb\tc\n").unwrap();
         assert!(super::run(fake.root(), &s(&["note", "--run", &run])).is_err());
     }

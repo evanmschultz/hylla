@@ -1,6 +1,10 @@
-import { expect, type Request, test } from "@playwright/test";
 import { collectBrowserErrors } from "./console-collectors";
-import { ingestStandalone, makeStandaloneRepo } from "./standalone-repo";
+import { expect, type Request, test } from "./protocol-capture";
+import {
+  ingestStandalone,
+  makeStandaloneRepo,
+  type StandaloneRepo,
+} from "./standalone-repo";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -67,7 +71,7 @@ const GROWTH_ARTIFACT = {
 
 /** Synthesised: see `standalone-repo.ts` for why no in-repo crate can be an
  * ingest root, and why this tree is smaller than the seeded fixture. */
-const growthRepo = makeStandaloneRepo("graph-data-growth");
+let growthRepo: StandaloneRepo;
 
 /** Spec-owned artifact for the not-drawn arithmetic. A literal owned by this
  * file alone, and DISTINCT from {@link GROWTH_ARTIFACT}: the growth test
@@ -79,11 +83,15 @@ const EXCLUSION_ARTIFACT = {
   branch: "main",
 };
 
-const exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
+let exclusionRepo: StandaloneRepo;
 
+test.beforeAll(() => {
+  growthRepo = makeStandaloneRepo("graph-data-growth");
+  exclusionRepo = makeStandaloneRepo("graph-data-exclusions");
+});
 test.afterAll(() => {
-  growthRepo.remove();
-  exclusionRepo.remove();
+  growthRepo?.remove();
+  exclusionRepo?.remove();
 });
 
 test.describe("graph data wiring (live devserver)", () => {
@@ -353,6 +361,10 @@ test.describe("graph data wiring (live devserver)", () => {
     page.on("requestfinished", onFinished);
     page.on("requestfailed", onFailed);
     try {
+      // Freeze and drain the setup jump before creating the held request:
+      // otherwise that jump can consume its transport deadline.
+      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await expect.poll(() => active.size).toBe(0);
       await page.route(/\/graph_head(?:\?|$)/, async (route) => {
         const request = route.request();
         if (!isHead(request) || heldRequest) {
@@ -366,7 +378,7 @@ test.describe("graph data wiring (live devserver)", () => {
         await gate;
         await route.fulfill({ response });
       });
-      await page.clock.pauseAt(new Date("2026-01-02T00:00:00Z"));
+      await page.clock.fastForward(2000);
       mark("pause and start held head");
       await expect.poll(() => responseHeld).toBe(true);
       mark("real head response");

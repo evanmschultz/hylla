@@ -311,7 +311,7 @@ html[data-keyboard="open"]
  */
 html[data-keyboard="open"]
   [data-card-panel]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
-  [data-composer-note]:not(:has([data-add-files-why], [data-testid="add-files-held"])) {
+  [data-composer-note]:not(:has([data-add-files-why], [data-add-files-error], [data-testid="add-files-held"])) {
   display: none;
 }
 
@@ -320,7 +320,7 @@ html[data-keyboard="open"]
 html[data-keyboard="open"]
   [data-card-tight]:has([data-composer] :focus, [data-composer-to-summary] [aria-expanded="true"])
   [data-add-files-why] {
-  display: none;
+  @apply sr-only;
 }
 
 @container card-panel (max-height: 24rem) {
@@ -335,7 +335,7 @@ html[data-keyboard="open"]
   html[data-keyboard="open"] [data-card-panel] [data-composer],
   html[data-keyboard="open"] [data-card-panel] [data-composer-top],
   html[data-keyboard="open"] [data-card-panel] [data-composer-body] {
-    row-gap: 2px;
+    row-gap: calc(var(--spacing) / 2);
   }
 }
 
@@ -348,8 +348,8 @@ html[data-keyboard="open"]
 
 /* Keep one readable line as the floor, with room to grow as text wraps. */
 html[data-keyboard="open"] [data-card-tight] [data-composer-box] textarea {
-  padding-block: 4px;
-  min-height: calc(1lh + 10px);
+  padding-block: var(--spacing);
+  min-height: calc(1lh + 2.5 * var(--spacing));
 }
 
 /*
@@ -386,6 +386,34 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * beside the box, which it squeezes to a sliver. The keyboard shrinks only the
  * visual viewport, so the media orientation is the screen's, keyboard or not.
  */
+@media (orientation: landscape) {
+  /* The kept editor retains focus; the warning owns the short visible strip. */
+  [data-phone-send-warning] [data-composer-body] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  [data-phone-send-warning] [data-composer-head] {
+    padding-right: 15rem;
+  }
+
+  [data-phone-send-warning] [data-composer-head] label,
+  [data-phone-send-warning] [data-fold-controls] {
+    display: none;
+  }
+
+  [data-phone-send-warning] [data-composer-to-summary] {
+    display: flex;
+  }
+
+  [data-phone-send-warning] [data-composer-alerts] {
+    max-height: none;
+  }
+}
+
 @media (orientation: landscape) {
 @container card-panel (max-height: 260px) {
   html[data-keyboard="open"] [data-card-panel] [data-slot="card-header"] {
@@ -476,6 +504,16 @@ html[data-keyboard="open"] [data-card-tight] [data-card-action-label] {
  * sight.
  */
 @container card-panel (max-height: 20rem) {
+  /* Empty space yields before a kept warning, editor or touch target. */
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]),
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer]:has([data-composer-uncertain]) [data-composer-body] {
+    row-gap: calc(var(--spacing) / 2);
+  }
+
+  html:not([data-keyboard="open"]) [data-card-panel] [data-composer-safety]:has([data-composer-long-reason]) {
+    --composer-safety-room: 1lh !important;
+  }
+
   html:not([data-keyboard="open"])
     [data-card-panel]
     [data-testid="kanban-card-body"] {

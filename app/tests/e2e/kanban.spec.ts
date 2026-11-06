@@ -1,9 +1,9 @@
 import path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
 import { runSeeder } from "../global-setup";
 import { BACKEND_URL, backendRoute } from "./backend";
 import { openCardHeader } from "./card-box";
 import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * Kanban board UI vs the LIVE devserver (never a fixture/binding-less build;

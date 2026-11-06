@@ -146,7 +146,7 @@ fn refused(response: &Value, code: &str) {
     assert_eq!(error["data"]["hylla_error"], json!(code), "{error}");
 }
 
-fn cli(data_dir: &Path, args: &[&str]) {
+fn cli(data_dir: &Path, args: &[&str]) -> Value {
     let out = settings_rows::hylla(data_dir)
         .arg("--json")
         .arg("board")
@@ -158,6 +158,87 @@ fn cli(data_dir: &Path, args: &[&str]) {
         "board {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    serde_json::from_slice(&out.stdout).expect("board JSON")
+}
+
+#[test]
+fn direct_cli_moves_report_actor_and_change_without_rewriting_version_author() {
+    let dir = tempfile::tempdir().expect("fresh board");
+    let data = dir.path().join("state");
+    for (key, writer) in [("human-card", "developer"), ("agent-card", ORCH)] {
+        ok(&serve(
+            &data,
+            &[],
+            &[(
+                "hylla_card_create",
+                json!({"card_id": key, "author": ORCH, "column": "backlog",
+                    "title": key, "body": "move fixture"}),
+            )],
+        )[0]);
+        // A style, not an edit: only a card's maker edits its words, and a
+        // style by `writer` makes the version theirs all the same.
+        cli(
+            &data,
+            &["card", "style", key, "--colour", "teal", "--author", writer],
+        );
+    }
+    for (key, other, writer, mover) in [
+        ("human-card", "agent-card", "developer", ORCH),
+        ("agent-card", "human-card", ORCH, "developer"),
+    ] {
+        let history = || cli(&data, &["card", "history", key])["result"].clone();
+        let before = history();
+        let version = before["versions"]
+            .as_array()
+            .expect("versions")
+            .last()
+            .unwrap()["version"]
+            .clone();
+        for (column, position, changed, expected_author) in [
+            ("backlog", None, false, writer),
+            ("backlog", Some("0"), true, writer),
+            ("backlog", Some("0"), false, writer),
+            ("ready", None, true, mover),
+            ("ready", None, false, mover),
+        ] {
+            // Put the other card first so position zero is a real reorder.
+            if column == "backlog" && position.is_some() && changed {
+                cli(
+                    &data,
+                    &["card", "move", other, "backlog", "--position", "0"],
+                );
+            }
+            let prior = history();
+            let mut args = vec!["card", "move", key, column, "--author", mover];
+            if let Some(position) = position {
+                args.extend(["--position", position]);
+            }
+            let reply = cli(&data, &args);
+            let result = &reply["result"];
+            assert_eq!(result["actor"], mover, "{reply}");
+            assert_eq!(result["changed"], changed, "{reply}");
+            assert_eq!(result["author"], expected_author, "{reply}");
+            assert_eq!(result["column"], column);
+            let after = history();
+            if column == "backlog" {
+                assert_eq!(result["version"], version, "reorder keeps card version");
+                assert_eq!(after, before, "reorder keeps version history");
+            } else if changed {
+                assert_ne!(result["version"], version);
+                assert_eq!(
+                    after["versions"].as_array().unwrap().len(),
+                    before["versions"].as_array().unwrap().len() + 1
+                );
+            }
+            if !changed {
+                assert_eq!(after, prior, "no-op writes no card version");
+                assert!(reply["line"].as_str().unwrap().contains("unchanged"));
+            }
+            if position.is_some() {
+                assert_eq!(cli(&data, &["order"])["result"]["columns"][column][0], key);
+            }
+        }
+    }
 }
 
 /// The markers `reply` carries, as its wire text holds them.

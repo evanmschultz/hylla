@@ -132,6 +132,23 @@ pub(crate) enum PassFailure {
 }
 
 impl PassFailure {
+    pub(crate) fn missing_executable(
+        &self,
+        language: &str,
+        command: &str,
+        install_hint: Option<&str>,
+    ) -> Option<Box<crate::lsp::session::MissingServerExecutable>> {
+        match self {
+            Self::Server(source) => crate::lsp::session::MissingServerExecutable::of(
+                language,
+                command,
+                install_hint,
+                source,
+            ),
+            Self::Refused { .. } => None,
+        }
+    }
+
     /// The typed refusal this is when the server of `language`, opened at
     /// `root`, found no ready moment for a query within the declared query
     /// bound; `None` for any other failure, a refusal included: the server was
@@ -449,6 +466,36 @@ mod tests {
     use super::*;
     use crate::parser::FileParser;
     use crate::source::SourceTree;
+
+    #[test]
+    fn missing_tool_pass_failure_keeps_the_candidate_remedy() {
+        let source = LspError::MissingExecutable {
+            method: "textDocument/definition".into(),
+            executable: "compiler-tool".into(),
+            message: "needed [compiler-tool] missing".into(),
+            locations: vec![],
+            stderr: Box::new(bage::lsp::StderrTail::default()),
+        };
+        let failure = PassFailure::Server(source);
+        let missing = failure
+            .missing_executable("rust", "custom-server", Some("install-toolchain"))
+            .expect("typed missing executable");
+        assert_eq!(missing.executable, "compiler-tool");
+        assert_eq!(missing.command, "custom-server");
+        assert_eq!(missing.install_hint.as_deref(), Some("install-toolchain"));
+        assert_eq!(
+            missing.remedy,
+            "the server's declared install hint is `install-toolchain`"
+        );
+        let plain = PassFailure::Server(LspError::Closed {
+            method: "definition".into(),
+        });
+        assert!(
+            plain
+                .missing_executable("rust", "custom-server", None)
+                .is_none()
+        );
+    }
 
     /// A tree holding `files`, and the documents read from it.
     fn world(files: &[(&str, &str)]) -> (tempfile::TempDir, Documents, Vec<FileFacts>) {

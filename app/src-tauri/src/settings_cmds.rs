@@ -8,13 +8,13 @@
 //! mirroring the HTTP shims in `hylla-fe-api`'s devserver so the Tauri app and
 //! the Playwright devserver expose ONE settings vocabulary. `OutputMode` /
 //! `ApiAuthMode` carry no serde, so the wire uses lowercase string tokens
-//! ([`output_mode_str`]/[`parse_output_mode`], …); an unknown token is a typed
+//! (`as_str` out, [`parse_output_mode`]/[`parse_auth_mode`] in); an unknown token is a typed
 //! IPC `Err`, never a silent default-coerce (HYLLA.md §3 fail-loud).
 //!
 //! SECURITY (HYLLA.md §12, acceptance-2): the wire harness type
 //! ([`HarnessProfileWire`]) carries the API-key env-var NAME
 //! ([`HarnessProfileWire::api_key_env_var`]) and NEVER a secret value — proven
-//! at compile time by [`tests::wire_has_no_secret_value_field`] (a total
+//! at compile time by the test `wire_has_no_secret_value_field` (a total
 //! destructure that a future value field would break). The library mirrors this
 //! at the type + schema level (`hylla_settings::harness::no_secret_value_field`).
 //!
@@ -43,9 +43,9 @@ use hylla_fe_api::work_board::{
 };
 use hylla_fe_api::{
     ArchivedLaneRequest, Author, BoardColumnRequest, BoardTagRequest, CardArchiveRequest,
-    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveRequest,
-    CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark, KanbanCardRead,
-    KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
+    CardChangeOutcome, CardDeleteOutcome, CardDeleteRequest, CardEditRequest, CardMoveOutcome,
+    CardMoveRequest, CardPinRequest, CardStyleRequest, KanbanBoard, KanbanBoardMark,
+    KanbanCardRead, KanbanCardVersion, KanbanColumn, WorkflowEvent, WorkflowEventPage,
 };
 use hylla_settings::{
     model_setting_key, provider_setting_key, strip_model_setting_prefix,
@@ -63,7 +63,7 @@ use crate::hylla::HyllaState;
 ///
 /// There is deliberately NO api-key VALUE field: `api_key_env_var` is the NAME
 /// of the env var a run reads its key from (HYLLA.md §12). Adding a value field
-/// would break [`tests::wire_has_no_secret_value_field`]'s total destructure.
+/// would break the test `wire_has_no_secret_value_field`'s total destructure.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HarnessProfileWire {
     /// Primary key: profile name (`claude`, `codex`, `omp`, …).
@@ -124,48 +124,20 @@ pub struct PromptTemplateWire {
     pub updated_at: i64,
 }
 
-/// [`OutputMode`] → wire token.
-fn output_mode_str(m: OutputMode) -> &'static str {
-    match m {
-        OutputMode::Json => "json",
-        OutputMode::Jsonl => "jsonl",
-        OutputMode::Text => "text",
-    }
-}
-
-/// Wire token → [`OutputMode`]; an unknown token is a typed IPC error
-/// (fail-loud — never default-coerced).
+/// Wire token → [`OutputMode`], read with the crate's own declared vocabulary so the desktop
+/// and the stored row cannot disagree. An unknown token is the caller's input error, worded as
+/// one, never the stored-row corruption the crate's parser reports.
 fn parse_output_mode(s: &str) -> Result<OutputMode, String> {
-    match s {
-        "json" => Ok(OutputMode::Json),
-        "jsonl" => Ok(OutputMode::Jsonl),
-        "text" => Ok(OutputMode::Text),
-        other => Err(format!(
-            "unknown output_mode {other:?} (expected \"json\", \"jsonl\", or \"text\")"
-        )),
-    }
+    OutputMode::declared(s).ok_or_else(|| {
+        format!("unknown output_mode {s:?} (expected \"json\", \"jsonl\", or \"text\")")
+    })
 }
 
-/// [`ApiAuthMode`] → wire token.
-fn auth_mode_str(m: ApiAuthMode) -> &'static str {
-    match m {
-        ApiAuthMode::Subscription => "subscription",
-        ApiAuthMode::ApiKey => "api_key",
-        ApiAuthMode::None => "none",
-    }
-}
-
-/// Wire token → [`ApiAuthMode`]; an unknown token is a typed IPC error
-/// (fail-loud — never default-coerced).
+/// Wire token → [`ApiAuthMode`], on [`parse_output_mode`]'s contract.
 fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, String> {
-    match s {
-        "subscription" => Ok(ApiAuthMode::Subscription),
-        "api_key" => Ok(ApiAuthMode::ApiKey),
-        "none" => Ok(ApiAuthMode::None),
-        other => Err(format!(
-            "unknown api_auth_mode {other:?} (expected \"subscription\", \"api_key\", or \"none\")"
-        )),
-    }
+    ApiAuthMode::declared(s).ok_or_else(|| {
+        format!("unknown api_auth_mode {s:?} (expected \"subscription\", \"api_key\", or \"none\")")
+    })
 }
 
 /// Projects a stored [`HarnessProfile`] to its wire form (enums stringified,
@@ -179,9 +151,9 @@ fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
         mcp_seed: p.mcp_seed,
-        output_mode: output_mode_str(p.output_mode).into(),
+        output_mode: p.output_mode.as_str().into(),
         timeout_ms: p.timeout_ms,
-        api_auth_mode: auth_mode_str(p.api_auth_mode).into(),
+        api_auth_mode: p.api_auth_mode.as_str().into(),
         api_key_env_var: p.api_key_env_var,
         api_base_url: p.api_base_url,
         updated_at: p.updated_at.unix_timestamp(),
@@ -603,6 +575,12 @@ pub async fn hylla_kanban_card(
     state: State<'_, HyllaState>,
     card_id: String,
 ) -> Result<KanbanCardRead, String> {
+    #[cfg(feature = "wdio")]
+    if crate::wdio_fault::card_read_fails(&card_id) {
+        return Err("wdio: owned card read failed once".to_owned());
+    }
+    #[cfg(feature = "wdio")]
+    crate::wdio_fault::hold_comment_read(&card_id).await;
     kanban_card_now(state.work(), state.settings(), &card_id)
         .await
         .map_err(|e| e.to_string())
@@ -636,7 +614,7 @@ fn board_person() -> Result<Author, String> {
 pub async fn hylla_card_move(
     state: State<'_, HyllaState>,
     request: CardMoveRequest,
-) -> Result<CardChangeOutcome, String> {
+) -> Result<CardMoveOutcome, String> {
     kanban_card_move(
         state.work(),
         state.settings(),
@@ -695,6 +673,42 @@ pub async fn hylla_card_pin(
     request: CardPinRequest,
 ) -> Result<CardChangeOutcome, String> {
     board_control::kanban_card_pin(state.work(), state.settings(), &request, board_person()?)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_get`: the person's draft of
+/// a comment or an answer, which every device opens (DL-738).
+#[tauri::command]
+pub async fn hylla_draft_get(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftTargetRequest,
+) -> Result<Option<hylla_fe_api::drafts::KanbanDraft>, String> {
+    hylla_fe_api::drafts::kanban_draft_get(state.work(), &request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_save`, sized by this host's
+/// declared work limits.
+#[tauri::command]
+pub async fn hylla_draft_save(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftSaveRequest,
+) -> Result<hylla_fe_api::drafts::DraftSaveOutcome, String> {
+    let limits = hylla_fe_api::WorkLimits::resolve(state.cascade()).map_err(|e| e.to_string())?;
+    hylla_fe_api::drafts::kanban_draft_save(state.work(), &limits, request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The Tauri leg of the devserver's `POST /draft_clear`.
+#[tauri::command]
+pub async fn hylla_draft_clear(
+    state: State<'_, HyllaState>,
+    request: hylla_fe_api::drafts::DraftClearRequest,
+) -> Result<hylla_fe_api::drafts::DraftClearOutcome, String> {
+    hylla_fe_api::drafts::kanban_draft_clear(state.work(), &request)
         .await
         .map_err(|e| e.to_string())
 }
@@ -842,6 +856,26 @@ pub async fn hylla_board_sessions_set(
     hylla_fe_api::board_control::board_sessions_set(state.settings(), &sessions)
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The person's declaration does not enter the agent approval route.
+#[tauri::command]
+pub async fn hylla_board_delivery_settings_get(
+    state: State<'_, HyllaState>,
+) -> Result<Option<hylla_settings::BoardDeliverySettings>, String> {
+    hylla_fe_api::board_delivery::board_delivery_settings(state.settings())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn hylla_board_delivery_settings_set(
+    state: State<'_, HyllaState>,
+    settings: hylla_settings::BoardDeliverySettings,
+) -> Result<hylla_settings::BoardDeliverySettings, String> {
+    hylla_fe_api::board_delivery::board_delivery_settings_set(state.settings(), &settings)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The Tauri leg of the devserver's `POST /board_tag`.
@@ -1864,6 +1898,33 @@ mod tests {
         );
     }
 
+    /// Every token the settings crate writes reads back to the same variant through the wire, and
+    /// an unknown one is refused as the caller's input, naming the field and what it accepts.
+    #[test]
+    fn every_stored_token_reads_back_and_an_unknown_one_names_its_field() {
+        for mode in [OutputMode::Json, OutputMode::Jsonl, OutputMode::Text] {
+            assert_eq!(parse_output_mode(mode.as_str()), Ok(mode));
+        }
+        for mode in [
+            ApiAuthMode::Subscription,
+            ApiAuthMode::ApiKey,
+            ApiAuthMode::None,
+        ] {
+            assert_eq!(parse_auth_mode(mode.as_str()), Ok(mode));
+        }
+        assert_eq!(
+            parse_output_mode("yaml"),
+            Err("unknown output_mode \"yaml\" (expected \"json\", \"jsonl\", or \"text\")".into())
+        );
+        assert_eq!(
+            parse_auth_mode("oauth2"),
+            Err(
+                "unknown api_auth_mode \"oauth2\" (expected \"subscription\", \"api_key\", or \"none\")"
+                    .into()
+            )
+        );
+    }
+
     /// Acceptance (2), compile-time proof: destructuring EVERY field of
     /// [`HarnessProfileWire`] without `..` — a future secret-VALUE field
     /// (`api_key`, `api_secret`, …) would fail to compile, forcing review. The
@@ -2749,6 +2810,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             });
             if let Some(m) = model {
                 s["embedding_model"] = serde_json::json!(m);
@@ -2872,6 +2934,7 @@ mod tests {
                 "similarity_threshold": 0.3,
                 "keyword_weight": 1.0,
                 "vector_weight": 1.0,
+                "search_deadline_ms": 10000,
             } }),
         );
         read_only(false);
@@ -2895,6 +2958,61 @@ mod tests {
     /// with the old one kept, and a session is taken off the board only once
     /// it is no longer connected; while it is, the refusal says so and the
     /// session stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn delivery_policy_over_ipc_validates_and_preserves_refused_row() {
+        use tauri::Manager as _;
+        let root = tempfile::tempdir().expect("root");
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                hylla_board_delivery_settings_get,
+                hylla_board_delivery_settings_set,
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .expect("app");
+        let (state, _storage) = crate::hylla::test_state(root.path()).await;
+        state
+            .settings()
+            .seed_default_board_delivery()
+            .await
+            .expect("seed");
+        app.manage(state);
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("window");
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.to_owned(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("origin"),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_owned(),
+                },
+            )
+            .map(|response| response.deserialize::<serde_json::Value>().expect("json"))
+        };
+        let value = serde_json::json!({"skip_states":["waiting"],"skip_columns":["done"]});
+        assert_eq!(
+            call(
+                "hylla_board_delivery_settings_set",
+                serde_json::json!({"settings":value})
+            ),
+            Ok(value.clone())
+        );
+        assert!(call(
+            "hylla_board_delivery_settings_set",
+            serde_json::json!({"settings":{"skip_states":[],"skip_columns":["missing-column"]}})
+        )
+        .is_err());
+        assert_eq!(
+            call("hylla_board_delivery_settings_get", serde_json::json!({})),
+            Ok(value)
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn board_sessions_over_ipc_hold_the_window_and_keep_a_connected_session() {
         use tauri::Manager as _;

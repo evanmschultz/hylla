@@ -6,7 +6,7 @@
 //! acceptance gate for `hylla serve`, not a nice-to-have.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::json;
 
@@ -38,7 +38,7 @@ fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
         settings_rows::UNREACHABLE_EMBED_BASE_URL,
     );
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+    let mut child = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", &data_dir)
         .arg("serve")
         .env("RUST_LOG", "info")
@@ -115,8 +115,10 @@ fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
 /// print to stdout (not a protocol stream, so unrestricted here).
 #[test]
 fn help_flag_exits_successfully() {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hylla"));
-    cmd.arg("--help")
+    let data_dir = tempfile::tempdir().expect("help fixture root");
+    let mut cmd = settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"));
+    cmd.env("HYLLA_DATA_DIR", data_dir.path())
+        .arg("--help")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let output = cmd.output().expect("run --help");

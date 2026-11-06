@@ -171,6 +171,7 @@ async fn asks_and_cancels_logging(
 ) {
     let bin = real_app::wdio_bin(what);
     let data = short_dir("qa");
+    println!("{what}: fresh launch starting");
     let app = RealApp::launch(&bin, data.path()).await;
     let pid = app.app.pid.expect("the app's pid");
     armed(&app).await;
@@ -593,20 +594,24 @@ async fn saved_layout(app: &RealApp) -> serde_json::Value {
 
 async fn files_baseline(app: &RealApp) {
     armed(app).await;
-    let clicked = app
-        .run_async(
-            "const done = arguments[arguments.length - 1];
-             const button = document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"explorer\"]');
-             if (!button) { done({ ok: false }); return; }
-             if (button.getAttribute('aria-pressed') === 'true') {
-               button.click();
-               setTimeout(() => { button.click(); done({ ok: true }); }, 0);
-             } else {
-               button.click(); done({ ok: true });
-             }",
+    // Files showing already, a press on it folds the sidebar, and the fold
+    // then takes the rail away: a second press on the same button, landing
+    // after that, reaches nothing. Switching to another panel and back never
+    // folds, and each press finds its button afresh once the last one drew.
+    let shown = app
+        .run_async(&press_panel("explorer", "source-control"))
+        .await;
+    assert_eq!(shown["ok"], true, "{shown}");
+    if shown["pressed"] == "source-control" {
+        app.until_ok(
+            "Source control shown before Files is chosen again",
+            Duration::from_secs(30),
+            &panel_pressed("source-control"),
         )
         .await;
-    assert_eq!(clicked["ok"], true, "{clicked}");
+        let back = app.run_async(&press_panel("explorer", "explorer")).await;
+        assert_eq!(back["ok"], true, "{back}");
+    }
     // Only the baseline waits for a save. The choice under test never does.
     app.until_ok(
         "Files saved before the choice under test",
@@ -616,6 +621,30 @@ async fn files_baseline(app: &RealApp) {
            .then((row) => done({ ok: row?.active.primary === 'explorer', row }));",
     )
     .await;
+}
+
+/// Presses the Workspace rail's `view` button, or `instead` when `view` is
+/// showing already, and says which it pressed.
+fn press_panel(view: &str, instead: &str) -> String {
+    format!(
+        "const done = arguments[arguments.length - 1];
+         const rail = (id) => document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"' + id + '\"]');
+         const shown = rail('{view}')?.getAttribute('aria-pressed') === 'true';
+         const id = shown ? '{instead}' : '{view}';
+         const button = rail(id);
+         if (!button) {{ done({{ ok: false, error: 'no ' + id + ' button' }}); return; }}
+         button.click();
+         done({{ ok: true, pressed: id }});"
+    )
+}
+
+/// Answers `ok` once the Workspace rail shows `view` pressed.
+fn panel_pressed(view: &str) -> String {
+    format!(
+        "const done = arguments[arguments.length - 1];
+         done({{ ok: document.querySelector('[aria-label=\"Workspace panels\"] button[data-panel-id=\"{view}\"]')
+           ?.getAttribute('aria-pressed') === 'true' }});"
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]

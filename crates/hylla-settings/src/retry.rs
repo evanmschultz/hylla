@@ -145,7 +145,7 @@ where
 /// FIRST budgeted statement exhausts it and propagates; control never reaches
 /// this executor.
 pub(crate) async fn query_first_row_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
-    mut query: Query,
+    query: Query,
     on_retry: OnRetry,
 ) -> Result<Option<Row>, SettingsError>
 where
@@ -154,12 +154,33 @@ where
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
-    run_with_lock_retry(
+    query_first_row_with_lock_retry_observed(query, on_retry, None).await
+}
+
+/// Row-returning retry with an explicit handle-owned counter.
+pub(crate) async fn query_first_row_with_lock_retry_observed<
+    Query,
+    QueryFuture,
+    OnRetry,
+    RetryFuture,
+>(
+    mut query: Query,
+    on_retry: OnRetry,
+    counters: Option<&hylla_sqlite::contention::RetryCounters>,
+) -> Result<Option<Row>, SettingsError>
+where
+    Query: FnMut() -> QueryFuture,
+    QueryFuture: Future<Output = Result<Rows, db::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry_observed(
         || {
             let issued = query();
             async move { Ok(issued.await?.next()) }
         },
         on_retry,
+        counters,
     )
     .await
 }
@@ -172,7 +193,7 @@ where
 /// is not an INSERT, UPDATE or DELETE. The rows a statement returns are its
 /// own.
 pub(crate) async fn count_returned_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
-    mut query: Query,
+    query: Query,
     on_retry: OnRetry,
 ) -> Result<u64, SettingsError>
 where
@@ -181,12 +202,33 @@ where
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
-    run_with_lock_retry(
+    count_returned_with_lock_retry_observed(query, on_retry, None).await
+}
+
+/// Count-returning retry with an explicit handle-owned counter.
+pub(crate) async fn count_returned_with_lock_retry_observed<
+    Query,
+    QueryFuture,
+    OnRetry,
+    RetryFuture,
+>(
+    mut query: Query,
+    on_retry: OnRetry,
+    counters: Option<&hylla_sqlite::contention::RetryCounters>,
+) -> Result<u64, SettingsError>
+where
+    Query: FnMut() -> QueryFuture,
+    QueryFuture: Future<Output = Result<Rows, db::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry_observed(
         || {
             let issued = query();
             async move { Ok(issued.await?.len() as u64) }
         },
         on_retry,
+        counters,
     )
     .await
 }
@@ -222,8 +264,8 @@ where
 /// Yields before it sleeps, so a same-runtime lock holder can make progress: a
 /// pure spin would starve the very writer this waits on.
 async fn run_with_lock_retry<Answer, Run, RunFuture, OnRetry, RetryFuture>(
-    mut run: Run,
-    mut on_retry: OnRetry,
+    run: Run,
+    on_retry: OnRetry,
 ) -> Result<Answer, SettingsError>
 where
     Run: FnMut() -> RunFuture,
@@ -231,12 +273,50 @@ where
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
+    run_with_lock_retry_observed(run, on_retry, None).await
+}
+
+/// Explicit observation of this statement's retries, not SQLite busy-handler waits.
+/// The caller must pass a handle-owned counter; no process-wide sample is kept.
+pub(crate) async fn run_with_lock_retry_observed<Answer, Run, RunFuture, OnRetry, RetryFuture>(
+    mut run: Run,
+    mut on_retry: OnRetry,
+    counters: Option<&hylla_sqlite::contention::RetryCounters>,
+) -> Result<Answer, SettingsError>
+where
+    Run: FnMut() -> RunFuture,
+    RunFuture: Future<Output = Result<Answer, db::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    use hylla_sqlite::contention::{Refusal, Stopped};
+
     for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
+        if attempt > 1
+            && let Some(counters) = counters
+        {
+            counters.record_retry(Refusal::Lock);
+        }
         let error = match run().await {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
         };
-        let wait = after_refusal(attempt, error)?;
+        let wait = match after_refusal(attempt, error) {
+            Ok(wait) => wait,
+            Err(error) => {
+                if let Some(counters) = counters {
+                    let stopped = match &error {
+                        SettingsError::LockRetryExhausted { attempts, .. } => Stopped::Exhausted {
+                            attempts: *attempts,
+                            last: &error,
+                        },
+                        _ => Stopped::Final(&error),
+                    };
+                    counters.record_stop(&stopped);
+                }
+                return Err(error);
+            }
+        };
         on_retry(attempt).await;
         tokio::task::yield_now().await;
         tokio::time::sleep(wait).await;
@@ -416,6 +496,16 @@ impl OpenLockBudget {
     #[must_use]
     pub fn max_attempts(&self) -> NonZeroU32 {
         self.max_attempts
+    }
+
+    pub(crate) fn publication_policy(&self) -> hylla_sqlite::LockPolicy {
+        hylla_sqlite::LockPolicy::new(
+            self.busy_timeout,
+            self.max_attempts,
+            self.base_backoff,
+            self.max_backoff,
+        )
+        .expect("validated settings lock budget")
     }
 
     fn backoff_after(&self, attempt: u32) -> Duration {
@@ -629,6 +719,103 @@ mod tests {
     use super::LOCK_RETRY_MAX_ATTEMPTS;
     use super::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
     use crate::{SettingsDb, SettingsError};
+
+    #[tokio::test]
+    async fn observed_statement_retry_counts_real_lock_and_uncontended_zero() {
+        use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
+
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+        let counts = RetryCounters::default();
+        let shared = counts.clone();
+        let mut calls = 0;
+        super::run_with_lock_retry_observed(
+            || {
+                calls += 1;
+                contender
+                    .conn()
+                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            },
+            |_| async { release_write_lock(&holder).await },
+            Some(&counts),
+        )
+        .await
+        .expect("released lock permits the real write");
+        assert_eq!(calls, 2);
+        assert_eq!(
+            shared.snapshot(),
+            RetrySnapshot {
+                lock_retries: 1,
+                ..RetrySnapshot::default()
+            }
+        );
+        let before = counts.snapshot();
+        super::run_with_lock_retry_observed(
+            || {
+                contender
+                    .conn()
+                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            },
+            |_| std::future::ready(()),
+            Some(&counts),
+        )
+        .await
+        .expect("normal write");
+        assert_eq!(counts.snapshot(), before);
+        assert_eq!(
+            RetryCounters::default().snapshot(),
+            RetrySnapshot::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn observed_statement_retry_exhaustion_and_final_are_distinct() {
+        use hylla_sqlite::contention::{RetryCounters, RetrySnapshot};
+
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+        let counts = RetryCounters::default();
+        let result = super::run_with_lock_retry_observed(
+            || {
+                contender
+                    .conn()
+                    .raw_execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            },
+            |_| std::future::ready(()),
+            Some(&counts),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(SettingsError::LockRetryExhausted {
+                attempts: LOCK_RETRY_MAX_ATTEMPTS,
+                ..
+            })
+        ));
+        assert_eq!(
+            counts.snapshot(),
+            RetrySnapshot {
+                lock_retries: u64::from(LOCK_RETRY_MAX_ATTEMPTS - 1),
+                exhausted: 1,
+                ..RetrySnapshot::default()
+            }
+        );
+        let counts = RetryCounters::default();
+        let result = super::run_with_lock_retry_observed(
+            || std::future::ready(Err::<(), _>(constraint())),
+            |_| std::future::ready(()),
+            Some(&counts),
+        )
+        .await;
+        assert!(matches!(result, Err(SettingsError::Backend(_))));
+        assert_eq!(
+            counts.snapshot(),
+            RetrySnapshot {
+                final_failures: 1,
+                ..RetrySnapshot::default()
+            }
+        );
+    }
 
     /// The cap is RULED, not tuned: HYLLA.md §9 binds the settings-DB write
     /// boundary to "a bounded eight-execution budget, then fails loud", so a

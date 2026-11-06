@@ -16,6 +16,7 @@ import {
 } from "vitest";
 import { desktop } from "./desktop.test-support";
 import { KanbanCardDetail } from "./KanbanCardDetail";
+import { openPinnedBox } from "./pinnedBox.test-support";
 
 // The card and Hylla's own client run for real; only the desktop answers,
 // through Tauri's own IPC mock (`desktop.test-support.ts`).
@@ -269,5 +270,44 @@ describe("an open card shows what it holds (DL-613)", () => {
     expect(hidden("Newer words.")).toBe(false);
     // The one it opened on stays as it was.
     expect(hidden("Last words.")).toBe(false);
+  });
+
+  it("a question that arrives while the comment box is empty takes the box, which stays open", () => {
+    const card = boardCard();
+    const { rerender } = render(
+      <KanbanCardDetail card={card} client={client()} {...props} />,
+    );
+    openPinnedBox();
+    const commentFold = within(
+      screen.getByTestId("kanban-comment-form"),
+    ).getByTestId("composer-fold");
+    rerender(
+      <KanbanCardDetail
+        card={{
+          ...card,
+          questions: [
+            {
+              id: "q-1",
+              author: "builder",
+              title: "Ship it?",
+              body: "Say yes or no.",
+              caused_by: null,
+              answers: [],
+            },
+          ],
+        }}
+        client={client()}
+        {...props}
+      />,
+    );
+    // The reply box is a box of its own: what was found in the comment box
+    // is gone from the page, so a test that holds it must find it again.
+    expect(screen.queryByTestId("kanban-comment-form")).toBeNull();
+    expect(commentFold.isConnected).toBe(false);
+    expect(
+      within(screen.getByTestId("kanban-answer-form"))
+        .getByTestId("composer-fold")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 });

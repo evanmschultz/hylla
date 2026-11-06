@@ -1,6 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 import { seedProject } from "./seed-project";
 
 /**

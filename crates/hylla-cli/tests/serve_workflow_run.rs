@@ -10,7 +10,7 @@ mod settings_rows;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use common::{ServeIo, response_ceiling, send_line};
 use hylla_audit::AuditDb;
@@ -77,6 +77,7 @@ fn definition() -> WorkflowDefinition {
         schema_version: DEFINITION_SCHEMA_VERSION,
         subscriptions: Vec::new(),
         hook_kinds: Vec::new(),
+        board: None,
         graph: Graph {
             nodes: vec![
                 step(
@@ -206,7 +207,7 @@ fn spawn_count(spawns: &Path) -> usize {
 }
 
 fn spawn_serve(data_dir: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_hylla"))
+    settings_rows::fixture_command(env!("CARGO_BIN_EXE_hylla"))
         .env("HYLLA_DATA_DIR", data_dir)
         .arg("serve")
         .stdin(Stdio::piped())

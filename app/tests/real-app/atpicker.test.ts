@@ -318,9 +318,39 @@ describe.skipIf(!declared)(
     }
 
     async function send(): Promise<void> {
-      await wd.click(
-        await wd.until("Send", () => wd.find(`${FORM} button[type="submit"]`)),
-      );
+      const hold = () =>
+        wd.run(
+          `const f = document.querySelector(arguments[0]);
+           const b = f?.querySelector('button[type="submit"]');
+           return {
+             disabled: b?.disabled ?? null,
+             ariaDisabled: b?.getAttribute('aria-disabled') ?? null,
+             describedBy: b?.getAttribute('aria-describedby') ?? null,
+             notices: [...(f?.querySelectorAll('[role="alert"], [role="status"], [data-composer-alerts]') ?? [])].map(e => e.textContent),
+             threadNotices: [...document.querySelectorAll('[data-testid="kanban-thread-loading"], [data-testid="kanban-thread-stale"]')].map(e => e.textContent),
+           };`,
+          FORM,
+        );
+      console.log(`comment Send before wait: ${JSON.stringify(await hold())}`);
+      try {
+        await wd.click(
+          await wd.until("Send sendable", () =>
+            wd.find(
+              `${FORM} button[type="submit"]:not([aria-disabled="true"]):not(:disabled)`,
+            ),
+          ),
+        );
+      } catch (error) {
+        try {
+          console.log(`comment Send failed: ${JSON.stringify(await hold())}`);
+        } catch (diagnosticError) {
+          throw new AggregateError(
+            [error, diagnosticError],
+            "Send failed and its hold state could not be read",
+          );
+        }
+        throw error;
+      }
     }
 
     /** The thread entry holding `words`, marked, or null until it shows. */
@@ -848,12 +878,15 @@ describe.skipIf(!declared)(
       await line(`Removed ${ORCH}.`);
       expect((await cardRead(made.node_id)).to).toEqual(["developer"]);
       await wd.click(await wd.until("the box", () => wd.find(BOX)));
+      // A reply starts with the card's own recipients; naming no one but the
+      // person now, it starts with the card's author, never the default
+      // taken off (card q-card-text-editors-2026-10-26, question 2: A).
       expect(
         await wd.until("the To row without the removed default", async () => {
           const r = await toRow();
           return r !== null && !r.includes(ORCH) ? r : null;
         }),
-      ).toEqual([]);
+      ).toEqual([PEER]);
       await shot("to-4-removed-default-not-ticked");
       const other = mint("other", ["developer"]);
       await openCard(other.id);
@@ -893,16 +926,17 @@ describe.skipIf(!declared)(
       try {
         const made = workWrite("hylla_card_create", {
           card_id: `realapp-at-kept-${stamp}`,
-          author: PEER,
+          author: WRITER,
           column: "backlog",
           title: `At picker kept ${stamp}`,
-          body: "Made by the peer, sent to the orchestrator.",
-          to: ["developer", ORCH],
+          body: "Made by a third session, sent to both defaults.",
+          to: ["developer", PEER, ORCH],
         }) as { node_id: string };
         const card = { id: made.node_id };
         await openCard(card.id);
+        // A reply starts with the card's own recipients, here both defaults.
         expect(
-          await wd.until("the To row from both defaults", async () => {
+          await wd.until("the To row from the card's recipients", async () => {
             const r = await toRowNow();
             return r?.length === 2 ? r : null;
           }),
@@ -939,6 +973,31 @@ describe.skipIf(!declared)(
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         await typeKeys("in my order.");
         await send();
+        const afterSend = await wd.run<{
+          draft: string | null;
+          busy: string | null;
+          card: string | null;
+          button: { disabled: boolean | null; ariaDisabled: string | null };
+        }>(
+          `const box = document.querySelector(arguments[0]);
+           const button = document.querySelector(arguments[1] + ' button[type="submit"]');
+           return {
+             draft: box?.value ?? null,
+             busy: box?.getAttribute('aria-busy') ?? null,
+             card: document.querySelector(arguments[2])?.dataset.cardId ?? null,
+             button: {
+               disabled: button?.disabled ?? null,
+               ariaDisabled: button?.getAttribute('aria-disabled') ?? null,
+             },
+           };`,
+          BOX,
+          FORM,
+          DETAIL,
+        );
+        expect(
+          afterSend.draft === "" || afterSend.busy === "true",
+          `Send must clear the draft or start sending: ${JSON.stringify(afterSend)}`,
+        ).toBe(true);
         await wd.until("the comment sent", () => entry("in my order."));
         expect((await cardRead(card.id)).comments.at(-1)?.to).toEqual([
           ORCH,
@@ -966,7 +1025,7 @@ describe.skipIf(!declared)(
         await wd.until(`the line "Removed ${ORCH}."`, () =>
           entry(`Removed ${ORCH}.`),
         );
-        expect((await cardRead(card.id)).to).toEqual(["developer"]);
+        expect((await cardRead(card.id)).to).toEqual(["developer", PEER]);
         await wd.click(await wd.until("the box", () => wd.find(BOX)));
         const row = await wd.until("the To row after the removal", async () => {
           const r = await toRowNow();
@@ -1078,12 +1137,63 @@ describe.skipIf(!declared)(
       const card = mint("undo-pick", ["developer"]);
       await openCard(card.id);
       expect(await wd.until("the To row", toRowNow)).toEqual([ORCH]);
+      // Every edit the box takes, as WebKit names it, and the undo manager as
+      // each native input found it: a failing Undo below says what it undid.
+      await wd.run(
+        `window.__boxEdits = [];
+         for (const kind of ["beforeinput", "input"])
+           document.addEventListener(kind, (e) => {
+             if (!e.target.matches?.(arguments[0])) return;
+             window.__boxEdits.push({ kind, type: e.inputType, value: e.target.value, focused: document.activeElement === e.target });
+           }, true);
+         return true;`,
+        BOX,
+      );
+      const boxEdits = () => wd.run<unknown[]>("return window.__boxEdits;");
+      const undoSeen: Record<string, unknown> = {};
+      const native = async (label: string, input: Record<string, unknown>) => {
+        const r = await wd.nativeInput(NATIVE_REPORT, input);
+        undoSeen[label] = { before: r.undo_before, after: r.undo_after };
+        return r;
+      };
+      const said = async () => {
+        const told = JSON.stringify({ undoSeen, edits: await boxEdits() });
+        if (SHOTS) {
+          mkdirSync(SHOTS, { recursive: true });
+          writeFileSync(path.join(SHOTS, "undo-pick-edits.json"), told);
+        }
+        return told;
+      };
+      // One step of Edit > Undo, or Redo with `redo`, chosen from the menu;
+      // the box's value once it moves off `from`.
+      const step = async (label: string, from: string, redo = false) => {
+        const chosen = await native(label, {
+          kind: "menu_item",
+          chars: "z",
+          shift: redo,
+        });
+        expect(chosen, await said()).toEqual(
+          expect.objectContaining({
+            action: redo ? "redo:" : "undo:",
+            sent: true,
+          }),
+        );
+        return wd.until(`${label} took effect`, async () => {
+          const v = await boxValue();
+          return v !== from ? v : null;
+        });
+      };
       await typeKeys("ask @realapp-p");
       await wd.until("the list narrowed", async () => {
         const o = await offered();
         return o !== null && o.length === 1 ? o : null;
       });
-      await key("\r", KVK_RETURN);
+      await native("return (pick)", {
+        kind: "key",
+        chars: "\r",
+        key_code: KVK_RETURN,
+        window: "main",
+      });
       await wd.until("the pick in the box", async () =>
         (await boxValue()) === `ask @${PEER} ` ? true : null,
       );
@@ -1096,16 +1206,27 @@ describe.skipIf(!declared)(
       // WebKit keeps one unbroken run of typing as one step to undo. A click
       // puts the caret by the name's last letter and ends the run, so the
       // Delete is a step alone.
-      await clickAt(
-        await wd.run<{ x: number; y: number; dpr: number }>(
-          `const r = document.querySelector(arguments[0] + " [data-mention-shown]").getBoundingClientRect();
-           return { x: r.right - 1, y: (r.top + r.bottom) / 2, dpr: devicePixelRatio };`,
-          FORM,
-        ),
+      const at = await wd.run<{ x: number; y: number; dpr: number }>(
+        `const r = document.querySelector(arguments[0] + " [data-mention-shown]").getBoundingClientRect();
+         return { x: r.right - 1, y: (r.top + r.bottom) / 2, dpr: devicePixelRatio };`,
+        FORM,
       );
+      for (const phase of ["down", "up"] as const)
+        await native(`click ${phase}`, {
+          kind: "left_mouse",
+          phase,
+          x: at.x,
+          y: at.y,
+          device_pixel_ratio: at.dpr,
+        });
       expect(await caretAt()).toBe(`ask @${PEER}`.length);
       const edited = `ask @${PEER.slice(0, -1)} `;
-      await key("\u007f", KVK_DELETE);
+      await native("delete", {
+        kind: "key",
+        chars: "\u007f",
+        key_code: KVK_DELETE,
+        window: "main",
+      });
       await wd.until("the mention edited into plain words", async () =>
         (await boxValue()) === edited && (await mentionsShown()).length === 0
           ? true
@@ -1118,20 +1239,23 @@ describe.skipIf(!declared)(
         }),
       ).toEqual([ORCH]);
       await shot("undo-pick-1-edited-off");
-      const chosen = await wd.nativeInput(NATIVE_REPORT, {
-        kind: "menu_item",
-        chars: "z",
-      });
-      expect(chosen).toEqual(
-        expect.objectContaining({ action: "undo:", sent: true }),
-      );
-      // The Delete is taken back, and the name is a pick again.
+      // The Delete is one undo step of its own: one Undo takes back exactly
+      // it, and Redo puts it back. Merged with the pick, one Undo would take
+      // the pick back too, and the case below would read as a relink fault.
       expect(
-        await wd.until("the Delete undone", async () => {
-          const v = await boxValue();
-          return v !== edited ? v : null;
-        }),
+        await step("check undo", edited),
+        `one Undo took back more than the Delete: ${await said()}`,
       ).toBe(`ask @${PEER} `);
+      expect(
+        await step("check redo", `ask @${PEER} `, true),
+        `Redo did not put the Delete back: ${await said()}`,
+      ).toBe(edited);
+      await wd.until("the pick off the To row again", async () => {
+        const r = await toRowNow();
+        return r !== null && !r.includes(PEER) ? r : null;
+      });
+      // The Delete is taken back, and the name is a pick again.
+      expect(await step("undo", edited), await said()).toBe(`ask @${PEER} `);
       expect(
         await wd.until(
           "the mention back",
@@ -1237,17 +1361,17 @@ describe.skipIf(!declared)(
         },
         30_000,
       );
+      // The reply box's own fold: a card read before its question shows a
+      // comment box, which the question's arrival replaces (`replyTarget`).
+      const fold = `${DETAIL} ${ANSWER_FORM} [data-testid="composer-fold"]`;
+      const press = await wd.until("the reply box's fold", () => wd.find(fold));
       if (
         (await wd.run<string | null>(
-          `return document.querySelector(arguments[0] + ' [data-testid="composer-fold"]')?.getAttribute("aria-expanded") ?? null;`,
-          DETAIL,
+          `return document.querySelector(arguments[0])?.getAttribute("aria-expanded") ?? null;`,
+          fold,
         )) === "false"
       )
-        await wd.click(
-          await wd.until("the box's fold", () =>
-            wd.find(`${DETAIL} [data-testid="composer-fold"]`),
-          ),
-        );
+        await wd.click(press);
       await wd.until("the reply box", () => wd.find(`${ANSWER_FORM} textarea`));
     }
 
@@ -1338,7 +1462,9 @@ describe.skipIf(!declared)(
         await typeKeys("yes ship");
         await wd.click(
           await wd.until("Send reply", () =>
-            wd.find(`${ANSWER_FORM} button[type="submit"]`),
+            wd.find(
+              `${ANSWER_FORM} button[type="submit"]:not([aria-disabled="true"])`,
+            ),
           ),
         );
         const answer = await wd.until("the reply on the card", async () => {
@@ -1417,6 +1543,22 @@ describe.skipIf(!declared)(
         ]),
       );
       await openCard(card.id);
+      // Respond all exposes the card writers without opening another picker.
+      await wd.until(
+        "all fourteen writers in the rendered recipient choices",
+        () =>
+          wd.run<boolean | null>(
+            `const detail = document.querySelector(arguments[0]);
+           const ready = [...(detail?.querySelectorAll('button[aria-label^="Respond all: "]') ?? [])]
+             .some((b) => {
+               const names = b.getAttribute("aria-label").slice("Respond all: ".length).split(", ");
+               return arguments[1].every((name) => names.includes(name));
+             });
+           return ready || null;`,
+            DETAIL,
+            many,
+          ),
+      );
       await typeKeys("@realapp-m");
       await wd.until("the long list", async () => {
         const o = await offered();

@@ -9,6 +9,7 @@ import {
   KANBAN_DEMO,
   pinnedBinary,
 } from "./e2e-bins";
+import { fixtureFailure } from "./fixture-bound";
 import { ViteWarmupOwner } from "./vite-warm-entry";
 
 /**
@@ -173,7 +174,8 @@ export default async function globalSetup(
               "Vite setup and owner cleanup failed",
             );
     }
-    if (failure !== undefined) throw failure;
+    if (failure !== undefined)
+      throw fixtureFailure("Vite setup failed", failure);
     return teardown;
   } catch (error) {
     teardown();

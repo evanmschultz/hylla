@@ -172,16 +172,21 @@ export interface Edge {
 }
 
 /**
- * One concept group — `hylla_search::analytics::ConceptGroup`. Membership =
- * embeddings prefilter + LLM pairwise verdict over grounded summaries, so
- * members may share NO edges at all. That is why this type vacated the
- * network-science name it once bore (`SPEC.md` §4.20.1): that construct is
- * detected from topology ALONE, the exact opposite basis. The vacated name is
- * RESERVED for genuine topological detection, which does not exist yet.
+ * One concept group — `hylla_search::analytics::ConceptGroup`: a concept node
+ * plus every node with an `expresses` edge to it. Membership is whatever the
+ * minting caller supplied, not anything detected from the graph, so members
+ * may share NO edges at all. That is why this type vacated the network-science
+ * name it once bore (`SPEC.md` §4.20.1): that construct is detected from
+ * topology ALONE, which `hylla_search::analytics::communities` does, separately.
  */
 export interface ConceptGroup {
   concept_id: NodeId;
   slug: string;
+  /**
+   * The concept's grounded summary: the sentence its mint wrote, read from the
+   * concept node. Never the slug, and never empty: a concept without one fails
+   * the whole read.
+   */
   summary: string;
   members: NodeId[];
 }
@@ -945,6 +950,8 @@ export interface KanbanCard {
   touched_seq?: number;
   /** As {@link KanbanFreeCard.thread_held}. */
   thread_held?: boolean;
+  /** As {@link KanbanFreeCard.thread_stale}. */
+  thread_stale?: boolean;
 }
 
 /** What a thread entry is — `hylla_fe_api::KanbanEntry::kind`. */
@@ -1353,6 +1360,8 @@ export interface FileTrustRow {
 /** One question with the answers that settle it — mirror of
  * `hylla_fe_api::KanbanQuestion`. Open while `answers` is empty. */
 export interface KanbanQuestion {
+  /** A scoped read failure; no question words may stand in for it. */
+  error?: string;
   /** Work-graph node id, the `question_id` an answer names. */
   id: string;
   author: string;
@@ -1455,6 +1464,49 @@ export interface CardAnswerOutcome {
 }
 
 /**
+ * Which draft — mirror of `hylla_fe_api::drafts::DraftTargetRequest`: the
+ * comment on a card, or the answer to one of its questions.
+ */
+export interface DraftTarget {
+  card_id: string;
+  question_id?: string;
+}
+
+/**
+ * The person's unsent comment or answer as every device reads it — mirror of
+ * `hylla_fe_api::drafts::KanbanDraft` (DL-738).
+ */
+export interface KanbanDraft extends DraftTarget {
+  text: string;
+  /** Whom they picked; may be no one. */
+  to: string[];
+  links?: LinkRequest[];
+  /** This version: the next save names it. */
+  version: string;
+  /** When it was saved, RFC 3339 in UTC. */
+  at: string;
+}
+
+/**
+ * What a draft save did — mirror of `hylla_fe_api::drafts::DraftSaveOutcome`.
+ * `stale`: another device saved or removed it since this one read it, and
+ * nothing was written; `current` is what is there now. `gone`: the card was
+ * deleted, so no draft for it is kept; nothing was written. `archived`: the
+ * card is archived, so nothing is written until it is unarchived; `message`
+ * is what the person reads.
+ */
+export type DraftSaveOutcome =
+  | { outcome: "saved"; draft: KanbanDraft }
+  | { outcome: "stale"; current?: KanbanDraft }
+  | { outcome: "gone" }
+  | { outcome: "archived"; message: string };
+
+/** What a draft removal did — mirror of `hylla_fe_api::drafts::DraftClearOutcome`. */
+export type DraftClearOutcome =
+  | { outcome: "cleared" }
+  | { outcome: "stale"; current?: KanbanDraft };
+
+/**
  * A board card as a move or an archive left it — mirror of
  * `hylla_fe_api::CardChangeOutcome`.
  */
@@ -1474,6 +1526,14 @@ export interface CardChangeOutcome {
   kind?: string | null;
   /** Its colour now. */
   colour?: string | null;
+}
+
+/** A move preserves the card fields even when no new version is written. */
+export interface CardMoveOutcome extends CardChangeOutcome {
+  /** Who requested the move, not necessarily the card version's author. */
+  actor: string;
+  /** Whether the move wrote a column change or an order. */
+  changed: boolean;
 }
 
 /** What a card or comment the person wrote became — mirror of `hylla_fe_api::CardWriteOutcome`. */
@@ -1682,6 +1742,14 @@ export interface BoardSearchSettings {
   keyword_weight: number;
   /** How much the meaning ranking counts in a mixed search, 0 to 1. */
   vector_weight: number;
+  /** How long one board search may run, in milliseconds, before it is cut off. */
+  search_deadline_ms: number;
+}
+
+/** Card eligibility controls delivery, not durable acknowledgement receipts. */
+export interface BoardDeliverySettings {
+  skip_states: ("active" | "archived" | "waiting")[];
+  skip_columns: string[];
 }
 
 /** One card tied to no run — mirror of `hylla_fe_api::KanbanFreeCard`. */
@@ -1749,6 +1817,8 @@ export interface KanbanFreeCard {
    * empty until the card is read whole with `kanbanCard`. Absent means held.
    */
   thread_held?: boolean;
+  /** The reader retained an earlier thread until a compatible whole read lands. */
+  thread_stale?: boolean;
   /** What the card's own text links to, as {@link KanbanEntry.links}. */
   links?: KanbanLink[];
   /**
@@ -1845,6 +1915,8 @@ export interface BoardSyncDecl {
   /** How often an open board asks whether anything moved, in ms. */
   mark_poll_ms: number;
   archived_page_bytes: number;
+  /** Confirmation wait for a comment send, in milliseconds. */
+  comment_timeout_ms: number;
 }
 
 /** One declared card kind or entry label — mirror of `hylla_fe_api::KanbanTag`. */

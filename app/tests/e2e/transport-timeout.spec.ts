@@ -1,6 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-
 import { backendRoute } from "./backend";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE0X — DL-27 F1: the HTTP transport's per-request deadline

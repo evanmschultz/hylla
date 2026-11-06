@@ -5,6 +5,7 @@ import {
   type KanbanBoard,
 } from "@/lib/hylla";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { DraftBoard, draftsStamp } from "./boardDraft.test-support";
 import { answering } from "./boardSearch.test-support";
 
 /** One desktop command's answer: what the Rust side returns, or throws. */
@@ -15,14 +16,23 @@ export interface TestDesktop {
   client: HyllaClient;
   /** The arguments of every call to `cmd`, oldest first. */
   calls: (cmd: string) => Record<string, unknown>[];
+  /**
+   * Moves the board mark, as a write by another device or an agent does: a
+   * test that changes what its board answers says so here.
+   */
+  wrote: () => void;
 }
 
 /**
  * The desktop behind Hylla's own client, at the true boundary: Tauri's IPC
  * mock answers each command, so the page, its hooks and the client run for
- * real. The board mark moves on every poll, as after a write, the workflow
- * feed is empty, and the board search offers keyword alone and finds
- * nothing, unless the test answers them. A command the test did not answer
+ * real. The board mark moves only when the board was written, as the
+ * desktop's does: a write through it, a draft written in its store, or one
+ * the test makes as another device would (`wrote`), never on a poll alone.
+ * The workflow
+ * feed is empty, the board search offers keyword alone and finds nothing,
+ * and the person's drafts are kept as the desktop keeps them, unless the
+ * test answers them. A command the test did not answer
  * is refused, so a page that starts asking for something new fails loud.
  * With `events`, Tauri's own event mock carries the app's events, such as a
  * file dropped on the window.
@@ -32,14 +42,36 @@ export function desktop(
   { events = false }: { events?: boolean } = {},
 ): TestDesktop {
   const sent: { cmd: string; args: Record<string, unknown> }[] = [];
+  // Writes through this desktop, and those the test makes as another
+  // device or an agent would (`wrote`).
+  let writes = 0;
   let mark = 0;
+  let last: string | null = null;
   const all: Record<string, Answer> = {
-    hylla_kanban_board_mark: () => ({ mark: String(++mark) }),
+    // The person's drafts, kept as the desktop keeps them, empty at first.
+    ...new DraftBoard().answers(),
+    // A poll that finds nothing written since leaves the mark where it was,
+    // so a wrong read is never put right by a later poll no write caused.
+    // The drafts are read from their store, so another device's draft write
+    // moves it too; the test's own answers are never called for it, since
+    // some count their calls.
+    hylla_kanban_board_mark: () => {
+      const now = JSON.stringify([
+        writes,
+        draftsStamp(all.hylla_draft_get)?.(),
+      ]);
+      if (now !== last) {
+        last = now;
+        mark += 1;
+      }
+      return { mark: String(mark) };
+    },
     hylla_workflow_events: () => ({ items: [], truncated: false }),
     hylla_board_search: answering(),
     hylla_board_sync_settings: () => ({
       mark_poll_ms: 1000,
       archived_page_bytes: 262144,
+      comment_timeout_ms: 60_000,
     }),
     ...answers,
   };
@@ -68,6 +100,7 @@ export function desktop(
       sent.push({ cmd, args });
       const answer = all[cmd];
       if (answer === undefined) throw `the test's desktop has no ${cmd}`;
+      if (BOARD_WRITES.test(cmd)) writes += 1;
       return answer(args);
     },
     { shouldMockEvents: events },
@@ -75,8 +108,20 @@ export function desktop(
   return {
     client: createHyllaClient({ transport: { kind: "tauri" } }),
     calls: (cmd) => sent.filter((s) => s.cmd === cmd).map((s) => s.args),
+    wrote: () => {
+      writes += 1;
+    },
   };
 }
+
+/**
+ * The commands that write what a board read returns: the cards and their
+ * threads, and the board's own settings. A draft's save or removal is not
+ * among them: one refused writes nothing, and the draft store says itself
+ * whether it changed.
+ */
+const BOARD_WRITES =
+  /^hylla_(card_(?!history$)[a-z_]+|board_(column|tag|session_remove|sub_cards|archived_lane|sessions_set))$/;
 
 /** The desktop's side of a reply: what `hylla_card_answer` returns or throws. */
 export type AnswerDesk = (

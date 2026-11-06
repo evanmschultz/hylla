@@ -95,13 +95,13 @@ async fn real_app_adds_files_dropped_on_a_card() {
     std::fs::write(&on_body, b"# dropped on the card\n").expect("file for the card");
 
     let card = seed_card(data.path()).await;
-    let app = RealApp::launch(&bin, data.path()).await;
-    // The app opens on its own launch folder, which is its working folder;
-    // made a repository, it opens as the project when the window comes back,
-    // and its new files go in its own `.hylla/attachments`.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("the app's home");
+    std::fs::create_dir_all(home.path().join("workspace/.git")).expect("the launch repository");
     let workspace =
-        std::fs::canonicalize(app.app.home().join("workspace")).expect("the app's launch folder");
-    app.make_repository_and_come_back(&workspace).await;
+        std::fs::canonicalize(home.path().join("workspace")).expect("the app's launch folder");
+    let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
+    app.until_project(&workspace, "the app opened its launch repository")
+        .await;
     let saved = workspace.join(".hylla/attachments");
 
     open_card(&app, &card).await;
@@ -249,10 +249,13 @@ async fn real_app_keeps_a_file_dropped_while_a_comment_sends() {
     std::fs::write(&late, b"dropped mid-send\n").expect("file to drop");
 
     let card = seed_card(data.path()).await;
-    let app = RealApp::launch(&bin, data.path()).await;
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("the app's home");
+    std::fs::create_dir_all(home.path().join("workspace/.git")).expect("the launch repository");
     let workspace =
-        std::fs::canonicalize(app.app.home().join("workspace")).expect("the app's launch folder");
-    app.make_repository_and_come_back(&workspace).await;
+        std::fs::canonicalize(home.path().join("workspace")).expect("the app's launch folder");
+    let app = RealApp::launch_in_home(&bin, data.path(), home.path()).await;
+    app.until_project(&workspace, "the app opened its launch repository")
+        .await;
     let saved = workspace.join(".hylla/attachments");
 
     open_card(&app, &card).await;

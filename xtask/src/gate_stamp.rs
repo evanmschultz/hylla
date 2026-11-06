@@ -23,6 +23,8 @@ pub struct Pass {
     pub scope: serde_json::Value,
     /// The tests that timed out and then passed alone twice (DL-600), which `land.py pr` names.
     pub flakes: Vec<String>,
+    /// Missing evidence is distinct from a pass that left no tier to CI.
+    pub left_to_ci: Option<BTreeSet<String>>,
 }
 
 /// Every passing run recorded against one tree.
@@ -131,6 +133,12 @@ pub fn load(root: &Path, tree: &str) -> Result<Option<Stamp>> {
             tiers,
             scope: p.get("scope").context("gate-stamp: missing scope")?.clone(),
             flakes,
+            left_to_ci: p.get("left_to_ci").map(|v| {
+                v.as_array().context("gate-stamp: left_to_ci is not a list")?
+                    .iter().map(|t| t.as_str().map(str::to_owned)
+                        .context("gate-stamp: left_to_ci tier is not a string"))
+                    .collect::<Result<BTreeSet<String>>>()
+            }).transpose()?,
         });
     }
     Ok(Some(Stamp {
@@ -157,10 +165,10 @@ pub fn current(root: &Path) -> Result<(Result<String, String>, Option<Stamp>)> {
 /// recorded and the line says so.
 #[cfg(test)]
 pub fn record(root: &Path, tree: &str, gate: &str, tiers: &[String]) -> Result<Option<PathBuf>> {
-    record_scoped(root, tree, gate, tiers, &serde_json::Value::Null, &[])
+    record_scoped(root, tree, gate, tiers, &serde_json::Value::Null, &[], &[])
 }
 
-/// [`record`] with the plan's scope, and the load flakes the run re-ran and passed.
+/// `record` with the plan's scope, and the load flakes the run re-ran and passed.
 pub fn record_scoped(
     root: &Path,
     tree: &str,
@@ -168,6 +176,7 @@ pub fn record_scoped(
     tiers: &[String],
     scope: &serde_json::Value,
     flakes: &[String],
+    left_to_ci: &[String],
 ) -> Result<Option<PathBuf>> {
     if tree.is_empty() {
         println!(
@@ -209,6 +218,8 @@ pub fn record_scoped(
         tiers,
         scope: scope.clone(),
         flakes: flakes.to_vec(),
+        left_to_ci: Some(left_to_ci.iter().flat_map(|s| s.split(','))
+            .map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()),
     });
     let doc = serde_json::json!({
         "schema": 2,
@@ -219,6 +230,7 @@ pub fn record_scoped(
             "tiers": p.tiers,
             "scope": p.scope,
             "flakes": p.flakes,
+            "left_to_ci": p.left_to_ci,
         })).collect::<Vec<_>>(),
     });
     let parent = stamp.path.parent().expect("a stamp path has a directory");
@@ -391,6 +403,7 @@ mod tests {
             &tiers(&["e2e,e2e-full"]),
             &serde_json::json!({"merge_base": "m"}),
             std::slice::from_ref(&flake),
+            &[],
         )
         .unwrap();
         record(root, &tree, "g", &tiers(&["lint"])).unwrap();

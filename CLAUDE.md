@@ -6,6 +6,30 @@
 > hard blocker · a destructive or outward-facing action outside the approved flow · a verdict needing
 > his ruling · the work being complete and proven.
 >
+> **⏳ STANDING ORDER UNTIL MVP: THE MVP, WORKING, NOW** (developer, 2026-11-04; card
+> order-mvp-edge-cases-never-block-2026-11-04; DL-765). Removed at MVP, only on his confirmation.
+> **BLOCKS (core):** anything slow (this is a Rust and TS app; nothing may be slow) · anything
+> unsafe (a leak, data loss, a security hole) · anything that stops a core idea working (ingest, the
+> db schema, proper refactors, GDD, search, the board, and the like) · core look, or UI/UX not solid
+> in normal use.
+> **DOES NOT BLOCK: a rare edge case, even in core** (landscape on a small phone, an unlikely race,
+> an a11y corner). Find it. Comment it in the code, naming its card. Turn its test off as a declared
+> skip: "turn back on and fix once the feature is built; card <key>". Card it as a child of release
+> card 7a432ca1. Make sure it fails neither the local gate nor hosted CI. Then move on. Foundation
+> tests (DL-348 item 10) are core and are never turned off. Accessibility is deferred to before
+> release, never dropped.
+> **MERGE SMALL:** land a ready piece, PR it at once, CI green, update stable, move on. A PR holds
+> what is ready, never a big batch. Hosted CI runs only what the change reaches.
+> **CHECKERS (v- agents):** a rare-edge finding is a card, never a block. Slow, unsafe or
+> core-breaking findings block. **EVERY AGENT puts this order in its handoff.**
+>
+> **THE HANDOFF IS A BOARD CARD, WRITTEN BEFORE EVERY COMPACTION — NEVER SKIPPED.** At the
+> handoff mod's FIRST reminder, stop other work: write the `HANDOFF (<session>): …` card (Running,
+> addressed so it pages no one), read it back, then go on. After a compaction, read the handoff
+> from the board, check it against git and the board, then archive it. Never let the window reach
+> its limit without a saved handoff; if the card is missing, say so on the board before rebuilding
+> state from anything else.
+>
 > **WORK RUNS AS CLAUDE CODE WORKFLOWS**, designed by Claude Code's own best practice. What this
 > repository adds is in `HYLLA.md` §4 — model and effort per agent, the verify stage, and who rules a
 > fork. Cascade is retired (DL-355): its personas and skill are gone.
@@ -58,7 +82,16 @@
 > terminal or anywhere, is only 3-5 words plus a card's title and column. The style above never
 > replaces this rule (`HYLLA.md` §4).
 
+> **LASTING KNOWLEDGE LIVES ON THE BOARD, NEVER IN AGENT MEMORY.** Every rule, procedure or fact
+> that must last goes into a board constitution or a board skill (the files under
+> `.claude/constitution/` and `.claude/skills/` are generated from those cards; edit the card, never
+> the file). Claude Code's auto memory stays off (`autoMemoryEnabled: false` in user settings). A memory note is
+> for temporary things only: it names the board card that replaces it, and it is cleaned up once
+> that card holds the content. Never write a memory file to keep a rule.
+
 @HYLLA.md
+
+@.claude/constitution/shared.md
 
 > **THIS MACHINE'S BUILD SCRATCH AND ITS CLEANUP TOOLS: `.hylla/MACHINE.md`, loaded below.**
 > Untracked by design (`.gitignore:28`) — paths and volume sizes are per-host and never belong in a

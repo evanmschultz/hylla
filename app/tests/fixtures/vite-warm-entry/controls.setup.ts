@@ -3,15 +3,21 @@ import path from "node:path";
 import { type Browser, type ConnectOptions, chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { freePort } from "../../e2e/phone-vite";
+import {
+  FIXTURE_BOUND_PROTOCOL,
+  isFixtureBoundExpiry,
+} from "../../fixture-bound";
 import { withinBound } from "../../owned-process";
 import {
   VITE_WARMUP_BOUND_MS,
   ViteWarmupOwner,
   warmViteEntry,
 } from "../../vite-warm-entry";
+import { phoneSessionListControl } from "./phone-session-list";
 
 // Setup keeps owned-browser cleanup outside the active test's trace recorder.
 export default async function controlsSetup(): Promise<void> {
+  await phoneSessionListControl();
   const preaborted = new AbortController();
   const preabortedReason = new Error("probe owner cancelled before setup");
   preaborted.abort(preabortedReason);
@@ -37,10 +43,11 @@ export default async function controlsSetup(): Promise<void> {
     server.once("close", () => {
       realServerClosed = true;
     });
-    const close = server.close.bind(server);
-    server.close = async () => {
+    const kill = server.kill.bind(server);
+    server.kill = async () => {
       serverCloseCalls += 1;
-      await close();
+      await kill();
+      assert(realServerClosed, "owned server exits before kill resolves");
     };
     return server;
   };
@@ -48,6 +55,9 @@ export default async function controlsSetup(): Promise<void> {
   let contexts = 0;
   let closedContexts = 0;
   let serverCloses = 0;
+  const disconnectFailure = new Error(
+    "probe connected client disconnect failed",
+  );
   let isolated = false;
   let foreignBoundary = false;
   let realContextClosed = false;
@@ -74,6 +84,7 @@ export default async function controlsSetup(): Promise<void> {
     browser.close = async (options) => {
       serverCloses += 1;
       await closeBrowser(options);
+      throw disconnectFailure;
     };
     browser.newContext = async (options) => {
       const context = await newContext(options);
@@ -136,6 +147,7 @@ export default async function controlsSetup(): Promise<void> {
     for (const control of [
       "success without signal",
       "HTTP failure without signal",
+      "page error without shell",
       "HTTP failure",
       "owner cancellation",
       "owner cancellation with foreign cleanup error",
@@ -175,7 +187,10 @@ export default async function controlsSetup(): Promise<void> {
         };
       }
       let requested = false;
-      let disconnected = false;
+      let disconnect!: () => void;
+      const disconnected = new Promise<true>((resolve) => {
+        disconnect = () => resolve(true);
+      });
       const port = await withinBound(
         freePort(),
         5_000,
@@ -198,11 +213,12 @@ export default async function controlsSetup(): Promise<void> {
                 )
                   return next();
                 requested = true;
-                res.on("close", () => {
-                  disconnected = true;
-                });
+                res.on("close", disconnect);
                 if (control === "success without signal") {
                   next();
+                } else if (control === "page error without shell") {
+                  res.setHeader("Content-Type", "application/javascript");
+                  res.end('throw new Error("probe main failed before shell");');
                 } else if (control.startsWith("HTTP failure")) {
                   res.statusCode = 503;
                   res.end("entry failure control");
@@ -243,7 +259,25 @@ export default async function controlsSetup(): Promise<void> {
           await assert.rejects(
             owner.warm(origin, "desktop", signal),
             (error: unknown) => {
-              if (control.startsWith("HTTP failure")) {
+              assert(
+                !isFixtureBoundExpiry(error),
+                "HTTP, cancellation and foreign cleanup stay real",
+              );
+              assert(!String(error).includes(FIXTURE_BOUND_PROTOCOL.timeout));
+              if (control === "page error without shell") {
+                assert(error instanceof Error);
+                assert.match(error.message, /probe main failed before shell/);
+                assert.match(error.message, /stage=shell readiness;/);
+                assert(error.cause instanceof AggregateError);
+                assert(
+                  error.cause.errors.some(
+                    (cause: unknown) =>
+                      cause instanceof Error &&
+                      cause.message === "probe main failed before shell",
+                  ),
+                  "the observed browser error survives the shell wait expiry",
+                );
+              } else if (control.startsWith("HTTP failure")) {
                 assert(error instanceof Error);
                 assert(
                   error.message.includes(
@@ -315,8 +349,18 @@ export default async function controlsSetup(): Promise<void> {
           requested,
           "the actual entry request reached the lifecycle control",
         );
-        assert(
+        // The browser drops the held socket as its context closes, but the server
+        // reads that close on its own socket, unordered against the CDP reply.
+        const closed = await withinBound(
           disconnected,
+          5_000,
+          "lifecycle control entry disconnect",
+        ).catch((error: unknown) => {
+          if (isFixtureBoundExpiry(error)) return false;
+          throw error;
+        });
+        assert(
+          closed,
           "the owned browser closed the controlled entry connection",
         );
         if (signal) {
@@ -364,7 +408,7 @@ export default async function controlsSetup(): Promise<void> {
       }
       if (failure !== undefined) throw failure;
     }
-    assert.equal(contexts, 6, "one fresh context for each real entry");
+    assert.equal(contexts, 7, "one fresh context for each real entry");
     assert.equal(
       closedContexts,
       contexts,
@@ -386,7 +430,10 @@ export default async function controlsSetup(): Promise<void> {
         firstClose,
         "all cleanup callers join the same close promise",
       );
-      await firstClose;
+      await assert.rejects(
+        firstClose,
+        (error: unknown) => error === disconnectFailure,
+      );
       assert.equal(
         serverCloses,
         1,
@@ -396,7 +443,7 @@ export default async function controlsSetup(): Promise<void> {
       assert.equal(
         serverCloseCalls,
         1,
-        "midsetup failure closes the owned server once",
+        "midsetup failure reaps the owned server once",
       );
       assert(
         realServerClosed,

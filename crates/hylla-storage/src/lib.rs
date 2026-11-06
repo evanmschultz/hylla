@@ -14,6 +14,14 @@
 pub mod blob;
 pub mod error;
 pub mod traits;
+mod work_embedding_job;
+
+pub use work_embedding_job::{
+    WorkEmbeddingAcceptedBatch, WorkEmbeddingCoverageKey, WorkEmbeddingDeclarationId,
+    WorkEmbeddingDeclarationIdError, WorkEmbeddingJob, WorkEmbeddingJobError,
+    WorkEmbeddingJobFence, WorkEmbeddingJobLease, WorkEmbeddingJobResult, WorkEmbeddingJobState,
+    WorkEmbeddingResultState, validate_work_embedding_now, validate_work_embedding_uuid,
+};
 
 pub use blob::BlobStore;
 pub use error::{
@@ -27,8 +35,10 @@ pub use traits::{
     DoiBinding, EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,
     INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint,
     IngestCheckpointState, IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport,
-    PromoteWorking, ReconcileReport, RetireAnchor, RowWindowTimes, SnapshotTime, SnapshotVersion,
-    Storage, VectorIndex, VeracityAnchor, VersionedRowKind, WorkingAdvance, WorkingAdvanceReport,
-    WorkingBandState, WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
-    WorkingSetOpIdentity, edge_content_fingerprint,
+    PromoteWorking, ReconcileReport, RetainedSummaryInvalidation, RetireAnchor, RowWindowTimes,
+    SnapshotTime, SnapshotVersion, Storage, VectorIndex, VeracityAnchor, VersionedRowKind,
+    WorkAddressedRoute, WorkCardFacts, WorkCardSelection, WorkReceiptProjectionState,
+    WorkReceiptRoute, WorkingAdvance, WorkingAdvanceReport, WorkingBandState, WorkingClose,
+    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
+    edge_content_fingerprint,
 };

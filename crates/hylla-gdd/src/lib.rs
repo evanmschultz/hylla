@@ -9,7 +9,7 @@
 //! - [`coordinator`] — the [`coordinator::Coordinator`] itself: resolves a
 //!   `NodeId`, drives `prepare`/`commit`, and rolls back on a rejected
 //!   commit so a failed edit never leaves a dangling WAL intent.
-//! - [`reingest`] — folds a bage `EditResult` back into a graph [`Node`]'s
+//! - [`reingest`] — folds a bage `EditResult` back into a graph [`hylla_model::Node`]'s
 //!   locator, structural-only (SPEC §6.7.6.4): CST/byte-range/hashes
 //!   update, `enrichment` never does.
 //! - [`rename`] — the versioned bulk identity transition (SPEC §6.7.7):

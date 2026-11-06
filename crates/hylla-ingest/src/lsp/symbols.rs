@@ -43,7 +43,7 @@ pub(crate) struct Symbol {
     /// Where the grammar read its name, inside its span: the position it is
     /// asked about. `None` leaves it unasked.
     pub(crate) name_at: Option<u64>,
-    /// Containers standing above it, from [`containment_depth`]: what
+    /// Containers standing above it, from [`ContainmentDepth`]: what
     /// [`innermost`] resolves by.
     pub(crate) depth: u32,
     /// Whether this pass ASKS about the symbol. A pass can need a symbol only

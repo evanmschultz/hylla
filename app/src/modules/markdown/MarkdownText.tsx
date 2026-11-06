@@ -13,6 +13,7 @@ import {
   defaultRemarkPlugins,
   Streamdown,
 } from "streamdown";
+import { ExternalLink } from "./ExternalLink";
 import { type LinkPreview, useLinkPreviewKeys } from "./linkSpace";
 
 /**
@@ -252,6 +253,7 @@ function HyllaRef({
 }
 
 const FILE = {
+  a: ExternalLink,
   code: MarkdownCode,
   "hylla-ref": HyllaRef,
 };

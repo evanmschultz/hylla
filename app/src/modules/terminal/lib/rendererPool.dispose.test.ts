@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 
 import { cleanup, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, vi } from "vitest";
 import {
   bufferText,
   DesktopIpc,
   DesktopMirror,
   DesktopShells,
+  dropOrphanedStyleSheets,
   fitMeasures,
   installTerminalHost,
+  it,
   mountSession,
   parsed,
 } from "../terminalBoundary.test-support";
@@ -41,6 +43,7 @@ afterEach(() => {
   cleanup();
   for (const s of session.terminalDebugStats().sessions)
     session.disposeSession(s.leafId);
+  dropOrphanedStyleSheets();
 });
 
 /** Long enough for a queued parse to run and the frames it asks for to draw. */

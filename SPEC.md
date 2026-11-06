@@ -94,7 +94,7 @@ Normative detail for Hylla. Ratified intent = `docs/MVP_DECISIONS_LOG.md` (resol
 
 ## D. Identity and temporal model
 
-**INV-040 — Snapshot and Version are distinct axes.** `Snapshot` is an i64 ingest count; `Version` is an optional i64 release identity; `snapshot_versions` maps the first to the second. Neither substitutes for the other in a predicate, a window bound, or an ordering, and no arithmetic crosses them.
+**INV-040 — Version, git and snapshot are distinct axes.** `Snapshot` is an i64 ingest count; `Version` is an optional i64 release identity; git is a commit ordinal. Each axis has its own top-level integer start and end on every node and edge; a mapping table alone does not meet this (DL-754 item 1). None substitutes for another in a predicate, a window bound, or an ordering, and no arithmetic crosses them.
 *F:* any path treating an ingest count and a release identity as one axis; a temporal predicate accepting a release identity where a snapshot is required. *G:* GATE-OWED `snapshot_and_version_never_interchange`.
 
 **INV-041 — Snapshots have one mint authority.** `Snapshot` is minted exclusively by the ingest/apply pipeline and is never wall-clock; callers never invent snapshot values. Committed snapshots are `N*SCALE` (SCALE ~10^6); the current GDD working band mints `N*SCALE+seq`, and DL-323 item 4 ruled that representation OUT of the DES-160 copy, which uses ordinary versioned close/insert instead.
@@ -151,11 +151,11 @@ Enrichment fields Hylla queries on — provenance, algorithm version, review-due
 
 Rebuilding the graph for an older state, and a version pin to an absent version triggering a back-ingest, are out of MVP scope; `docs/DEFERRED.md` owns sequencing.
 
-### DES-103 — `snapshot_*` window-bound naming (DL-219)
+### DES-103 — window bounds follow the three axes (DL-754, superseding DL-219's single pair)
 
-The window-bound fields on `SnapshotWindow` and the matching `nodes`/`edges` columns become `snapshot_start`/`snapshot_end`, so the NAME states the axis the TYPE already carries and cannot teach the INV-040 conflation. `snapshot_versions` keeps its name — it maps a snapshot to its optional release identity, which is honestly what it holds.
-*F:* a landed rename leaving any window-bound field or column spelled `version_*`; a rename that also renames `snapshot_versions`; a `snapshot_*`-named field or column holding a release identity. *G:* GATE-OWED `window_bounds_are_snapshot_named`.
-*S:* the window-bound columns are spelled `version_start`/`version_end` (`crates/hylla-storage-sqlite/src/schema.rs:110-111`); the renamed spelling does not exist.
+Every node and edge carries a version pair, a git pair and a snapshot pair, each a top-level integer start and end. Final column names wait until the options are ruled.
+*F:* one pair standing for more than one axis; a pair holding another axis's value; a mapping table in place of a pair. *G:* none; a gate on the single pair would enforce the wrong shape.
+*S:* one pair, spelled `version_start`/`version_end` (`crates/hylla-storage-sqlite/src/schema.rs`), holds the snapshot, and a table holds the rest. That is a defect, not the design.
 
 ### DES-104 — `node_language` as an indexed node column
 
@@ -469,7 +469,7 @@ Per-relation-kind pluggable algorithms with immutable versioned entries (depreca
 ### DES-143 — Published-vocabulary divergences to settle before any claim
 
 **SKOS** — the W3C SKOS Reference Recommendation (`https://www.w3.org/TR/skos-reference/`). FIVE questions must be settled before Hylla claims a SKOS match, each naming the clause it must be settled against: (1) whether a sense carries a `prefLabel`/`altLabel` distinction, against S13's pairwise-disjoint label properties and S14's at-most-one-`prefLabel`-per-language-tag; (2) whether labels carry LANGUAGE TAGS at all, since S14 is stated in terms of them and an untagged model cannot satisfy it; (3) whether the hierarchy vocabulary maps to `skos:broader`/`narrower`/`related`; (4) whether a `skos:ConceptScheme` or `skos:Collection` container is adopted; (5) whether Hylla's alias construct — functionally a merge tombstone, addressable in its own right — may be called an alias at all, given that a SKOS alias is an RDF literal. Cite §3.3 S1, §5.3 S10/S13, §5.4 S14 — never bare "SKOS".
-**WordNet** (`wngloss(7WN)`) — OPEN, and a possible INVERSION of our own name: a WordNet *sense* is a (word, synset) pairing while the *synset* is the meaning, so Hylla's `ConceptSenseId` may name the SYNSET — the meaning node — and not the sense at all. Resolve before `sense_id` appears in any published article. Verbatim source quotes for both live in `docs/evidence/`.
+**WordNet** (`wngloss(7WN)`) — OPEN, and a possible INVERSION of our own name: a WordNet *sense* is a (word, synset) pairing while the *synset* is the meaning, so Hylla's `ConceptSenseId` may name the SYNSET — the meaning node — and not the sense at all. Resolve before `sense_id` appears in any published article. Verbatim source quotes for both live in `docs/evidence/` at commit 54510fe6e.
 
 ---
 

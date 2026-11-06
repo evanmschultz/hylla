@@ -9,8 +9,8 @@ import type {
 } from "@playwright/test";
 import { BACKEND, SETTINGS_ROUTES, transitionsDone } from "./a11y-ipc";
 import { AxeBuilder } from "./a11y-scan";
-import { BACKEND_URL } from "./backend";
-import { openPinnedBox } from "./card-box";
+import { ownedLongCard } from "./owned-long-card";
+import { openPinnedBox, recipientWordsSight } from "./card-box";
 import {
   fakeKeyboard,
   mountPhoneHandling,
@@ -37,8 +37,8 @@ import { workWrite, workWrites } from "./work-writes";
  * the devserver does not serve, and the pairing screen through the phone's
  * own native commands. Both are seen on the paired simulator.
  *
- * SEED CONTRACT — reads the long card `fixtures/e2e-seed-board.json` writes
- * for this project's size. It never sends.
+ * Each long-question case owns its card so parallel drafts cannot collide.
+ * It never sends.
  */
 
 const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -163,32 +163,20 @@ async function focusedIn(field: Locator): Promise<boolean> {
   return field.evaluate((el) => el.contains(document.activeElement));
 }
 
-/** The seeded long card for this project's size, by its board id. */
-async function longCardId(page: Page, info: TestInfo): Promise<string> {
-  const viewport = info.project.use.viewport;
-  if (viewport == null) throw new Error("the project declares no viewport");
-  const size = `${viewport.width}x${viewport.height}`;
-  const res = await page.request.get(`${BACKEND_URL}/kanban_board`);
-  expect(res.ok(), `GET /kanban_board → ${res.status()}`).toBe(true);
-  const board = (await res.json()) as {
-    free_cards: { id: string; questions: { answers: unknown[] }[] }[];
-  };
-  const card = board.free_cards.find(
-    (c) => c.id.includes("/e2e-long-") && c.id.endsWith(`-${size}`),
-  );
-  if (card === undefined)
-    throw new Error(
-      `no long card seeded for ${size}; the devserver runs without --seed-board`,
-    );
-  expect(card.questions[0].answers, "the spec never answers it").toEqual([]);
-  return card.id;
+/** Each typing case owns its reply target so parallel drafts cannot collide. */
+async function longCardId(
+  page: Page,
+  info: TestInfo,
+  fixedCase: string,
+): Promise<string> {
+  return (await ownedLongCard(page, info, "bar", fixedCase)).id;
 }
 
 /** A phone text screen: how a person reaches its field, and its keys. */
 type TextScreen = {
   name: string;
   keys: string[];
-  open: (page: Page, info: TestInfo) => Promise<Locator>;
+  open: (page: Page, info: TestInfo, fixedCase: string) => Promise<Locator>;
 };
 
 const SCREENS: TextScreen[] = [
@@ -207,8 +195,8 @@ const SCREENS: TextScreen[] = [
       "Link",
       "Quote",
     ],
-    open: async (page, info) => {
-      const id = await longCardId(page, info);
+    open: async (page, info, fixedCase) => {
+      const id = await longCardId(page, info, fixedCase);
       await page.addInitScript(fakeKeyboard);
       await page.goto("/kanban.html", { waitUntil: "load" });
       const opener = page.locator(`[data-board-card-id="${id}"]`);
@@ -259,7 +247,11 @@ for (const screen of SCREENS) {
     }, info) => {
       phoneAndTabletOnly(info);
       await turn(page, sideways);
-      const field = await screen.open(page, info);
+      const field = await screen.open(
+        page,
+        info,
+        sideways ? "card-sideways" : "card-upright",
+      );
       await expect(keysBar(page)).toHaveCount(0);
 
       // A tap, as a person makes one, not a programmatic focus.
@@ -779,11 +771,8 @@ test("card: a press outside the list of who gets it only shuts it, and the box k
 });
 
 /**
- * Sideways, the keyboard down, with two names: the folded "To" reads
- * "To: builder +1" with no gap before "+1", the label line keeps its label,
- * and the sent comment's delivery line reads as one sentence, each line it
- * runs on to starting at its left. On the simulator "+2" stood a gap away,
- * and "and 2 more" wrapped to a line starting part way along, under the name.
+ * Sideways, the keyboard down: every recipient is drawn whole, the label
+ * stays visible, and the separate delivery line reads as one sentence.
  */
 test("card, sideways 874x402, keyboard down: the folded To and the delivery line read whole", async ({
   page,
@@ -837,7 +826,7 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   });
   await expect(box).toHaveValue("");
 
-  // builder first, then the default: "To: builder +1".
+  // Builder first, then every default recipient, all drawn by name.
   await mark(page, "typing");
   await box.click();
   await page.keyboard.type("To both");
@@ -860,25 +849,20 @@ test("card, sideways 874x402, keyboard down: the folded To and the delivery line
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await box.blur();
-  await expect(line).toContainText(`To: builder +${first.length}`);
+  const names = ["builder", ...first];
+  const expectedWords = `To ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  await expect(line.locator("[data-composer-to-words]")).toHaveText(
+    expectedWords,
+  );
   await transitionsDone(page);
   await picture(page, info, "names-folded-to");
   await mark(page, "sending");
-  const gap = await line.evaluate((b) => {
-    const name = b.querySelector("[data-composer-to-first]") as HTMLElement;
-    const range = document.createRange();
-    range.selectNodeContents(name);
-    return {
-      cut: name.scrollWidth > name.clientWidth,
-      after:
-        name.getBoundingClientRect().right -
-        range.getBoundingClientRect().right,
-    };
+  const sight = await recipientWordsSight(line);
+  expect(sight, JSON.stringify(sight)).toMatchObject({
+    text: expectedWords,
+    whole: true,
+    ellipsis: false,
   });
-  expect(gap.cut, JSON.stringify(gap)).toBe(false);
-  expect
-    .soft(gap.after, `room after "builder": ${JSON.stringify(gap)}`)
-    .toBeLessThanOrEqual(1);
   // The label stays on the line beside who it goes to (DL-641), drawn, not
   // only read out.
   const label = await form

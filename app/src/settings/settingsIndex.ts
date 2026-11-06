@@ -20,6 +20,12 @@ export type SettingEntry = {
 };
 
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
+  {
+    tab: "board",
+    title: "Board delivery",
+    description: "Cards excluded from agent delivery.",
+    keywords: ["archived", "acknowledgement", "skip", "states", "columns"],
+  },
   // General
   {
     tab: "general",
@@ -58,7 +64,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     tab: "general",
     title: "Interface font",
-    description: "Blank uses Inter.",
+    description: "Blank uses the system font.",
     keywords: ["typeface", "face", "ui font"],
   },
   {

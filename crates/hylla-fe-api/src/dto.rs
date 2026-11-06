@@ -146,6 +146,9 @@ pub enum FeError {
     /// every candidate tried with its install hint. Zero nodes published.
     #[error(transparent)]
     LanguageServerMissing(hylla_ingest::LanguageServerMissing),
+    /// A running server lacks a required executable; no graph is published.
+    #[error(transparent)]
+    MissingServerExecutable(Box<hylla_ingest::MissingServerExecutable>),
     /// The walk found files Hylla cannot parse. Caller's to fix with the
     /// call's ignore list; zero nodes published.
     #[error(transparent)]
@@ -568,6 +571,7 @@ impl SearchRequest {
             scope: self.scope,
             snapshot: self.snapshot,
             after: self.after,
+            page_rows: None,
         }
     }
 }
@@ -1385,6 +1389,9 @@ pub struct KanbanSettingsDecision {
 /// One question on a card with the answers that settle it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KanbanQuestion {
+    /// A scoped read failure; absent only when the question was read successfully.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Work-graph node id, as [`CardAnswerRequest::question_id`] takes it.
     pub id: String,
     /// Who asked.
@@ -1614,7 +1621,7 @@ pub struct KanbanBoardChanges {
     /// ever held, empty while it has held none. Kept with the reader's copy.
     pub store_id: String,
     /// The fingerprint of every card on the board at `at`, by id and
-    /// `touched_seq` ([`board_digest`](crate::board_sync::board_digest)). A
+    /// `touched_seq` (`board_sync::board_digest`). A
     /// reader that computes another from its own copy has missed something
     /// and reads the board whole.
     pub ids_digest: String,
@@ -1669,6 +1676,8 @@ pub struct BoardSyncDecl {
     pub mark_poll_ms: u64,
     /// How many bytes of cards one Archived lane page carries at most.
     pub archived_page_bytes: u64,
+    /// How long a comment caller waits for confirmation, in milliseconds.
+    pub comment_timeout_ms: u64,
 }
 
 /// One page of the Archived lane, most recently archived first, each card
@@ -1739,6 +1748,11 @@ pub struct CardEditRequest {
     /// text or links, so each change has its own line in the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Vec<String>>,
+    /// Who besides the card's author may change its title and text,
+    /// replacing who could; absent leaves them. Given on its own. Only the
+    /// author names editors, and the person's own cards name none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editors: Option<Vec<String>>,
 }
 
 impl CardEditRequest {
@@ -1972,6 +1986,19 @@ pub struct CardChangeOutcome {
     /// Its colour now.
     #[serde(default)]
     pub colour: Option<String>,
+}
+
+/// A move keeps the card state separate from the person who requested it,
+/// because a no-op preserves the existing card version and its author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardMoveOutcome {
+    /// The card state, kept at the top level on the wire for existing clients.
+    #[serde(flatten)]
+    pub card: CardChangeOutcome,
+    /// Who requested the move, even when it wrote nothing.
+    pub actor: String,
+    /// Whether the move wrote a column change or an order.
+    pub changed: bool,
 }
 
 /// The person makes a board card, with any files they added in the composer.

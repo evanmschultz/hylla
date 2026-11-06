@@ -324,6 +324,8 @@ export interface AddFilesProps {
    * row it sits in.
    */
   noteIn?: HTMLElement | null;
+  /** Optional location help may share the caller's expandable details. */
+  helpIn?: HTMLElement | null;
   /**
    * Where files dropped from Finder are taken: a drop anywhere on it is added
    * here, unless it lands on a drop region inside it, which takes its own.
@@ -367,6 +369,7 @@ export function AddFiles({
   inBar = false,
   alertsIn = null,
   noteIn = null,
+  helpIn = null,
   dropRegion,
   dropSays = "Drop files here to add them",
   send,
@@ -697,7 +700,11 @@ export function AddFiles({
   const placeShown =
     !(compact && inBar) && !(whySaid && (noProject || place.kind === "failed"));
   const noted = (note: ReactElement): ReactNode =>
-    compact && placeShown ? beside(note) : note;
+    compact && placeShown
+      ? helpIn !== null && !noProject && place.kind === "ready"
+        ? createPortal(note, helpIn)
+        : beside(note)
+      : note;
   const change = ready !== null && !(compact && inBar) && (
     <Button
       type="button"
@@ -812,6 +819,7 @@ export function AddFiles({
             // Marks why the "+" is held back, which a line hidden while the
             // keyboard is up keeps (`phoneInputs.css`).
             data-add-files-why={noProject ? "" : undefined}
+            data-add-files-error={place.kind === "failed" ? "" : undefined}
             // A bar of keys has no room for words: there it is heard with the
             // button, and the terminal it types into always has a folder.
             className={
@@ -835,7 +843,7 @@ export function AddFiles({
                         : NOT_IN_REPO}
           </span>,
         )}
-        {compact ? change !== false && beside(change) : change}
+        {compact ? change !== false && noted(change) : change}
       </div>
       {!phone && !compact && (
         <p className="text-small text-muted-foreground">

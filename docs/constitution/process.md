@@ -55,9 +55,14 @@ It reads a subagent's command string and refuses exactly this, nothing more:
   except list; `api` with a method other than GET, or with a body and no explicit GET.
 - A hidden verb: a git or gh verb that is not plain text (`$`, a substitution, backticks, a glob);
   git or gh fed arguments by `xargs`; a shell reading commands from stdin, `<<<`, a here-document
-  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`.
+  or `<( )`; a `sh -c` or `eval` payload whose command cannot be named; `env -S`; `find -exec`
+  (`-execdir`, `-ok`, `-okdir`) with `{}` as the program; a `tar -I`/`--use-compress-program` or
+  `rsync -e`/`--rsh` program, judged as a `sh -c` payload.
 - A redefined verb: `git -c`/`--config-env` setting `alias.*` or `include*`, or with a value that
-  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment.
+  is not plain text; `git config` naming such a key; any `GIT_CONFIG*` assignment; an `export`,
+  `declare`, `typeset`, `readonly` or `local` of a name that is not plain text; `HOME` or
+  `XDG_CONFIG_HOME` set in a command that names git; `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` or `HOME`
+  set in a command that names gh.
 
 An alias already in a git or gh config, a script file, or a program that runs git itself (a
 `python3 -c` calling subprocess) is invisible to it. The boundary is three things (DL-541).
@@ -193,7 +198,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
 - **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
   waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
-  byte size, SHA-256 against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`). Pre-authorized means
+  byte size, SHA-256 against a reviewed deletion manifest for that file). Pre-authorized means
   "do not ask permission", not "skip verification".
 - **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
   second independent agent have attempted refutation. **WHY absence and not presence:** a presence
@@ -212,9 +217,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env. That is
   an env-map rule: `argv` is stored as declared and never content-screened (DL-289).
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
-  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
-  (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
-  worktree — resync after switching.
+  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion is
+  consent-gated only where it discards unmerged work; removal after a merge stands (DL-756).
+  rust-analyzer targets active worktree — resync after switching.
 - Headless `claude -p` during MVP DEVELOPMENT may run without `--bare` solely
   to load the repository's `CLAUDE.md`, settings, hooks, skills under the exact
   tool/deny/stream-audit controls in this file. This NEVER changes Hylla PRODUCT orchestration:

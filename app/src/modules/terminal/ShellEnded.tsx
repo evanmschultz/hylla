@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { isPhoneBuild } from "@/modules/settings/settingsSheet";
 import * as React from "react";
 import { askShellsAgain, type EndedNotice } from "./lib/reattach";
+import { focusSlotOnShow } from "./lib/rendererPool";
 import {
   endedNotice,
   readKeptAgain,
@@ -68,12 +69,25 @@ export function ShellEndedCover({
         </>
       ) : (
         <>
-          <span className="text-body font-bold text-foreground">
-            Hylla could not read which shells are still running.
-          </span>
-          <span className="text-small text-muted-foreground">
-            This tab is kept as it was.
-          </span>
+          {notice.running ? (
+            <>
+              <span className="text-body font-bold text-foreground">
+                Hylla could not connect to this terminal's shell.
+              </span>
+              <span className="text-small text-muted-foreground">
+                It is still running.
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-body font-bold text-foreground">
+                Hylla could not read which shells are still running.
+              </span>
+              <span className="text-small text-muted-foreground">
+                This tab is kept as it was.
+              </span>
+            </>
+          )}
           <details className="text-small text-muted-foreground">
             <summary className="cursor-pointer">Show the detail</summary>
             <span className="select-text break-words">{notice.error}</span>
@@ -117,19 +131,52 @@ export function ShellEnded({
     endedNotice(leafId),
   );
   const [reading, setReading] = React.useState(false);
+  // The keyboard was on the cover: once it goes, the person types on into
+  // the terminal it gave back, never into the page's body. The mark stands
+  // while the cover is taken away with the keyboard on it; the keyboard
+  // leaving a cover still shown, for anywhere or nowhere, clears it.
+  const keyboardOnCover = React.useRef(false);
+  const coverRef = React.useRef<HTMLDivElement>(null);
+  const covered = notice !== null;
+  React.useEffect(() => {
+    const moved = (e: FocusEvent) => {
+      keyboardOnCover.current = !!coverRef.current?.contains(e.target as Node);
+    };
+    const left = (e: FocusEvent) => {
+      if (!coverRef.current?.contains(e.target as Node)) return;
+      // Once the leaving is done: a cover taken away has dropped its ref.
+      queueMicrotask(() => {
+        const cover = coverRef.current;
+        if (cover?.isConnected && !cover.contains(document.activeElement))
+          keyboardOnCover.current = false;
+      });
+    };
+    document.addEventListener("focusin", moved);
+    document.addEventListener("focusout", left);
+    return () => {
+      document.removeEventListener("focusin", moved);
+      document.removeEventListener("focusout", left);
+    };
+  }, []);
+  React.useEffect(() => {
+    // The focus it hands over lands outside the cover, which clears the mark.
+    if (!covered && keyboardOnCover.current) focusSlotOnShow(leafId);
+  }, [covered, leafId]);
   if (notice === null) return null;
   return (
-    <ShellEndedCover
-      notice={notice}
-      onStart={() => void respawnSession(leafId)}
-      // Only the computer can read its own shells: the phone asks it to,
-      // through the link.
-      onTryAgain={() => {
-        setReading(true);
-        const read = isPhoneBuild() ? readKeptAgain() : askShellsAgain();
-        void read.finally(() => setReading(false));
-      }}
-      reading={reading}
-    />
+    <div ref={coverRef} className="contents">
+      <ShellEndedCover
+        notice={notice}
+        onStart={() => void respawnSession(leafId)}
+        // Only the computer can read its own shells: the phone asks it to,
+        // through the link.
+        onTryAgain={() => {
+          setReading(true);
+          const read = isPhoneBuild() ? readKeptAgain() : askShellsAgain();
+          void read.finally(() => setReading(false));
+        }}
+        reading={reading}
+      />
+    </div>
   );
 }

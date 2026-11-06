@@ -1,7 +1,12 @@
 import { writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
-import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
+import {
+  type BrowserContext,
+  expect,
+  type Page,
+  test,
+} from "./protocol-capture";
 import { workWrites } from "./work-writes";
 
 /**

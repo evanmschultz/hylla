@@ -1,5 +1,5 @@
 //! Ingest inventory declarations, resolved through the ONE config cascade
-//! (defaults < TOML < env), each value carrying [`Provenance`].
+//! (defaults < TOML < env), each value carrying [`crate::provenance::Provenance`].
 
 use crate::ConfigError;
 use crate::cascade::Cascade;

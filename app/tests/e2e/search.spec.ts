@@ -1,5 +1,3 @@
-import { expect, test, type Page } from "@playwright/test";
-
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import {
   collectBrowserErrors,
@@ -7,6 +5,7 @@ import {
   collectPageErrors,
 } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver's exact

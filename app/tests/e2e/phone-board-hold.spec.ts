@@ -1,8 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { ownStamp, showOnlyColumn } from "./board-own-column";
 import { collectBrowserErrors } from "./console-collectors";
 import { framePhoneShell } from "./fake-keyboard";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * A HOLD ON THE BOARD IS A PRESS, NEVER A SELECTION (DL-576). On the phone a

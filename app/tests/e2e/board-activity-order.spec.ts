@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { ownStamp, showOnlyColumn } from "./board-own-column";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * The board follows activity (DL-616 item 1, DL-619 items 2-3), on the real

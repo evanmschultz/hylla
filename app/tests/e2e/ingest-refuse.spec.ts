@@ -1,10 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
 import { AxeBuilder } from "./a11y-scan";
 import { BACKEND_ADDR, backendRoute } from "./backend";
 import { collectBrowserErrors } from "./console-collectors";
 import { pressOn } from "./press-on";
+import { expect, type Page, test } from "./protocol-capture";
 import { makeStandaloneRepo, type StandaloneRepo } from "./standalone-repo";
 
 /**

@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
 import { BACKEND_URL } from "./backend";
 import { ownStamp, showOnlyColumn } from "./board-own-column";
 import { collectBrowserErrors } from "./console-collectors";
+import { expect, type Page, test } from "./protocol-capture";
 
 /**
  * A finger moves a card by a long press, then a drag (DL-531 item 2), on the

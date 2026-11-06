@@ -215,6 +215,25 @@ const EMBEDDING_TOOLS: &str = "hylla_ingest with mode embeddings, hylla_submit_s
      hylla_search and hylla_query by vector, hylla_submit_concepts, \
      hylla_concept_refine split and repoint";
 
+/// Logs, at error level, one line per store whose open-time embedding sweep
+/// left rows open or failed, naming every row or the error. The store opened
+/// anyway; a write that closes such a row's node refuses until it is repaired.
+/// One log line and no `eprintln!`: the serve's only log sink is stderr
+/// ([`crate::host`]), so a print would show the same text twice.
+fn log_embedding_sweep_warnings(
+    stores: &[(&str, Option<hylla_storage_sqlite::EmbeddingSweepWarning>)],
+) {
+    for (store, warning) in stores {
+        if let Some(warning) = warning {
+            tracing::error!(
+                store = %store,
+                rows = warning.refused.len(),
+                "hylla serve: {store}: {warning}"
+            );
+        }
+    }
+}
+
 /// The startup notice: what is off and why, one short line each. Empty when
 /// every embedding this serve may be asked for resolves.
 ///
@@ -420,6 +439,15 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     hylla_workflow::seed_shipped_defaults(&settings)
         .await
         .context("seed the shipped default workflow definitions and prompts")?;
+    // A shipped workflow run over MCP needs its harness profiles and agent routes, and serve may be
+    // the first host to open this settings.db. The warnings reach stderr, never the MCP stdout.
+    let routes = settings
+        .seed_default_agent_routes()
+        .await
+        .context("seed the shipped default harness profiles and agent routes")?;
+    for row in &routes.edited_kept {
+        tracing::warn!("{}", hylla_settings::kept_edit_warning(row));
+    }
     // Insert-if-absent: the ready tool's claims refuse without a declared lease,
     // and a user's edit or removal survives.
     settings
@@ -469,6 +497,13 @@ async fn build_server(env: &common::HostEnv, args: &ServeArgs) -> anyhow::Result
     let work = open_work_graph(&dirs, &cascade)
         .await?
         .with_author_ids(settings.clone());
+    // A corrupt embedding row does not stop either store opening: it is
+    // logged here once per start, on stderr, and refused by the write that
+    // closes its node.
+    log_embedding_sweep_warnings(&[
+        ("hylla.db", storage.embedding_sweep_warning()),
+        ("work.db", work.embedding_sweep_warning()),
+    ]);
     // A request the person decided whose answer is not on the board yet (a
     // process stopped between the two writes, or work.db was held) is
     // finished before any agent reads the board, so the agent that asked is
@@ -802,6 +837,117 @@ mod tests {
         CardPin::from_optional_parts(Some("card-1".into()), Some(agent.into()))
             .expect("pin")
             .expect("pinned")
+    }
+
+    /// The real serve build over a data dir whose `work.db` holds an embedding
+    /// row with corrupt history: the server still builds, and the row is
+    /// logged once, at ERROR, naming `work.db` and the row. The corpus has no
+    /// warning and says nothing. Captured off a real subscriber; the serve's
+    /// own sink is stderr ([`crate::host`]).
+    #[tokio::test]
+    async fn a_corrupt_work_db_embedding_row_is_logged_once_at_error_by_the_serve() {
+        use std::sync::{Arc, Mutex};
+
+        const ARTIFACT: &str = "github.com/hylla-io/serve-corrupt-vector";
+        const NODE: &str = "github.com/hylla-io/serve-corrupt-vector@main/broken";
+
+        #[derive(Clone)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = serve_root(dir.path(), ":memory:", serde_json::json!({}), false).await;
+        // The same resolution build_server opens work.db through.
+        let path = hylla_config::resolve_data_dirs(
+            &common::build_cascade(&config).expect("cascade"),
+            None,
+        )
+        .expect("data dirs")
+        .work_db()
+        .path;
+
+        // A work.db with a vector table, made the way a host makes one.
+        let seed = hylla_storage_sqlite::SqliteStorage::open_local(path.as_std_path())
+            .await
+            .expect("open the seed store");
+        seed.configure_embedding_dim(std::num::NonZeroU32::new(8).expect("non-zero"))
+            .expect("configure the width");
+        seed.ensure_schema().await.expect("schema");
+        drop(seed);
+        // A node window closed at a NEGATIVE snapshot, which no write path
+        // mints, with its vector still open inside it. In an artifact of its
+        // own, so no board projection reads it.
+        let start = hylla_model::Snapshot::committed(1).expect("c1").value();
+        {
+            let conn = rusqlite::Connection::open(path.as_std_path()).expect("plain connection");
+            conn.execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES ('artifact', ?1, 'main', ?2, 'fn', 'broken', ?3, NULL)",
+                rusqlite::params![ARTIFACT, NODE, start],
+            )
+            .expect("the node");
+            conn.execute(
+                "UPDATE nodes SET version_end = -1
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = 'main'
+                   AND node_id = ?2",
+                rusqlite::params![ARTIFACT, NODE],
+            )
+            .expect("the corrupt close");
+            conn.execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, facet, embedding,
+                     version_start, version_end)
+                 VALUES ('artifact', ?1, 'main', ?2, 'content', zeroblob(32), ?3, NULL)",
+                rusqlite::params![ARTIFACT, NODE, start],
+            )
+            .expect("its open vector");
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CaptureWriter(Arc::clone(&buf)))
+            .with_ansi(false)
+            .finish();
+        // Thread-local, and a tokio test runs on this one thread, so every
+        // record build_server itself emits is captured.
+        let guard = tracing::subscriber::set_default(subscriber);
+        build_server(&config, &unrestricted_args())
+            .await
+            .unwrap_or_else(|e| panic!("a corrupt work.db row must not stop the serve: {e:#}"));
+        drop(guard);
+
+        let out = String::from_utf8(buf.lock().expect("capture buffer").clone()).expect("utf8");
+        let shown: Vec<&str> = out.lines().filter(|line| line.contains(NODE)).collect();
+        assert_eq!(shown.len(), 1, "the row is shown exactly once: {out}");
+        assert!(
+            shown[0].contains("ERROR")
+                && shown[0].contains("hylla serve: work.db: ")
+                && shown[0].contains("corrupt close -1"),
+            "an error-level line naming the store, the row and why: {}",
+            shown[0]
+        );
+        assert!(
+            !out.contains("hylla serve: hylla.db: "),
+            "the corpus opened clean and says nothing: {out}"
+        );
     }
 
     #[test]
@@ -1269,7 +1415,7 @@ mod tests {
     /// deliberately absent — an unconfigured width creates no vector table — so
     /// it appearing here is a difference [`assert_rowless_whole_schema`]
     /// reports rather than a case it tolerates.
-    const RESIDUE_TABLES: [&str; 11] = [
+    const RESIDUE_TABLES: [&str; 12] = [
         "activation",
         "artifact_mutation_epochs",
         "artifacts",
@@ -1281,6 +1427,7 @@ mod tests {
         "nodes_fts",
         "snapshot_versions",
         "snapshots",
+        "summary_replacements_due",
     ];
 
     /// The suffixes an FTS5 vtab appends to its own name for private storage,

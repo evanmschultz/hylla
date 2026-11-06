@@ -28,7 +28,8 @@ use crate::provenance::Resolved;
 /// embeddings per-request limits measured accept-vs-control, relayed unchanged by
 /// OpenRouter, which documents neither. The byte value is four times the token
 /// value: OpenAI enforces its token cap as `sum(utf8_bytes) / 4`, reproduced exactly from a
-/// refused request in `docs/evidence/benchmarks/fd-b3-b4/README.md` (finding 4:
+/// refused request in `docs/evidence/benchmarks/fd-b3-b4/README.md` at commit 54510fe6e
+/// (finding 4:
 /// 1,406,064 bytes reported as 351,516 tokens against a true cl100k 299,830).
 /// Operators on other routes are expected to edit them.
 pub const EMBED_BATCH_DEFAULTS_TOML: &str = "\

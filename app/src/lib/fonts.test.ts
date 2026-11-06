@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveFontFamily } from "./fonts";
 
-const FALLBACK = '"JetBrains Mono", SFMono-Regular, Menlo, monospace';
+const FALLBACK = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace';
 
 describe("resolveFontFamily", () => {
   it("quotes a bare family and appends the mono fallback", () => {

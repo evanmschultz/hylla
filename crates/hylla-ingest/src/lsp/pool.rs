@@ -273,6 +273,31 @@ impl LspSessionPool {
         policy: SessionPoolPolicy,
         projects: &ProjectDirs,
     ) -> Result<SessionLease, LanguageServerSessionError> {
+        self.acquire_traced(
+            key,
+            source,
+            workspace_root,
+            detected,
+            bounds,
+            policy,
+            projects,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn acquire_traced(
+        self: &Arc<Self>,
+        key: SessionKey,
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        detected: &[DetectedServer],
+        bounds: SessionBounds,
+        policy: SessionPoolPolicy,
+        projects: &ProjectDirs,
+        trace: Option<Arc<dyn bage::lsp::RequestTraceSink>>,
+    ) -> Result<SessionLease, LanguageServerSessionError> {
         let idle = {
             let mut state = self.lock();
             if !state.busy.insert(key.clone()) {
@@ -294,6 +319,7 @@ impl LspSessionPool {
             released: false,
         };
         if let Some(Idle { mut entry, .. }) = idle {
+            entry.sessions.set_trace(trace.clone());
             if entry.started_as(source, detected, &bounds, projects) {
                 if entry.commit == source.commit() {
                     lease.entry = Some(entry);
@@ -328,13 +354,14 @@ impl LspSessionPool {
             }
             warn_close_failures(entry.close().await);
         }
-        let mut sessions = LspSessions::start(
+        let mut sessions = LspSessions::start_traced(
             source,
             workspace_root,
             &lease.key.dir_name(),
             detected,
             &bounds,
             projects,
+            trace,
         )
         .await?;
         #[cfg(test)]
@@ -429,12 +456,18 @@ impl SessionLease {
             .sessions
     }
 
+    /// Failed toolchain state must be reloaded after the dependency is installed.
+    pub(crate) async fn discard(mut self) -> Vec<SessionCloseFailure> {
+        self.policy.max_idle = 0;
+        self.release().await
+    }
+
     /// Returns the sessions to the pool under the lease's policy, closing
     /// whatever the policy does not keep warm. Returns the sessions that did
     /// not shut down within their declared bounds; each was killed regardless.
     pub async fn release(mut self) -> Vec<SessionCloseFailure> {
         self.released = true;
-        let entry = self
+        let mut entry = self
             .entry
             .take()
             .expect("an acquired lease holds its entry until released");
@@ -448,6 +481,7 @@ impl SessionLease {
             {
                 (vec![entry], None)
             } else {
+                entry.sessions.set_trace(None);
                 state.releases += 1;
                 let release = state.releases;
                 state.idle.insert(self.key.clone(), Idle { entry, release });
@@ -544,6 +578,7 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
@@ -676,6 +711,83 @@ mod tests {
         assert!(alive(main_pids[0]) && alive(feature_pids[0]));
         main.release().await;
         feature.release().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn request_trace_warm_release_drains_and_next_run_uses_its_own_file() {
+        use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+
+        let (_dir, _base_dir, root, base) = two_branch_repo();
+        let source = SourceTree::open(&root, "main").expect("branch");
+        let pool = LspSessionPool::new();
+        let evidence = TempDir::new().expect("evidence");
+        let mut first_pids = Vec::new();
+        let mut sessions = Vec::new();
+        for run in 0..2 {
+            let path = Utf8PathBuf::from_path_buf(evidence.path().join(format!("run-{run}.jsonl")))
+                .expect("UTF-8 evidence");
+            let declaration = TraceDeclaration {
+                path: path.clone(),
+                capacity: NonZeroUsize::new(128).expect("positive capacity"),
+            };
+            let (writer, sender) = TraceWriter::open(&declaration).expect("trace");
+            let mut lease = pool
+                .acquire_traced(
+                    key(&root, "main"),
+                    &source,
+                    &base,
+                    &rust_analyzer(),
+                    bounds(),
+                    keep(Duration::from_secs(60), 4),
+                    &ProjectDirs::new(),
+                    Some(sender.sink("lsp.start")),
+                )
+                .await
+                .expect("ready");
+            if run == 0 {
+                first_pids = lease.server_pids();
+                assert!(!lease.reused());
+            } else {
+                assert!(lease.reused());
+                assert_eq!(lease.server_pids(), first_pids);
+            }
+            lease.sessions().set_trace(Some(sender.sink("lsp.control")));
+            let document = lease.checkout_root().join("lib.rs");
+            let outcomes = lease
+                .sessions()
+                .run_each(NonZeroUsize::MIN, move |_, client| {
+                    client.hover(document.as_str(), MAIN_BODY, 0, 8)
+                })
+                .await;
+            assert!(lease.release().await.is_empty());
+            drop(sender);
+            writer
+                .finish()
+                .await
+                .expect("warm idle entry holds no run sender");
+            for outcome in outcomes {
+                outcome.output.expect("real server hover");
+            }
+            let events: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                .expect("trace")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("JSONL"))
+                .collect();
+            let initializes = events
+                .iter()
+                .filter(|event| event["method"] == "initialize")
+                .count();
+            assert_eq!(initializes, if run == 0 { 2 } else { 0 });
+            let request = events
+                .iter()
+                .find(|event| event["method"] == "textDocument/hover")
+                .expect("current run query is traced");
+            assert_eq!(request["phase"], "lsp.control");
+            sessions.push(request["session"].clone());
+        }
+        assert_eq!(sessions[0], sessions[1]);
+        assert!(pool.close_root(&root).await.is_empty());
+        assert!(first_pids.into_iter().all(|pid| !alive(pid)));
     }
 
     /// A second lease of the same branch at the same commit reuses the warm
@@ -878,12 +990,17 @@ mod tests {
     /// session lets go of it, for the next ingest of its key to sync.
     fn unheld(checkout: &Utf8Path) -> bool {
         let lock = checkout.parent().expect("keyed dir").join("lock");
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .write(true)
             .open(lock.as_std_path())
-            .expect("lock file")
-            .try_lock()
-            .is_ok()
+            .expect("lock file");
+        match file.try_lock() {
+            Ok(()) => true,
+            Err(std::fs::TryLockError::WouldBlock) => false,
+            Err(std::fs::TryLockError::Error(error)) => {
+                panic!("cannot inspect checkout lock {lock}: {error}");
+            }
+        }
     }
 
     /// A declared zero idle lifetime closes the session at release: server

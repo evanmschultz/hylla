@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bage::lsp::{Client, LspError};
+use bage::lsp::{Client, LspError, RequestTraceEvent, RequestTraceSink};
 use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
@@ -116,13 +116,18 @@ pub enum LanguageServerSessionError {
     /// every answer about them would be empty. Every such file is named.
     #[error("ingest refused: {0}")]
     LayoutUnserved(crate::unparseable::UnservedLayout),
-    /// One or more servers did not start, or did not complete `initialize`
-    /// within the declared bound. Every such server is named, so one run shows
-    /// the user everything to fix.
+    /// Invalid delimiters cannot classify the server's failures.
     #[error(
-        "ingest refused: language server(s) not ready at {root}: {}",
-        servers.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+        "ingest refused: `{language}` server `{command}` has invalid missing_executable_patterns"
     )]
+    InvalidMissingExecutablePattern {
+        /// Parser language name.
+        language: String,
+        /// Declared server executable.
+        command: String,
+    },
+    /// Every failed server is named so one ingest shows everything to fix.
+    #[error("ingest refused: language server(s) not ready at {root}: {}", servers.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))]
     NotReady {
         /// Absolute root the sessions were opened at.
         root: Utf8PathBuf,
@@ -193,6 +198,53 @@ pub struct ServerNotReady {
     pub cause: String,
 }
 
+/// A missing dependency is actionable, not a reason to wait longer.
+#[derive(Debug, Clone, PartialEq, Eq, Error, serde::Serialize)]
+#[error(
+    "`{language}` server `{command}` needs executable `{executable}` on PATH; {remedy}. Server said: {message}"
+)]
+pub struct MissingServerExecutable {
+    /// Parser language name.
+    pub language: String,
+    /// Declared server command.
+    pub command: String,
+    /// Missing dependency named by the server.
+    pub executable: String,
+    /// Installation hint for the server, not its missing dependency.
+    pub install_hint: Option<String>,
+    /// Declared installation advice, or an explicit absent-advice message.
+    pub remedy: String,
+    /// Original server error, with stderr context.
+    pub message: String,
+}
+
+impl MissingServerExecutable {
+    pub(crate) fn of(
+        language: &str,
+        command: &str,
+        install_hint: Option<&str>,
+        source: &LspError,
+    ) -> Option<Box<Self>> {
+        let LspError::MissingExecutable { executable, .. } = source else {
+            return None;
+        };
+        Some(Box::new(Self {
+            language: language.to_owned(),
+            command: command.to_owned(),
+            executable: executable.clone(),
+            install_hint: install_hint.map(str::to_owned),
+            remedy: install_hint.map_or_else(
+                || {
+                    "no install hint is declared for this server; install its required toolchain"
+                        .to_owned()
+                },
+                |hint| format!("the server's declared install hint is `{hint}`"),
+            ),
+            message: source.to_string(),
+        }))
+    }
+}
+
 /// A session that did not shut down within its declared bounds; bage has
 /// killed and reaped the server regardless.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,6 +263,8 @@ pub(crate) struct SessionOutput<T> {
     pub(crate) language: String,
     /// Executable as declared.
     pub(crate) command: String,
+    /// Candidate's declared remedy, never inferred from its executable.
+    pub(crate) install_hint: Option<String>,
     /// The server's own query limits, when its declaration carries them, so a
     /// refusal names the limit it actually ran under and where it is declared.
     pub(crate) query_bounds: Option<crate::lsp::detect::QueryBounds>,
@@ -299,10 +353,30 @@ impl SessionScope {
     }
 }
 
+struct RequestMetadata;
+
+impl RequestTraceSink for RequestMetadata {
+    fn record(&self, event: &RequestTraceEvent) {
+        tracing::debug!(
+            session = %event.session,
+            request_id = ?event.request_id,
+            method = %event.method,
+            path = ?event.path,
+            line = ?event.line,
+            character = ?event.character,
+            hop = ?event.hop,
+            "language server request"
+        );
+    }
+}
+
+static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Session {
     scope: SessionScope,
     server: ServerCandidate,
     client: Client,
+    trace_label: String,
 }
 
 /// The open sessions of one ingest — one per detected language, or one per
@@ -321,6 +395,15 @@ pub struct LspSessions {
 }
 
 impl LspSessions {
+    pub(crate) fn set_trace(&mut self, trace: Option<Arc<dyn RequestTraceSink>>) {
+        for session in &mut self.sessions {
+            session.client.set_request_trace(
+                session.trace_label.clone(),
+                Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
+            );
+        }
+    }
+
     /// Copies `source` into a fresh workspace under `workspace_root`, then
     /// spawns one server per detected language there, each configured with
     /// `bounds` before any request. No handshake yet: [`Self::initialize`]
@@ -339,6 +422,74 @@ impl LspSessions {
         detected: &[DetectedServer],
         bounds: &SessionBounds,
         projects: &ProjectDirs,
+    ) -> Result<Self, LanguageServerSessionError> {
+        Self::start_observed(
+            source,
+            workspace_root,
+            key,
+            detected,
+            bounds,
+            projects,
+            |_| {},
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_traced(
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        key: &str,
+        detected: &[DetectedServer],
+        bounds: &SessionBounds,
+        projects: &ProjectDirs,
+        trace: Option<Arc<dyn RequestTraceSink>>,
+    ) -> Result<Self, LanguageServerSessionError> {
+        Self::start_with_hooks(
+            source,
+            workspace_root,
+            key,
+            detected,
+            bounds,
+            projects,
+            trace,
+            |_| {},
+        )
+        .await
+    }
+
+    async fn start_observed(
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        key: &str,
+        detected: &[DetectedServer],
+        bounds: &SessionBounds,
+        projects: &ProjectDirs,
+        observe_spawn: impl FnMut(u32) + Send,
+    ) -> Result<Self, LanguageServerSessionError> {
+        Self::start_with_hooks(
+            source,
+            workspace_root,
+            key,
+            detected,
+            bounds,
+            projects,
+            None,
+            observe_spawn,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_with_hooks(
+        source: &SourceTree,
+        workspace_root: &Utf8Path,
+        key: &str,
+        detected: &[DetectedServer],
+        bounds: &SessionBounds,
+        projects: &ProjectDirs,
+        trace: Option<Arc<dyn RequestTraceSink>>,
+        mut observe_spawn: impl FnMut(u32) + Send,
     ) -> Result<Self, LanguageServerSessionError> {
         let mut linked: Vec<String> = detected
             .iter()
@@ -439,16 +590,40 @@ impl LspSessions {
             };
             match spawned {
                 Ok(mut client) => {
-                    // `Client::configure` consumes the config and each session
-                    // owns its own, so the borrow cannot reach the call. The
-                    // handshake members come from the CANDIDATE, so two servers
-                    // of one language each get the options declared for it.
-                    client.configure(handshake);
+                    let sequence = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let trace_label =
+                        format!("{}:{}:{sequence}", std::process::id(), scope.label());
+                    client.set_request_trace(
+                        trace_label.clone(),
+                        Some(trace.clone().unwrap_or_else(|| Arc::new(RequestMetadata))),
+                    );
+                    if let Some(pid) = client.server_pid() {
+                        observe_spawn(pid);
+                    }
+                    // Failed configuration still leaves a live child that needs owned cleanup.
+                    let configured = client.configure(handshake);
                     started.sessions.push(Session {
                         scope,
                         server: server.clone(),
                         client,
+                        trace_label,
                     });
+                    if let Err(cause) = configured {
+                        let error = match cause {
+                            LspError::InvalidMissingExecutablePattern => {
+                                LanguageServerSessionError::InvalidMissingExecutablePattern {
+                                    language: language.clone(),
+                                    command: server.command.clone(),
+                                }
+                            }
+                            cause => LanguageServerSessionError::NotReady {
+                                root: started.root.clone(),
+                                servers: vec![not_ready(language, server, bounds, &cause)],
+                            },
+                        };
+                        started.close().await;
+                        return Err(error);
+                    }
                 }
                 Err(e) => {
                     let error = LanguageServerSessionError::NotReady {
@@ -676,6 +851,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                install_hint: session.server.install_hint.clone(),
                 query_bounds: session.server.query_bounds,
                 output,
             });
@@ -745,6 +921,7 @@ impl LspSessions {
             outputs.push(SessionOutput {
                 language: session.scope.language().to_owned(),
                 command: session.server.command.clone(),
+                install_hint: session.server.install_hint.clone(),
                 query_bounds: session.server.query_bounds,
                 output: (ready_after, output),
             });
@@ -1126,10 +1303,385 @@ mod tests {
             experimental_capabilities: None,
             ready_failures: Vec::new(),
             ready_signals: Vec::new(),
+            missing_executable_patterns: Vec::new(),
             diagnostic_failures: Vec::new(),
             hover_content_format: SessionBounds::default().hover_content_format,
             stderr_tail_bytes: 16 * 1024,
         }
+    }
+
+    /// Real gopls must consume the shipped failure rules with an isolated toolchain PATH.
+    #[test]
+    #[ignore = "requires installed gopls and Go; run explicitly through the load queue"]
+    fn shipped_gopls_missing_tool_and_healthy_control() {
+        let gopls = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|dir| dir.join("gopls"))
+            .find(|p| p.is_file())
+            .expect("installed gopls")
+            .canonicalize()
+            .expect("gopls path");
+        let output = std::process::Command::new("go")
+            .args(["env", "GOROOT"])
+            .output()
+            .expect("Go root");
+        assert!(output.status.success());
+        let go_root =
+            std::path::PathBuf::from(String::from_utf8(output.stdout).expect("utf8").trim());
+        let declaration = hylla_settings::shipped_lsp_declarations()
+            .expect("seed")
+            .into_iter()
+            .find(|d| d.language() == "go")
+            .expect("Go declaration");
+        let declared = &declaration.candidates()[0];
+        for available in [false, true] {
+            let dir = tempfile::tempdir().expect("fixture");
+            let root = dir.path().canonicalize().expect("root");
+            let tools = root.join("tools");
+            std::fs::create_dir(&tools).expect("tools");
+            if available {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(go_root.join("bin/go"), tools.join("go"))
+                    .expect("Go link");
+                #[cfg(not(unix))]
+                std::fs::copy(go_root.join("bin/go.exe"), tools.join("go.exe")).expect("Go copy");
+            }
+            let content = "package t\n\nfunc f() int { return helper() }\n";
+            std::fs::write(root.join("go.mod"), "module example.com/t\n\ngo 1.23\n")
+                .expect("module");
+            std::fs::write(root.join("a.go"), content).expect("source");
+            std::fs::write(
+                root.join("b.go"),
+                "package t\nfunc helper() int { return 1 }\n",
+            )
+            .expect("dependency");
+            let mut client = Client::new_stdio_in_with_env(
+                &[gopls.to_string_lossy().into_owned()],
+                &root,
+                [
+                    ("PATH", tools.clone()),
+                    ("HOME", root.clone()),
+                    ("GOCACHE", root.join("cache")),
+                    ("GOMODCACHE", root.join("modules")),
+                    ("GOROOT", go_root.clone()),
+                    ("GOTOOLCHAIN", "local".into()),
+                    ("GOENV", "off".into()),
+                    ("GOFLAGS", "".into()),
+                    ("GOWORK", "off".into()),
+                    ("GOPATH", root.join("gopath")),
+                ],
+            )
+            .expect("gopls");
+            let mut config = short_bounds(Duration::from_secs(10));
+            config.ready_deadline = Duration::from_secs(60);
+            config.ready_failures = declared
+                .ready_failures
+                .iter()
+                .map(|f| bage::lsp::ReadyFailure {
+                    method: f.method.clone(),
+                    when: f.when.clone(),
+                    message_pointer: f.message_pointer.clone(),
+                    mode: bage::lsp::ReadyMode::Latest,
+                })
+                .collect();
+            config.ready_signals = declared
+                .ready_signals
+                .iter()
+                .map(|s| bage::lsp::ReadySignal {
+                    method: s.method.clone(),
+                    when: s.when.clone(),
+                    mode: match s.mode {
+                        hylla_settings::LspReadyMode::Latest => bage::lsp::ReadyMode::Latest,
+                        hylla_settings::LspReadyMode::Once => bage::lsp::ReadyMode::Once,
+                    },
+                })
+                .collect();
+            config.missing_executable_patterns = declared
+                .missing_executable_patterns
+                .iter()
+                .map(|p| bage::lsp::MissingExecutablePattern {
+                    prefix: p.prefix.clone(),
+                    suffix: p.suffix.clone(),
+                })
+                .collect();
+            client.configure(config).expect("configuration");
+            client
+                .initialize(&bage::lsp::file_uri(root.to_str().expect("utf8")).to_string())
+                .expect("initialize");
+            let result =
+                client.await_ready(root.join("a.go").to_str().expect("utf8"), content, 2, 22);
+            let closed = client.close();
+            if available {
+                result.expect("healthy Go toolchain");
+            } else {
+                let error = result.expect_err("Go absent");
+                let missing = MissingServerExecutable::of(
+                    "go",
+                    &declared.command,
+                    declared.install_hint.as_deref(),
+                    &error,
+                )
+                .expect("typed missing tool");
+                assert_eq!(missing.executable, "go");
+                assert_eq!(missing.command, "gopls");
+                assert_eq!(missing.install_hint, declared.install_hint);
+            }
+            if let Err(error) = closed {
+                assert!(matches!(error, LspError::Timeout { .. }));
+            }
+            assert_eq!(client.server_pid(), None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_timeout_names_session_and_hop() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "trace-timeout",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_nanos(1)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        sessions.close().await;
+        let error = outcome.expect_err("the declared initialize bound must expire");
+        let LanguageServerSessionError::NotReady { servers, .. } = error else {
+            panic!("expected initialize refusal: {error}");
+        };
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].command, "gopls");
+        assert!(
+            servers[0].cause.contains("initialize"),
+            "{}",
+            servers[0].cause
+        );
+        assert!(servers[0].cause.contains("session"), "{}", servers[0].cause);
+        assert!(servers[0].cause.contains("Timeout"), "{}", servers[0].cause);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_with_declared_time_is_a_healthy_control() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "trace-healthy",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        let pids = sessions.server_pids();
+        sessions.close().await;
+        outcome.expect("gopls answers initialize within its declared bound");
+        assert_eq!(pids.len(), 1);
+        assert!(!alive(pids[0]), "close left gopls running");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_late_callback_keeps_its_original_trace_phase() {
+        use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+
+        struct PausedReply {
+            sink: Arc<dyn RequestTraceSink>,
+            entered: std::sync::mpsc::SyncSender<()>,
+            release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl RequestTraceSink for PausedReply {
+            fn record(&self, event: &RequestTraceEvent) {
+                if event.method == "initialize" && event.hop == bage::lsp::RequestTraceHop::Reply {
+                    self.entered.send(()).expect("callback observed");
+                    self.release
+                        .lock()
+                        .expect("release lock")
+                        .recv_timeout(Duration::from_secs(10))
+                        .expect("bounded callback release");
+                }
+                self.sink.record(event);
+            }
+        }
+
+        let (_source_dir, _base_dir, source, base) = world();
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("late.jsonl")).unwrap();
+        let (writer, sender) = TraceWriter::open(&TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::new(64).unwrap(),
+        })
+        .expect("trace");
+        let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
+        let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+        let mut sessions = LspSessions::start_traced(
+            &source,
+            &base,
+            "late-callback",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(2)),
+            &ProjectDirs::new(),
+            Some(Arc::new(PausedReply {
+                sink: sender.sink("lsp.start"),
+                entered: entered_tx,
+                release: std::sync::Mutex::new(release_rx),
+            })),
+        )
+        .await
+        .expect("installed gopls");
+        let outcome = sessions.initialize().await;
+        let captured = entered.try_recv();
+        sessions.set_trace(Some(sender.sink("lsp.close")));
+        release.send(()).expect("release captured callback");
+        sessions.close().await;
+        drop(sender);
+        writer.finish().await.expect("captured callback drained");
+        captured.expect("real reply captured before timeout");
+        outcome.expect_err("paused reply cannot reach initialize caller before its bound");
+        let events: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let reply = events
+            .iter()
+            .find(|event| event["method"] == "initialize" && event["hop"] == "reply")
+            .expect("late reply remains durable");
+        assert_eq!(
+            reply["phase"], "lsp.start",
+            "late reply must not use the new phase"
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|event| event["method"] == "shutdown")
+                .all(|event| event["phase"] == "lsp.close")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_initialize_reaches_declared_jsonl_before_shutdown() {
+        use crate::lsp::trace::{TraceDeclaration, TraceWriter};
+
+        let (_source_dir, _base_dir, source, base) = world();
+        let evidence = tempfile::tempdir().expect("evidence");
+        let path = Utf8PathBuf::from_path_buf(evidence.path().join("requests.jsonl"))
+            .expect("UTF-8 evidence path");
+        let declaration = TraceDeclaration {
+            path: path.clone(),
+            capacity: std::num::NonZeroUsize::new(64).expect("positive declared capacity"),
+        };
+        let (writer, sender) = TraceWriter::open(&declaration).expect("declared destination");
+        let mut sessions = LspSessions::start_traced(
+            &source,
+            &base,
+            "trace-jsonl",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+            Some(sender.sink("lsp.start")),
+        )
+        .await
+        .expect("installed gopls must spawn");
+        let outcome = sessions.initialize().await;
+        sessions.set_trace(Some(sender.sink("lsp.close")));
+        sessions.close().await;
+        drop(sender);
+        writer.finish().await.expect("all callbacks drained");
+        outcome.expect("healthy initialize");
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .expect("declared evidence")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSONL event"))
+            .collect();
+        let initialize: Vec<_> = lines
+            .iter()
+            .filter(|line| line["method"] == "initialize")
+            .collect();
+        assert_eq!(initialize.len(), 2, "one send and one reply");
+        assert_eq!(initialize[0]["hop"], "send");
+        assert_eq!(initialize[1]["hop"], "reply");
+        assert_eq!(initialize[0]["request_id"], initialize[1]["request_id"]);
+        assert_eq!(initialize[0]["session"], initialize[1]["session"]);
+        assert!(initialize.iter().all(|event| event["phase"] == "lsp.start"));
+        let shutdown: Vec<_> = lines
+            .iter()
+            .filter(|event| event["method"] == "shutdown")
+            .collect();
+        assert_eq!(shutdown.len(), 2, "shutdown send and reply remain traced");
+        assert!(shutdown.iter().all(|event| event["phase"] == "lsp.close"));
+        assert!(
+            shutdown
+                .iter()
+                .all(|event| event["session"] == initialize[0]["session"])
+        );
+        assert!(
+            initialize[0]["session"]
+                .as_str()
+                .is_some_and(|label| !label.is_empty())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn real_gopls_document_timeout_trace_names_path_and_position() {
+        let (source_dir, _base_dir, source, base) = world();
+        let content = "package example\nfunc target() int { return 1 }\nfunc caller() int { return target() }\n";
+        std::fs::write(
+            source_dir.path().join("go.mod"),
+            "module example\ngo 1.24\n",
+        )
+        .expect("Go module");
+        std::fs::write(source_dir.path().join("a.go"), content).expect("Go source");
+        let mut sessions = LspSessions::start(
+            &source,
+            &base,
+            "document-timeout",
+            &[detected("go", "gopls", &[])],
+            &short_bounds(Duration::from_secs(10)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("installed gopls");
+        let initialized = sessions.initialize().await;
+        if let Err(error) = initialized {
+            sessions.close().await;
+            panic!("healthy initialization required: {error}");
+        }
+        let document = sessions.root().join("a.go");
+        let expected_uri = bage::lsp::file_uri(document.as_str()).to_string();
+        let outcomes = sessions
+            .run_each(std::num::NonZeroUsize::MIN, move |_, client| {
+                let mut bounds = short_bounds(Duration::from_secs(10));
+                bounds.call_timeout = Duration::from_nanos(1);
+                bounds.query_deadline = Duration::from_millis(20);
+                bounds.query_retry = Duration::from_millis(1);
+                client.configure(bounds)?;
+                client.definition(document.as_str(), content, 2, 28)
+            })
+            .await;
+        sessions.close().await;
+        assert_eq!(outcomes.len(), 1);
+        let error = outcomes
+            .into_iter()
+            .next()
+            .unwrap()
+            .output
+            .expect_err("declared one-nanosecond document request must time out");
+        let LspError::QueryDeadline {
+            method, path, last, ..
+        } = &error
+        else {
+            panic!("expected query deadline retaining timeout metadata: {error}");
+        };
+        assert_eq!(method, "textDocument/definition");
+        assert_eq!(bage::lsp::file_uri(path).to_string(), expected_uri);
+        assert!(last.contains(&expected_uri), "{last}");
+        assert!(last.contains("line 2"), "{last}");
+        assert!(last.contains("character 28"), "{last}");
+        assert!(last.contains("Timeout"), "{last}");
+        assert!(last.contains("session"), "{last}");
     }
 
     fn alive(pid: u32) -> bool {
@@ -1183,6 +1735,64 @@ mod tests {
         let failures = sessions.close().await;
         assert_eq!(failures.len(), 1, "sleep never answers shutdown either");
         assert!(!alive(pids[0]), "close left `sleep` running");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn declared_missing_tool_patterns_reach_bage_client_config() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let pattern = bage::lsp::MissingExecutablePattern {
+            prefix: "tool [".into(),
+            suffix: "] missing".into(),
+        };
+        let mut declared = detected("rust", "sleep", &["3600"]);
+        declared.server.missing_executable_patterns = vec![pattern.clone()];
+        let sessions = LspSessions::start(
+            &source,
+            &base,
+            "patterns",
+            &[declared, detected("go", "sleep", &["3600"])],
+            &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
+        )
+        .await
+        .expect("valid configuration");
+        let configured: Vec<_> = sessions
+            .sessions
+            .iter()
+            .map(|s| s.client.config().missing_executable_patterns)
+            .collect();
+        sessions.close().await;
+        assert_eq!(configured, [vec![pattern], vec![]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invalid_missing_executable_pattern_refuses_session_start() {
+        let (_source_dir, _base_dir, source, base) = world();
+        let mut server = detected("rust", "sleep", &["3600"]);
+        server.server.missing_executable_patterns = vec![bage::lsp::MissingExecutablePattern {
+            prefix: String::new(),
+            suffix: " missing".to_owned(),
+        }];
+        let result = LspSessions::start(
+            &source,
+            &base,
+            "invalid-pattern",
+            &[server],
+            &short_bounds(Duration::from_millis(40)),
+            &ProjectDirs::new(),
+        )
+        .await;
+        let error = match result {
+            Ok(sessions) => {
+                sessions.close().await;
+                panic!("invalid configuration was accepted");
+            }
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, LanguageServerSessionError::InvalidMissingExecutablePattern { language, command }
+            if language == "rust" && command == "sleep")
+        );
     }
 
     /// Every server that is not ready is named, not only the first.
@@ -1724,8 +2334,24 @@ mod tests {
     /// A spawn failure after other servers started closes those servers.
     #[tokio::test(flavor = "multi_thread")]
     async fn spawn_failure_closes_the_servers_already_started() {
+        struct Sibling(std::process::Child);
+        impl Drop for Sibling {
+            fn drop(&mut self) {
+                if self.0.try_wait().expect("poll owned sibling").is_none() {
+                    self.0.kill().expect("stop owned sibling");
+                }
+                self.0.wait().expect("reap owned sibling");
+            }
+        }
+        let mut unrelated = Sibling(
+            std::process::Command::new("sleep")
+                .arg("3600")
+                .spawn()
+                .expect("unrelated sibling fixture"),
+        );
         let (_source_dir, _base_dir, source, base) = world();
-        let err = LspSessions::start(
+        let mut owned = Vec::new();
+        let err = LspSessions::start_observed(
             &source,
             &base,
             "k",
@@ -1735,6 +2361,7 @@ mod tests {
             ],
             &short_bounds(Duration::from_millis(40)),
             &ProjectDirs::new(),
+            |pid| owned.push(pid),
         )
         .await
         .err()
@@ -1744,14 +2371,15 @@ mod tests {
                 if servers.len() == 1 && servers[0].language == "rust"),
             "{err:?}"
         );
-        let leftover = std::process::Command::new("pgrep")
-            .args(["-P", &std::process::id().to_string(), "sleep"])
-            .output()
-            .expect("run pgrep");
+        assert_eq!(owned.len(), 1, "the first server started before refusal");
         assert!(
-            leftover.stdout.is_empty(),
-            "a started server outlived the refused start: {}",
-            String::from_utf8_lossy(&leftover.stdout)
+            !alive(owned[0]),
+            "owned server outlived refused start: {}",
+            owned[0]
+        );
+        assert!(
+            unrelated.0.try_wait().unwrap().is_none(),
+            "unrelated sibling remains alive"
         );
     }
 }
